@@ -7,7 +7,7 @@ import { markSvg } from "./components/mark";
 import { ConnectionBanner, LostContext, Prompts, SaveBar, Sidebar, TopBar, useAppInfo, type Mode, type NavItem } from "./components/shell";
 import { applyTheme, guardClose, onRelaunch, runBeforeClose, setWindowIcon, showWindow, windowControls, type LaunchArgs, type Page } from "./lib/platform";
 import { prefetchPages, queryClient } from "./lib/queries";
-import { useServerEvents } from "./lib/sse";
+import { useServerEvent, useServerEvents } from "./lib/sse";
 import { StoreProvider, useStore, useStoreRef } from "./lib/store";
 import { openedPage, setTelemetry, watchUsage } from "./lib/telemetry";
 import { DictionaryPage } from "./pages/dictionary";
@@ -153,6 +153,9 @@ function Shell() {
   const [chosenMode, setChosenMode] = useState<Mode>(() => modeOf(pathname) ?? "dictation");
   const mode = modeOf(pathname) ?? chosenMode;
   useMeetingEvents();
+  useServerEvent((name) => {
+    if (name === "quit") windowControls.close();
+  });
   useEffect(() => {
     const owner = modeOf(pathname);
     if (owner) setChosenMode(owner);

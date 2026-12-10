@@ -32,6 +32,9 @@ class _Shell:
     def poll(self) -> int | None:
         return self.exit_code
 
+    def terminate(self) -> None:
+        self.exit_code = -15
+
 
 @pytest.fixture()
 def server() -> Iterator[ApiServer]:

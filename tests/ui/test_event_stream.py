@@ -133,3 +133,15 @@ def test_many_windows_connecting_at_once_all_get_every_event(rig: Rig) -> None:
     for stream in streams:
         stream.close()
     assert heard == [{"event": "changed"}] * 8
+
+
+def test_quitting_reaches_connected_windows_and_client_count_tracks_them(rig: Rig) -> None:
+    assert rig.server.hub.client_count() == 0
+    stream = rig.events()
+    assert stream.next()[0] == "app"
+    assert rig.server.hub.client_count() == 1
+
+    rig.server.hub.publish("quit", {})
+    assert stream.until("quit") == {}
+
+    stream.close()

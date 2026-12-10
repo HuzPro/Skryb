@@ -1694,9 +1694,14 @@ def build_app(
         on_open_settings=functools.partial(show_page, "settings"),
         build_status=RunningBuild(source_checkout()).status,
         start_replacement=functools.partial(start_another_copy, "--restart"),
+        on_quit=functools.partial(
+            launcher.close,
+            notify_quit=functools.partial(api_server.hub.publish, "quit", {}),
+            has_clients=lambda: api_server.hub.client_count() > 0,
+        ),
         download_manager=download_manager,
         owned_disposables=tuple(
-            item for item in (meetings, overlay, ducking, history_pruner, updater, translation, app_address)
+            item for item in (meetings, overlay, notice, ducking, history_pruner, updater, translation, app_address)
             if item is not None
         ),
     )

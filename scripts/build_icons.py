@@ -13,12 +13,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from skryb.core.brand_mark import render_mark, svg
+from skryb.core.color_scheme import ColorScheme
+from skryb.core.state_machine import AppState
+from skryb.tray.win32_icons import render_frames_for_scheme
 
 _REPO = Path(__file__).resolve().parent.parent
 _BRAND = _REPO / "brand"
 _TAURI_ICON = _REPO / "ui" / "src-tauri" / "icons" / "icon.ico"
 # Every size Windows asks an .ico for, from the tray up to the Start menu's large tiles.
 _ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
+_TRAY_ICO_SIZES = (16, 20, 24, 32, 40, 48, 64)
 _WORDMARK_TEXT = {"light": "#16161A", "dark": "#F4F4F6"}
 
 
@@ -39,6 +43,13 @@ def write_ico(path: Path) -> None:
     images[-1].save(path, format="ICO", sizes=[(s, s) for s in _ICO_SIZES], append_images=images[:-1])
 
 
+def write_tray_loading_ico(path: Path, scheme: ColorScheme) -> None:
+    # Matches the first frame of Python's AppState.LOADING tray icon so the native host's
+    # early tray icon never flashes the emerald tile logo before Python takes over.
+    images = [render_frames_for_scheme(AppState.LOADING, scheme, size)[0] for size in _TRAY_ICO_SIZES]
+    images[-1].save(path, format="ICO", sizes=[(s, s) for s in _TRAY_ICO_SIZES], append_images=images[:-1])
+
+
 def main() -> None:
     _BRAND.mkdir(exist_ok=True)
     (_BRAND / "skryb.svg").write_text(svg(), encoding="utf-8")
@@ -46,6 +57,8 @@ def main() -> None:
         (_BRAND / f"skryb-wordmark-{scheme}.svg").write_text(wordmark(colour), encoding="utf-8")
     write_ico(_BRAND / "skryb.ico")
     write_ico(_TAURI_ICON)
+    for scheme in (ColorScheme.DARK, ColorScheme.LIGHT):
+        write_tray_loading_ico(_BRAND / f"tray-loading-{scheme.value}.ico", scheme)
     print(f"Wrote {_BRAND} and {_TAURI_ICON}")
 
 

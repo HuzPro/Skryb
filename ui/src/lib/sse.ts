@@ -6,7 +6,7 @@ import { reduceEvent, type Snapshot } from "./events";
 type Listener = (name: string, data: unknown) => void;
 
 const listeners = new Set<Listener>();
-const EVENT_NAMES = ["app", "engine", "download", "meter", "capture", "hardware", "history", "settings", "microphones", "meeting", "heartbeat"];
+const EVENT_NAMES = ["app", "engine", "download", "meter", "capture", "hardware", "history", "settings", "microphones", "meeting", "heartbeat", "quit"];
 const SNAPSHOT_KEYS = ["app", "models", "settings"] as const;
 const LOST_AFTER_MS = 5000;
 const MAX_RETRY_MS = 5000;
@@ -37,8 +37,15 @@ export function useServerEvents(): boolean {
     let lostTimer: ReturnType<typeof setTimeout> | undefined;
     let delay = 500;
     let wasDown = false;
+    let quitting = false;
 
     const handle = (name: string, data: unknown) => {
+      if (name === "quit") {
+        quitting = true;
+        source?.close();
+        clearTimeout(retryTimer);
+        clearTimeout(lostTimer);
+      }
       const before: Snapshot = {};
       for (const key of SNAPSHOT_KEYS) before[key] = client.getQueryData([key]) as never;
       const { snapshot, refetch } = reduceEvent(before, name, data);
@@ -61,6 +68,7 @@ export function useServerEvents(): boolean {
       };
       source.onerror = () => {
         source?.close();
+        if (quitting) return;
         wasDown = true;
         lostTimer ??= setTimeout(() => setLost(true), LOST_AFTER_MS);
         retryTimer = setTimeout(connect, delay);

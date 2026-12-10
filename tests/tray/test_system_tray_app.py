@@ -305,6 +305,25 @@ class TestQuitHandling:
             download_manager.shutdown.assert_called_once()
             icon.stop.assert_called_once()
 
+    def test_quitting_closes_open_windows_before_exiting(self):
+        closed: list[str] = []
+        app = SystemTrayApp(
+            use_case=MagicMock(),
+            state_machine=AppStateMachine(event_bus=SimpleEventBus()),
+            event_bus=SimpleEventBus(),
+            hotkey_listener=MagicMock(),
+            tray_factory=lambda **kwargs: MagicMock(),
+            on_quit=lambda: closed.append("windows"),
+        )
+        app._icon = MagicMock()
+        with (
+            patch("skryb.tray.app.threading.Timer"),
+            patch("skryb.tray.app._exit_now"),
+        ):
+            app._handle_quit()
+
+        assert closed == ["windows"]
+
 
 class TestLiveRecordingTooltip:
     """While recording, the tray tooltip shows elapsed seconds so the
@@ -831,6 +850,26 @@ class TestRestart:
 
         exit_now.assert_not_called()
         assert call_order == []
+
+    def test_restart_leaves_open_windows_alone_for_update_progress_and_handover(self):
+        closed: list[str] = []
+        app = SystemTrayApp(
+            use_case=MagicMock(),
+            state_machine=AppStateMachine(event_bus=SimpleEventBus()),
+            event_bus=SimpleEventBus(),
+            hotkey_listener=MagicMock(),
+            tray_factory=lambda **kwargs: MagicMock(),
+            start_replacement=lambda: None,
+            on_quit=lambda: closed.append("windows"),
+        )
+        app._icon = MagicMock()
+        with (
+            patch("skryb.tray.app.threading.Timer"),
+            patch("skryb.tray.app._exit_now"),
+        ):
+            app.restart()
+
+        assert closed == []
 
 
 class TestMeetingRecordingOnTheIcon:

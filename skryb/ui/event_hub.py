@@ -118,6 +118,10 @@ class EventHub:
         if api is not None:
             _release_logging_failures(api)
 
+    def client_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
+
     def close(self) -> None:
         with self._lock:
             clients, self._clients = self._clients, []

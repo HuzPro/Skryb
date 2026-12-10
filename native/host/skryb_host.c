@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <winreg.h>
 #endif
 
 #ifdef SKRYB_CONSOLE
@@ -83,6 +84,8 @@ static const wchar_t *beside_this_exe(const wchar_t *name)
 #define WM_HANDOFF_ALL (WM_APP + 3)
 #define ID_EARLY_STATUS 1
 #define ID_EARLY_QUIT 2
+#define IDI_TRAY_LOADING_DARK 2
+#define IDI_TRAY_LOADING_LIGHT 3
 #define SKRYB_INPUT_TAG ((ULONG_PTR)0x534B5259)
 #define MAX_BINDINGS 8
 #define MAX_KEYS_PER_BINDING 6
@@ -626,6 +629,23 @@ static LRESULT CALLBACK early_tray_wndproc(HWND hwnd, UINT msg, WPARAM wparam, L
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+static int taskbar_uses_light_theme(void)
+{
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    LONG rc = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"SystemUsesLightTheme",
+        RRF_RT_REG_DWORD,
+        NULL,
+        &value,
+        &size);
+    if (rc != ERROR_SUCCESS)
+        return 1;
+    return value != 0;
+}
+
 static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
 {
     HINSTANCE hinst = GetModuleHandleW(NULL);
@@ -643,19 +663,22 @@ static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
     g_early_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"SkrybEarlyTray", L"Skryb", 0, 0, 0, 0, 0, NULL, NULL, hinst,
                                    NULL);
     if (g_early_hwnd) {
-        g_early_icon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+        UINT icon_id = taskbar_uses_light_theme() ? IDI_TRAY_LOADING_LIGHT : IDI_TRAY_LOADING_DARK;
+        g_early_icon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(icon_id), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                          GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
-        memset(&g_early_nid, 0, sizeof(g_early_nid));
-        g_early_nid.cbSize = sizeof(g_early_nid);
-        g_early_nid.hWnd = g_early_hwnd;
-        g_early_nid.uID = 1;
-        g_early_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        g_early_nid.uCallbackMessage = WM_EARLY_TRAY;
-        g_early_nid.hIcon = g_early_icon;
-        wcsncpy(g_early_nid.szTip, L"Skryb - Loading model...", 127);
-        if (Shell_NotifyIconW(NIM_ADD, &g_early_nid)) {
-            g_early_tray_added = 1;
-            QueryPerformanceCounter(&g_early_tray_qpc);
+        if (g_early_icon) {
+            memset(&g_early_nid, 0, sizeof(g_early_nid));
+            g_early_nid.cbSize = sizeof(g_early_nid);
+            g_early_nid.hWnd = g_early_hwnd;
+            g_early_nid.uID = 1;
+            g_early_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            g_early_nid.uCallbackMessage = WM_EARLY_TRAY;
+            g_early_nid.hIcon = g_early_icon;
+            wcsncpy(g_early_nid.szTip, L"Skryb - Loading model...", 127);
+            if (Shell_NotifyIconW(NIM_ADD, &g_early_nid)) {
+                g_early_tray_added = 1;
+                QueryPerformanceCounter(&g_early_tray_qpc);
+            }
         }
     }
     if (g_binding_count > 0)

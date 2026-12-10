@@ -31,9 +31,14 @@ class _Address:
 class _Shell:
     def __init__(self) -> None:
         self.exit_code: int | None = None
+        self.terminated = False
 
     def poll(self) -> int | None:
         return self.exit_code
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.exit_code = -15
 
 
 class _Spawner:
@@ -210,3 +215,102 @@ def test_a_tray_balloon_before_the_icon_exists_is_dropped_rather_than_failing() 
     )
 
     app.notify("The settings window is not built.")
+
+
+def test_reopening_a_second_page_keeps_tracking_the_original_running_window(tmp_path: Path) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe])
+
+    launcher.open("settings")
+    launcher.open("history")
+    # The second launch forwards its page to the first window and exits at once.
+    spawn.shells[1].exit_code = 0
+
+    assert launcher.is_running() is True
+
+    launcher.close(timeout_seconds=0.0, sleep=lambda _s: None)
+
+    assert spawn.shells[0].terminated is True
+    assert spawn.shells[1].terminated is False
+    assert launcher.is_running() is False
+
+
+def test_closing_notifies_the_window_and_waits_for_it_to_exit_cleanly_without_terminating(tmp_path: Path) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe])
+    launcher.open("settings")
+    notified: list[str] = []
+
+    def notify_quit() -> None:
+        notified.append("quit")
+        spawn.shells[0].exit_code = 0
+
+    sleeps: list[float] = []
+    launcher.close(notify_quit=notify_quit, sleep=sleeps.append)
+
+    assert notified == ["quit"]
+    assert spawn.shells[0].terminated is False
+    assert sleeps == []
+
+
+def test_closing_terminates_a_window_that_does_not_exit_after_the_quit_notice(tmp_path: Path) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe])
+    launcher.open("settings")
+    now = [0.0]
+
+    def fake_sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    notified: list[str] = []
+    launcher.close(
+        notify_quit=lambda: notified.append("quit"),
+        timeout_seconds=0.1,
+        poll_seconds=0.05,
+        sleep=fake_sleep,
+        clock=lambda: now[0],
+    )
+
+    assert notified == ["quit"]
+    assert spawn.shells[0].terminated is True
+    assert now[0] >= 0.1
+
+
+def test_closing_notifies_a_connected_window_from_an_earlier_restart_and_waits_for_flush(tmp_path: Path) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe])
+    notified: list[str] = []
+    sleeps: list[float] = []
+
+    launcher.close(
+        notify_quit=lambda: notified.append("quit"),
+        has_clients=lambda: True,
+        client_flush_seconds=0.12,
+        sleep=sleeps.append,
+    )
+
+    assert notified == ["quit"]
+    assert sleeps == [0.12]
+
+
+def test_closing_does_nothing_when_no_window_is_open_or_connected(tmp_path: Path) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe])
+    notified: list[str] = []
+    sleeps: list[float] = []
+
+    launcher.close(
+        notify_quit=lambda: notified.append("quit"),
+        has_clients=lambda: False,
+        sleep=sleeps.append,
+    )
+
+    assert notified == []
+    assert sleeps == []
+    assert launcher.open("settings") is False
+    assert spawn.commands == []

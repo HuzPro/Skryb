@@ -78,6 +78,37 @@ class TestTheResourcesOfAnExe:
         assert r'''1 24 "C:\\Users\\Zoë O'Hara\\Skryb builds (new)\\python.manifest"''' in script
         assert script.startswith("#pragma code_page(65001)")
 
+    def test_extra_tray_loading_icons_are_compiled_under_their_resource_ids(self):
+        folder = r"C:\Users\Zoë O'Hara\Skryb builds (new)"
+        script = resource_script(
+            "0.24.1",
+            WINDOWED_EXE,
+            PureWindowsPath(folder, "skryb.ico"),
+            PureWindowsPath(folder, "python.manifest"),
+            extra_icons={
+                2: PureWindowsPath(folder, "tray-loading-dark.ico"),
+                3: PureWindowsPath(folder, "tray-loading-light.ico"),
+            },
+        )
+
+        assert r'''1 ICON "C:\\Users\\Zoë O'Hara\\Skryb builds (new)\\skryb.ico"''' in script
+        assert r'''2 ICON "C:\\Users\\Zoë O'Hara\\Skryb builds (new)\\tray-loading-dark.ico"''' in script
+        assert r'''3 ICON "C:\\Users\\Zoë O'Hara\\Skryb builds (new)\\tray-loading-light.ico"''' in script
+
+    def test_committed_tray_loading_icons_are_transparent_blue_marks_not_the_green_logo(self):
+        from PIL import Image
+
+        brand = Path(__file__).resolve().parents[2] / "brand"
+        for name in ("tray-loading-dark.ico", "tray-loading-light.ico"):
+            with Image.open(brand / name) as icon:
+                rgba = icon.convert("RGBA")
+                assert rgba.getpixel((0, 0))[3] == 0, f"{name} must not have a solid square tile"
+                raw = rgba.tobytes()
+                opaque = [raw[i : i + 4] for i in range(0, len(raw), 4) if raw[i + 3] > 200]
+                assert opaque, f"{name} should draw visible mark pixels"
+                # Loading palette is blue-dominant, never the emerald app logo.
+                assert sum(px[2] for px in opaque) > sum(px[1] for px in opaque)
+
 
 def _exe_reserving(stack: int, header_at: int = 0x80) -> bytes:
     """The start of a 64-bit program file whose header asks for ``stack`` bytes of stack."""

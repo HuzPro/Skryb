@@ -25,6 +25,8 @@ CONSOLE_EXE = "skryb-cli.exe"
 
 _SOURCE = Path("native") / "host" / "skryb_host.c"
 _ICON = Path("brand") / "skryb.ico"
+_TRAY_LOADING_DARK_ICON = Path("brand") / "tray-loading-dark.ico"
+_TRAY_LOADING_LIGHT_ICON = Path("brand") / "tray-loading-light.ico"
 _MSVC_FINDER = Path("native") / "tdt" / "build.py"
 # Skryb.exe is also the settings window (--settings-window), and that process stays open while an
 # update copies files over the install to show its progress. Setup can move a running exe aside,
@@ -35,7 +37,12 @@ _MSVC_FINDER = Path("native") / "tdt" / "build.py"
 _NO_INSTALLED_DLLS = ("/NODEFAULTLIB:libucrt.lib", "ucrt.lib", "/DELAYLOAD:python312.dll", "delayimp.lib")
 # (the exe, the Python program it stands in for, compiler flags, linker flags)
 _BUILDS = (
-    (WINDOWED_EXE, "pythonw.exe", ("/MT",), ("/SUBSYSTEM:WINDOWS", "/IMPLIB:app.lib", *_NO_INSTALLED_DLLS, "user32.lib", "shell32.lib")),
+    (
+        WINDOWED_EXE,
+        "pythonw.exe",
+        ("/MT",),
+        ("/SUBSYSTEM:WINDOWS", "/IMPLIB:app.lib", *_NO_INSTALLED_DLLS, "user32.lib", "shell32.lib", "advapi32.lib"),
+    ),
     (CONSOLE_EXE, "python.exe", ("/MD", "/DSKRYB_CONSOLE"), ("/SUBSYSTEM:CONSOLE",)),
 )
 _LARGEST_VERSION_PART = 65535
@@ -59,7 +66,13 @@ def file_version(version: str) -> tuple[int, int, int, int]:
     return tuple(parts + [0] * (4 - len(parts)))  # type: ignore[return-value]
 
 
-def resource_script(version: str, exe_name: str, icon: PurePath, manifest: PurePath) -> str:
+def resource_script(
+    version: str,
+    exe_name: str,
+    icon: PurePath,
+    manifest: PurePath,
+    extra_icons: dict[int, PurePath] | None = None,
+) -> str:
     """The resources compiled into an exe: its icon, its manifest and the details Windows shows.
 
     Task Manager names a process by ``FileDescription``, so that is the app's name.
@@ -75,8 +88,13 @@ def resource_script(version: str, exe_name: str, icon: PurePath, manifest: PureP
         "ProductVersion": version,
     }
     values = "\n".join(f'            VALUE "{name}", "{_quoted(value)}"' for name, value in details.items())
+    icon_lines = [f'1 ICON "{_quoted(str(icon))}"']
+    if extra_icons:
+        for resource_id, extra in sorted(extra_icons.items()):
+            icon_lines.append(f'{resource_id} ICON "{_quoted(str(extra))}"')
+    icons = "\n".join(icon_lines)
     return f"""#pragma code_page(65001)
-1 ICON "{_quoted(str(icon))}"
+{icons}
 {_APP_MANIFEST_ID} {_MANIFEST_RESOURCE} "{_quoted(str(manifest))}"
 1 VERSIONINFO
 FILEVERSION {numbers}
@@ -137,8 +155,17 @@ def build_app_exes(repo_root: Path, python_dir: Path, version: str) -> None:
             work.mkdir()
             manifest = work / "python.manifest"
             manifest.write_bytes(manifest_of(python_dir / interpreter))
+            extra_icons = (
+                {
+                    2: repo_root / _TRAY_LOADING_DARK_ICON,
+                    3: repo_root / _TRAY_LOADING_LIGHT_ICON,
+                }
+                if exe_name == WINDOWED_EXE
+                else None
+            )
             (work / "app.rc").write_text(
-                resource_script(version, exe_name, repo_root / _ICON, manifest), encoding="utf-8",
+                resource_script(version, exe_name, repo_root / _ICON, manifest, extra_icons=extra_icons),
+                encoding="utf-8",
             )
             _run(["rc.exe", "/nologo", "/fo", "app.res", "app.rc"], environment, work)
             _run(

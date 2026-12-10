@@ -108,6 +108,7 @@ class SystemTrayApp:
         owned_disposables: tuple[Disposable, ...] = (),
         build_status: Callable[[], str] = str,
         start_replacement: Callable[[], None] = lambda: None,
+        on_quit: Callable[[], None] | None = None,
     ) -> None:
         self._use_case = use_case
         self._state_machine = state_machine
@@ -120,6 +121,7 @@ class SystemTrayApp:
         # The running commit, and the one a restart would pick up.
         self._build_status = build_status
         self._start_replacement = start_replacement
+        self._on_quit = on_quit
         self._icon: TrayIcon | None = None
         self._pending_engine_failure: str | None = None
         self._pending_engine_ready = False
@@ -248,30 +250,31 @@ class SystemTrayApp:
 
         The fresh copy waits for this one to exit, so it starts first and
         loads its libraries while this one cleans up. An update passes the
-        installer as the replacement.
+        installer as the replacement, and keeps any open Settings window
+        alive so it can show install progress and hand over to the new copy.
         """
         (start_replacement or self._start_replacement)()
-        self._handle_quit()
+        self._quit(close_windows=False)
 
     def _handle_quit(self) -> None:
+        self._quit(close_windows=True)
+
+    def _quit(self, *, close_windows: bool) -> None:
         # Schedule a hard exit FIRST, before any cleanup. Cleanup may
-        # hang on cross-thread Qt operations (tray icon) or a stuck OS
-        # keyboard hook; when that happens the timer kills the
-        # process anyway, so the user never sees a "ghost" skryb
-        # process after clicking Quit. Cleanup itself runs inline on
-        # the GUI thread - QSystemTrayIcon mutations require it and
-        # the previous daemon-thread design was silently hanging on
-        # ``self._tray.hide()`` on some Windows versions, leaving the
-        # join blocked indefinitely.
+        # hang on cross-thread UI operations or a stuck OS keyboard hook;
+        # when that happens the timer kills the process anyway, so the
+        # user never sees a "ghost" skryb process after clicking Quit.
         threading.Timer(_QUIT_CLEANUP_TIMEOUT_SECONDS, _exit_now).start()
-        self._quit_cleanup()
+        self._quit_cleanup(close_windows=close_windows)
         _exit_now()
 
-    def _quit_cleanup(self) -> None:
+    def _quit_cleanup(self, *, close_windows: bool = True) -> None:
         steps: list[tuple[str, Callable[[], None]]] = [
             ("hotkey_listener.stop", self._hotkey_listener.stop),
             ("use_case.dispose", self._use_case.dispose),
         ]
+        if close_windows and self._on_quit is not None:
+            steps.append(("on_quit", self._on_quit))
         steps.extend(
             ("owned_disposable.dispose", item.dispose)
             for item in self._owned_disposables
@@ -282,10 +285,14 @@ class SystemTrayApp:
             ("host_mutex.release", self._release_host_mutex),
         ])
         for step_name, step in steps:
-            try:
-                step()
-            except Exception:
-                _logger.exception("quit cleanup step '%s' failed", step_name)
+            self._run_cleanup_step(step_name, step)
+
+    @staticmethod
+    def _run_cleanup_step(step_name: str, step: Callable[[], None]) -> None:
+        try:
+            step()
+        except Exception:
+            _logger.exception("quit cleanup step '%s' failed", step_name)
 
     @staticmethod
     def _release_host_mutex() -> None:

@@ -16,6 +16,8 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -35,10 +37,14 @@ _APP_EXE_NAME = "Skryb.exe"
 _PACKAGE_DIR = Path(__file__).resolve().parent.parent
 _ASFW_ANY = -1
 _SETUP_POLL_MS = 100
+_QUIT_GRACE_SECONDS = 0.5
+_QUIT_POLL_SECONDS = 0.02
+_CLIENT_FLUSH_SECONDS = 0.15
 
 
 class ShellProcess(Protocol):
     def poll(self) -> int | None: ...
+    def terminate(self) -> None: ...
 
 
 class ShellAddress(Protocol):
@@ -109,7 +115,9 @@ class ShellLauncher:
         self._spawn = spawn
         self._candidates = candidates
         self._updates_dir = updates_dir
-        self._child: ShellProcess | None = None
+        self._lock = threading.Lock()
+        self._children: list[ShellProcess] = []
+        self._closed = False
 
     def open(self, page: str, *, restore: bool = False) -> bool:
         """Show *page*; ``False``, after telling the user why, when it cannot.
@@ -117,6 +125,10 @@ class ShellLauncher:
         ``restore`` reopens the window the last version handed over on
         updating, where it was and on the page it showed.
         """
+        with self._lock:
+            if self._closed:
+                return False
+            self._children = [child for child in self._children if child.poll() is None]
         candidates = self._candidates()
         exe = next((path for path in candidates if path.is_file()), None)
         if exe is None:
@@ -136,17 +148,92 @@ class ShellLauncher:
             command += ["--updates-dir", str(self._updates_dir)]
             if restore:
                 command.append("--restore")
-        try:
-            self._child = self._spawn(command)
-        except (OSError, ValueError):
-            _logger.exception("Could not start the UI shell %s", exe)
-            self._notify(SHELL_WOULD_NOT_START)
+        child = self._start_shell(command, exe)
+        if child is None:
+            return False
+        if not self._record_or_close(child):
             return False
         _logger.info("Opened the UI shell on the %s page.", page)
         return True
 
     def is_running(self) -> bool:
-        return self._child is not None and self._child.poll() is None
+        with self._lock:
+            children = list(self._children)
+        return any(child.poll() is None for child in children)
+
+    def close(
+        self,
+        *,
+        notify_quit: Callable[[], None] | None = None,
+        has_clients: Callable[[], bool] | None = None,
+        timeout_seconds: float = _QUIT_GRACE_SECONDS,
+        poll_seconds: float = _QUIT_POLL_SECONDS,
+        client_flush_seconds: float = _CLIENT_FLUSH_SECONDS,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Close every UI shell window when the user quits Skryb."""
+        with self._lock:
+            self._closed = True
+            live = [child for child in self._children if child.poll() is None]
+            self._children.clear()
+        connected = bool(has_clients()) if has_clients is not None else False
+        if not live and not connected:
+            return
+        if notify_quit is not None:
+            _notify_quit_quietly(notify_quit)
+        if live:
+            _wait_for_exit(live, timeout_seconds, poll_seconds, sleep, clock)
+            for child in live:
+                if child.poll() is None:
+                    _terminate_quietly(child)
+        elif connected and client_flush_seconds > 0:
+            sleep(client_flush_seconds)
+
+    def _start_shell(self, command: list[str], exe: Path) -> ShellProcess | None:
+        try:
+            return self._spawn(command)
+        except (OSError, ValueError):
+            _logger.exception("Could not start the UI shell %s", exe)
+            self._notify(SHELL_WOULD_NOT_START)
+            return None
+
+    def _record_or_close(self, child: ShellProcess) -> bool:
+        with self._lock:
+            if not self._closed:
+                self._children.append(child)
+                return True
+        _terminate_quietly(child)
+        return False
+
+
+def _notify_quit_quietly(notify_quit: Callable[[], None]) -> None:
+    try:
+        notify_quit()
+    except Exception:
+        _logger.exception("Could not notify the UI shell to close.")
+
+
+def _wait_for_exit(
+    children: list[ShellProcess],
+    timeout_seconds: float,
+    poll_seconds: float,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+) -> None:
+    deadline = clock() + max(0.0, timeout_seconds)
+    while any(child.poll() is None for child in children):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return
+        sleep(min(poll_seconds, remaining))
+
+
+def _terminate_quietly(child: ShellProcess) -> None:
+    try:
+        child.terminate()
+    except OSError:
+        _logger.debug("UI shell already exited before terminate.")
 
 
 def wait_for_setup(
