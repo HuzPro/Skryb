@@ -323,7 +323,7 @@ class TestReplacementTakesTheShapeOfTheSelection:
         [
             (
                 "I love what you did with the ", "Quin ", "Three's ASR engine. ",
-                "Quentin.", "Quentin ",
+                "Quentin.", "quentin ",
             ),
             (
                 "So the end of the sentence can be phrased a bit ", "better worded. ", "",
@@ -333,7 +333,7 @@ class TestReplacementTakesTheShapeOfTheSelection:
             ("", "Hey there. ", "How are you?", "hello.", "Hello. "),
             ("", "Hi ", "Bob, how are you?", "Hello.", "Hello "),
             ("Ask ", "nasa ", "about it.", "NASA.", "NASA "),
-            ("We met ", "Tom", " yesterday.", "Thomas.", "Thomas"),
+            ("We met ", "Tom", " yesterday.", "Thomas.", "thomas"),
             ("Café is ", "très ", "bien. ", "Très.", "très "),
             ("Ship it", "", "", "Today.", " today."),
             ("cheap and easy to attain", ", I guess.", " ", "In terms of ease.", " in terms of ease."),
@@ -344,13 +344,13 @@ class TestReplacementTakesTheShapeOfTheSelection:
             ),
         ],
         ids=[
-            "a name mid-sentence keeps its capital and gets no full stop",
+            "a capitalised selection mid-sentence does not force an unknown word uppercase",
             "the end of a sentence, full stop and space selected too",
             "a word in the middle",
             "a whole first sentence",
             "a first word before a name",
             "an acronym the engine capitalised",
-            "a name without its trailing space",
+            "a capitalised selection without trailing space still lowercases an ordinary replacement",
             "accented words",
             "appending at the very end still ends the sentence",
             "a selection starting with punctuation and the word I",
@@ -447,3 +447,112 @@ class TestArabicPunctuation:
 
     def test_an_arabic_sentence_after_a_question_and_a_space_is_left_alone(self) -> None:
         assert fit_to_context("بكرة الصبح.", CaretContext("متى نرسل التقرير؟ ", "", "")) == "بكرة الصبح."
+
+
+class TestMidSentenceReplacementCasing:
+    @pytest.mark.parametrize(
+        ("before", "selected", "after", "text", "expected"),
+        [
+            ("Check your ", "DMs", " later.", "Messages.", "messages"),
+            ("About an ", "R ", "ago.", "Hour.", "hour "),
+            ("Ask the ", "W ", "about it.", "Dev.", "dev "),
+            ("Ask ", "Mikaela", " tomorrow.", "The temporary dev.", "the temporary dev"),
+            ("Ask ", "Mikaela ", "tomorrow.", "GitHub.", "GitHub "),
+            ("Ask ", "Mikaela ", "tomorrow.", "I'm ready.", "I'm ready "),
+            ("Tell the ", "rep ", "about it.", "Account Manager.", "Account Manager "),
+            ("Tell the ", "rep ", "about it.", "Senior Account Manager.", "Senior Account Manager "),
+            ("Tell the ", "rep ", "about it.", "Vice President of Sales.", "Vice President of Sales "),
+            ("We visited ", "place ", "last year.", "Northwind Labs.", "Northwind Labs "),
+            ("Order the ", "drink ", "please.", "Café Crème.", "Café Crème "),
+            ("Meet ", "someone ", "today.", "In New York.", "in New York "),
+            ("Ask ", "someone ", "today.", "The Account Manager.", "the Account Manager "),
+            ("We should ", "use ", "now.", "Open GitHub.", "open GitHub "),
+            ("We should ", "test ", "now.", "Check API.", "check API "),
+            ("We should ", "ping ", "today.", "Ask Mikaela about the build.", "ask Mikaela about the build "),
+            ("Say ", "word ", "now.", "Hello, Mikaela.", "hello, Mikaela "),
+        ],
+    )
+    def test_ordinary_replacements_lowercase_mid_sentence_while_deliberate_capitals_and_titles_stay(
+        self, before: str, selected: str, after: str, text: str, expected: str,
+    ) -> None:
+        assert fit_to_context(text, CaretContext(before, selected, after)) == expected
+
+    @pytest.mark.parametrize(
+        ("before", "selected", "after", "text", "preserve", "expected"),
+        [
+            ("We use ", "cloud ", "here.", "Kestrel.", ("Kestrel",), "Kestrel "),
+            ("We met ", "Tom", " yesterday.", "Quentin.", ("Quentin",), "Quentin"),
+            ("Tell the ", "rep ", "tomorrow.", "Account Manager.", ("Account Manager",), "Account Manager "),
+            ("We use ", "cloud ", "here.", "Kestrel's plan.", ("Kestrel",), "Kestrel's plan "),
+            ("We use ", "cloud ", "here.", "Kestrels fly.", ("Kestrel",), "kestrels fly "),
+            ("Cut me some ", "", "", "slack.", ("Slack",), "slack."),
+            ("", "cloud ", "", "Kestrel.", ("Kestrel",), "Kestrel "),
+            ("Note:\n- tent\n- stove", "", "", "Kestrel", ("Kestrel",), "\n- Kestrel"),
+        ],
+    )
+    def test_preserved_terms_keep_their_case_mid_sentence_without_touching_lowercase_words(
+        self, before: str, selected: str, after: str, text: str, preserve: tuple[str, ...], expected: str,
+    ) -> None:
+        assert fit_to_context(text, CaretContext(before, selected, after), preserve_case=preserve) == expected
+
+
+class TestEndOfFieldSentenceReplacement:
+    def test_a_full_sentence_over_an_unended_fragment_at_end_of_field_keeps_its_period(self) -> None:
+        context = CaretContext("I think we should ", "fix it", "")
+
+        first = fit_to_context("Rewrite this whole section from scratch before Friday. ", context)
+        second = fit_to_context("Then run the tests. ", CaretContext(context.before + first, "", ""))
+
+        assert first == "rewrite this whole section from scratch before Friday. "
+        assert second == "Then run the tests. "
+
+    def test_a_six_word_sentence_at_end_of_line_before_a_newline_keeps_its_period(self) -> None:
+        context = CaretContext("Here is the plan. ", "which channel", "\nNext paragraph.")
+
+        result = fit_to_context("We should check the logs today.", context)
+
+        assert result == "We should check the logs today."
+
+    def test_a_short_patch_over_an_unended_fragment_still_drops_its_period(self) -> None:
+        context = CaretContext("I think we should ", "fix it", "")
+
+        assert fit_to_context("Update it now.", context) == "update it now"
+        assert fit_to_context("I'm not sure about that.", context) == "I'm not sure about that"
+
+    def test_a_long_replacement_mid_line_still_drops_its_period_before_following_words(self) -> None:
+        context = CaretContext("I think we should ", "fix it", " before lunch.")
+
+        result = fit_to_context("Rewrite this whole section from scratch before Friday.", context)
+
+        assert result == "rewrite this whole section from scratch before Friday"
+
+
+class TestColonAndSlashCommandStarts:
+    @pytest.mark.parametrize(
+        ("before", "after", "text", "expected"),
+        [
+            ("What do you think of this post: ", "", "The layout feels much cleaner now.", "The layout feels much cleaner now."),
+            ("What do you think of this post: ", "", "we should ship it today.", "We should ship it today."),
+            ("What do you think of this post: ", "", "Does this work?", "Does this work?"),
+            ("Note: ", "", "First check logs. Then restart.", "First check logs. Then restart."),
+            ("Buy these: ", "", "Milk and eggs.", "milk and eggs."),
+            ("At 12:", "", "Thirty in the afternoon we left.", " thirty in the afternoon we left."),
+            ("Note: ", " and more.", "Check the layout and spacing.", "check the layout and spacing"),
+            ("/plan ", "", "Check the auth flow.", "Check the auth flow."),
+            ("/plan ", "", "check the auth flow.", "Check the auth flow."),
+            ("/grill-me ", "", "Let's design the cache.", "Let's design the cache."),
+            ("/codex:review ", "", "Look at casing.", "Look at casing."),
+            ("/plan", "", "Check the auth flow.", " Check the auth flow."),
+            ("First line.\n/compact ", "", "Focus on the pipeline.", "Focus on the pipeline."),
+            ("/plan Check ", "", "This part.", "this part."),
+            ("Run /plan ", "", "Now.", "now."),
+            ("/usr/bin/env ", "", "Python.", "python."),
+            ("Done. ", "", "https://example.com", "https://example.com"),
+            ("Done. ", "", "/plan", "/plan"),
+            ("Done. ", "", "iPhone works.", "iPhone works."),
+        ],
+    )
+    def test_colon_sentences_and_leading_slash_commands_keep_sentence_start_case(
+        self, before: str, after: str, text: str, expected: str,
+    ) -> None:
+        assert fit_to_context(text, CaretContext(before, "", after)) == expected

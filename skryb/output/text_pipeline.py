@@ -24,7 +24,7 @@ from skryb.output.punctuation_stage import (
     PunctuationStage,
     create_punctuation_backend,
 )
-from skryb.people.repick import Repick, keep_written_case, repick
+from skryb.people.repick import Repick, correction_pair, keep_written_case, repick
 from skryb.people.terms import Term, people_rules
 
 FiredRules = Callable[[Sequence[DictionaryRule]], None]
@@ -232,8 +232,43 @@ def _ignore_repick(_picked: Repick) -> None:
     return None
 
 
+def _ignore_correction(_heard: str, _written: str) -> None:
+    return None
+
+
 def _ignore_fired(_rules: Sequence[DictionaryRule]) -> None:
     return None
+
+
+def _preserve_case_phrases(rules: Sequence[DictionaryRule], terms: Sequence[Term]) -> tuple[str, ...]:
+    phrases: list[str] = []
+    seen: set[str] = set()
+    for term in terms:
+        if any(char.isupper() for char in term.written) and term.written not in seen:
+            seen.add(term.written)
+            phrases.append(term.written)
+    for rule in rules:
+        if isinstance(rule, LiteralRule) and rule.enabled and any(char.isupper() for char in rule.replacement):
+            replacement = rule.replacement.strip()
+            if replacement and replacement not in seen:
+                seen.add(replacement)
+                phrases.append(replacement)
+    return tuple(phrases)
+
+
+def _swapped_leading_capital(before_swap: str, after_swap: str) -> tuple[str, ...]:
+    if before_swap == after_swap:
+        return ()
+    before_match = _WORD_PATTERN.search(before_swap)
+    after_match = _WORD_PATTERN.search(after_swap)
+    if after_match is None:
+        return ()
+    word = after_match.group(0)
+    if not word[0].isupper():
+        return ()
+    if before_match is None or before_match.group(0) != word:
+        return (word,)
+    return ()
 
 
 def _caret_stage(
@@ -242,15 +277,23 @@ def _caret_stage(
     terms: Sequence[Term] = (),
     on_repick: Callable[[Repick], None] = _ignore_repick,
     numbers: bool = False,
+    preserve_case: tuple[str, ...] = (),
+    on_correction: Callable[[str, str], None] = _ignore_correction,
 ) -> Callable[[str], str]:
     def fit(text: str) -> str:
         context = caret_context()
         picked = repick(text, context.selected, terms) if terms and context.selected.strip() else None
         if picked is None:
-            fitted = swap(fit_to_context(text, context))
+            swapped = swap(text)
+            protected = preserve_case + _swapped_leading_capital(text, swapped)
+            fitted = fit_to_context(swapped, context, preserve_case=protected)
             # Only here is the selection known, so the numbers stage after this can't tell.
             if numbers and _WRITTEN_NUMBER.fullmatch(context.selected.strip()):
-                return _number_over_a_number(fitted)
+                fitted = _number_over_a_number(fitted)
+            if context.selected.strip():
+                pair = correction_pair(context, text, fitted, terms)
+                if pair is not None:
+                    on_correction(*pair)
             return fitted
         # No swaps after a re-pick: "scribe" is a heard-as spelling of "Skryb", so they would undo it.
         on_repick(picked)
@@ -275,6 +318,7 @@ class TextPipeline:
         terms: Sequence[Term] = (),
         on_repick: Callable[[Repick], None] = _ignore_repick,
         on_fired: FiredRules = _ignore_fired,
+        on_correction: Callable[[str, str], None] = _ignore_correction,
     ) -> "TextPipeline":
         stages: list[Callable[[str], str]] = []
         if config.options.punctuation_model:
@@ -297,7 +341,7 @@ class TextPipeline:
         stages.append(add_trailing_sentence_space)
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
-            config.options.numbers,
+            config.options.numbers, _preserve_case_phrases(config.rules, terms), on_correction,
         ))
         if config.options.numbers:
             stages.append(format_numbers)
@@ -339,11 +383,12 @@ def build_pipeline(
     terms: Sequence[Term] = (),
     on_repick: Callable[[Repick], None] = _ignore_repick,
     on_fired: FiredRules = _ignore_fired,
+    on_correction: Callable[[str, str], None] = _ignore_correction,
 ) -> TextPipeline:
     if mode is PipelineMode.STREAMING:
         return TextPipeline.for_streaming(config, terms, on_fired)
     return TextPipeline.for_batch(
-        config, punctuation_backend, models_dir, caret_context, target_app, terms, on_repick, on_fired,
+        config, punctuation_backend, models_dir, caret_context, target_app, terms, on_repick, on_fired, on_correction,
     )
 
 

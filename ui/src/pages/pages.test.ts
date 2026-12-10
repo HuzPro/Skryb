@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
 import type { HistoryEntry, Model, Settings, UpdateStatus } from "../lib/types";
-import { duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem } from "./dictionary";
+import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, versusUsual } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
@@ -129,6 +129,18 @@ describe("people and terms", () => {
     expect(termProblem(people, people[0]!, 0)).toBe("");
     const many = Array.from({ length: 1000 }, (_, at) => ({ written: `Name ${at}`, note: "", heard_as: [`Nayme ${at}`], phonetic: false }));
     expect(termProblem(many, { written: "Name 1000", note: "", heard_as: ["Nayme 1000"], phonetic: false }, -1)).toBe("");
+  });
+
+  it("applies accepted suggestions by updating an existing entry or creating a new one", () => {
+    expect(applyAcceptedSuggestion(people, { heard: "Scryb", written: "Skryb", times: 2 })).toEqual([
+      { written: "Skryb", note: "the app I'm building", heard_as: ["Skribe", "Scryb"], phonetic: false },
+      people[1],
+    ]);
+    expect(applyAcceptedSuggestion(people, { heard: "skribe", written: "Skryb", times: 1 })).toEqual(people);
+    expect(applyAcceptedSuggestion(people, { heard: "cloud", written: "Kestrel", times: 1 })).toEqual([
+      ...people,
+      { written: "Kestrel", note: "", heard_as: ["cloud"], phonetic: false },
+    ]);
   });
 });
 

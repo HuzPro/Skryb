@@ -6,7 +6,7 @@ import pytest
 from skryb.output.caret_context import CaretContext
 from skryb.output.dictionary_config import DictionaryConfig
 from skryb.output.text_pipeline import TextPipeline
-from skryb.people.repick import Repick, repick, suggest_heard_as
+from skryb.people.repick import Repick, correction_pair, repick, suggest_correction, suggest_heard_as
 from skryb.people.terms import Suggestion, Term, load_people, update_people
 
 _PEOPLE = (Term("Mikaela"), Term("Skryb", note="the app I'm building"), Term("Michaela"), Term("Odile", heard_as=("Odeel",)))
@@ -140,3 +140,97 @@ def test_re_picks_become_suggestions_once_for_each_spelling_dictated_over(tmp_pa
     suggest_heard_as(path, Repick("scribe ", ("Skryb",), None))
 
     assert load_people(path).suggestions == (Suggestion("scribe", "Skryb", 2),)
+
+
+def test_short_clip_mishearings_of_a_known_term_snap_cleanly_to_its_written_form() -> None:
+    terms = (
+        Term("Kestrel"),
+        Term("Qwen", heard_as=("Quinn",)),
+        Term("Jean-Luc"),
+        Term("Mikaela"),
+        Term("Michaela"),
+    )
+
+    assert repick("Kestril.", "Castrol ", terms) == Repick("Kestrel.", ("Kestril", "Castrol"), "Kestrel")
+    assert repick("Kestril.", "kestrel ", terms) == Repick("Kestrel.", ("Kestril",), "Kestrel")
+    assert repick("Michaela.", "Mikala ", terms) == Repick("Michaela.", ("Mikala",), "Michaela")
+    assert repick("Quin.", "Quin ", terms) == Repick("Qwen.", ("Quin",), "Qwen")
+    assert repick("Jean Luc.", "Jean Luc ", terms) == Repick("Jean-Luc.", ("Jean Luc",), "Jean-Luc")
+    assert repick("The Kestril.", "the Castrol ", terms) == Repick("The Kestrel.", ("Kestril", "Castrol"), "Kestrel")
+
+
+def test_repick_never_hijacks_unrelated_short_ordinary_replacements_or_zero_metaphone_words() -> None:
+    terms = (Term("Dave"), Term("Slack"), Term("Nadia"), Term("東京"))
+
+    assert repick("Dev.", "W ", terms) is None
+    assert repick("Slick.", "smooth ", terms) is None
+    assert repick("Nada.", "nothing ", terms) is None
+    assert repick("W.", "東京", terms) is None
+
+
+@pytest.mark.parametrize(
+    ("before", "selected", "raw", "fitted", "terms", "expected"),
+    [
+        ("We use ", "cloud ", "Kestrel.", "Kestrel ", (Term("Kestrel"),), ("cloud", "Kestrel")),
+        ("Tell the ", "rep ", "Account Manager.", "Account Manager ", (), ("rep", "Account Manager")),
+        ("Open ", "get hub ", "GitHub.", "GitHub ", (), ("get hub", "GitHub")),
+        ("Call the ", "a pie ", "API.", "API ", (), ("a pie", "API")),
+        ("We met ", "Tarik ", "Tariq.", "tariq ", (), ("Tarik", "Tariq")),
+        ("We met ", "Tarik's ", "Tariq's.", "tariq's ", (), ("Tarik", "Tariq")),
+        ("Ship ", "the cloud ", "The Kestrel.", "the Kestrel ", (), ("cloud", "Kestrel")),
+        ("Use ", "pie test ", "pytest.", "pytest ", (), ("pie test", "pytest")),
+        ("Run ", "quinn three ", "Qwen3-ASR.", "Qwen3-ASR ", (), ("quinn three", "Qwen3-ASR")),
+        ("Deploy to ", "cube ", "K8s.", "K8s ", (), ("cube", "K8s")),
+        ("Open ", "north wind ", "Northwind.", "northwind ", (), ("north wind", "northwind")),
+        ("Visit ", "zurich ", "Zürich.", "Zürich ", (Term("Zürich"),), ("zurich", "Zürich")),
+        ("Check ", "see eye ", "CI/CD.", "CI/CD ", (), ("see eye", "CI/CD")),
+        ("Run ", "node ", "node.js.", "node.js ", (), ("node", "node.js")),
+    ],
+)
+def test_correction_pair_detects_likely_asr_corrections(
+    before: str, selected: str, raw: str, fitted: str, terms: tuple[Term, ...], expected: tuple[str, str],
+) -> None:
+    assert correction_pair(CaretContext(before, selected, ""), raw, fitted, terms) == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "selected", "raw", "fitted", "terms"),
+    [
+        ("Check your ", "DMs", "Messages.", "messages", ()),
+        ("About an ", "R ", "Hour.", "hour ", ()),
+        ("Ask the ", "W ", "Dev.", "dev ", ()),
+        ("Ask ", "Mikaela", "The temporary dev.", "the temporary dev", (Term("Mikaela"),)),
+        ("Ask ", "the temporary dev ", "Mikaela.", "Mikaela ", (Term("Mikaela"),)),
+        ("Pick ", "this ", "These.", "these ", ()),
+        ("Tea ", "and ", "In.", "in ", ()),
+        ("Use ", "this ", "Kestrel.", "Kestrel ", (Term("Kestrel"),)),
+        ("We use ", "kestrel ", "Kestrel.", "Kestrel ", (Term("Kestrel"),)),
+        ("Done. ", "Good ", "Better.", "Better ", ()),
+        ("I have a ", "good ", "Better.", "better ", ()),
+        ("Open the ", "file ", "Files.", "files ", ()),
+        ("Make a ", "plan ", "Play.", "play ", ()),
+        ("Row ", "3", "Two.", "2", ()),
+        ("Done. ", "We went to the store", "They stayed at home.", "They stayed at home", ()),
+        ("Open ", "old link ", "https://example.com", "https://example.com ", ()),
+        ("I ", "cannot ", "Can't.", "can't ", ()),
+        ("Take the ", "first ", "2nd.", "2nd ", ()),
+        ("See ", "the cat ", "The dog.", "the dog ", ()),
+    ],
+)
+def test_correction_pair_ignores_prose_rewrites_function_words_inflections_and_case_only_edits(
+    before: str, selected: str, raw: str, fitted: str, terms: tuple[Term, ...],
+) -> None:
+    assert correction_pair(CaretContext(before, selected, ""), raw, fitted, terms) is None
+
+
+def test_suggest_correction_records_brand_new_terms_in_people_json(tmp_path: Path) -> None:
+    path = tmp_path / "people.json"
+
+    suggest_correction(path, "cloud", "Kestrel")
+    suggest_correction(path, "cloud", "Kestrel")
+    suggest_correction(path, "rep", "Account Manager")
+
+    assert load_people(path).suggestions == (
+        Suggestion("cloud", "Kestrel", 2),
+        Suggestion("rep", "Account Manager", 1),
+    )

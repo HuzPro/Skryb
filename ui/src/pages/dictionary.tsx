@@ -117,6 +117,20 @@ export function termFrom(editor: TermEditor): Term {
   return { written, note: editor.note.trim().replace(/\s+/g, " "), heard_as, phonetic: editor.phonetic };
 }
 
+/** Optimistically apply an accepted suggestion, matching the core: add to the entry's heard-as, or create a new entry. */
+export function applyAcceptedSuggestion(people: Term[], suggestion: Suggestion): Term[] {
+  const target = suggestion.written.toLowerCase();
+  const heard = suggestion.heard.toLowerCase();
+  if (people.some((term) => term.written.toLowerCase() === target)) {
+    return people.map((term) =>
+      term.written.toLowerCase() === target && !term.heard_as.some((spelling) => spelling.toLowerCase() === heard)
+        ? { ...term, heard_as: [...term.heard_as, suggestion.heard] }
+        : term,
+    );
+  }
+  return [...people, { written: suggestion.written, note: "", heard_as: [suggestion.heard], phonetic: false }];
+}
+
 /** Why *candidate* can't join *terms* (ignoring the one at *ignoredIndex*), or "" when it can. The core checks the same on save. */
 export function termProblem(terms: Term[], candidate: Term, ignoredIndex: number): string {
   if (!candidate.written) return "Write the name or term the way it should appear.";
@@ -299,7 +313,7 @@ export function DictionaryPage() {
   const accept = (suggestion: Suggestion) =>
     settle(() => api.post(`${path(suggestion)}/accept`), (current) => ({
       ...current,
-      people: current.people.map((term) => (term.written === suggestion.written ? { ...term, heard_as: [...term.heard_as, suggestion.heard] } : term)),
+      people: applyAcceptedSuggestion(current.people, suggestion),
     }));
   const dismiss = (suggestion: Suggestion) => settle(() => api.del(path(suggestion)), (current) => current);
 

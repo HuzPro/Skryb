@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -18,11 +18,48 @@ _SPACED_PUNCTUATION = ".!?,;:\u2026" + _ARABIC_QUESTION_MARK + _ARABIC_MID_SENTE
 _INVISIBLE_CHARACTERS = "\ufeff\u200b\u200c\u200d\u2060\ufffc"
 _WITHOUT_INVISIBLE_CHARACTERS = str.maketrans("", "", _INVISIBLE_CHARACTERS)
 _WORD_PATTERN = re.compile(r"\w+", re.UNICODE)
+_PROSE_WORD_PATTERN = re.compile(r"\w+(?:['’-]\w+)*", re.UNICODE)
 # A list item's marker at the start of a line: "3. ", "3) ", "- ", "* " or "• ".
 _LIST_MARKER = re.compile(r"^[ \t]*(?:(?P<number>\d+)(?P<dot>[.)])|(?P<bullet>[-*•]))(?:[ \t]+|$)")
+# A leading slash command at the start of a line: "/plan ", "/codex:review ", "/grill-me ".
+_SLASH_COMMAND_LINE = re.compile(r"^[ \t]*/[A-Za-z][\w:.-]*[ \t]*$")
+# Tokens whose leading lowercase letter is deliberate (URLs, paths, commands, handles, emails).
+_LOWERCASE_TOKEN_PREFIX = re.compile(r"^[ \t]*(?:https?://|www\.|/|@|#|\S+@\S+\.\S+)", re.IGNORECASE)
+_INTERNAL_CLAUSE_MARKS = re.compile(r"[,;:.!?\n\r" + _ARABIC_QUESTION_MARK + _ARABIC_MID_SENTENCE + r"]")
 # Two or more whole numbers joined by commas at the end of a line: "1, 2, 3".
 _NUMBER_LIST_END = re.compile(r"(?<![\d.])\d+(?:[ \t]*,[ \t]*\d+)+[ \t]*$")
 _SPOKEN_NUMBER_RUN = re.compile(r"(?P<numbers>\d+(?:(?:[ \t]*,[ \t]*|[ \t]+)\d+)*)(?P<end>[.!?]?)")
+
+# Minimum words for a sentence-ended replacement over an unended fragment at the end of a field
+# to keep its trailing full stop, and after a colon to keep sentence-start capitalisation.
+_STANDALONE_SENTENCE_WORDS = 6
+_COLON_SENTENCE_WORDS = 4
+_COLON_EXCLAMATION_WORDS = 2
+_TITLE_CONNECTORS = frozenset({
+    "of", "the", "and", "for", "in", "on", "at", "to", "by", "a", "an", "&",
+    "de", "van", "von", "la", "le", "du", "al",
+})
+_TITLE_EXCLUDED_FIRST_WORDS = frozenset({
+    "a", "an", "the", "and", "or", "but", "nor", "for", "yet", "so",
+    "as", "at", "by", "from", "in", "into", "like", "near", "of", "off", "on",
+    "onto", "out", "over", "past", "per", "than", "through", "to", "toward",
+    "towards", "under", "until", "up", "upon", "via", "with", "within", "without",
+    "about", "above", "across", "after", "against", "along", "among", "around",
+    "before", "behind", "below", "beneath", "beside", "between", "beyond",
+    "during", "except", "inside", "outside", "since", "throughout", "underneath",
+    "if", "unless", "while", "when", "where", "why", "how", "because",
+    "although", "though", "whether", "that", "this", "these", "those",
+    "what", "which", "who", "whom", "whose",
+    "i", "me", "my", "we", "us", "our", "you", "your", "he", "him", "his",
+    "she", "her", "it", "its", "they", "them", "their",
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "have", "has", "had", "do", "does", "did",
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "not", "no", "yes", "yeah", "yep", "nope", "ok", "okay", "well",
+    "just", "only", "even", "also", "still", "already", "always", "never",
+    "maybe", "perhaps", "probably", "really", "very", "quite", "too",
+    "then", "now", "here", "there", "please", "hi", "hey", "hello", "thanks", "thank", "sorry",
+})
 
 CONTEXT_CHARS = 40
 
@@ -79,10 +116,12 @@ def caret_log_line(context: CaretContext) -> str:
     )
 
 
-def fit_to_context(text: str, context: CaretContext) -> str:
+def fit_to_context(
+    text: str, context: CaretContext, preserve_case: Sequence[str] = (),
+) -> str:
     if context == NO_CONTEXT:
         return text
-    return _fit_to_visible_context(text, _without_invisible_characters(context))
+    return _fit_to_visible_context(text, _without_invisible_characters(context), tuple(preserve_case))
 
 
 def list_layout(context: CaretContext) -> ListLayout | None:
@@ -149,14 +188,18 @@ def _current_line(before: str) -> str:
     return _lines(before)[-1]
 
 
-def _continue_vertical_list(text: str, item: _ListItem) -> str:
+def _continue_vertical_list(
+    text: str, item: _ListItem, preserve_case: tuple[str, ...] = (),
+) -> str:
     """The dictation as the next items of the list the caret is in."""
     entries = [
         line[match.end():].strip() if (match := _LIST_MARKER.match(line)) else line.strip()
         for line in _lines(text)
     ]
-    match_case = _lowercase_first_word if item.lowercase else _capitalize_first_word
-    entries = [match_case(entry) for entry in entries if entry]
+    entries = [
+        _lowercase_first_word(entry, preserve_case) if item.lowercase else _capitalize_first_word(entry)
+        for entry in entries if entry
+    ]
     if not entries:
         return text
     fills_empty_slot = item.on_current_line and item.empty
@@ -179,20 +222,24 @@ def _continue_number_list(core: str, before: str) -> str | None:
     return ", " + ", ".join(re.findall(r"\d+", run["numbers"])) + run["end"]
 
 
-def _fit_to_visible_context(text: str, context: CaretContext) -> str:
+def _fit_to_visible_context(
+    text: str, context: CaretContext, preserve_case: tuple[str, ...] = (),
+) -> str:
     item = _last_item(context) if not context.selected.strip() else None
     if item is not None:
-        return _continue_vertical_list(text, item)
+        return _continue_vertical_list(text, item, preserve_case)
+    following = context.after.lstrip(" \t")
     core = _continue_number_list(text.strip(), context.before) or text.strip()
-    core = _match_preceding_case(core, context.before, context.selected)
+    core = _match_preceding_case(core, context.before, context.selected, following, preserve_case)
     lead = _lead(core, context)
     trail = _trailing_whitespace(context.selected)
-    following = context.after.lstrip(" \t")
     # A replacement takes the shape of what it replaces: words selected
     # without a full stop get none back, whatever follows them. Several
-    # sentences dictated over a fragment are prose of their own and keep theirs.
-    unended = _replaces_words_without_an_ending(context.selected) and not _holds_a_sentence_ending(core)
-    if not following or following[0] in _NEWLINES:
+    # sentences — or a full standalone sentence at the end of the field — are
+    # prose of their own and keep theirs.
+    at_end = not following or following[0] in _NEWLINES
+    unended = _replaces_words_without_an_ending(context.selected) and not _is_standalone_prose(core, at_end=at_end)
+    if at_end:
         if unended:
             core = _strip_terminal_punctuation(core)
         return lead + core + (trail or _trailing_whitespace(text))
@@ -234,22 +281,28 @@ def _starts_with_punctuation(core: str) -> bool:
     return bool(core) and core[0] in _TERMINAL_PUNCTUATION
 
 
-def _match_preceding_case(core: str, before: str, selected: str = "") -> str:
+def _match_preceding_case(
+    core: str,
+    before: str,
+    selected: str = "",
+    following: str = "",
+    preserve_case: tuple[str, ...] = (),
+) -> str:
     if not before and _WORD_PATTERN.search(selected):
-        return _match_selection_case(core, selected)
-    if _at_sentence_start(before):
+        return _match_selection_case(core, selected, preserve_case)
+    if at_sentence_start(before):
         return _capitalize_first_word(core)
     preceding = _unwrapped(before.rstrip(" \t"))
+    if _after_colon_sentence(preceding, core, following):
+        return _capitalize_first_word(core)
     if _ends_an_unfinished_sentence(preceding[-1]):
-        # A word selected mid-sentence with a capital is a name or an
-        # acronym, so its replacement keeps the capital it was given.
-        if _starts_with_a_capital(selected):
-            return core
-        return _lowercase_first_word(core)
+        return _lowercase_first_word(core, preserve_case)
     return core
 
 
-def _match_selection_case(core: str, selected: str) -> str:
+def _match_selection_case(
+    core: str, selected: str, preserve_case: tuple[str, ...] = (),
+) -> str:
     """The case of the words a dictation replaces, with nothing read before them.
 
     An empty ``before`` is either the start of the field or a field (Zen,
@@ -262,20 +315,39 @@ def _match_selection_case(core: str, selected: str) -> str:
     if first == "I":
         return core
     if first[0].islower():
-        return _lowercase_first_word(core)
+        return _lowercase_first_word(core, preserve_case)
     if first[0].isupper():
         return _capitalize_first_word(core)
     return core
 
 
-def _at_sentence_start(before: str) -> bool:
+def at_sentence_start(before: str) -> bool:
+    if _after_slash_command(before):
+        return True
     preceding = _unwrapped(before.rstrip(" \t"))
     return not preceding or preceding[-1] in _SENTENCE_ENDINGS
 
 
-def _starts_with_a_capital(text: str) -> bool:
-    match = _WORD_PATTERN.match(text.lstrip())
-    return match is not None and match.group(0)[0].isupper() and match.group(0) != "I"
+def _after_slash_command(before: str) -> bool:
+    lines = _lines(before)
+    if len(lines) == 1 and len(before) >= CONTEXT_CHARS:
+        return False
+    return _SLASH_COMMAND_LINE.match(lines[-1]) is not None
+
+
+def _after_colon_sentence(preceding: str, core: str, following: str) -> bool:
+    if not preceding.endswith(":"):
+        return False
+    if len(preceding) >= 2 and preceding[-2].isdigit():
+        return False
+    if following and _continues_the_sentence(following[0]):
+        return False
+    if _holds_a_sentence_ending(core):
+        return True
+    ending = _unwrapped(core.rstrip())[-1:]
+    if ending in ("?", "!", _ARABIC_QUESTION_MARK):
+        return _word_count(core) >= _COLON_EXCLAMATION_WORDS
+    return ending == "." and _word_count(core) >= _COLON_SENTENCE_WORDS
 
 
 def _replaces_words_without_an_ending(selected: str) -> bool:
@@ -283,9 +355,23 @@ def _replaces_words_without_an_ending(selected: str) -> bool:
     return bool(_WORD_PATTERN.search(selected)) and words[-1:] not in tuple(_SENTENCE_ENDINGS)
 
 
+def _is_standalone_prose(core: str, *, at_end: bool) -> bool:
+    if _holds_a_sentence_ending(core):
+        return True
+    return at_end and _ends_with_sentence_ending(core) and _word_count(core) >= _STANDALONE_SENTENCE_WORDS
+
+
 def _holds_a_sentence_ending(core: str) -> bool:
     """Whether the dictation is prose of its own: a sentence ends before its last word."""
     return any(mark in core.rstrip(_TERMINAL_PUNCTUATION + " ") for mark in ".!?" + _ARABIC_QUESTION_MARK)
+
+
+def _ends_with_sentence_ending(core: str) -> bool:
+    return _unwrapped(core.rstrip())[-1:] in tuple(_SENTENCE_ENDINGS)
+
+
+def _word_count(text: str) -> int:
+    return len(_PROSE_WORD_PATTERN.findall(text))
 
 
 def _inserted_mid_sentence(context: CaretContext, following: str) -> bool:
@@ -298,7 +384,7 @@ def _inserted_mid_sentence(context: CaretContext, following: str) -> bool:
     return (
         not context.selected.strip()
         and _starts_a_new_sentence(following)
-        and not _at_sentence_start(context.before)
+        and not at_sentence_start(context.before)
     )
 
 
@@ -315,16 +401,23 @@ def _starts_a_new_sentence(character: str) -> bool:
 
 
 def _capitalize_first_word(core: str) -> str:
+    if _LOWERCASE_TOKEN_PREFIX.match(core):
+        return core
     match = _WORD_PATTERN.search(core)
-    if match is None:
+    if match is None or _is_deliberate_capital(match.group(0)):
         return core
     index = match.start()
     return core[:index] + core[index].upper() + core[index + 1:]
 
 
-def _lowercase_first_word(core: str) -> str:
+def _lowercase_first_word(core: str, preserve_case: tuple[str, ...] = ()) -> str:
     match = _WORD_PATTERN.search(core)
-    if match is None or _is_deliberate_capital(match.group(0)):
+    if (
+        match is None
+        or _is_deliberate_capital(match.group(0))
+        or _matches_preserved_phrase(core, preserve_case)
+        or is_multi_word_proper_title(core)
+    ):
         return core
     index = match.start()
     return core[:index] + core[index].lower() + core[index + 1:]
@@ -332,6 +425,58 @@ def _lowercase_first_word(core: str) -> str:
 
 def _is_deliberate_capital(word: str) -> bool:
     return word == "I" or any(character.isupper() for character in word[1:])
+
+
+def _matches_preserved_phrase(core: str, preserve_case: tuple[str, ...]) -> bool:
+    if not preserve_case:
+        return False
+    trimmed = core.lstrip(" \t\"'([{“‘")
+    for phrase in preserve_case:
+        if not phrase or not trimmed.startswith(phrase):
+            continue
+        end = len(phrase)
+        if end == len(trimmed) or not _is_word_character(trimmed[end]):
+            return True
+    return False
+
+
+def is_multi_word_proper_title(core: str) -> bool:
+    """Whether *core* is a standalone title-cased phrase like 'Account Manager' or 'Northwind Labs'."""
+    phrase = _unwrapped(core.strip()).rstrip(_TERMINAL_PUNCTUATION).strip()
+    if not phrase or _INTERNAL_CLAUSE_MARKS.search(phrase):
+        return False
+    tokens = phrase.split()
+    if not (2 <= len(tokens) <= 5):
+        return False
+    if not _is_title_word(tokens[0]):
+        return False
+    first_word = _WORD_PATTERN.search(tokens[0])
+    if first_word is None or first_word.group(0).casefold() in _TITLE_EXCLUDED_FIRST_WORDS:
+        return False
+    if not (_is_title_word(tokens[-1]) or _is_deliberate_capital_token(tokens[-1])):
+        return False
+    middle_ok = all(
+        _is_title_word(token) or _is_deliberate_capital_token(token) or token.casefold() in _TITLE_CONNECTORS
+        for token in tokens[1:-1]
+    )
+    return middle_ok and any(_is_title_word(token) for token in tokens[1:])
+
+
+def _is_title_word(token: str) -> bool:
+    clean = token.strip("\"'([{“‘)]}”’")
+    base = re.split(r"['’]", clean, maxsplit=1)[0]
+    return (
+        len(base) >= 2
+        and base[0].isupper()
+        and all(not character.isupper() for character in base[1:])
+        and any(character.islower() for character in base[1:])
+    )
+
+
+def _is_deliberate_capital_token(token: str) -> bool:
+    clean = token.strip("\"'([{“‘)]}”’")
+    match = _WORD_PATTERN.search(clean)
+    return match is not None and _is_deliberate_capital(match.group(0))
 
 
 def _strip_terminal_punctuation(core: str) -> str:

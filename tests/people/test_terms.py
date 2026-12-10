@@ -136,15 +136,45 @@ def test_the_same_re_pick_counts_up_and_a_later_one_for_the_same_spelling_replac
     ("Michaela", "Mikaela"),
     ("MIKAYLA", "Mikaela"),
     ("scribe", "Skryb"),
-    ("Mikala", "Nobody Listed"),
+    ("mikaela", "Mikaela"),
+    ("   ", "Kestrel"),
+    ("cloud", "   "),
 ])
-def test_a_spelling_that_is_an_entry_already_swapped_dismissed_or_for_no_entry_is_not_suggested(
+def test_a_spelling_that_is_an_entry_already_swapped_dismissed_case_only_or_blank_is_not_suggested(
     tmp_path: Path, heard: str, written: str,
 ) -> None:
     path = _saved(tmp_path / "people.json", Term("Mikaela", heard_as=("Mikayla",)), Term("Michaela"), Term("Skryb"))
     update_people(path, lambda people: replace(people, dismissed=(("scribe", "Skryb"),)))
 
     suggest(path, heard, written)
+
+    assert load_people(path).suggestions == ()
+
+
+def test_a_suggestion_for_a_new_term_is_recorded_and_accepting_creates_the_entry(tmp_path: Path) -> None:
+    path = _saved(tmp_path / "people.json", Term("Skryb"))
+
+    suggest(path, "cloud", "Kestrel")
+    suggest(path, "Cloud", "Kestrel")
+    suggest(path, "castrol", "Kestrel")
+    people = load_people(path)
+    assert people.suggestions == (Suggestion("Cloud", "Kestrel", 2), Suggestion("castrol", "Kestrel", 1))
+
+    after_first = accept_suggestion(people, "cloud")
+    assert after_first.terms == (Term("Skryb"), Term("Kestrel", heard_as=("Cloud",)))
+    assert after_first.suggestions == (Suggestion("castrol", "Kestrel", 1),)
+
+    after_second = accept_suggestion(after_first, "castrol")
+    assert after_second.terms == (Term("Skryb"), Term("Kestrel", heard_as=("Cloud", "castrol")))
+    assert after_second.suggestions == ()
+
+
+def test_dismissing_a_new_term_suggestion_suppresses_it_case_insensitively(tmp_path: Path) -> None:
+    path = tmp_path / "people.json"
+    suggest(path, "rep", "Account Manager")
+    update_people(path, lambda people: dismiss_suggestion(people, "REP"))
+
+    suggest(path, "Rep", "account manager")
 
     assert load_people(path).suggestions == ()
 
@@ -165,13 +195,20 @@ def test_accepting_adds_the_spelling_to_its_entry_and_dismissing_remembers_it(tm
         accept_suggestion(dismissed, "Odeel")
 
 
-def test_saving_new_entries_drops_the_suggestions_for_entries_that_are_gone() -> None:
+def test_saving_new_entries_drops_removed_entries_suggestions_but_keeps_pending_new_term_suggestions() -> None:
     people = PeopleList(
         terms=(Term("Skryb"), Term("Odile")),
-        suggestions=(Suggestion("Scryb", "Skryb"), Suggestion("Odeel", "Odile")),
+        suggestions=(
+            Suggestion("Scryb", "Skryb"),
+            Suggestion("Odeel", "Odile"),
+            Suggestion("cloud", "Kestrel"),
+            Suggestion("rep", "Account Manager"),
+        ),
     )
 
-    assert with_terms(people, (Term("Skryb"),)).suggestions == (Suggestion("Scryb", "Skryb"),)
+    updated = with_terms(people, (Term("Skryb"), Term("Northwind", heard_as=("rep",))))
+
+    assert updated.suggestions == (Suggestion("Scryb", "Skryb"), Suggestion("cloud", "Kestrel"))
 
 
 def test_thousands_of_entries_save_and_load_whole(tmp_path: Path) -> None:

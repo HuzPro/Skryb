@@ -127,7 +127,7 @@ from skryb.meetings.models import DIARIZER, ROMAN_URDU
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import meeting_settings_from
 from skryb.meetings.transcript import English
-from skryb.people.repick import Repick, suggest_heard_as
+from skryb.people.repick import Repick, suggest_correction, suggest_heard_as
 from skryb.people.terms import import_vocabulary, load_terms
 from skryb.history.service import HistoryService
 from skryb.recording.audio_ducking import AudioDucking, core_audio_sessions
@@ -451,6 +451,11 @@ def _build_output(
             terms=load_terms(people_path) if people_path is not None else (),
             on_repick=functools.partial(suggest_heard_as, people_path) if people_path is not None else _ignore_repick,
             on_fired=rule_counts.add if rule_counts is not None else _ignore_fired,
+            on_correction=(
+                functools.partial(suggest_correction, people_path)
+                if people_path is not None
+                else _ignore_correction
+            ),
         ),
     )
 
@@ -469,6 +474,10 @@ def _clean_up_with_current_rules(paths: AppPaths, text: str) -> str:
 
 
 def _ignore_repick(_picked: Repick) -> None:
+    return None
+
+
+def _ignore_correction(_heard: str, _written: str) -> None:
     return None
 
 

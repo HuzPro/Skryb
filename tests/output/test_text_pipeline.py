@@ -881,6 +881,53 @@ class TestCaretContextStage:
 
         assert pipeline.process("Question mark.") == expected
 
+    def test_a_people_entry_without_heard_as_keeps_its_capital_when_replacing_a_lowercase_word(self) -> None:
+        learned: list[tuple[str, str]] = []
+        pipeline = TextPipeline.for_batch(
+            DictionaryConfig(),
+            caret_context=lambda: CaretContext("We use ", "cloud ", "for backups."),
+            terms=(Term("Kestrel"),),
+            on_correction=lambda heard, written: learned.append((heard, written)),
+        )
+
+        assert pipeline.process("Kestrel.") == "Kestrel "
+        assert learned == [("cloud", "Kestrel")]
+
+    def test_dictionary_swaps_run_before_caret_fitting_and_keep_intentional_casing(self) -> None:
+        rules = (
+            LiteralRule(spoken=("rep",), replacement="Account Manager"),
+            LiteralRule(spoken=("Kestril",), replacement="Kestrel", case_sensitive=True),
+            LiteralRule(spoken=("teh",), replacement="the"),
+            LiteralRule(spoken=("my link",), replacement="https://example.com"),
+            RegexRule(pattern=r"\bv(\d+)\b", replacement=r"Version \1"),
+        )
+        mid = lambda sel: CaretContext("Ask the ", sel, "tomorrow.")
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=lambda: mid("rep ")).process("Rep.") == "Account Manager "
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=lambda: mid("rep ")).process("Account Manager.") == "Account Manager "
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=lambda: mid("cloud ")).process("Kestril.") == "Kestrel "
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=lambda: mid("old ")).process("v2.") == "Version 2 "
+        start = lambda: CaretContext("Done. ", "", "")
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=start).process("Teh cat.") == "The cat. "
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=start).process("My link.") == "https://example.com. "
+
+    def test_ordinary_replacements_over_capitalised_selections_lowercase_and_learn_nothing(self) -> None:
+        learned: list[tuple[str, str]] = []
+        for before, selected, after, spoken, expected in [
+            ("Check your ", "DMs", " later.", "Messages.", "messages"),
+            ("About an ", "R ", "ago.", "Hour.", "hour "),
+            ("Ask the ", "W ", "today.", "Dev.", "dev "),
+            ("Ask ", "Mikaela", " tomorrow.", "The temporary dev.", "the temporary dev"),
+            ("Pick ", "this ", "one.", "These.", "these "),
+        ]:
+            pipeline = TextPipeline.for_batch(
+                DictionaryConfig(),
+                caret_context=lambda b=before, s=selected, a=after: CaretContext(b, s, a),
+                terms=(Term("Mikaela"), Term("Dave")),
+                on_correction=lambda heard, written: learned.append((heard, written)),
+            )
+            assert pipeline.process(spoken) == expected
+        assert learned == []
+
 
 @pytest.mark.parametrize(("dictated", "typed"), [
     ("متى نبدأ؟", "متى نبدأ؟ "),

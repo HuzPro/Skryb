@@ -770,6 +770,24 @@ def test_a_dismissed_suggestion_goes_and_is_never_offered_again(rig: Rig) -> Non
     assert dictionary["people"][0]["heard_as"] == ["Skribe"]
 
 
+def test_accepting_a_suggestion_for_a_new_term_creates_the_entry_and_survives_other_edits(rig: Rig) -> None:
+    rig.call("PUT", "/api/dictionary", _DICTIONARY)
+    suggest(rig.people_path, "cloud", "Kestrel")
+    suggest(rig.people_path, "rep", "Account Manager")
+    # Saving other dictionary edits keeps pending new-term suggestions intact.
+    assert rig.call("PUT", "/api/dictionary", _DICTIONARY)[0] == 204
+    assert len(rig.call("GET", "/api/dictionary")[1]["suggestions"]) == 2
+    rig.saved.clear()
+
+    assert rig.call("POST", "/api/people/suggestions/cloud/accept")[0] == 204
+    assert rig.call("DELETE", "/api/people/suggestions/rep")[0] == 204
+
+    dictionary = rig.call("GET", "/api/dictionary")[1]
+    assert dictionary["people"][-1] == {"written": "Kestrel", "note": "", "heard_as": ["cloud"], "phonetic": False}
+    assert dictionary["suggestions"] == []
+    assert [changes.output_changed for changes in rig.saved] == [True, True]
+
+
 def test_a_suggestion_that_is_gone_answers_not_found_and_changes_nothing(rig: Rig) -> None:
     rig.call("PUT", "/api/dictionary", _DICTIONARY)
     rig.saved.clear()

@@ -160,28 +160,48 @@ def import_vocabulary(path: Path, vocabulary: Path) -> None:
 
 def suggest(path: Path, heard: str, written: str) -> None:
     """Remember that a selection holding *heard* was re-dictated into *written*."""
+    cleaned_heard, cleaned_written = heard.strip(), written.strip()
+    if not cleaned_heard or not cleaned_written or cleaned_heard.casefold() == cleaned_written.casefold():
+        return
+
     def add_suggestion(people: PeopleList) -> PeopleList:
-        folded = heard.casefold()
-        term = next((t for t in people.terms if t.written == written), None)
-        if term is None or (folded, written) in people.dismissed:
+        folded = cleaned_heard.casefold()
+        term = next((t for t in people.terms if t.written.casefold() == cleaned_written.casefold()), None)
+        target = term.written if term is not None else cleaned_written
+        if any(
+            d_heard.casefold() == folded and d_written.casefold() == target.casefold()
+            for d_heard, d_written in people.dismissed
+        ):
             return people
-        if folded in {h.casefold() for h in term.heard_as} or folded in {t.written.casefold() for t in people.terms}:
+        taken = {t.written.casefold() for t in people.terms} | {
+            spelling.casefold() for t in people.terms for spelling in t.heard_as
+        }
+        if folded in taken:
             return people
         earlier = next((s for s in people.suggestions if s.heard.casefold() == folded), None)
-        times = earlier.times + 1 if earlier is not None and earlier.written == written else 1
+        times = earlier.times + 1 if earlier is not None and earlier.written.casefold() == target.casefold() else 1
         others = tuple(s for s in people.suggestions if s is not earlier)
-        return replace(people, suggestions=others + (Suggestion(heard, written, times),))
+        return replace(people, suggestions=others + (Suggestion(cleaned_heard, target, times),))
 
     update_people(path, add_suggestion)
 
 
 def accept_suggestion(people: PeopleList, heard: str) -> PeopleList:
-    """*heard* added to its entry's heard-as spellings. Raises ``KeyError`` when there is no such suggestion."""
+    """*heard* added to its entry's heard-as spellings, creating the entry when it is new.
+
+    Raises ``KeyError`` when there is no such suggestion.
+    """
     suggestion = _suggestion_for(people, heard)
-    terms = tuple(
-        replace(term, heard_as=term.heard_as + (suggestion.heard,)) if term.written == suggestion.written else term
-        for term in people.terms
-    )
+    target_key = suggestion.written.casefold()
+    if any(term.written.casefold() == target_key for term in people.terms):
+        terms = tuple(
+            replace(term, heard_as=term.heard_as + (suggestion.heard,))
+            if term.written.casefold() == target_key
+            else term
+            for term in people.terms
+        )
+    else:
+        terms = people.terms + (Term(written=suggestion.written, heard_as=(suggestion.heard,)),)
     return replace(people, terms=_tidy(terms), suggestions=_without(people, suggestion))
 
 
@@ -193,9 +213,15 @@ def dismiss_suggestion(people: PeopleList, heard: str) -> PeopleList:
 
 
 def with_terms(people: PeopleList, terms: tuple[Term, ...]) -> PeopleList:
-    """*terms* in place of the saved entries; suggestions for an entry that is gone go with it."""
-    kept = {term.written for term in terms}
-    return replace(people, terms=terms, suggestions=tuple(s for s in people.suggestions if s.written in kept))
+    """*terms* in place of the saved entries; drop suggestions for removed entries or spellings now covered."""
+    kept = {term.written.casefold() for term in terms}
+    removed = {term.written.casefold() for term in people.terms} - kept
+    taken = kept | {spelling.casefold() for term in terms for spelling in term.heard_as}
+    remaining = tuple(
+        s for s in people.suggestions
+        if s.written.casefold() not in removed and s.heard.casefold() not in taken
+    )
+    return replace(people, terms=terms, suggestions=remaining)
 
 
 def _suggestion_for(people: PeopleList, heard: str) -> Suggestion:
