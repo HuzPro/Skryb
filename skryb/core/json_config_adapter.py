@@ -71,6 +71,11 @@ DEFAULT_CONFIG = {
         "record_microphone": True,
         "language": "en",
     },
+    # What `skryb mcp` lets coding agents read: meetings when enabled, dictation history only with both on.
+    "agents": {
+        "enabled": False,
+        "dictation_history": False,
+    },
     # Arabic lines in meetings and History shown with their English and a word-by-word gloss.
     "translation": {
         "show_english": False,

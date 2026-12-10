@@ -1,6 +1,6 @@
 import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { api } from "./api";
-import type { AppInfo, Dictionary, Engines, HistoryEntry, HistoryUsage, LiveMeeting, MeetingOverview, Microphone, Model, Settings, TelemetryStatus } from "./types";
+import type { AgentSetup, AppInfo, Dictionary, Engines, HistoryEntry, HistoryUsage, LiveMeeting, MeetingOverview, MeetingSearch, Microphone, Model, Settings, TelemetryStatus } from "./types";
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: Infinity, retry: 1, refetchOnWindowFocus: false } },
@@ -26,6 +26,15 @@ export const queries = {
   telemetry: queryOptions({ queryKey: ["telemetry"], queryFn: () => api.get<TelemetryStatus>("/api/telemetry") }),
   // Its own copy of the counts, read once: what orders controls by use must not move them while the window is open.
   usageOrder: queryOptions({ queryKey: ["telemetry", "order"], queryFn: () => api.get<TelemetryStatus>("/api/telemetry") }),
+  agentSetup: queryOptions({ queryKey: ["agent-setup"], queryFn: () => api.get<AgentSetup>("/api/agents/setup") }),
+  // Asked again each time: a meeting saved since the last search has lines the old answer lacks.
+  meetingSearch: (search: string, limit: number) =>
+    queryOptions({
+      queryKey: ["meeting-search", search, limit],
+      queryFn: () => api.get<MeetingSearch>(`/api/meeting-search?q=${encodeURIComponent(search)}&limit=${limit}`),
+      staleTime: 0,
+      gcTime: 60_000,
+    }),
   engines: (model: string) => queryOptions({ queryKey: ["engines", model], queryFn: () => api.get<Engines>(`/api/engines?model=${encodeURIComponent(model)}`) }),
   history: (search: string, limit: number) =>
     queryOptions({

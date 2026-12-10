@@ -36,6 +36,12 @@ export interface MeetingSettings {
   language: MeetingLanguage;
 }
 
+/** What coding agents connected over MCP may read; `dictation_history` only counts while `enabled` is on. */
+export interface AgentSettings {
+  enabled: boolean;
+  dictation_history: boolean;
+}
+
 export interface Settings {
   model_size: string;
   language: string;
@@ -56,6 +62,7 @@ export interface Settings {
   paste_method_overrides: [string, PasteMethod][];
   check_for_updates: boolean;
   meetings: MeetingSettings;
+  agents: AgentSettings;
   /** Arabic lines in meetings and History show their English and a gloss under each word; on downloads the model. */
   show_english: boolean;
   /** Off until asked for: which pages, controls and settings are used, kept on this computer. */
@@ -344,6 +351,34 @@ export interface MeetingOverview {
   models_ready: boolean;
   models: MeetingModel[];
   meetings: MeetingSummary[];
+}
+
+/** One line or note that a search of every meeting found; `snippet` wraps each match in U+0002 and U+0003. */
+export interface SearchHit {
+  /** The meeting's folder name, its id everywhere else. */
+  meeting: string;
+  /** Null for a note, as is `key`. */
+  entry_id: number | null;
+  key: string | null;
+  speaker: string;
+  /** Seconds into the meeting; null for a note line with no stamp. */
+  start: number | null;
+  field: "text" | "english" | "note";
+  snippet: string;
+}
+
+export interface MeetingSearch {
+  hits: SearchHit[];
+  /** True when the limit cut the list short. */
+  more: boolean;
+}
+
+/** What an agent needs to run Skryb's MCP server; `config_json` is what Copy MCP config copies. */
+export interface AgentSetup {
+  command: string;
+  args: string[];
+  config_json: string;
+  command_line: string;
 }
 
 /** What the core sends as `meeting` events; every one names its meeting by `id` except `saved`'s own field. */

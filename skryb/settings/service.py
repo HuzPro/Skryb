@@ -314,6 +314,8 @@ class SettingsService:
             show_english=self._config.get("translation.show_english", False) is True,
             capture_edits=self._config.get("diagnostics.capture_edits", False) is True,
             telemetry=self._config.get("telemetry.enabled", False) is True,
+            agents_enabled=self._config.get("agents.enabled", False) is True,
+            agents_dictation_history=self._config.get("agents.dictation_history", False) is True,
             **self._meeting_fields(),
         )
 
@@ -353,6 +355,8 @@ class SettingsService:
         self._config.set("meetings.folder", draft.meetings_folder.strip())
         self._config.set("meetings.record_microphone", draft.meetings_record_microphone)
         self._config.set("meetings.language", draft.meetings_language)
+        self._config.set("agents.enabled", draft.agents_enabled)
+        self._config.set("agents.dictation_history", draft.agents_dictation_history)
         self._config.set("translation.show_english", draft.show_english)
         self._config.set("telemetry.enabled", draft.telemetry)
         self._config.set("ui.theme", draft.theme)

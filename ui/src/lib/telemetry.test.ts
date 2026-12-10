@@ -33,6 +33,7 @@ const settings: Settings = {
   paste_method_overrides: [["notepad.exe", "shift_insert"]],
   check_for_updates: true,
   meetings: { folder: "D:\\Meetings", record_microphone: true, language: "en" },
+  agents: { enabled: false, dictation_history: false },
   show_english: false,
   telemetry: true,
   theme: "material",

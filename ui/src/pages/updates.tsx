@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, FileDown, FileUp, FolderOpen, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
+import { AgentAccess } from "../components/agents";
 import { installDescription, installTitle, useInstall } from "../components/install";
 import { PAGE_TITLE, PageBody, ProgressBar, RadioDot, Row, Rows, Section } from "../components/parts";
 import { useAppInfo } from "../components/shell";
@@ -319,6 +320,8 @@ export function SettingsPage() {
       </Section>
 
       <UsageData />
+
+      <AgentAccess />
 
       <Section title="Settings and logs">
         <Rows>

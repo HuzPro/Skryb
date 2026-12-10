@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from skryb.agents.running_app import AppAddress, address_path
 from skryb.core.action_dispatcher import (
     ActionDispatcher,
     ThreadedActionDispatcher,
@@ -122,6 +123,7 @@ from skryb.history.retention import HistoryPruner, history_retention_days
 from skryb.meetings.model_files import MeetingModelFiles
 from skryb.meetings.models import DIARIZER, ROMAN_URDU
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
+from skryb.meetings.query import MeetingLibrary
 from skryb.meetings.storage import meeting_settings_from
 from skryb.meetings.transcript import English
 from skryb.people.repick import Repick, suggest_correction, suggest_heard_as
@@ -199,6 +201,7 @@ from skryb.tray.shown_in_tray import keep_tray_icon_shown_in_background
 from skryb.tray.win32_tray_adapter import build_win32_tray_adapter
 from skryb.ui.api_handlers import CoreApi, ShortcutCapture, app_version, open_with_shell
 from skryb.ui.api_server import ApiServer
+from skryb.ui.intelligence_handlers import IntelligenceApi, live_meeting_folder
 from skryb.ui.launcher import ShellLauncher
 from skryb.ui.meeting_handlers import MeetingApi
 from skryb.telemetry.events import FILE_NAME as TELEMETRY_FILE
@@ -1603,7 +1606,14 @@ def build_app(
             paths.diagnostics_dir / TELEMETRY_FILE,
             enabled=lambda: config.get("telemetry.enabled", False) is True,
         ),
+        intelligence=IntelligenceApi(
+            MeetingLibrary(lambda: meeting_settings_from(config).folder),
+            folder=lambda: meeting_settings_from(config).folder,
+            live_folder=functools.partial(live_meeting_folder, meetings),
+        ),
     )
+    # For `skryb transcribe`, which hands a file to this copy; removed on quit.
+    app_address = AppAddress(address_path())
     launcher = ShellLauncher(
         api_server,
         notify=lambda message: app.notify(message),
@@ -1668,7 +1678,7 @@ def build_app(
         start_replacement=functools.partial(start_another_copy, "--restart"),
         download_manager=download_manager,
         owned_disposables=tuple(
-            item for item in (meetings, overlay, ducking, history_pruner, updater, translation)
+            item for item in (meetings, overlay, ducking, history_pruner, updater, translation, app_address)
             if item is not None
         ),
     )
@@ -1676,6 +1686,7 @@ def build_app(
     # Only once the tray app exists: saving settings and recording a
     # shortcut both reach it.
     api.serve_on(api_server)
+    app_address.publish(api_server.port, api_server.token)
     threading.Thread(
         target=_publish_device_changes,
         args=(lambda: _device_of(record_and_transcribe_use_case.current_engine()), api.publish_app_info, threading.Event()),

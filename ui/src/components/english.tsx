@@ -18,7 +18,7 @@ export function Interlinear({ line, className }: { line: EnglishLine; className?
         {line.words.map(([word, gloss], index) => (
           <span key={index} className="inline-flex min-w-11 flex-col items-center rounded-md border bg-muted/40 px-2 pt-0.5 pb-1 text-center">
             <span className="text-[16px] leading-relaxed">{word}</span>
-            <bdi lang="en" className="max-w-[18ch] text-[11.5px] leading-snug text-muted-foreground">
+            <bdi lang="en" data-find-skip className="max-w-[18ch] text-[11.5px] leading-snug text-muted-foreground">
               {gloss}
             </bdi>
           </span>

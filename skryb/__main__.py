@@ -116,6 +116,11 @@ def _parse_cli(arguments: list[str] | None = None) -> SimpleNamespace:
 
 
 def main() -> None:
+    # Terminal and agent commands, before anything of the app starts: they must start fast and leave its folders alone.
+    if sys.argv[1:2] and sys.argv[1] in ("meetings", "mcp", "transcribe"):
+        from skryb.agents.cli import run
+
+        raise SystemExit(run(sys.argv[1:]))
     from skryb.core.screen_scaling import become_dpi_aware
     from skryb.core.startup_log import begin_startup_timing
 

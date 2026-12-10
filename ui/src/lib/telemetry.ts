@@ -46,9 +46,9 @@ export function controlName(tracked: string | null, iconClasses: string[], role:
 }
 
 function flat(settings: Settings): Record<string, unknown> {
-  const { colourways, recording, meetings, ...rest } = settings;
+  const { colourways, recording, meetings, agents, ...rest } = settings;
   const nested = (prefix: string, group: object) => Object.entries(group).map(([key, value]) => [`${prefix}.${key}`, value] as const);
-  return { ...rest, colourway: colourways[settings.theme], ...Object.fromEntries([...nested("recording", recording), ...nested("meetings", meetings)]) };
+  return { ...rest, colourway: colourways[settings.theme], ...Object.fromEntries([...nested("recording", recording), ...nested("meetings", meetings), ...nested("agents", agents ?? {})]) };
 }
 
 /** One event for each setting that differs between what was saved and what is being saved now. */

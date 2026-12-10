@@ -69,6 +69,43 @@ first thing to include in a bug report.
   Settings and History open in a separate 3.5 MB window only when you ask for
   them, and it closes completely when you close it.
 
+## Meetings from a terminal or a coding agent
+
+Saved meetings can be read without opening Skryb's window:
+
+- `skryb meetings list` lists them, newest first, each with an id that stays
+  the same when you rename the meeting. `skryb meetings search <text>` finds
+  words in every meeting's lines and your notes, inside words too (`0.21`,
+  part of an Urdu or Arabic word). `skryb meetings show <id>` prints one, with
+  `--format md`, `json`, `srt` or `vtt`, and `--speaker`, `--from` and `--to`
+  (seconds) to print part of it. Add `--json` to `list` or `search` for scripts.
+- `skryb transcribe <file>` hands an audio or video file to the running Skryb,
+  waits, and prints the transcript (`-o <file>` saves it instead). It becomes a
+  meeting like any other. `--lang en`, `ur` or `ar` picks the language; the
+  default is the one in Meetings settings. Skryb has to be running.
+- `skryb mcp` serves your meetings to coding agents such as Claude Code, Codex
+  or Cursor over MCP (stdio). It is off until you turn on agent access in
+  Settings, and your dictation history is shared only if you turn that on
+  too. Agents can read meetings and your notes, and the only thing they can
+  write is a meeting's `summary.md`.
+
+The **Copy MCP config** button next to the switch copies the entry for your
+agent's MCP settings, with the right path. It looks like this:
+
+```json
+{
+  "mcpServers": {
+    "skryb": {
+      "command": "C:\\Users\\you\\AppData\\Local\\Programs\\Skryb\\python\\skryb-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+`integrations/skryb-meetings/SKILL.md` is a short skill telling an agent how
+to use these tools.
+
 ## Privacy
 
 Audio and transcripts aren't saved by default. The **Save history** switch in

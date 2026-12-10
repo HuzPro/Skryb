@@ -209,6 +209,7 @@ def _default_settings():
         "paste_method_overrides": [["notepad.exe", "shift_insert"], ["windowsterminal.exe", "ctrl_shift_v"]],
         "check_for_updates": True,
         "meetings": {"folder": MEETINGS_FOLDER, "record_microphone": True, "language": "en"},
+        "agents": {"enabled": False, "dictation_history": False},
         "show_english": True,
         "telemetry": False,
         "capture_edits": False,
@@ -355,6 +356,91 @@ def _saved_meetings():
     return meetings
 
 
+# notes.md and summary.md of some saved meetings, by the end of the folder's name. Notes are one per line,
+# `[HH:MM:SS] text` when stamped; the unstamped and blank lines are there on purpose.
+NOTES = {
+    "Marta garden planning": (
+        "[00:02:10] Bake Board first, seed swap after\n"
+        "[00:07:45] Omar sends the sign-up sheet by Friday\n"
+        "ask Marta whether the FormDeck names still match\n"
+        "[00:18:30] budget: two beds this season, no late sign-ups\n"
+        "\n"
+        "[00:41:05] Priya posts the plot plan in the group chat\n"
+        "[01:02:20] next call in two weeks"
+    ),
+    "Harbor sailing plans": "[00:05:00] kal tak sheet bhejni hai\n[00:12:40] نادیہ کو budget بھیجنا ہے",
+    "Souq stall planning": "[00:00:12] المحل يفتح الساعة تسع\n[00:00:31] فاتورة العميل قبل الخميس\n[00:00:40] dates order: twenty boxes",
+}
+SUMMARIES = {
+    "Marta garden planning": (
+        "# Garden planning\n\n"
+        "**Decided:** this season keeps to the first two beds, and late sign-ups wait until next season.\n\n"
+        "## Actions\n"
+        "- **Omar** sends the sign-up sheet by Friday\n"
+        "- **Marta** checks that the FormDeck names still match\n"
+        "  - about a dozen new sign-ups a week right now\n"
+        "- **Priya** posts the plot plan in the group chat\n\n"
+        "## Open questions\n"
+        "1. Who brings the seed trays?\n"
+        "2. Does the rota go into *LedgerLine* before or after the swap?\n\n"
+        "---\n\n"
+        "Next call in two weeks. The budget stays as it is until then.\n"
+    ),
+    "Souq stall planning": (
+        "## الملخص\n\n"
+        "المحل يفتح الساعة تسع الصبح، والعميل يبي الفاتورة قبل الخميس.\n\n"
+        "## Actions\n"
+        "- Order **twenty boxes** of dates from the farm\n"
+        "- Faris gets a call about the invoice\n"
+    ),
+}
+NOTE_STAMP = re.compile(r"^\[(\d{2,}):(\d{2}):(\d{2})\] ?(.*)$")
+SNIPPET_WORDS = 12
+
+
+def _snippet(text: str, words: list[str]) -> str:
+    """About twelve words of *text* around the first match, each match wrapped in U+0002 and U+0003."""
+    folded = text.casefold()
+    spans: list[list[int]] = []
+    for word in words:
+        at = folded.find(word)
+        while at >= 0 and len(folded) == len(text):
+            spans.append([at, at + len(word)])
+            at = folded.find(word, at + len(word))
+    marked, last = "", 0
+    for start, end in sorted(spans):
+        if start < last:
+            continue
+        marked += text[last:start] + "\x02" + text[start:end] + "\x03"
+        last = end
+    tokens = (marked + text[last:]).split()
+    first = next((index for index, token in enumerate(tokens) if "\x02" in token), 0)
+    begin = max(0, min(first - 5, len(tokens) - SNIPPET_WORDS))
+    return " ".join(tokens[begin:begin + SNIPPET_WORDS])
+
+
+def _search_meeting(meeting_id: str, meeting: dict, notes: str, words: list[str]) -> list[dict]:
+    """One meeting's hits: its notes, then its lines as said and in English."""
+    def holds(text: str) -> bool:
+        return all(word in text.casefold() for word in words)
+
+    hits = []
+    for line in notes.split("\n"):
+        stamped = NOTE_STAMP.match(line)
+        text = stamped.group(4) if stamped else line
+        if holds(text):
+            start = int(stamped.group(1)) * 3600 + int(stamped.group(2)) * 60 + int(stamped.group(3)) if stamped else None
+            hits.append({"meeting": meeting_id, "entry_id": None, "key": None, "speaker": "Note", "start": start,
+                         "field": "note", "snippet": _snippet(text, words)})
+    for entry in meeting["entries"]:
+        for field in ("text", "english"):
+            if holds(entry.get(field) or ""):
+                hits.append({"meeting": meeting_id, "entry_id": entry["id"], "key": entry["key"],
+                             "speaker": meeting["names"].get(entry["key"], ""), "start": entry["start"], "field": field,
+                             "snippet": _snippet(entry[field], words)})
+    return hits
+
+
 def _tone_wav(start: float, end: float, rate: int = 16000) -> bytes:
     """A stand-in for a stretch of a meeting: *end* - *start* seconds of a soft tone, its pitch set by *start*."""
     seconds = max(0.0, end - start) + 0.4
@@ -441,6 +527,9 @@ class Core:
         self.history = _history()
         self.meeting_models = [dict(model, installed=not first_run, download=None) for model in MEETING_MODELS]
         self.meetings = _saved_meetings()
+        # Each meeting's notes.md and summary.md, by meeting id; the meeting being recorded has notes here too.
+        self.notes = {meeting_id: text for meeting_id in self.meetings for name, text in NOTES.items() if meeting_id.endswith(name)}
+        self.summaries = {meeting_id: text for meeting_id in self.meetings for name, text in SUMMARIES.items() if meeting_id.endswith(name)}
         # Show English's model, as GET /api/translation reports it; downloaded already unless --first-run.
         self.translation = {"name": "translation", "label": "Jais-3 3.7B", "description": "Inception's Arabic model, run on the graphics card",
                             "display_size": "3.4 GB", "size": TRANSLATION_BYTES, "installed": not first_run,
@@ -703,6 +792,22 @@ class Core:
             self.meetings[live["id"]]["thumbnail"] = (60, 128, 96) if live["source"].lower().endswith(VIDEO_EXTENSIONS) else None
             self.emit("meeting", {"type": "saved", "id": live["id"]})
 
+    def move_papers(self, was: str, now: str) -> None:
+        """A renamed meeting keeps its notes and summary."""
+        for papers in (self.notes, self.summaries):
+            if was in papers and was != now:
+                papers[now] = papers.pop(was)
+
+    def search_meetings(self, text: str, limit: int) -> dict:
+        """Every saved meeting's hits, taken a meeting at a time so the best few come from several meetings."""
+        words = text.casefold().split()
+        if not words:
+            return {"hits": [], "more": False}
+        ids = sorted(self.meetings, key=lambda meeting_id: self.meetings[meeting_id]["started"], reverse=True)
+        found = [_search_meeting(meeting_id, self.meetings[meeting_id], self.notes.get(meeting_id, ""), words) for meeting_id in ids]
+        hits = [hit for rank in range(max(map(len, found), default=0)) for meeting in found for hit in meeting[rank:rank + 1]]
+        return {"hits": hits[:limit], "more": len(hits) > limit}
+
     def saved_event(self, live: dict) -> dict:
         """The ``saved`` event; a name given while recording moves the meeting to its new id first."""
         name = live.pop("name", None)
@@ -712,6 +817,7 @@ class Core:
         meeting = self.meetings.pop(live["id"])
         meeting["folder"] = meeting["folder"][: -len(live["id"])] + renamed
         self.meetings[renamed] = meeting
+        self.move_papers(live["id"], renamed)
         return {"type": "saved", "id": live["id"], "saved_as": renamed, "folder": meeting["folder"]}
 
     def stop_meeting(self) -> None:
@@ -1145,6 +1251,8 @@ class Handler(BaseHTTPRequestHandler):
             if core.meetings.pop(rest[0], None) is None:
                 self._error(404, "That meeting is no longer in the meetings folder.")
                 return
+            core.notes.pop(rest[0], None)
+            core.summaries.pop(rest[0], None)
             self._send(204)
         elif len(rest) == 2 and rest[1] == "name":
             raw = str((self._body() or {}).get("name", ""))
@@ -1157,6 +1265,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             renamed = _new_meeting_id(core.meetings, rest[0], raw)
             core.meetings[renamed] = core.meetings.pop(rest[0])
+            core.move_papers(rest[0], renamed)
             self._send(200, {"id": renamed})
         elif len(rest) == 2 and rest[1] == "audio" and method == "GET":
             try:
@@ -1173,6 +1282,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _tone_wav(start, end), "audio/wav")
         elif len(rest) == 2 and rest[1] == "open":
             self._send(204)
+        elif len(rest) == 2 and rest[1] in ("notes", "summary"):
+            if rest[0] not in core.meetings and not (live and live["id"] == rest[0]):
+                self._error(404, "That meeting is no longer in the meetings folder.")
+            elif rest[1] == "summary":
+                self._send(200, {"text": core.summaries.get(rest[0], "")})
+            elif method == "PUT":
+                text = str((self._body() or {}).get("text", ""))
+                if len(text.encode()) > 1_000_000:
+                    self._error(400, "These notes are over 1 MB. Shorten them and they will save.")
+                    return
+                core.notes[rest[0]] = text
+                self._send(204)
+            else:
+                self._send(200, {"text": core.notes.get(rest[0], "")})
         elif len(rest) == 2 and rest[1] == "english":
             meeting = live if live and live["id"] == rest[0] else core.meetings.get(rest[0])
             if meeting is None:
@@ -1187,6 +1310,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"lines": len(waiting)})
         else:
             self._error(404, "Not found.")
+
+    def _meeting_search(self, method, rest, query) -> None:
+        """What was said and noted in every saved meeting: all the words asked for, in one line or note."""
+        limit = query.get("limit", [""])[0]
+        self._send(200, self.core.search_meetings(query.get("q", [""])[0], min(int(limit), 200) if limit.isdigit() else 50))
+
+    def _agents(self, method, rest, query) -> None:
+        """What Copy MCP config copies: how an agent starts Skryb's MCP server."""
+        command = "C:\\Users\\dana\\AppData\\Local\\Programs\\Skryb\\python\\skryb-cli.exe"
+        config = json.dumps({"mcpServers": {"skryb": {"command": command, "args": ["mcp"]}}}, indent=2)
+        self._send(200, {"command": command, "args": ["mcp"], "config_json": config, "command_line": f'"{command}" mcp'})
 
     def _translation(self, method, rest, query) -> None:
         """Show English: the model's status, English for History's lines, and a retried download."""

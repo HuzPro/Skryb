@@ -47,6 +47,7 @@ from skryb.telemetry.events import TelemetryStore
 from skryb.transcription.model_info import ALL_MODELS
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, ApiServer, Route
 from skryb.ui.event_hub import EventHub, Json
+from skryb.ui.intelligence_handlers import IntelligenceApi
 from skryb.ui.meeting_handlers import MeetingApi
 from skryb.ui.telemetry_handlers import TelemetryApi
 from skryb.ui.translation_handlers import TranslationApi
@@ -266,7 +267,9 @@ class CoreApi:
         engine_device: Callable[[], tuple[str | None, str | None]] = _no_device,
         translation: TranslationApi | None = None,
         telemetry: TelemetryStore | None = None,
+        intelligence: IntelligenceApi | None = None,
     ) -> None:
+        self._intelligence = intelligence
         self._translation = translation
         self._telemetry = (
             TelemetryApi(telemetry, context=self._telemetry_context) if telemetry is not None else None
@@ -348,7 +351,9 @@ class CoreApi:
             for method, path, handler in table
         ] + (self._meetings.routes() if self._meetings is not None else []) + (
             self._translation.routes() if self._translation is not None else []
-        ) + (self._telemetry.routes() if self._telemetry is not None else [])
+        ) + (self._telemetry.routes() if self._telemetry is not None else []) + (
+            self._intelligence.routes() if self._intelligence is not None else []
+        )
 
     def _one_at_a_time(
         self, handler: Callable[[ApiRequest], ApiResponse],

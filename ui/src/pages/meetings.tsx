@@ -3,8 +3,11 @@ import { ArrowDown, ArrowLeft, Circle, CircleAlert, Download, FileAudio, FolderO
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { EnglishStatus, Interlinear, useTranslationStatus } from "../components/english";
+import { NotesCard } from "../components/meeting-notes";
+import { MeetingSearchResults, useMeetingSearch } from "../components/meeting-search";
 import { formatGigabytes } from "../components/models";
 import { Bars, Card, ContextMenu, InlineError, PAGE_EDGE, PAGE_TITLE, PageBody, PageTitle, ProgressBar, Row, Rows, Section, Stat, TEXT_INSET, type Bar } from "../components/parts";
+import { TranscriptTools } from "../components/transcript-tools";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -114,6 +117,7 @@ export function MeetingHistoryPage() {
   const [problem, setProblem] = useState("");
   const closeMenu = useCallback(() => setMenu(null), []);
   const past = useMemo(() => pastMeetings(overview?.meetings ?? [], recording ? (live?.id ?? null) : null, search), [overview, recording, live?.id, search]);
+  const found = useMeetingSearch(search, recording ? live : null);
   const today = new Date();
 
   const rename = async (id: string, name: string | null) => {
@@ -158,14 +162,14 @@ export function MeetingHistoryPage() {
 
   // A failed load says so: "Loading…" for ever reads as a window that has hung.
   const failed = useQuery(queries.meetings).isError;
-  const empty = !overview ? (failed ? "Meetings could not be loaded. Quit Skryb from the tray and start it again." : "Loading…") : search ? "No meetings match." : "Meetings you record or transcribe land here.";
+  const empty = !overview ? (failed ? "Meetings could not be loaded. Quit Skryb from the tray and start it again." : "Loading…") : search ? found.nothing : "Meetings you record or transcribe land here.";
 
   return (
     <div className={cn(PAGE_EDGE, "flex h-full flex-col gap-3 pb-3")}>
       <PageTitle title="History">
         <div className="relative w-72">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search meetings" placeholder="Search meetings" className="pl-8" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <Input aria-label="Search meetings" placeholder="Search names and what was said" className="pl-8" value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
       </PageTitle>
       <div className="relative min-h-0 flex-1">
@@ -198,8 +202,9 @@ export function MeetingHistoryPage() {
               ),
             )}
           </div>
+          <MeetingSearchResults found={found} meetings={overview?.meetings ?? []} spaced={past.length > 0} />
         </nav>
-        {!past.length ? <p className="absolute inset-0 grid place-items-center p-6 text-center text-[12.5px] text-muted-foreground">{empty}</p> : null}
+        {!past.length && !found.groups.length ? <p className="absolute inset-0 grid place-items-center p-6 text-center text-[12.5px] text-muted-foreground">{empty}</p> : null}
         {problem ? (
           <p role="alert" className="selectable absolute inset-x-0 bottom-0 rounded-lg border bg-card px-4 py-2 text-[12px] text-destructive">
             {problem}
@@ -294,7 +299,7 @@ function MeetingTitle({ shown, name, onRename }: { shown: string; name: string; 
 function usePlayback(meetingId: string | undefined) {
   const [playing, setPlaying] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
-  const current = useRef<{ key: string; audio?: HTMLAudioElement; url?: string } | null>(null);
+  const current = useRef<{ key: string; start?: number; audio?: HTMLAudioElement; url?: string } | null>(null);
   const stop = useCallback(() => {
     const was = current.current;
     current.current = null;
@@ -315,7 +320,7 @@ function usePlayback(meetingId: string | undefined) {
     const again = current.current?.key === key;
     stop();
     if (again || !meetingId) return;
-    const clip = { key };
+    const clip = { key, start };
     current.current = clip;
     setPlaying(key);
     setProblem("");
@@ -325,7 +330,9 @@ function usePlayback(meetingId: string | undefined) {
       setProblem(errorText(error));
     });
   };
-  return { playing, toggle, problem };
+  /** Seconds into the meeting of what is playing; null while nothing is. */
+  const position = () => (current.current?.audio ? (current.current.start ?? 0) + current.current.audio.currentTime : null);
+  return { playing, toggle, problem, position };
 }
 
 function PlayButton({ playing, label, onClick }: { playing: boolean; label: string; onClick: () => void }) {
@@ -558,6 +565,7 @@ function TranscriptPane({ transcript, meetingId, live, onNameClick, empty }: { t
                   return (
                     <div
                       key={line.id}
+                      data-line={line.id}
                       role={meetingId ? "button" : undefined}
                       tabIndex={meetingId ? 0 : undefined}
                       aria-pressed={meetingId ? playback.playing === key : undefined}
@@ -598,6 +606,7 @@ function TranscriptPane({ transcript, meetingId, live, onNameClick, empty }: { t
           <div className="grid h-full place-items-center py-16 text-center text-[13px] text-muted-foreground">{empty}</div>
         )}
       </div>
+      <TranscriptTools box={box} entries={transcript.entries} meetingId={meetingId} playback={playback} />
       {playback.problem ? (
         <div className="border-t px-4 py-2">
           <InlineError>{playback.problem}</InlineError>
@@ -719,9 +728,9 @@ function MeetingLayout({ header, warning, transcript, aside, fill = true }: { he
           {warning}
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 min-[1200px]:grid min-[1200px]:grid-cols-[minmax(0,1fr)_380px] min-[1200px]:grid-rows-[minmax(0,1fr)]">
+      <div className="meeting-columns flex min-h-0 flex-1 flex-col gap-3 min-[1200px]:grid min-[1200px]:grid-cols-[minmax(0,1fr)_380px] min-[1200px]:grid-rows-[minmax(0,1fr)]">
         <div className="order-2 flex min-h-0 flex-1 flex-col min-[1200px]:order-1">{transcript}</div>
-        <aside className="order-1 flex flex-col gap-3 overflow-y-auto min-[1200px]:order-2">{aside}</aside>
+        <aside className="meeting-aside order-1 flex flex-col gap-3 overflow-y-auto min-[1200px]:order-2">{aside}</aside>
       </div>
     </div>
   );
@@ -926,6 +935,7 @@ export function MeetingHomePage() {
       }
       aside={
         <>
+          {live ? <NotesCard key={live.started} meetingId={live.id} recordingSince={running && !file ? live.started : null} /> : null}
           {live ? <SpeakersCard transcript={transcript} meetingId={live.id} focusKey={focusKey} /> : null}
           {/* Narrow windows leave the transcript the room: the header already says what is recording. */}
           <Card className={cn("px-4 py-4", live && "max-[1199px]:hidden")}>
@@ -1042,6 +1052,7 @@ export function SavedMeetingPage() {
       transcript={<TranscriptPane transcript={transcript} meetingId={id} live={false} onNameClick={(key) => setFocusKey({ key, at: Date.now() })} empty="Nothing was said in this meeting." />}
       aside={
         <>
+          <NotesCard key={id} meetingId={id} recordingSince={null} withSummary />
           <SpeakersCard transcript={transcript} meetingId={id} focusKey={focusKey} />
           <Card className="px-4 py-4 max-[1199px]:hidden">
             <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Meeting</h2>

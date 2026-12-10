@@ -122,6 +122,7 @@ def settings_json(draft: SettingsDraft) -> Json:
             "record_microphone": draft.meetings_record_microphone,
             "language": draft.meetings_language,
         },
+        "agents": {"enabled": draft.agents_enabled, "dictation_history": draft.agents_dictation_history},
         "show_english": draft.show_english,
         "telemetry": draft.telemetry,
         "theme": draft.theme,
@@ -166,6 +167,7 @@ def telemetry_settings_json(draft: SettingsDraft) -> Json:
             "record_microphone": draft.meetings_record_microphone,
             "language": draft.meetings_language,
         },
+        "agents": {"enabled": draft.agents_enabled, "dictation_history": draft.agents_dictation_history},
         "show_english": draft.show_english,
         "theme": draft.theme,
         "colourway": draft.colourways.get(draft.theme),
@@ -181,6 +183,7 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
     settings = Fields(document, "settings")
     recording = settings.section("recording")
     meetings = settings.section("meetings")
+    agents = settings.section("agents")
     colourways = settings.section("colourways")
     meetings_folder = meetings.text("folder").strip()
     if not meetings_folder:
@@ -224,6 +227,8 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
         meetings_folder=meetings_folder,
         meetings_record_microphone=meetings.flag("record_microphone"),
         meetings_language=meetings.one_of("language", MEETING_LANGUAGES),
+        agents_enabled=agents.flag("enabled"),
+        agents_dictation_history=agents.flag("dictation_history"),
         show_english=settings.flag("show_english"),
         telemetry=settings.flag("telemetry"),
         theme=settings.one_of("theme", UI_THEMES),

@@ -215,7 +215,7 @@ function SuggestionRow({ suggestion, onAccept, onDismiss }: { suggestion: Sugges
 }
 
 /** A quiet word on the dictionary's own saving, and what went wrong when a save didn't work. */
-function SaveCue({ save, onRetry }: { save: DictionarySave; onRetry: () => void }) {
+export function SaveCue({ save, onRetry }: { save: DictionarySave; onRetry: () => void }) {
   if (save.state === "saving") {
     return (
       <span className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">

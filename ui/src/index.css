@@ -657,6 +657,62 @@
   box-shadow: var(--panel-shadow);
 }
 
+/*
+ * A meeting's notes beside its transcript. From 1200 px they head the column of side cards and take the height
+ * the others leave; wider windows widen that column, so there is room to type. Below 1200 px they sit beside
+ * the speakers, above the transcript, exactly as tall as the speakers make that row: the transcript keeps its room.
+ */
+@media (width >= 1200px) {
+  .notes-card {
+    flex: 1 1 0;
+    min-height: 260px;
+  }
+}
+@media (width >= 1600px) {
+  .meeting-columns:has(.notes-card) {
+    grid-template-columns: minmax(0, 1fr) 460px;
+  }
+}
+@media (width >= 2000px) {
+  .meeting-columns:has(.notes-card) {
+    grid-template-columns: minmax(0, 1fr) 540px;
+  }
+}
+@media (width < 1200px) {
+  .meeting-aside:has(.notes-card) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(150px, auto);
+  }
+  .notes-card {
+    height: 0;
+    min-height: 100%;
+  }
+}
+
+/* Find in a meeting: every match, and the one the reader is on. */
+::highlight(find) {
+  background-color: color-mix(in oklab, var(--warning) 32%, transparent);
+}
+::highlight(find-current) {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+/* The current match is in a line's English that isn't on the page: the line itself is marked. */
+[data-find-line] {
+  box-shadow: inset 0 0 0 1.5px var(--primary);
+}
+/* The line or note a link landed on, lit for a moment so the eye finds it. */
+@keyframes landed {
+  0%,
+  45% {
+    background-color: color-mix(in oklab, var(--primary) 24%, transparent);
+  }
+}
+[data-landed] {
+  animation: landed 2.4s var(--ease) both;
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;

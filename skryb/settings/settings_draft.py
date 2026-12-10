@@ -50,6 +50,9 @@ class SettingsDraft:
     meetings_folder: str = ""
     meetings_record_microphone: bool = True
     meetings_language: str = "en"
+    # The MCP server reads both at every call, so neither needs a rebuild.
+    agents_enabled: bool = False
+    agents_dictation_history: bool = False
     # Read where lines are shown or a meeting starts; switching it on downloads the model.
     show_english: bool = False
     # Read as each event arrives, so switching it off stops recording at once.
