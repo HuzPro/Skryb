@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #define HIP_OK(x)                                                                              \
@@ -233,11 +234,15 @@ struct QasrEngine {
     float *part_o = nullptr, *part_ml = nullptr;
     int* ids_round = nullptr;  // [last token, drafts...]
     int* ids_ver = nullptr;
-    // The model's own odds of "?" over "." where the transcript ends: the logits of both tokens on
-    // every row that picks a token, kept for the last one when it is a full stop or question mark.
-    int dot_id = -1, question_id = -1;
-    float* pair = nullptr;           // device [kMaxRows][2]
+    // The model's own odds across ".", "?" and "," on every row that picks a token: kept per mark
+    // for qasr_punctuation_marks, and for the final token as qasr_question_probability.
+    int dot_id = -1, question_id = -1, comma_id = -1;
+    float* pair = nullptr;           // device [kMaxRows][2] for (".", "?")
+    float* comma_pair = nullptr;     // device [kMaxRows][2] for (",", ".")
     float question_probability = -1.f;  // -1 when the transcript does not end in "." or "?"
+    struct RawMark { size_t token_idx; char ch; float p_dot, p_question, p_comma; };
+    std::vector<RawMark> raw_marks;
+    std::string punctuation_marks = "[]";
     struct Layer { bf16 *ln1, *qkv, *qn, *kn, *o, *ln2, *gu, *down; Q4 q_qkv, q_o, q_gu, q_down; };
     std::vector<Layer> layers;
     Q4 q_head{}, q_embed{};
@@ -278,6 +283,7 @@ struct QasrEngine {
     void logits_argmax(const bf16* x, int M, int* ids, bool draft = false);
     std::vector<int> generate(const bf16* last_row, int L, int max_new);
     std::string detokenize(const std::vector<int>& ids);
+    void build_punctuation_marks(const std::vector<int>& out, const std::string& text);
 };
 
 void QasrEngine::read_host(HANDLE f, const Entry& e, void* dst) {
@@ -356,10 +362,11 @@ void QasrEngine::load(const char* path) {
         const char c = (char)vocab[vocab_off[id]];
         if (c == '.' && dot_id < 0) dot_id = id;
         if (c == '?' && question_id < 0) question_id = id;
+        if (c == ',' && comma_id < 0) comma_id = id;
     }
-    // The head's odds of "?" over "." need its bf16 rows.
+    // The head's odds across ".", "?" and "," need its bf16 rows.
     read_config(f);
-    if (cfg.q4) dot_id = question_id = -1;
+    if (cfg.q4) dot_id = question_id = comma_id = -1;
     prefix.resize(host_entry("prompt.prefix").bytes / 4);
     read_host(f, host_entry("prompt.prefix"), prefix.data());
     suffix.resize(host_entry("prompt.suffix").bytes / 4);
@@ -492,6 +499,7 @@ void QasrEngine::prepare_decoder() {
     HIP_OK(hipMalloc(&ids_round, kMaxRows * 4));
     HIP_OK(hipMalloc(&ids_ver, kMaxRows * 4));
     HIP_OK(hipMalloc(&pair, kMaxRows * 2 * 4));
+    HIP_OK(hipMalloc(&comma_pair, kMaxRows * 2 * 4));
     if (const char* v = std::getenv("QASR_DRAFT"); v && !cfg.q4) draft_len = std::max(0, std::min(kMaxRows - 1, std::atoi(v)));
     if (!draft_len) return;
 
@@ -595,7 +603,10 @@ void QasrEngine::logits_argmax(const bf16* x, int M, int* ids, bool draft) {
     if (draft || cfg.q4) gemv_q4(s, dh, q_head, cfg.vocab, D, e);
     else gemm(s, dh, D, w("dec.embed"), M, cfg.vocab, D, e);
     argmax_ids(s, argkeys, ids, M);
-    if (!draft && dot_id >= 0 && question_id >= 0) pair_logits(s, dh, M, w("dec.embed"), dot_id, question_id, pair, D);
+    if (!draft && dot_id >= 0 && question_id >= 0) {
+        pair_logits(s, dh, M, w("dec.embed"), dot_id, question_id, pair, D);
+        if (comma_id >= 0) pair_logits(s, dh, M, w("dec.embed"), comma_id, dot_id, comma_pair, D);
+    }
 }
 
 // Greedy decoding after the prefill. With a draft, each round guesses draft_len tokens with the
@@ -607,23 +618,41 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
     std::vector<int> out;
     rounds = accepted = 0;
     question_probability = -1.f;
+    raw_marks.clear();
     logits_argmax(last_row, 1, ids_round);
     int pos = L;
     int host[2 * kMaxRows];
     float pairs[2 * kMaxRows];
+    float comma_pairs[2 * kMaxRows];
     HIP_OK(hipMemcpyAsync(host, ids_round, 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipMemcpyAsync(pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
+    if (dot_id >= 0 && question_id >= 0) {
+        HIP_OK(hipMemcpyAsync(pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
+        if (comma_id >= 0) HIP_OK(hipMemcpyAsync(comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
+    }
     HIP_OK(hipStreamSynchronize(s));
     auto finished = [&](int t) { return t == cfg.eos1 || t == cfg.eos2 || (int)out.size() >= max_new; };
-    // Each kept token sets the odds when it is punctuation and clears them otherwise, so after the
-    // loop they belong to the last token.
-    auto keep = [&](int t, const float* logits) {
+    // Each kept token records per-mark odds when it is "." or "?" and updates the final-mark odds.
+    auto keep = [&](int t, const float* logits, const float* comma_logits) {
+        const size_t idx = out.size();
         out.push_back(t);
-        question_probability = t == dot_id || t == question_id
-            ? 1.f / (1.f + std::exp(logits[0] - logits[1])) : -1.f;
+        if (dot_id >= 0 && question_id >= 0 && (t == dot_id || t == question_id)) {
+            const float l_dot = logits[0], l_q = logits[1];
+            question_probability = 1.f / (1.f + std::exp(l_dot - l_q));
+            const float l_comma = comma_logits ? comma_logits[0] : 0.f;
+            float mx = std::max(l_dot, l_q);
+            if (comma_logits) mx = std::max(mx, l_comma);
+            const float e_dot = std::exp(l_dot - mx);
+            const float e_q = std::exp(l_q - mx);
+            const float e_comma = comma_logits ? std::exp(l_comma - mx) : 0.f;
+            const float sum = e_dot + e_q + e_comma;
+            if (std::isfinite(sum) && sum > 0.f)
+                raw_marks.push_back({idx, t == dot_id ? '.' : '?', e_dot / sum, e_q / sum, e_comma / sum});
+        } else {
+            question_probability = -1.f;
+        }
     };
     if (finished(host[0])) return out;
-    keep(host[0], pairs);
+    keep(host[0], pairs, comma_id >= 0 ? comma_pairs : nullptr);
     while ((int)out.size() < max_new) {
         const int k = std::min(draft_len, max_new - (int)out.size());
         for (int i = 0; i < k; i++) {
@@ -636,7 +665,11 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         logits_argmax(dx, k + 1, ids_ver);
         HIP_OK(hipMemcpyAsync(host, ids_round, (k + 1) * 4, hipMemcpyDeviceToHost, s));
         HIP_OK(hipMemcpyAsync(host + kMaxRows, ids_ver, (k + 1) * 4, hipMemcpyDeviceToHost, s));
-        HIP_OK(hipMemcpyAsync(pairs, pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+        if (dot_id >= 0 && question_id >= 0) {
+            HIP_OK(hipMemcpyAsync(pairs, pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+            if (comma_id >= 0)
+                HIP_OK(hipMemcpyAsync(comma_pairs, comma_pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+        }
         HIP_OK(hipStreamSynchronize(s));
         int a = 0;
         while (a < k && host[1 + a] == host[kMaxRows + a]) a++;
@@ -646,7 +679,7 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         for (int i = 0; i <= a; i++) {
             const int t = host[kMaxRows + i];
             if (finished(t)) return out;
-            keep(t, pairs + 2 * i);
+            keep(t, pairs + 2 * i, comma_id >= 0 ? comma_pairs + 2 * i : nullptr);
         }
         pos += a + 1;
         HIP_OK(hipMemcpyAsync(ids_round, ids_ver + a, 4, hipMemcpyDeviceToDevice, s));
@@ -667,8 +700,82 @@ std::string QasrEngine::detokenize(const std::vector<int>& ids) {
     return utf8_encode(strip(text));
 }
 
+void QasrEngine::build_punctuation_marks(const std::vector<int>& out, const std::string& text) {
+    punctuation_marks = "[]";
+    if (raw_marks.empty() || text.empty()) return;
+
+    std::string raw;
+    std::vector<size_t> tok_byte(out.size());
+    for (size_t i = 0; i < out.size(); i++) {
+        tok_byte[i] = raw.size();
+        const int id = out[i];
+        if (id >= 0 && id < cfg.vocab)
+            raw.append((const char*)vocab.data() + vocab_off[id], vocab_off[id + 1] - vocab_off[id]);
+    }
+    static const std::string marker = "<asr_text>";
+    size_t content_start = 0;
+    const size_t at = raw.find(marker);
+    if (at != std::string::npos) content_start = at + marker.size();
+    auto is_ascii_space = [](unsigned char c) { return c == ' ' || (c >= 0x09 && c <= 0x0d); };
+    size_t content_end = raw.size();
+    while (content_start < content_end && is_ascii_space((unsigned char)raw[content_start])) content_start++;
+    while (content_end > content_start && is_ascii_space((unsigned char)raw[content_end - 1])) content_end--;
+
+    const bool exact = (content_end - content_start == text.size()) &&
+                       raw.compare(content_start, content_end - content_start, text) == 0;
+    std::vector<size_t> dot_positions, question_positions;
+    if (!exact) {
+        size_t raw_dots = 0, raw_qs = 0;
+        for (size_t i = content_start; i < content_end; i++) {
+            if (raw[i] == '.') raw_dots++;
+            else if (raw[i] == '?') raw_qs++;
+        }
+        for (size_t i = 0; i < text.size(); i++) {
+            if (text[i] == '.') dot_positions.push_back(i);
+            else if (text[i] == '?') question_positions.push_back(i);
+        }
+        if (raw_dots != dot_positions.size() || raw_qs != question_positions.size()) return;
+    }
+
+    std::string json = "[";
+    bool first = true;
+    size_t scan = content_start, seen_dots = 0, seen_qs = 0;
+    for (const RawMark& m : raw_marks) {
+        if (m.token_idx >= tok_byte.size()) continue;
+        const size_t rb = tok_byte[m.token_idx];
+        if (rb < content_start || rb >= content_end) continue;
+        size_t off = 0;
+        if (exact) {
+            off = rb - content_start;
+        } else {
+            while (scan < rb) {
+                if (raw[scan] == '.') seen_dots++;
+                else if (raw[scan] == '?') seen_qs++;
+                scan++;
+            }
+            const auto& positions = m.ch == '.' ? dot_positions : question_positions;
+            const size_t ord = m.ch == '.' ? seen_dots : seen_qs;
+            if (ord >= positions.size()) continue;
+            off = positions[ord];
+        }
+        if (off >= text.size() || text[off] != m.ch) continue;
+        const bool is_final = (off + 1 == text.size());
+        char item[160];
+        std::snprintf(
+            item, sizeof item,
+            "%s{\"offset\":%zu,\"mark\":\"%c\",\"p_dot\":%.4f,\"p_question\":%.4f,\"p_comma\":%.4f,\"is_final\":%s}",
+            first ? "" : ",", off, m.ch, m.p_dot, m.p_question, m.p_comma, is_final ? "true" : "false");
+        json += item;
+        first = false;
+    }
+    json += "]";
+    punctuation_marks = std::move(json);
+}
+
 std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf) {
     const auto t0 = Clock::now();
+    punctuation_marks = "[]";
+    raw_marks.clear();
     const int n_eff = std::max(n, 8000);
     const int frames = n_eff / 160, fpad = cdiv(frames, 100) * 100, chunks = fpad / 100;
     const int max_new = (int)(n / 16000.0 * 8) + 32;
@@ -784,6 +891,7 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
         kv_pos = 0;
     }
     const std::string text = detokenize(out);
+    build_punctuation_marks(out, text);
     char msg[320];
     std::snprintf(msg, sizeof msg,
                   "{\"stem_ms\":%.2f,\"encoder_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,\"total_ms\":%.2f,"
@@ -843,12 +951,14 @@ QASR_API const char* qasr_stats(QasrEngine* e) { return e->stats.c_str(); }
 
 QASR_API float qasr_question_probability(QasrEngine* e) { return e->question_probability; }
 
+QASR_API const char* qasr_punctuation_marks(QasrEngine* e) { return e ? e->punctuation_marks.c_str() : "[]"; }
+
 QASR_API void qasr_free(QasrEngine* e) {
     if (!e) return;
     (void)hipDeviceSynchronize();
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     void* devs[] = {e->dev, e->tables, e->filters, e->inv_freq, e->pos13, e->conv3_map, e->gmax, e->argkeys, e->ids_one,
-                    e->dec_tiles, e->part_o, e->part_ml, e->ids_round, e->ids_ver, e->q4_mem, e->pair};
+                    e->dec_tiles, e->part_o, e->part_ml, e->ids_round, e->ids_ver, e->q4_mem, e->pair, e->comma_pair};
     for (void* p : devs) if (p) (void)hipFree(p);
     if (e->host_tok) (void)hipHostFree(e->host_tok);
     if (e->s) (void)hipStreamDestroy(e->s);

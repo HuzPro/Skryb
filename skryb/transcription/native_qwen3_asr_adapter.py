@@ -10,9 +10,11 @@ import ctypes
 import importlib.util
 import json
 import logging
+import math
 import os
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -37,7 +39,151 @@ _ERROR_BUFFER_BYTES = 1024
 # Huz's dictations, 0.3 turned 6 full stops into question marks: 2 clearly right, none clearly
 # wrong, 4 that read fine either way. Lower bars caught more but got about 3 in 10 wrong.
 QUESTION_THRESHOLD = 0.3
+COMMA_DEMOTION_THRESHOLD = 0.4
+CONJUNCTION_COMMA_THRESHOLD = 0.3
 QUESTION_MARKS = {"ar": "؟"}
+COMMA_MARKS = {"ar": "،"}
+_ABBREVIATIONS = frozenset({
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "vs", "etc",
+    "inc", "ltd", "corp", "approx", "dept", "est",
+})
+_CONTINUATION_CONJUNCTIONS = frozenset({
+    "and", "but", "so", "or", "because", "which", "while", "although",
+    "though", "whereas", "unless", "until", "since",
+})
+_NEXT_WORD = re.compile(r"[ \t]+(\w[\w'’]*)")
+_MID_SENTENCE_CAPITAL = re.compile(r"(?<=[\w,;:] )([A-Z][\w'’]*)")
+
+
+def apply_punctuation_marks(
+    text: str,
+    marks: Sequence[Mapping[str, object]],
+    question_threshold: float = QUESTION_THRESHOLD,
+    language: str | None = None,
+    comma_threshold: float = COMMA_DEMOTION_THRESHOLD,
+) -> str:
+    """Promote mid-dictation/final questions and demote comma-torn mid-sentence stops.
+
+    Each item in *marks* carries ``offset`` (UTF-8 byte offset in *text*),
+    ``p_dot``, ``p_question``, ``p_comma``, and ``is_final``.
+    """
+    if not text or not marks:
+        return text
+    resolved = _resolve_mark_positions(text, marks)
+    if not resolved:
+        return text
+    mid_capitals = {match.group(1) for match in _MID_SENTENCE_CAPITAL.finditer(text)}
+    question_mark = QUESTION_MARKS.get(language or "", "?")
+    comma_mark = COMMA_MARKS.get(language or "", ",")
+    parts: list[str] = []
+    cursor = 0
+    seen: set[int] = set()
+    for pos, mark in resolved:
+        if pos in seen or pos < cursor:
+            continue
+        seen.add(pos)
+        if _is_protected_period(text, pos):
+            continue
+        p_dot = _as_probability(mark.get("p_dot"))
+        p_question = _as_probability(mark.get("p_question"))
+        p_comma = _as_probability(mark.get("p_comma"))
+        is_final = bool(mark.get("is_final", False)) or not text[pos + 1:].strip()
+
+        pq_denom = p_dot + p_question
+        pq_ratio = (p_question / pq_denom) if pq_denom > 0.0 else 0.0
+        if pq_ratio >= question_threshold and (is_final or p_question >= p_comma):
+            parts.append(text[cursor:pos])
+            parts.append(question_mark)
+            cursor = pos + 1
+            _logger.info("Full stop heard as a question (p=%.2f, final=%s).", pq_ratio, is_final)
+            continue
+
+        if is_final:
+            continue
+        following = _NEXT_WORD.match(text, pos + 1)
+        if following is None:
+            continue
+        next_word = following.group(1)
+        conjunction_bar = max(0.0, comma_threshold - (COMMA_DEMOTION_THRESHOLD - CONJUNCTION_COMMA_THRESHOLD))
+        bar = conjunction_bar if next_word.casefold() in _CONTINUATION_CONJUNCTIONS else comma_threshold
+        pc_denom = p_dot + p_comma
+        pc_ratio = (p_comma / pc_denom) if pc_denom > 0.0 else 0.0
+        if pc_ratio < bar:
+            continue
+        parts.append(text[cursor:pos])
+        parts.append(comma_mark)
+        parts.append(text[pos + 1:following.start(1)])
+        parts.append(_lowercase_continuation(next_word, mid_capitals))
+        cursor = following.end(1)
+        _logger.info("Mid-sentence pause stop demoted to comma (p=%.2f).", pc_ratio)
+    if not parts:
+        return text
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _resolve_mark_positions(
+    text: str, marks: Sequence[Mapping[str, object]],
+) -> list[tuple[int, Mapping[str, object]]]:
+    raw = text.encode("utf-8")
+    valid: list[tuple[int, Mapping[str, object]]] = []
+    for mark in marks:
+        offset = mark.get("offset")
+        if not isinstance(offset, int) or isinstance(offset, bool):
+            continue
+        if 0 <= offset < len(raw) and raw[offset] == 0x2E:
+            valid.append((offset, mark))
+    if not valid:
+        return []
+    valid.sort(key=lambda item: item[0])
+    if text.isascii():
+        return [(offset, mark) for offset, mark in valid if offset < len(text) and text[offset] == "."]
+    resolved: list[tuple[int, Mapping[str, object]]] = []
+    prev_byte = 0
+    prev_char = 0
+    for offset, mark in valid:
+        # 0x2E is ASCII, so raw[prev_byte:offset] always ends on a UTF-8 code-point boundary.
+        prev_char += len(raw[prev_byte:offset].decode("utf-8"))
+        prev_byte = offset
+        if prev_char < len(text) and text[prev_char] == ".":
+            resolved.append((prev_char, mark))
+    return resolved
+
+
+def _is_protected_period(text: str, pos: int) -> bool:
+    if pos <= 0 or text[pos] != ".":
+        return True
+    if text[pos - 1] == "." or (pos + 1 < len(text) and text[pos + 1] == "."):
+        return True
+    if text[pos - 1].isspace():
+        return True
+    if pos + 1 < len(text) and not text[pos + 1].isspace() and text[pos + 1] not in "\"')]":
+        return True
+    if pos >= 2 and text[pos - 1].isalpha() and text[pos - 2] == ".":
+        return True
+    start = pos
+    while start > 0 and text[start - 1].isalpha():
+        start -= 1
+    word = text[start:pos]
+    return bool(word) and (start == 0 or not text[start - 1].isalnum()) and word.casefold() in _ABBREVIATIONS
+
+
+def _lowercase_continuation(word: str, mid_capitals: set[str]) -> str:
+    if word in mid_capitals or word == "I" or word.startswith(("I'", "I’")):
+        return word
+    if any(character.isupper() for character in word[1:]):
+        return word
+    return word[0].lower() + word[1:]
+
+
+def _as_probability(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value) if math.isfinite(value) and value > 0.0 else 0.0
+
+
+def _decode_json_bytes(raw: bytes) -> object:
+    return json.loads(raw.decode("utf-8"))
 
 
 def packed_model_path(snapshot: Path) -> Path:
@@ -137,7 +283,28 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 
     def _finish(self, text: str, language: str | None) -> str:
         # Qwen3-ASR has no Urdu: it writes spoken Urdu in Hindi script.
-        return romanize(self._with_heard_question(text, language))
+        return romanize(self._adjust_punctuation(text, language))
+
+    def _adjust_punctuation(self, text: str, language: str | None) -> str:
+        if self._question_threshold is None:
+            return text
+        if hasattr(self._lib, "qasr_punctuation_marks"):
+            marks = self._read_punctuation_marks()
+            if marks:
+                return apply_punctuation_marks(text, marks, self._question_threshold, language)
+            return text
+        return self._with_heard_question(text, language)
+
+    def _read_punctuation_marks(self) -> list[dict[str, object]]:
+        raw = self._lib.qasr_punctuation_marks(self._handle)
+        if not raw:
+            return []
+        try:
+            parsed = _decode_json_bytes(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            _logger.warning("Ignoring malformed punctuation marks payload from qasr.dll.")
+            return []
+        return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
 
     def _with_heard_question(self, text: str, language: str | None) -> str:
         """The final full stop as a question mark when the engine nearly chose one."""
@@ -214,6 +381,9 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
     if hasattr(lib, "qasr_question_probability"):
         lib.qasr_question_probability.restype = ctypes.c_float
         lib.qasr_question_probability.argtypes = [ctypes.c_void_p]
+    if hasattr(lib, "qasr_punctuation_marks"):
+        lib.qasr_punctuation_marks.restype = ctypes.c_char_p
+        lib.qasr_punctuation_marks.argtypes = [ctypes.c_void_p]
     lib.qasr_free.restype = None
     lib.qasr_free.argtypes = [ctypes.c_void_p]
     return lib

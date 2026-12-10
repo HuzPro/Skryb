@@ -59,6 +59,7 @@ class _Replacement:
     priority: int
     glue_left: bool = False
     glue_right: bool = False
+    consumed_period: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,25 @@ _STUTTER_WORDS = frozenset({
     "which", "where", "when", "how", "why", "who", "like", "can", "just", "was", "are",
 })
 _STUTTER = re.compile(r"(?<![\w'’-])(\w+)(?:,?[ \t]+\1)+(?![\w'’-])", re.IGNORECASE)
+# Short spoken phrase restarts ("we were working on we were working on", "I don't, I don't think",
+# "for the, for the team"): kept once when the phrase starts with and leans on function/starter words,
+# leaving deliberate emphasis ("very, very", "really, really", "no, no, no", "I know, I know") alone.
+_PHRASE_STUTTER_WORDS = _STUTTER_WORDS | frozenset({
+    "is", "were", "be", "been", "being", "am", "have", "has", "had", "do", "does", "did",
+    "will", "would", "could", "should", "might", "may", "must", "shall",
+    "don't", "doesn't", "didn't", "won't", "wouldn't", "couldn't", "shouldn't",
+    "can't", "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't",
+    "i'm", "i've", "i'd", "i'll", "you're", "you've", "you'd", "you'll",
+    "we're", "we've", "we'd", "we'll", "they're", "they've", "they'd", "they'll",
+    "he's", "she's", "it's", "that's", "there's", "here's", "what's", "who's",
+    "that", "these", "those", "there", "then", "than", "so", "into", "about", "by", "as",
+    "because", "while", "since", "until", "unless", "not", "also", "still",
+})
+_PHRASE_WORD = r"[^\W\d_][\w'’]*"
+_PHRASE_STUTTER = re.compile(
+    rf"(?<![\w'’-])({_PHRASE_WORD}(?:[ \t]+{_PHRASE_WORD}){{1,3}})(?:,?[ \t]+\1)+(?![\w'’-])",
+    re.IGNORECASE,
+)
 
 
 def _phrase_pattern(phrase: str) -> str:
@@ -150,12 +170,34 @@ _DOTTED_NUMBER_PATTERN = re.compile(
     rf"(?<![\w.]){_PART}(?:\s+(?:point|dot)\s+{_PART})+(?!\w|\.\d)", re.IGNORECASE,
 )
 _DIGIT_WORDS = frozenset({"zero", *_UNIT_WORDS.split("|")})
-# "At one point" is a moment, not a decimal: "at one point two people left"
-# keeps its words, unless a version follows ("at one point two point three").
-# A decimal said right after "at" ("peaked at one point five") is read as the
-# idiom too; the word after it could tell the two apart if that ever matters.
-_AT_ONE_POINT = re.compile(
-    rf"((?<![\w'’-])at\s+one\s+point(?!\w)(?!\s+{_PART}\s+(?:point|dot)\s+{_PART}))", re.IGNORECASE,
+# Spans shielded from alpha2digit so idioms, plural quantities, and large scale words keep
+# readable prose form instead of expanding into bare zero strings ("1.7 1000000000", "100 of emails").
+_PROTECTED_NUMBER_SPANS = re.compile(
+    rf"("
+    rf"(?<![\w'’-])at\s+one\s+point(?!\w)(?!\s+{_PART}\s+(?:point|dot)\s+{_PART})"
+    rf"|(?<![\w'’-])(?:tens|hundreds|thousands|millions|billions|trillions)(?!\w)"
+    rf"|(?<![\w'’-])(?:million|billion|trillion)(?!\w)"
+    rf"|(?<![\w'’-])(?:half\s+a|quarter(?:\s+of)?\s+a|a\s+couple(?:\s+of)?|a\s+few|several|many)\s+(?:hundred|thousand)(?!\w)"
+    rf"|(?<=\d)\s+(?:hundred(?!\s+percent\b)|thousand)(?!\w)"
+    rf")",
+    re.IGNORECASE,
+)
+# "one point five thousand" -> convert the decimal part alone so "thousand" is not turned into "1000".
+_DECIMAL_SCALE = re.compile(
+    rf"((?<![\w.]){_PART}\s+point\s+(?:{_UNIT_WORDS}|zero)(?:\s+(?:{_UNIT_WORDS}|zero))*\s+)(hundred|thousand)(?!\w)",
+    re.IGNORECASE,
+)
+# "number ten hundred percent" or "ten hundred percent": split before "hundred percent" so
+# "ten" is not multiplied by "hundred" into "1000%".
+_LABEL_HUNDRED_PERCENT = re.compile(
+    rf"(?<![\w'’-])((?:number|item|option|step|line|row|part|task|rule|section|page|chapter)\s+{_PART}|ten)(\s+)(hundred\s+percent)\b",
+    re.IGNORECASE,
+)
+# "a hundred grams" / "a thousand miles" -> "one hundred ..." so alpha2digit folds the article in
+# instead of leaving "a 100 grams". Mid-sentence uppercase "A" ("Option A hundred percent") stays a letter.
+_A_SCALE = re.compile(
+    r"(?:(?<=^)|(?<=\n)|(?<=[.!?] ))A(\s+)(?=(?:hundred|thousand)(?!\w|-))"
+    r"|(?<![\w'’-])a(\s+)(?=(?:hundred|thousand)(?!\w|-))",
 )
 # A number as it is written: "3", "1,000", "0.17.1".
 _WRITTEN_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
@@ -165,9 +207,25 @@ _WRITTEN_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _NEVER_FINAL_WORDS = frozenset({
     "a", "an", "the", "and", "or", "but", "my", "your", "our", "their",
 })
-# "like" can end a question ("What's it like?") or a whole sentence at the
-# end of a dictation, so only a full stop before more words is a pause.
-_PAUSE_ONLY_BEFORE_MORE = frozenset({"like"})
+# Words that can legitimately end a dictation or a question ("What's it like?",
+# "Just because.", "It took a while."), so only a full stop before more words is a pause.
+_PAUSE_ONLY_BEFORE_MORE = frozenset({
+    "like", "because", "although", "unless", "while", "whether", "whose",
+    "into", "onto", "through", "between", "among", "during", "without",
+    "against", "toward", "towards", "per", "since", "if",
+})
+# Preceding words that turn a normally non-final word into a complete ending
+# ("It took a while. Next...", "As if. Whatever.", "Ever since. Things improved.").
+_VALID_ENDING_PREDECESSORS: dict[str, frozenset[str]] = {
+    "while": frozenset({
+        "a", "the", "little", "long", "short", "good", "brief", "some", "this", "that", "whole",
+    }),
+    "if": frozenset({"as"}),
+    "since": frozenset({"ever"}),
+    "between": frozenset({"in"}),
+}
+_URL_REPLACEMENT = re.compile(r"^(?:https?://|ftp://|mailto:|www\.)\S+$", re.IGNORECASE)
+_EMAIL_REPLACEMENT = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _PAUSE_MARK = re.compile(
     r"(?P<word>(?<![\w'’])[^\W\d_]+)(?P<mark>[.?])(?:[ \t]+(?P<next>\w[\w'’]*)|[ \t]*$)",
 )
@@ -412,11 +470,23 @@ def remove_fillers(text: str) -> str:
 
 
 def collapse_stutters(text: str) -> str:
-    """A short word said twice or more in a row, kept once: "the the" is "the"."""
-    def collapse(match: re.Match[str]) -> str:
+    """Collapse accidental single-word ("the the") and short phrase ("for the, for the") stutters."""
+    def collapse_word(match: re.Match[str]) -> str:
         return match.group(1) if match.group(1).casefold() in _STUTTER_WORDS else match.group(0)
 
-    return _STUTTER.sub(collapse, text)
+    def collapse_phrase(match: re.Match[str]) -> str:
+        phrase = match.group(1)
+        return phrase if _is_stutter_phrase(phrase) else match.group(0)
+
+    collapsed = _STUTTER.sub(collapse_word, text)
+    return _PHRASE_STUTTER.sub(collapse_phrase, collapsed)
+
+
+def _is_stutter_phrase(phrase: str) -> bool:
+    folded = [word.replace("’", "'").casefold() for word in phrase.split()]
+    if len(set(folded)) < 2 or folded[0] not in _PHRASE_STUTTER_WORDS:
+        return False
+    return sum(word in _PHRASE_STUTTER_WORDS for word in folded) >= 2
 
 
 def apply_spoken_commands(text: str) -> str:
@@ -473,7 +543,13 @@ def _is_pause_mark(text: str, match: re.Match[str]) -> bool:
     if not is_pause_word:
         return False
     sentence = _SENTENCE_START.search(text, 0, match.start())
-    return sentence is not None and _WORD_PATTERN.search(sentence.group(0)) is not None
+    if sentence is None:
+        return False
+    preceding = _WORD_PATTERN.findall(sentence.group(0))
+    if not preceding:
+        return False
+    blocked = _VALID_ENDING_PREDECESSORS.get(word)
+    return blocked is None or preceding[-1].casefold() not in blocked
 
 
 def _capitalized_mid_sentence(text: str) -> set[str]:
@@ -495,15 +571,50 @@ def add_trailing_sentence_space(text: str) -> str:
 
 
 def format_numbers(text: str) -> str:
-    # The stretches between "at one point"s are read apart, so no decimal is read across one.
-    pieces = _AT_ONE_POINT.split(text)
+    # Stretches between shielded idioms/scale words are read apart so alpha2digit never mangles them.
+    pieces = _PROTECTED_NUMBER_SPANS.split(text)
     converted = "".join(
-        piece if index % 2 else alpha2digit(_DOTTED_NUMBER_PATTERN.sub(_format_dotted_number, piece), "en")
+        piece if index % 2 else _format_number_piece(piece)
         for index, piece in enumerate(pieces)
     )
     converted = _PERCENT_PATTERN.sub(r"\1%", converted)
     converted = _DOLLARS_AND_CENTS_PATTERN.sub(_format_dollars_and_cents, converted)
     return _DOLLARS_PATTERN.sub(r"$\1", converted)
+
+
+def _format_number_piece(piece: str) -> str:
+    if not piece:
+        return piece
+    parts = _DECIMAL_SCALE.split(piece)
+    if len(parts) == 1:
+        return _convert_plain_numbers(piece)
+    return "".join(
+        part if index % 3 == 2 else _convert_plain_numbers(part)
+        for index, part in enumerate(parts)
+    )
+
+
+def _convert_plain_numbers(piece: str) -> str:
+    if not piece:
+        return piece
+    labeled = _LABEL_HUNDRED_PERCENT.split(piece)
+    if len(labeled) > 1:
+        return "".join(
+            part if index % 4 == 2 else _convert_number_run(part)
+            for index, part in enumerate(labeled)
+        )
+    return _convert_number_run(piece)
+
+
+def _convert_number_run(piece: str) -> str:
+    if not piece:
+        return piece
+    normalized = _A_SCALE.sub(_replace_a_scale, piece)
+    return alpha2digit(_DOTTED_NUMBER_PATTERN.sub(_format_dotted_number, normalized), "en")
+
+
+def _replace_a_scale(match: re.Match[str]) -> str:
+    return "one" + (match.group(1) or match.group(2))
 
 
 def _format_dotted_number(match: re.Match[str]) -> str:
@@ -714,30 +825,62 @@ def _make_rule_finder(
 def _literal_finder(
     rule: LiteralRule, rule_index: int,
 ) -> Callable[[str], list[_Replacement]]:
-    patterns = tuple(
-        re.compile(
-            _literal_pattern(alias, rule.whole_words),
-            0 if rule.case_sensitive else re.IGNORECASE,
+    consume_period = rule.whole_words and _consumes_trailing_period(rule.replacement)
+    entries = tuple(
+        (
+            alias,
+            re.compile(
+                _literal_pattern(alias, rule.whole_words),
+                0 if rule.case_sensitive else re.IGNORECASE,
+            ),
+            consume_period and not alias[-1:].isspace() and bool(_WORD_PATTERN.match(alias.strip()[-1:])),
         )
         for alias in rule.spoken
     )
 
     def find(text: str) -> list[_Replacement]:
-        return [
-            _Replacement(
-                match.start(),
-                match.end(),
-                rule.replacement,
-                rule_index,
-                glue_left=alias[:1].isspace(),
-                glue_right=alias[-1:].isspace(),
-            )
-            for alias, pattern in zip(rule.spoken, patterns)
-            for match in pattern.finditer(text)
-            if match.start() != match.end()
-        ]
+        replacements: list[_Replacement] = []
+        for alias, pattern, may_consume_period in entries:
+            glue_left = alias[:1].isspace()
+            glue_right = alias[-1:].isspace()
+            for match in pattern.finditer(text):
+                if match.start() == match.end():
+                    continue
+                end = match.end()
+                consumed_period = False
+                if may_consume_period and _has_sentence_final_period(text, end):
+                    end += 1
+                    consumed_period = True
+                replacements.append(
+                    _Replacement(
+                        match.start(),
+                        end,
+                        rule.replacement,
+                        rule_index,
+                        glue_left=glue_left,
+                        glue_right=glue_right,
+                        consumed_period=consumed_period,
+                    )
+                )
+        return replacements
 
     return find
+
+
+def _consumes_trailing_period(replacement: str) -> bool:
+    stripped = replacement.strip()
+    if not stripped:
+        return False
+    if _URL_REPLACEMENT.fullmatch(stripped) or _EMAIL_REPLACEMENT.fullmatch(stripped):
+        return True
+    return _WORD_PATTERN.search(stripped) is None
+
+
+def _has_sentence_final_period(text: str, index: int) -> bool:
+    if text[index:index + 1] != ".":
+        return False
+    following = text[index + 1:index + 2]
+    return not following or following.isspace()
 
 
 def _regex_finder(
@@ -862,6 +1005,7 @@ def _select_replacements(replacements: list[_Replacement]) -> list[_Replacement]
             replacement.priority >= _PHONETIC_PRIORITY_BASE,
             replacement.start,
             -(replacement.end - replacement.start),
+            replacement.consumed_period,
             replacement.priority,
         ),
     )

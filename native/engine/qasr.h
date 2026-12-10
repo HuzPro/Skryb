@@ -26,6 +26,9 @@ QASR_API const char* qasr_stats(QasrEngine* engine);
 // The model's odds of "?" over "." for the last transcript's final punctuation, from the two tokens'
 // logits where it was chosen; -1 when the transcript does not end in "." or "?".
 QASR_API float qasr_question_probability(QasrEngine* engine);
+// JSON array of per-mark punctuation probabilities for the last transcript. Each entry carries
+// "offset" (UTF-8 byte offset), "mark" ("." or "?"), "p_dot", "p_question", "p_comma", and "is_final".
+QASR_API const char* qasr_punctuation_marks(QasrEngine* engine);
 QASR_API void qasr_free(QasrEngine* engine);
 
 #ifdef __cplusplus

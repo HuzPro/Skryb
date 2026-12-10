@@ -156,6 +156,47 @@ class TestFillerRemoval:
         config = DictionaryConfig(options=DictionaryOptions(remove_fillers=True))
         assert TextPipeline.for_streaming(config).process("so the the gate") == "so the gate"
 
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("we were working on we were working on", "we were working on"),
+        ("We were working on we were working on the build.", "We were working on the build. "),
+        ("I don't, I don't think", "I don't think"),
+        ("I don’t, I don’t think so.", "I don’t think so. "),
+        ("for the, for the team", "for the team"),
+        ("For the, for the team.", "For the team. "),
+        ("in the, in the, in the log", "in the log"),
+        ("we we were working on we were working on", "we were working on"),
+        ("so I, so I checked", "so I checked"),
+    ])
+    def test_accidental_short_phrase_repeats_collapse_to_one(self, spoken: str, expected: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
+
+    @pytest.mark.parametrize("spoken", [
+        "It was very, very quiet.",
+        "That is really, really helpful.",
+        "No, no, no.",
+        "No, no, no, no.",
+        "No no no no.",
+        "It is extremely, extremely fast.",
+        "I know, I know.",
+        "My bad, my bad.",
+        "It takes a lot, a lot.",
+        "It is so good, so good.",
+        "Testing one two, one two.",
+    ])
+    def test_deliberate_emphasis_and_content_repeats_never_collapse(self, spoken: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == spoken + " "
+
+    def test_phrase_stutters_stay_when_filler_removal_is_off_and_collapse_in_streaming(self) -> None:
+        assert _batch("for the, for the team") == "for the, for the team"
+        config = DictionaryConfig(options=DictionaryOptions(remove_fillers=True))
+        assert TextPipeline.for_streaming(config).process("for the, for the team") == "for the team"
+
+    def test_thousands_of_phrase_stutters_collapse_cleanly(self) -> None:
+        spoken = " ".join(["for the, for the team"] * 1000)
+        result = _batch(spoken, options=DictionaryOptions(remove_fillers=True))
+        assert result.count("for the team") == 1000
+        assert "for the, for the" not in result
+
 
 class TestSpokenCommands:
     @pytest.mark.parametrize(("spoken", "expected"), [
@@ -343,6 +384,58 @@ class TestPauseBreaks:
 
         assert _batch("Make a plan and um. Do it.", options=options) == "Make a plan and do it. "
 
+    @pytest.mark.parametrize(
+        ("heard", "expected"),
+        [
+            ("I stayed home because. It was raining.", "I stayed home because it was raining. "),
+            ("We shipped it although. There was one warning.", "We shipped it although there was one warning. "),
+            ("Hold the merge unless. Checks pass.", "Hold the merge unless checks pass. "),
+            ("Run the script while. We wait for the build.", "Run the script while we wait for the build. "),
+            ("Check whether. The server is up.", "Check whether the server is up. "),
+            ("Find the account whose. Token expired.", "Find the account whose token expired. "),
+            ("Look into. The memory spike.", "Look into the memory spike. "),
+            ("Copy it onto. The backup drive.", "Copy it onto the backup drive. "),
+            ("Walk through. The release checklist.", "Walk through the release checklist. "),
+            ("Choose between. Plan one and plan two.", "Choose between plan one and plan two. "),
+            ("Split the load among. The workers.", "Split the load among the workers. "),
+            ("It stalled during. The migration.", "It stalled during the migration. "),
+            ("Ship it without. Breaking older builds.", "Ship it without breaking older builds. "),
+            ("Test it against. The staging cluster.", "Test it against the staging cluster. "),
+            ("Move toward. A simpler layout.", "Move toward a simpler layout. "),
+            ("Point it towards. The new host.", "Point it towards the new host. "),
+            ("Cap requests at ten per. Minute.", "Cap requests at ten per minute. "),
+            ("Nothing changed since. Last Tuesday.", "Nothing changed since last Tuesday. "),
+            ("Let me know if. You need anything.", "Let me know if you need anything. "),
+            ("Look into. API latency.", "Look into API latency. "),
+            ("Check whether. I have access.", "Check whether I have access. "),
+        ],
+    )
+    def test_should_join_non_final_pause_breaks_when_followed_by_more_words(
+        self, heard: str, expected: str,
+    ) -> None:
+        assert _batch(heard) == expected
+
+    @pytest.mark.parametrize(
+        "heard",
+        [
+            "Turn it off. Then unplug it. ",
+            "Fix that. Then deploy. ",
+            "What is it like? Tell me. ",
+            "That is what it is. Move on. ",
+            "I went in. It was warm. ",
+            "It took a while. Then it finished. ",
+            "Wait a little while. We can check later. ",
+            "As if. That would ever happen. ",
+            "Things changed ever since. Now it is fast. ",
+            "Somewhere in between. We found a bug. ",
+            "Just because. ",
+            "What are you into? Tell me. ",
+            "Because. I said so. ",
+        ],
+    )
+    def test_should_not_break_legitimate_sentence_endings_on_widened_words(self, heard: str) -> None:
+        assert _batch(heard) == heard
+
 
 class TestRuleStage:
     def test_should_apply_the_longest_multi_alias_literal_match(self) -> None:
@@ -438,6 +531,50 @@ class TestRuleStage:
         )
 
         assert _batch("foo bar", rules) == "bar baz"
+
+    @pytest.mark.parametrize(
+        ("spoken", "rule", "expected"),
+        [
+            ("My site link.", LiteralRule(("my site link",), "https://example.com"), "https://example.com "),
+            ("Check out my site link.", LiteralRule(("my site link",), "https://example.com"), "Check out https://example.com "),
+            ("Check out my site link", LiteralRule(("my site link",), "https://example.com"), "Check out https://example.com"),
+            ("Check out my site link?", LiteralRule(("my site link",), "https://example.com"), "Check out https://example.com? "),
+            ("Check out my site link, please.", LiteralRule(("my site link",), "https://example.com"), "Check out https://example.com, please. "),
+            ("Check out my site link...", LiteralRule(("my site link",), "https://example.com"), "Check out https://example.com... "),
+            ("Check out my site link. Then reply.", LiteralRule(("my site link",), "https://example.com"), "Check out https://example.com Then reply. "),
+            ("Write to my email.", LiteralRule(("my email",), "alex@example.com"), "Write to alex@example.com "),
+            ("Thumbs up.", LiteralRule(("thumbs up",), "👍"), "👍 "),
+            ("Step one right arrow.", LiteralRule(("right arrow",), "->"), "Step one -> "),
+        ],
+    )
+    def test_url_email_emoji_and_symbol_rules_consume_a_sentence_final_period(
+        self, spoken: str, rule: LiteralRule, expected: str,
+    ) -> None:
+        assert _batch(spoken, (rule,)) == expected
+
+    @pytest.mark.parametrize(
+        ("spoken", "rule", "expected"),
+        [
+            ("By the way.", LiteralRule(("by the way",), "btw"), "btw. "),
+            ("We use node js.", LiteralRule(("node js",), "Node.js"), "We use Node.js. "),
+            ("my site link.", LiteralRule(("my site link",), "https://example.com", whole_words=False), "https://example.com. "),
+        ],
+    )
+    def test_word_rules_and_non_whole_word_rules_keep_their_trailing_period(
+        self, spoken: str, rule: LiteralRule, expected: str,
+    ) -> None:
+        assert _batch(spoken, (rule,)) == expected
+
+    def test_explicit_punctuation_bearing_rules_stay_compatible_and_take_precedence(self) -> None:
+        explicit_only = (LiteralRule(("my site link.",), "https://example.com"),)
+        assert _batch("My site link.", explicit_only) == "https://example.com "
+
+        both_rules = (
+            LiteralRule(("my site link",), "https://example.com"),
+            LiteralRule(("my site link.",), "https://custom.example"),
+        )
+        assert _batch("My site link.", both_rules) == "https://custom.example "
+        assert _batch("My site link", both_rules) == "https://example.com"
 
 
 class TestPeopleAndTerms:
@@ -583,6 +720,57 @@ class TestNumbers:
 
     def test_should_leave_number_words_when_the_module_is_off(self) -> None:
         assert _batch("twenty percent") == "twenty percent"
+
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("one point seven billion", "1.7 billion"),
+        ("one billion percent", "one billion percent"),
+        ("hundreds of emails", "hundreds of emails"),
+        ("thousands of users", "thousands of users"),
+        ("millions of rows", "millions of rows"),
+        ("billions of tokens", "billions of tokens"),
+        ("tens of thousands", "tens of thousands"),
+        ("thanks a million", "thanks a million"),
+        ("number ten hundred percent", "number 10 100%"),
+        ("number 10 hundred percent", "number 10 100%"),
+        ("a hundred grams", "100 grams"),
+        ("A hundred grams", "100 grams"),
+        ("Done. A hundred grams.", "Done. 100 grams. "),
+        ("Option A hundred percent", "Option A 100%"),
+        ("a thousand miles", "1000 miles"),
+        ("a hundred and twenty", "120"),
+        ("a hundred percent", "100%"),
+        ("a hundred million", "100 million"),
+        ("a couple hundred", "a couple hundred"),
+        ("a few thousand", "a few thousand"),
+        ("half a hundred", "half a hundred"),
+        ("a hundred-dollar bill", "a hundred-dollar bill"),
+        ("two point five million dollars", "2.5 million dollars"),
+        ("one point five thousand", "1.5 thousand"),
+        ("1.7 billion", "1.7 billion"),
+        ("5 thousand", "5 thousand"),
+        ("number one hundred", "number 100"),
+        ("two hundred percent", "200%"),
+        ("fifty dollars", "$50"),
+        ("twenty percent", "20%"),
+        ("zero point seventeen point one", "0.17.1"),
+        ("he has a point", "he has a point"),
+    ])
+    def test_scale_words_idioms_and_articles_are_formatted_without_mangling(
+        self, spoken: str, expected: str,
+    ) -> None:
+        assert _batch(spoken, options=DictionaryOptions(numbers=True)) == expected
+
+    def test_a_long_dictation_mixing_scales_idioms_and_quantities_formats_every_one(self) -> None:
+        sentence = "Thanks a million for the hundreds of emails on one point seven billion and a hundred grams."
+        spoken = " ".join([sentence] * 1000)
+
+        typed = _batch(spoken, options=DictionaryOptions(numbers=True))
+
+        assert typed.count(
+            "Thanks a million for the hundreds of emails on 1.7 billion and 100 grams."
+        ) == 1000
+        assert "1000000" not in typed
+        assert "a 100" not in typed
 
 
 class TestSpokenVersionNumbers:
