@@ -21,7 +21,7 @@ _WORD_PATTERN = re.compile(r"\w+", re.UNICODE)
 _PROSE_WORD_PATTERN = re.compile(r"\w+(?:['’-]\w+)*", re.UNICODE)
 # A list item's marker at the start of a line: "3. ", "3) ", "- ", "* " or "• ".
 _LIST_MARKER = re.compile(r"^[ \t]*(?:(?P<number>\d+)(?P<dot>[.)])|(?P<bullet>[-*•]))(?:[ \t]+|$)")
-# A leading slash command at the start of a line: "/plan ", "/codex:review ", "/grill-me ".
+# A leading slash command at the start of a line: "/plan ", "/deploy:check ", "/summary ".
 _SLASH_COMMAND_LINE = re.compile(r"^[ \t]*/[A-Za-z][\w:.-]*[ \t]*$")
 # Tokens whose leading lowercase letter is deliberate (URLs, paths, commands, handles, emails).
 _LOWERCASE_TOKEN_PREFIX = re.compile(r"^[ \t]*(?:https?://|www\.|/|@|#|\S+@\S+\.\S+)", re.IGNORECASE)

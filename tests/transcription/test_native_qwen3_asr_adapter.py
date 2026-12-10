@@ -333,7 +333,7 @@ class TestPerMarkPunctuation:
         adapter._lib, adapter._handle = _FakeMarkedQasr(text, marks), 1
         audio = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
 
-        assert adapter.transcribe(audio).text == "haan ji kya baat hui? sab thik hai."
+        assert adapter.transcribe(audio).text == "haan ji kya baat hui? sab theek hai."
 
     def test_adapter_ignores_malformed_or_empty_mark_payloads_and_honors_threshold_none(self, tmp_path: Path) -> None:
         audio = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)

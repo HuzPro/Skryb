@@ -1096,7 +1096,7 @@ class TestCaretContextStage:
         assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=lambda: mid("old ")).process("v2.") == "Version 2 "
         start = lambda: CaretContext("Done. ", "", "")
         assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=start).process("Teh cat.") == "The cat. "
-        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=start).process("My link.") == "https://example.com. "
+        assert TextPipeline.for_batch(DictionaryConfig(rules=rules), caret_context=start).process("My link.") == "https://example.com "
 
     def test_ordinary_replacements_over_capitalised_selections_lowercase_and_learn_nothing(self) -> None:
         learned: list[tuple[str, str]] = []

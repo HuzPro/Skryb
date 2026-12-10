@@ -730,6 +730,7 @@ void QasrEngine::build_punctuation_marks(const std::vector<int>& out, const std:
         if (id >= 0 && id < cfg.vocab)
             raw.append((const char*)vocab.data() + vocab_off[id], vocab_off[id + 1] - vocab_off[id]);
     }
+    trim_incomplete_utf8_tail(raw);
     static const std::string marker = "<asr_text>";
     size_t content_start = 0;
     const size_t at = raw.find(marker);

@@ -541,7 +541,7 @@ class TestColonAndSlashCommandStarts:
             ("/plan ", "", "Check the auth flow.", "Check the auth flow."),
             ("/plan ", "", "check the auth flow.", "Check the auth flow."),
             ("/grill-me ", "", "Let's design the cache.", "Let's design the cache."),
-            ("/codex:review ", "", "Look at casing.", "Look at casing."),
+            ("/deploy:check ", "", "Look at casing.", "Look at casing."),
             ("/plan", "", "Check the auth flow.", " Check the auth flow."),
             ("First line.\n/compact ", "", "Focus on the pipeline.", "Focus on the pipeline."),
             ("/plan Check ", "", "This part.", "this part."),
