@@ -211,6 +211,12 @@ function Shell() {
             </TopBar>
             {/* Each page gets its own scroll area, so only a change of page animates; the panel stays put. */}
             <div className="content-panel flex min-h-0 flex-1 flex-col overflow-hidden">
+              {/* In the panel's flow, so a banner pushes the page down instead of covering its header. */}
+              {install ? (
+                pathname === "/updates" ? null : <InstallBanner view={install} />
+              ) : lost ? (
+                <ConnectionBanner onQuit={windowControls.close} />
+              ) : null}
               <ViewTransition key={pathname} name="page" update="none">
                 <main ref={main} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
                   <Outlet />
@@ -218,11 +224,6 @@ function Shell() {
               </ViewTransition>
             </div>
             {setup ? null : <SaveBar />}
-            {install ? (
-              pathname === "/updates" ? null : <InstallBanner view={install} />
-            ) : lost ? (
-              <ConnectionBanner onQuit={windowControls.close} />
-            ) : null}
           </div>
           <Prompts />
         </div>

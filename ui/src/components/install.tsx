@@ -101,7 +101,7 @@ export function installDescription(view: InstallView): string {
 export function InstallBanner({ view }: { view: InstallView }) {
   const failed = view.progress.step === "failed";
   return (
-    <div role="status" className="absolute inset-x-0 top-10 z-30 flex items-center gap-3 border-b bg-card px-4 py-2.5 shadow-md">
+    <div role="status" className="relative z-10 flex h-10 shrink-0 items-center gap-3 border-b bg-card px-4 shadow-md">
       {failed ? null : <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />}
       <span className="shrink-0 text-[13px] font-medium">{installTitle(view)}</span>
       {failed ? (

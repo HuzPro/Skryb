@@ -474,7 +474,7 @@ export function SaveBar() {
 
 export function ConnectionBanner({ onQuit }: { onQuit: () => void }) {
   return (
-    <div role="alert" className="surface enter-fade absolute inset-x-0 top-10 z-30 flex items-center gap-3 border-b border-destructive/30 bg-popover px-4 py-2.5 shadow-md">
+    <div role="alert" className="surface enter-fade relative z-10 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-popover px-4 py-2.5 shadow-md">
       <CircleAlert className="size-4 shrink-0 text-destructive" />
       <span className="flex-1 text-[13px] font-medium">Skryb is not running</span>
       <span className="text-[12.5px] text-muted-foreground">Start it from the Start menu, then this window reconnects.</span>

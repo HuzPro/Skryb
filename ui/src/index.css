@@ -708,7 +708,6 @@
 ::view-transition {
   pointer-events: none;
 }
-::view-transition-group(page),
 ::view-transition-group(root) {
   animation-duration: var(--page-dur);
 }
@@ -723,6 +722,11 @@
 }
 ::view-transition-new(page) {
   animation: rise-in calc(var(--page-dur) * 0.8) var(--spring) calc(var(--page-dur) * 0.3) both;
+}
+/* The page area jumps to its new place and clips to it, so a page leaving as a banner arrives can't draw over the banner. */
+::view-transition-group(page) {
+  animation: none;
+  overflow: clip;
 }
 
 @media (prefers-reduced-motion: reduce) {
