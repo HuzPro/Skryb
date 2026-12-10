@@ -95,7 +95,7 @@ class MeetingSummary:
     words: int
     has_audio: bool
     has_thumbnail: bool
-    # Seconds of speech: the microphone's lines, and every line; Home's talk share is one over the other.
+    # Seconds of speech: the lines said by Me, and every line; Home's talk share is one over the other.
     me_seconds: float = 0.0
     talk_seconds: float = 0.0
 
@@ -157,7 +157,7 @@ def _summary_for_folder(
         words=sum(len(e.text.split()) for e in entries),
         has_audio=has_audio,
         has_thumbnail=has_thumbnail,
-        me_seconds=sum(max(0.0, e.end - e.start) for e in entries if e.track == "me"),
+        me_seconds=sum(max(0.0, e.end - e.start) for e in entries if e.key.startswith("me:")),
         talk_seconds=sum(max(0.0, e.end - e.start) for e in entries),
     )
 

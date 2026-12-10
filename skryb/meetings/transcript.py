@@ -4,16 +4,21 @@
 in the layout the standalone meeting transcriber wrote, so meetings it saved
 open here unchanged. With Show English on, an Arabic line gets its English
 and a gloss under each word a moment later, and is published again under the
-same id.
+same id. A saved meeting's lines can be corrected by hand: each corrected line
+keeps the words first heard, and the last changes can be undone.
 """
 
+import copy
 import functools
+import itertools
 import json
 import logging
 import os
 import re
 import threading
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -43,7 +48,12 @@ _PAUSE_WORDS = frozenset({
 _DANGLING_PAUSE = re.compile(r"(?<=\s)([^\W\d_]+)\.$")
 _LEADING_WORD = re.compile(r"^([^\W\d_][\w'’]*)")
 _MID_SENTENCE_CAPITAL = re.compile(r"(?<=[\w,;:] )([A-Z][\w'’]*)")
+_UNDO_STEPS = 50
 _logger = logging.getLogger(__name__)
+
+
+class EditRefused(Exception):
+    """A change the transcript can't make as it stands; the message is a sentence to show as is."""
 
 
 def asr_context(people: Path, names: dict[str, str]) -> str | None:
@@ -63,10 +73,15 @@ class Entry:
     # Show English: the line in English, and each written word with its English gloss.
     english: str = ""
     words: list[tuple[str, str]] = field(default_factory=list)
+    # Once someone changed the words: what was first heard, and that it was changed.
+    heard: str = ""
+    edited: bool = False
+    # The speaker someone moved the line to; blank is the one it was heard as (track and speaker).
+    speaker_key: str = ""
 
     @property
     def key(self) -> str:
-        return f"{self.track}:{self.speaker}"
+        return self.speaker_key or f"{self.track}:{self.speaker}"
 
 
 def default_label(key: str) -> str:
@@ -111,26 +126,33 @@ class Transcript:
         self._publish = publish
         self._lock = threading.Lock()
         self._next_id = 0
+        # ponytail: each undo step is a copy of every line and name, so memory and time per change grow with the
+        # meeting's length; keep only the lines each change touched if long meetings make editing slow.
+        self._undo: deque[tuple[list[Entry], dict[str, str]]] = deque(maxlen=_UNDO_STEPS)
+        # transcript.json as this last read or wrote it, to notice another writer.
+        self._written: tuple[int, int] | None = None
 
     @classmethod
     def load(cls, folder: Path, publish: Publish = _ignore) -> "Transcript":
         """A saved meeting, read back; lines that cannot be read are skipped."""
-        data = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError(f"{folder / TRANSCRIPT_JSON} is not a transcript.")
-        transcript = cls(folder, _started(data.get("started"), folder), publish)
-        transcript.entries = sorted(
-            (entry for entry in map(_entry, data.get("entries") or []) if entry is not None),
-            key=lambda entry: entry.start,
-        )
-        names = data.get("names")
-        if isinstance(names, dict):
-            transcript.names = {
-                str(key): str(name) for key, name in names.items()
-                if is_speaker_key(str(key)) and str(name).strip() and str(name) != default_label(str(key))
-            }
-        transcript._next_id = max((entry.id for entry in transcript.entries), default=-1) + 1
+        written = _stamp(folder)
+        started, entries, names = _read(folder)
+        transcript = cls(folder, started, publish)
+        transcript._take(entries, names, written)
         return transcript
+
+    def reload_if_changed(self) -> None:
+        """Read the files again when something else wrote them since this read or wrote them; undo starts over."""
+        with self._lock:
+            written = _stamp(self.folder)
+            if written != self._written:
+                self.started, entries, names = _read(self.folder)
+                self._take(entries, names, written)
+
+    def _take(self, entries: list[Entry], names: dict[str, str], written: tuple[int, int]) -> None:
+        self.entries, self.names, self._written = entries, names, written
+        self._next_id = max((entry.id for entry in entries), default=-1) + 1
+        self._undo.clear()
 
     def label(self, key: str) -> str:
         return self.names.get(key) or default_label(key)
@@ -146,9 +168,11 @@ class Transcript:
             if track == "me" and any(is_echo(entry, e) for e in others):
                 _logger.info("Dropped a microphone line that echoed the speakers.")
                 return
-            echoes = [e for e in others if track == "them" and is_echo(e, entry)]
+            echoes = [e for e in others if track == "them" and not e.edited and is_echo(e, entry)]
             for echo in echoes:
                 self.entries.remove(echo)
+            # A step to undo holds every line, so one taken before this line would take it away again.
+            self._undo.clear()
             published = self._insert_or_merge(entry)
             self._save()
             published_view = self.entry_view(published)
@@ -162,7 +186,7 @@ class Transcript:
             self._publish({"type": "remove", "entry_id": echo.id})
         self._publish({"type": "entry", "entry": published_view})
         if arabic_job is not None and english is not None:
-            english(arabic_job[1], functools.partial(self.annotate, arabic_job[0]))
+            english(arabic_job[1], functools.partial(self.annotate, *arabic_job))
 
     def _insert_or_merge(self, entry: Entry) -> Entry:
         pos = len(self.entries)
@@ -178,7 +202,7 @@ class Transcript:
         return entry
 
     def _can_merge(self, prev: Entry, entry: Entry) -> bool:
-        if prev.key != entry.key:
+        if prev.key != entry.key or prev.edited:
             return False
         if entry.start - prev.end > _MERGE_GAP_SECONDS + 1e-9:
             return False
@@ -194,30 +218,141 @@ class Transcript:
         """Hand every Arabic line still without English to *english*, and each new one from now on; how many went."""
         self.english = english
         with self._lock:
-            waiting = [entry for entry in self.entries if not entry.english and has_arabic(entry.text)]
-        for entry in waiting:
-            english(entry.text, functools.partial(self.annotate, entry.id))
+            waiting = [(entry.id, entry.text) for entry in self.entries if not entry.english and has_arabic(entry.text)]
+        for entry_id, text in waiting:
+            english(text, functools.partial(self.annotate, entry_id, text))
         return len(waiting)
 
-    def annotate(self, entry_id: int, translation: Translation) -> None:
-        """Keep a line's English and gloss, and publish the line again under its id; a line gone since is left alone."""
+    def annotate(self, entry_id: int, source: str, translation: Translation) -> None:
+        """Keep a line's English and gloss, and publish the line again under its id; English for words the line
+        no longer has, or for a line gone since, is left alone."""
         with self._lock:
             entry = next((e for e in self.entries if e.id == entry_id), None)
-            if entry is None:
+            if entry is None or entry.text != source:
                 return
             entry.english, entry.words = translation.english, list(translation.words)
             self._save()
         self._publish({"type": "entry", "entry": self.entry_view(entry)})
 
     def rename(self, key: str, name: str) -> None:
-        with self._lock:
+        with self._changing():
             name = name.strip()
             if name and name != default_label(key):
                 self.names[key] = name
             else:
                 self.names.pop(key, None)
-            self._save()
         self._publish({"type": "names", "names": self.name_view()})
+
+    def edit(self, entry_id: int, text: str) -> None:
+        """New words for a line; the words first heard are kept until the line says them again."""
+        text = text.strip()
+        if not text:
+            raise ValueError("A line can't be blank. Delete it instead.")
+        with self._changing():
+            _retext(self._line(entry_id), text)
+
+    def revert(self, entry_id: int) -> None:
+        """Put back the words a line was first heard as."""
+        with self._changing():
+            entry = self._line(entry_id)
+            if not entry.edited:
+                raise EditRefused("This line hasn't been changed.")
+            _retext(entry, entry.heard)
+
+    def delete(self, entry_id: int) -> None:
+        with self._changing():
+            self.entries.remove(self._line(entry_id))
+
+    def move(self, entry_id: int, key: str) -> None:
+        """Say the line was *key*'s, a speaker already in the meeting or ``"new"`` for a new remote speaker."""
+        with self._changing():
+            entry = self._line(entry_id)
+            _attribute(entry, self._new_speaker() if key == "new" else self._speaker(key))
+
+    def join(self, entry_id: int) -> None:
+        """Put a line's words on the end of the line above it, whoever said that one."""
+        with self._changing():
+            entry = self._line(entry_id)
+            index = self.entries.index(entry)
+            if index == 0:
+                raise EditRefused("The first line has no line above it to join.")
+            above = self.entries[index - 1]
+            above.heard = f"{above.heard or above.text} {entry.heard or entry.text}"
+            above.text = f"{above.text} {entry.text}"
+            above.end = max(above.end, entry.end)
+            above.edited = True
+            del self.entries[index]
+
+    def replace(self, find: str, replacement: str) -> int:
+        """Swap every whole-word *find*, in any case, for *replacement* in every line; how many lines changed.
+        A line the swap would leave blank keeps its words."""
+        find, replacement = find.strip(), replacement.strip()
+        if not find:
+            raise ValueError("Say which words to replace.")
+        pattern = re.compile(rf"(?<!\w){re.escape(find)}(?!\w)", re.IGNORECASE)
+        changed = 0
+        with self._changing():
+            for entry in self.entries:
+                text = " ".join(pattern.sub(lambda _match: replacement, entry.text).split())
+                if text and text != entry.text:
+                    _retext(entry, text)
+                    changed += 1
+        return changed
+
+    def merge(self, source: str, target: str) -> None:
+        """Every line of speaker *source* becomes *target*'s; *source*'s name goes."""
+        with self._changing():
+            if source == target or not {source, target} <= set(self.name_view()):
+                raise ValueError("Pick two different speakers in this meeting to merge.")
+            for entry in self.entries:
+                if entry.key == source:
+                    _attribute(entry, target)
+            self.names.pop(source, None)
+
+    def undo(self) -> None:
+        """Lines and names back as they were before the last change or speaker rename."""
+        with self._lock:
+            if not self._undo:
+                raise EditRefused("Nothing to undo.")
+            self.entries, self.names = self._undo.pop()
+            self._save()
+
+    @contextmanager
+    def _changing(self) -> Iterator[None]:
+        """One change, made under the lock: kept for undo and saved when it changed anything. A line whose words
+        changed loses its English, and asks for it again while Show English is on."""
+        with self._lock:
+            before = ([copy.copy(e) for e in self.entries], dict(self.names))
+            yield
+            if (self.entries, self.names) == before:
+                return
+            said = {e.id: e.text for e in before[0]}
+            retexted = [e for e in self.entries if said.get(e.id, e.text) != e.text]
+            for entry in retexted:
+                entry.english, entry.words = "", []
+            self._undo.append(before)
+            self._save()
+            english = self.english
+            arabic = [(e.id, e.text) for e in retexted if has_arabic(e.text)]
+        if english is not None:
+            for entry_id, text in arabic:
+                english(text, functools.partial(self.annotate, entry_id, text))
+
+    def _line(self, entry_id: int) -> Entry:
+        entry = next((e for e in self.entries if e.id == entry_id), None)
+        if entry is None:
+            raise LookupError("That line isn't in this meeting any more.")
+        return entry
+
+    def _speaker(self, key: str) -> str:
+        """*key*, when it is a speaker in this meeting; Me always is."""
+        if key != "me:0" and key not in self.name_view():
+            raise LookupError("That speaker isn't in this meeting.")
+        return key
+
+    def _new_speaker(self) -> str:
+        used = set(self.name_view())
+        return next(key for key in (f"them:{n}" for n in itertools.count()) if key not in used)
 
     def entry_view(self, entry: Entry) -> Event:
         return {**asdict(entry), "key": entry.key}
@@ -233,6 +368,7 @@ class Transcript:
                 "started": self.started.isoformat(timespec="seconds"),
                 "names": self.name_view(),
                 "entries": [self.entry_view(e) for e in self.entries],
+                "undoable": len(self._undo),
             }
 
     def markdown(self) -> str:
@@ -260,7 +396,19 @@ class Transcript:
             "entries": [asdict(e) for e in self.entries],
         }
         write_atomic(self.folder / TRANSCRIPT_JSON, json.dumps(data, indent=1, ensure_ascii=False))
+        self._written = _stamp(self.folder)
         write_atomic(self.folder / TRANSCRIPT_MD, self.markdown())
+
+
+def _retext(entry: Entry, text: str) -> None:
+    """New words for *entry*; words that are what was first heard read as never changed."""
+    heard = entry.heard or entry.text
+    entry.text = text
+    entry.heard, entry.edited = ("", False) if text == heard else (heard, True)
+
+
+def _attribute(entry: Entry, key: str) -> None:
+    entry.speaker_key = "" if key == f"{entry.track}:{entry.speaker}" else key
 
 
 def _join_turn_text(first: str, second: str) -> str:
@@ -294,6 +442,28 @@ def write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _stamp(folder: Path) -> tuple[int, int]:
+    """When transcript.json was last written, and its size."""
+    written = (folder / TRANSCRIPT_JSON).stat()
+    return written.st_mtime_ns, written.st_size
+
+
+def _read(folder: Path) -> tuple[datetime, list[Entry], dict[str, str]]:
+    data = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{folder / TRANSCRIPT_JSON} is not a transcript.")
+    entries = sorted(
+        (entry for entry in map(_entry, data.get("entries") or []) if entry is not None),
+        key=lambda entry: entry.start,
+    )
+    names = data.get("names")
+    names = {str(key): str(name) for key, name in names.items()} if isinstance(names, dict) else {}
+    return _started(data.get("started"), folder), entries, {
+        key: name for key, name in names.items()
+        if is_speaker_key(key) and name.strip() and name != default_label(key)
+    }
+
+
 def _started(value: object, folder: Path) -> datetime:
     if isinstance(value, str):
         try:
@@ -314,6 +484,12 @@ def _entry(raw: object) -> Entry | None:
         )
     except (KeyError, TypeError, ValueError):
         return None
+    heard = raw.get("heard")
+    if isinstance(heard, str) and heard.strip() and raw.get("edited") is True:
+        entry.heard, entry.edited = heard, True
+    speaker_key = raw.get("speaker_key")
+    if isinstance(speaker_key, str) and is_speaker_key(speaker_key):
+        _attribute(entry, speaker_key)
     return entry if entry.track in _TRACKS else None
 
 

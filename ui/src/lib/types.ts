@@ -273,6 +273,9 @@ export interface MeetingEntry {
   english?: string;
   /** Each written word with its English gloss, in the order written. */
   words?: [string, string][];
+  /** The text as first transcribed, once someone has changed it; empty while it is as heard. */
+  heard?: string;
+  edited?: boolean;
 }
 
 /** An Arabic line's English, and each written word with its gloss. */
@@ -302,6 +305,8 @@ export interface MeetingTranscript {
   /** Every speaker's shown name: the name given, else "Speaker N" or "Me". */
   names: Record<string, string>;
   entries: MeetingEntry[];
+  /** How many changes to a saved meeting Undo can take back. */
+  undoable?: number;
 }
 
 export type MeetingStatus = "Starting" | "Loading models" | "Recording" | "Reading the file" | "Transcribing" | "Finishing" | "Saved";

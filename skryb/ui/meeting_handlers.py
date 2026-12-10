@@ -1,38 +1,37 @@
 """The Meetings window's endpoints: start and stop, a file to transcribe, the live meeting, and the saved ones.
 
 The live meeting's lines, names and status reach the window as ``meeting``
-server events; a saved meeting is read from its folder on request.
+server events. A saved meeting is read from its folder once and kept, so
+corrections, names and English arriving together all land in the one copy.
+A saved meeting can be played and corrected; one still being recorded or
+transcribed can't, since Skryb would record its own playback.
 """
 
-from __future__ import annotations
-
-import json
 import logging
-import math
+import os
+import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.recycle_bin import move_to_recycle_bin
 from skryb.meetings.model_files import MeetingModelFiles
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import MeetingSummaryCache, meeting_folder, rename_meeting
-from skryb.meetings.transcript import English, Transcript, is_speaker_key
+from skryb.meetings.transcript import EditRefused, English, Transcript, is_speaker_key
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route
 from skryb.ui.event_hub import EventHub
 from skryb.ui.shapes import Fields
-
-if TYPE_CHECKING:
-    import numpy as np
 
 THUMBNAIL_JPG = "thumbnail.jpg"
 
 _logger = logging.getLogger(__name__)
 
 _NAME_CHARS = 60
-# A line's times come from the speech detector, which can clip the first and last sound; play a little either side.
-_PLAY_MARGIN_SECONDS = 0.2
+_STILL_RECORDING = "This meeting is still being recorded or transcribed. Stop it first."
+_BYTE_RANGE = re.compile(r"bytes=([0-9]{1,15})-([0-9]{0,15})")
+_LINE_ID = re.compile(r"[0-9]{1,15}")
 _NO_CONTENT = ApiResponse(204)
 _ACCEPTED = ApiResponse(202)
 _IN_BACKGROUND = ThreadedActionDispatcher()
@@ -65,6 +64,11 @@ class MeetingApi:
         self._run_in_background = run_in_background
         self._recycle = recycle
         self._meetings_cache = MeetingSummaryCache(cache_path=cache_path)
+        # Each saved meeting's one transcript, by its folder.
+        # ponytail: kept until Skryb quits or the meeting is renamed or deleted, undo steps and all; let the least
+        # recently opened go if opening hundreds of meetings in one run makes memory grow.
+        self._kept: dict[str, Transcript] = {}
+        self._keeping = threading.Lock()
 
     def routes(self) -> list[Route]:
         return [
@@ -77,12 +81,20 @@ class MeetingApi:
             ("POST", "/api/meetings/folder/open", self._open_meetings_folder),
             ("GET", "/api/meetings/{id}", self._read),
             ("GET", "/api/meetings/{id}/thumbnail", self._thumbnail),
-            ("GET", "/api/meetings/{id}/audio", self._audio),
+            ("GET", "/api/meetings/{id}/audio.wav", self._audio),
             ("POST", "/api/meetings/{id}/english", self._request_english),
             ("POST", "/api/meetings/{id}/rename", self._rename),
             ("POST", "/api/meetings/{id}/name", self._rename_meeting),
             ("DELETE", "/api/meetings/{id}", self._delete_meeting),
             ("POST", "/api/meetings/{id}/open", self._open_meeting),
+            ("POST", "/api/meetings/{id}/lines/{entry_id}/text", self._edit_line),
+            ("POST", "/api/meetings/{id}/lines/{entry_id}/revert", self._revert_line),
+            ("DELETE", "/api/meetings/{id}/lines/{entry_id}", self._delete_line),
+            ("POST", "/api/meetings/{id}/lines/{entry_id}/speaker", self._move_line),
+            ("POST", "/api/meetings/{id}/lines/{entry_id}/join", self._join_line),
+            ("POST", "/api/meetings/{id}/replace", self._replace),
+            ("POST", "/api/meetings/{id}/speakers/merge", self._merge_speakers),
+            ("POST", "/api/meetings/{id}/undo", self._undo),
         ]
 
     def publish(self, event: dict[str, object]) -> None:
@@ -144,10 +156,7 @@ class MeetingApi:
         return _NO_CONTENT
 
     def _read(self, request: ApiRequest) -> ApiResponse:
-        live = self._recorder.live_session(request.params["id"])
-        if live is not None:
-            return ApiResponse(200, live.transcript.view())
-        return ApiResponse(200, self._saved(request).view())
+        return ApiResponse(200, self._transcript(request).view())
 
     def _thumbnail(self, request: ApiRequest) -> ApiResponse:
         """The JPEG kept from the video the meeting was made from."""
@@ -159,31 +168,40 @@ class MeetingApi:
         return ApiResponse(200, jpeg, "image/jpeg")
 
     def _audio(self, request: ApiRequest) -> ApiResponse:
-        """``?start=&end=`` seconds of the meeting, every track mixed, as WAV; works while it still records."""
-        start, end = _stretch_request(request.query)
+        """The whole saved meeting, every track mixed, as a WAV read as it is sent; a ``Range`` header gets
+        those bytes of it, so a player can seek."""
+        from skryb.meetings.playback import WAV_HEADER_BYTES, wav_bytes
+
+        self._refuse_while_recording(request)
+        paths, rate, samples = self._recording(request)
+        size = WAV_HEADER_BYTES + 2 * samples
+        wanted = _byte_range(request.headers.get("range", ""), size)
+        if wanted is None:
+            return ApiResponse(
+                200, wav_bytes(paths, rate, samples, 0, size - 1), "audio/wav", (("Accept-Ranges", "bytes"),), size,
+            )
+        first, last = wanted
+        if first > last:
+            return ApiResponse(416, b"", headers=(("Content-Range", f"bytes */{size}"),))
+        return ApiResponse(
+            206, wav_bytes(paths, rate, samples, first, last), "audio/wav",
+            (("Accept-Ranges", "bytes"), ("Content-Range", f"bytes {first}-{last}/{size}")), last - first + 1,
+        )
+
+    def _recording(self, request: ApiRequest) -> tuple[list[Path], int, int]:
+        from skryb.meetings.playback import recording
+
+        folder = self._meeting_folder(request)
         try:
-            audio = self._audio_between(request, start - _PLAY_MARGIN_SECONDS, end + _PLAY_MARGIN_SECONDS)
-        except (OSError, RuntimeError) as exc:  # soundfile's errors are RuntimeErrors
+            return recording(folder)
+        except (OSError, RuntimeError, ValueError) as exc:  # soundfile's errors are RuntimeErrors
             raise ApiError(404, "This meeting's recording can't be played.", str(exc)) from exc
-        from skryb.meetings.playback import wav
-
-        return ApiResponse(200, wav(audio), "audio/wav")
-
-    def _audio_between(self, request: ApiRequest, start: float, end: float) -> np.ndarray:
-        start = max(0.0, start)
-        live = self._recorder.live_session(request.params["id"])
-        if live is not None:
-            return live.audio_between(start, end)
-        from skryb.meetings.playback import read_mixed
-
-        return read_mixed(self._meeting_folder(request), start, end)
 
     def _rename(self, request: ApiRequest) -> ApiResponse:
         key, name = _rename_request(request.body)
         if not is_speaker_key(key):
             raise ApiError(400, "That is not a speaker in this meeting.")
-        live = self._recorder.live_session(request.params["id"])
-        transcript = live.transcript if live is not None else self._saved(request, publish=self.publish)
+        transcript = self._transcript(request)
         try:
             transcript.rename(key, name)
         except OSError as exc:
@@ -195,11 +213,87 @@ class MeetingApi:
         english = self._english()
         if english is None:
             raise ApiError(409, "Show English is off, or its model hasn't finished downloading.")
+        return ApiResponse(200, {"lines": self._transcript(request).request_english(english)})
+
+    def _edit_line(self, request: ApiRequest) -> ApiResponse:
+        (text,) = _text_fields(request.body, ("text",), "Say what the line should say.")
+        return self._change(request, lambda transcript: transcript.edit(_line_id(request), text))
+
+    def _revert_line(self, request: ApiRequest) -> ApiResponse:
+        return self._change(request, lambda transcript: transcript.revert(_line_id(request)))
+
+    def _delete_line(self, request: ApiRequest) -> ApiResponse:
+        return self._change(request, lambda transcript: transcript.delete(_line_id(request)))
+
+    def _move_line(self, request: ApiRequest) -> ApiResponse:
+        (key,) = _text_fields(request.body, ("key",), "Say who said the line.")
+        if key != "new" and not is_speaker_key(key):
+            raise ApiError(400, "That is not a speaker in this meeting.")
+        return self._change(request, lambda transcript: transcript.move(_line_id(request), key))
+
+    def _join_line(self, request: ApiRequest) -> ApiResponse:
+        return self._change(request, lambda transcript: transcript.join(_line_id(request)))
+
+    def _replace(self, request: ApiRequest) -> ApiResponse:
+        find, replacement = _text_fields(request.body, ("find", "replace"), "Say which words to replace, and with what.")
+        return self._change(request, lambda transcript: {"changed": transcript.replace(find, replacement)})
+
+    def _merge_speakers(self, request: ApiRequest) -> ApiResponse:
+        source, target = _text_fields(request.body, ("from", "into"), "Say which speaker to merge into which.")
+        return self._change(request, lambda transcript: transcript.merge(source, target))
+
+    def _undo(self, request: ApiRequest) -> ApiResponse:
+        return self._change(request, lambda transcript: transcript.undo())
+
+    def _change(self, request: ApiRequest, change: Callable[[Transcript], dict[str, object] | None]) -> ApiResponse:
+        """Make *change* to a saved meeting's transcript; the answer is all of the transcript after it."""
+        transcript = self._editable(request)
+        try:
+            extra = change(transcript)
+        except LookupError as exc:
+            raise ApiError(404, str(exc)) from exc
+        except EditRefused as exc:
+            raise ApiError(409, str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except OSError as exc:
+            raise ApiError(400, f"Could not save the change: {exc}") from exc
+        return ApiResponse(200, {**transcript.view(), **(extra or {})})
+
+    def _editable(self, request: ApiRequest) -> Transcript:
+        """A saved meeting's transcript; a line whose words change asks for English again while Show English is on."""
+        self._refuse_while_recording(request)
+        transcript = self._transcript(request)
+        transcript.english = self._english()
+        return transcript
+
+    def _refuse_while_recording(self, request: ApiRequest) -> None:
+        """Skryb records what the speakers play, so a meeting it is still recording is neither played nor changed."""
         live = self._recorder.live_session(request.params["id"])
-        # ponytail: a saved meeting gets its own Transcript here, so a rename saved while its lines are
-        # translated can be written over by the next line; share one instance per meeting if that bites.
-        transcript = live.transcript if live is not None else self._saved(request, publish=self.publish)
-        return ApiResponse(200, {"lines": transcript.request_english(english)})
+        if live is not None and live.status != "Saved":
+            raise ApiError(409, _STILL_RECORDING)
+
+    def _transcript(self, request: ApiRequest) -> Transcript:
+        """The meeting's one transcript: the recorder's while it holds the meeting, else the one kept for it."""
+        live = self._recorder.live_session(request.params["id"])
+        if live is not None:
+            return live.transcript
+        folder = self._meeting_folder(request)
+        with self._keeping:
+            try:
+                transcript = self._up_to_date(folder, self._kept.get(os.path.normcase(folder)))
+            except (OSError, ValueError) as exc:
+                raise ApiError(400, f"That meeting's transcript could not be read: {exc}") from exc
+            self._kept[os.path.normcase(folder)] = transcript
+        return transcript
+
+    def _up_to_date(self, folder: Path, kept: Transcript | None) -> Transcript:
+        """*kept*, read again if its files changed under it, or the meeting read for the first time."""
+        if kept is not None:
+            kept.reload_if_changed()
+            return kept
+        meeting_id = folder.name
+        return Transcript.load(folder, lambda event: self.publish({**event, "id": meeting_id}))
 
     def _rename_meeting(self, request: ApiRequest) -> ApiResponse:
         name = _name_request(request.body)
@@ -221,12 +315,14 @@ class MeetingApi:
         return _NO_CONTENT
 
     def _released_folder(self, request: ApiRequest) -> Path:
-        """A saved meeting's folder, once the recorder no longer holds it."""
+        """A saved meeting's folder, once neither the recorder nor this keeps its transcript."""
         folder = self._meeting_folder(request)
         try:
             self._recorder.let_go(folder.name)
         except MeetingError as exc:
             raise ApiError(400, str(exc)) from exc
+        with self._keeping:
+            self._kept.pop(os.path.normcase(folder), None)
         return folder
 
     def _open_meeting(self, request: ApiRequest) -> ApiResponse:
@@ -238,16 +334,6 @@ class MeetingApi:
         if folder is None:
             raise ApiError(404, "That meeting is no longer in the meetings folder.")
         return folder
-
-    def _saved(self, request: ApiRequest, publish: Callable[[dict[str, object]], None] | None = None) -> Transcript:
-        folder = self._meeting_folder(request)
-        try:
-            if publish is None:
-                return Transcript.load(folder)
-            meeting_id = folder.name
-            return Transcript.load(folder, lambda event: publish({**event, "id": meeting_id}))
-        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ApiError(400, f"That meeting's transcript could not be read: {exc}") from exc
 
 
 def _file_request(body: object) -> tuple[Path, str]:
@@ -261,14 +347,28 @@ def _file_request(body: object) -> tuple[Path, str]:
     return path, language
 
 
-def _stretch_request(query: dict[str, str]) -> tuple[float, float]:
+def _byte_range(header: str, size: int) -> tuple[int, int] | None:
+    """The first and last byte a ``bytes=a-b`` or ``bytes=a-`` range asks for, the last cut to *size*; none for
+    no range or a kind this doesn't serve, which gets the whole file."""
+    match = _BYTE_RANGE.fullmatch(header.strip())
+    if match is None:
+        return None
+    last = int(match[2]) if match[2] else size - 1
+    return int(match[1]), min(last, size - 1)
+
+
+def _line_id(request: ApiRequest) -> int:
+    """The line named in the address; one that can't be a line's id is a line not in the meeting."""
+    raw = request.params["entry_id"]
+    return int(raw) if _LINE_ID.fullmatch(raw) else -1
+
+
+def _text_fields(body: object, keys: tuple[str, ...], error: str) -> list[str]:
     try:
-        start, end = float(query["start"]), float(query["end"])
-    except (KeyError, ValueError) as exc:
-        raise ApiError(400, "Say which part of the meeting to play.", str(exc)) from exc
-    if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
-        raise ApiError(400, "Say which part of the meeting to play.", f"start={start}, end={end}")
-    return start, end
+        fields = Fields(body, "body")
+        return [fields.text(key) for key in keys]
+    except ValueError as exc:
+        raise ApiError(400, error, str(exc)) from exc
 
 
 def _name_request(body: object) -> str:

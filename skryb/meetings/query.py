@@ -271,7 +271,9 @@ def _entry(raw: object, names: dict[str, str]) -> Line | None:
         return None
     try:
         track, speaker = str(raw["track"]), int(raw["speaker"])
-        key = f"{track}:{speaker}"
+        # A line someone moved to another speaker is theirs.
+        moved = raw.get("speaker_key")
+        key = moved if isinstance(moved, str) and is_speaker_key(moved) else f"{track}:{speaker}"
         line = Line(
             entry_id=int(raw["id"]), key=key, speaker=names.get(key) or default_label(key),
             start=float(raw["start"]), end=float(raw["end"]), text=str(raw["text"]),

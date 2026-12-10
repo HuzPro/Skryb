@@ -1,11 +1,17 @@
 """The Meetings window's endpoints over loopback HTTP, recording through fake devices and models."""
 
+import http.client
 import io
 import json
+import logging
+import os
+import struct
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +109,25 @@ class MeetingRig:
         except urllib.error.HTTPError as error:
             with error:
                 return error.code, error.headers.get("Content-Type", ""), error.read()
+
+    def sound(
+        self, meeting_id: str, byte_range: str | None = None, *, token: str | None = None, method: str = "GET",
+    ) -> tuple[int, Message, bytes]:
+        """The meeting's ``audio.wav``, with the token as a bearer header, or in the address when *token* is given."""
+        address = urllib.request.quote(f"/api/meetings/{meeting_id}/audio.wav")
+        headers = {} if token is not None else {"Authorization": f"Bearer {self.server.token}"}
+        if byte_range is not None:
+            headers["Range"] = byte_range
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.server.port}{address}{'' if token is None else f'?token={token}'}",
+            headers=headers, method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS) as response:
+                return response.status, response.headers, response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.headers, error.read()
 
     def events(self) -> EventStream:
         return EventStream(f"http://127.0.0.1:{self.server.port}/api/events?token={self.server.token}")
@@ -492,15 +517,20 @@ def test_only_a_meeting_s_own_thumbnail_can_be_fetched(rig: MeetingRig, tmp_path
     assert status == 404 and content_type != "image/jpeg"
 
 
-# -- playing a stretch of a meeting --------------------------------------------------------
+
+
+# -- playing a saved meeting --------------------------------------------------------------
 
 _RATE = 16000
+_PLAYED = "2026-10-16 20-20 Ops Onboarding"
+_FIVE_SECONDS = 44 + 2 * 5 * _RATE
+_STILL_RECORDING = "This meeting is still being recorded or transcribed. Stop it first."
 
 
-def _write_track(folder: Path, track: str, audio: np.ndarray) -> None:
+def _write_track(folder: Path, track: str, audio: np.ndarray, rate: int = _RATE) -> None:
     import soundfile
 
-    soundfile.write(folder / f"{track}.flac", audio, _RATE, format="FLAC")
+    soundfile.write(folder / f"{track}.flac", audio, rate, format="FLAC")
 
 
 def _wav(body: bytes) -> np.ndarray:
@@ -511,81 +541,482 @@ def _wav(body: bytes) -> np.ndarray:
     return audio
 
 
-def test_a_line_plays_both_sides_mixed_with_a_fifth_of_a_second_either_side(rig: MeetingRig) -> None:
-    folder = rig.saved_meeting("2026-10-16 20-20 Ops Onboarding", [("them", 0, 1.0, "Welcome aboard."), ("me", 0, 3.0, "Thanks.")])
-    # Each track changes level every second, so a wrong offset or a missing track shows.
+def _two_sides(rig: MeetingRig) -> Path:
+    """Five seconds; each side changes level every second, so a wrong offset or a missing side shows."""
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 1.0, "Welcome aboard."), ("me", 0, 3.0, "Thanks.")])
     _write_track(folder, "them", np.repeat(np.array([0.1, 0.2, 0.3, 0.4, 0.5], np.float32), _RATE))
     _write_track(folder, "me", np.repeat(np.array([0.0, 0.01, 0.02, 0.03, 0.04], np.float32), _RATE))
+    return folder
 
-    status, kind, body = rig.fetch("/api/meetings/2026-10-16 20-20 Ops Onboarding/audio?start=1.5&end=2.5")
+
+def test_the_whole_meeting_plays_as_one_wav_with_both_sides_mixed(rig: MeetingRig) -> None:
+    _two_sides(rig)
+
+    status, headers, body = rig.sound(_PLAYED)
+
+    assert status == 200
+    assert (headers["Content-Type"], headers["Accept-Ranges"]) == ("audio/wav", "bytes")
+    assert int(headers["Content-Length"]) == len(body) == _FIVE_SECONDS
     audio = _wav(body)
+    assert len(audio) == 5 * _RATE
+    assert [float(audio[s * _RATE:(s + 1) * _RATE].mean()) for s in range(5)] == pytest.approx(
+        [0.1, 0.21, 0.32, 0.43, 0.54], abs=2e-3,
+    )
 
-    assert status == 200 and kind == "audio/wav"
-    assert len(audio) == round(1.4 * _RATE)
-    assert audio[0] == pytest.approx(0.21, abs=2e-3) and audio[-1] == pytest.approx(0.32, abs=2e-3)
+
+@pytest.mark.parametrize(("second", "level"), [(0.0, 0.1), (1.0, 0.21), (2.5, 0.32), (3.0, 0.43), (4.0, 0.54), (4.99994, 0.54)])
+def test_byte_44_plus_two_for_every_sample_is_that_moment_of_the_meeting(rig: MeetingRig, second: float, level: float) -> None:
+    _two_sides(rig)
+    offset = 44 + 2 * int(second * _RATE)
+
+    status, headers, body = rig.sound(_PLAYED, f"bytes={offset}-{offset + 1}")
+
+    assert status == 206
+    assert (headers["Content-Range"], headers["Content-Length"]) == (f"bytes {offset}-{offset + 1}/{_FIVE_SECONDS}", "2")
+    assert struct.unpack("<h", body)[0] / 32768 == pytest.approx(level, abs=2e-3)
 
 
-def test_a_stretch_at_the_very_start_or_past_the_end_plays_only_what_was_recorded(rig: MeetingRig) -> None:
-    folder = rig.saved_meeting("2026-10-16 20-20 Ops Onboarding", [("them", 0, 0.0, "Hi.")])
-    _write_track(folder, "them", np.full(2 * _RATE, 0.5, np.float32))
+def test_the_first_44_bytes_are_a_wav_header_for_the_whole_meeting(rig: MeetingRig) -> None:
+    _two_sides(rig)
 
-    first = _wav(rig.fetch("/api/meetings/2026-10-16 20-20 Ops Onboarding/audio?start=0&end=1")[2])
-    last = _wav(rig.fetch("/api/meetings/2026-10-16 20-20 Ops Onboarding/audio?start=1.5&end=9000")[2])
-    after = rig.fetch("/api/meetings/2026-10-16 20-20 Ops Onboarding/audio?start=10&end=11")
+    status, headers, body = rig.sound(_PLAYED, "bytes=0-43")
 
-    assert len(first) == round(1.2 * _RATE)  # nothing before 0:00 to add
-    assert len(last) == round(0.7 * _RATE)
-    assert after[0] == 200 and len(_wav(after[2])) == 0
+    assert status == 206 and headers["Content-Range"] == f"bytes 0-43/{_FIVE_SECONDS}"
+    riff, riff_size, wave, fmt, fmt_size, pcm, channels, rate, byte_rate, block, bits, data, data_size = struct.unpack(
+        "<4sI4s4sIHHIIHH4sI", body,
+    )
+    assert (riff, wave, fmt, data) == (b"RIFF", b"WAVE", b"fmt ", b"data")
+    assert (riff_size, fmt_size, pcm, channels, rate, byte_rate, block, bits, data_size) == (
+        _FIVE_SECONDS - 8, 16, 1, 1, _RATE, 2 * _RATE, 2, 16, 2 * 5 * _RATE,
+    )
+
+
+def test_any_range_is_exactly_those_bytes_of_the_whole_file(rig: MeetingRig) -> None:
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
+    # Every sample differs, and the sound is read in pieces of 32768 samples, so a misplaced byte shows.
+    _write_track(folder, "them", (np.sin(np.arange(5 * _RATE) / 7) * 0.6).astype(np.float32))
+    _write_track(folder, "me", (np.cos(np.arange(3 * _RATE) / 11) * 0.3).astype(np.float32))
+    whole = rig.sound(_PLAYED)[2]
+    piece = 44 + 2 * 32768
+    me_ends = 44 + 2 * 3 * _RATE
+
+    for first, last in [
+        (0, 0), (1, 2), (43, 44), (45, 46), (piece - 1, piece + 2), (me_ends - 3, me_ends + 2),
+        (1, _FIVE_SECONDS - 2), (_FIVE_SECONDS - 1, _FIVE_SECONDS - 1),
+    ]:
+        status, headers, body = rig.sound(_PLAYED, f"bytes={first}-{last}")
+        assert (status, body) == (206, whole[first:last + 1])
+        assert int(headers["Content-Length"]) == last - first + 1
+
+
+def test_a_range_from_the_middle_runs_to_the_end(rig: MeetingRig) -> None:
+    _two_sides(rig)
+    whole = rig.sound(_PLAYED)[2]
+
+    status, headers, body = rig.sound(_PLAYED, "bytes=80001-")
+
+    assert status == 206 and headers["Content-Range"] == f"bytes 80001-{_FIVE_SECONDS - 1}/{_FIVE_SECONDS}"
+    assert body == whole[80001:]
+
+
+def test_a_range_running_past_the_end_stops_at_the_end(rig: MeetingRig) -> None:
+    _two_sides(rig)
+    whole = rig.sound(_PLAYED)[2]
+
+    status, headers, body = rig.sound(_PLAYED, f"bytes=100-{_FIVE_SECONDS + 5000}")
+
+    assert status == 206 and headers["Content-Range"] == f"bytes 100-{_FIVE_SECONDS - 1}/{_FIVE_SECONDS}"
+    assert body == whole[100:]
+
+
+@pytest.mark.parametrize("byte_range", [
+    f"bytes={_FIVE_SECONDS}-", f"bytes={_FIVE_SECONDS}-{_FIVE_SECONDS + 10}", "bytes=900000000000-", "bytes=50-10",
+])
+def test_a_range_that_starts_past_the_end_is_refused_with_416(rig: MeetingRig, byte_range: str) -> None:
+    _two_sides(rig)
+
+    status, headers, _body = rig.sound(_PLAYED, byte_range)
+
+    assert status == 416 and headers["Content-Range"] == f"bytes */{_FIVE_SECONDS}"
+
+
+@pytest.mark.parametrize("byte_range", ["", "bytes=-500", "bytes=0-1,5-9", "items=0-5", "bytes=abc-", "bytes= 5-9"])
+def test_a_range_of_a_kind_not_served_gets_the_whole_meeting(rig: MeetingRig, byte_range: str) -> None:
+    _two_sides(rig)
+
+    status, _headers, body = rig.sound(_PLAYED, byte_range)
+
+    assert status == 200 and len(body) == _FIVE_SECONDS
+
+
+@pytest.mark.parametrize(("me_seconds", "them_seconds"), [(1, 3), (3, 1)])
+def test_a_side_that_ends_first_is_silence_for_the_rest_of_the_meeting(rig: MeetingRig, me_seconds: int, them_seconds: int) -> None:
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
+    _write_track(folder, "me", np.full(me_seconds * _RATE, 0.3, np.float32))
+    _write_track(folder, "them", np.full(them_seconds * _RATE, 0.1, np.float32))
+
+    audio = _wav(rig.sound(_PLAYED)[2])
+
+    assert len(audio) == 3 * _RATE
+    assert audio[:_RATE] == pytest.approx(0.4, abs=2e-3)
+    assert audio[-_RATE:] == pytest.approx(0.3 if me_seconds > them_seconds else 0.1, abs=2e-3)
+
+
+def test_a_side_that_recorded_nothing_leaves_the_other_to_play(rig: MeetingRig) -> None:
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
+    (folder / "me.flac").write_bytes(b"")
+    _write_track(folder, "them", np.full(_RATE, 0.25, np.float32))
+
+    audio = _wav(rig.sound(_PLAYED)[2])
+
+    assert len(audio) == _RATE and audio == pytest.approx(0.25, abs=2e-3)
 
 
 def test_two_loud_sides_together_are_held_at_full_scale_instead_of_wrapping_round(rig: MeetingRig) -> None:
-    folder = rig.saved_meeting("2026-10-16 20-20 Ops Onboarding", [("them", 0, 0.0, "Hi.")])
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
     _write_track(folder, "them", np.full(_RATE, 0.8, np.float32))
     _write_track(folder, "me", np.full(_RATE, 0.9, np.float32))
 
-    audio = _wav(rig.fetch("/api/meetings/2026-10-16 20-20 Ops Onboarding/audio?start=0.3&end=0.6")[2])
+    audio = _wav(rig.sound(_PLAYED)[2])
 
     assert audio.max() == pytest.approx(1.0, abs=1e-3) and audio.min() > 0.99
 
 
-@pytest.mark.parametrize(
-    "query", ["", "?start=1", "?start=a&end=2", "?start=nan&end=2", "?start=1&end=inf", "?start=2&end=2", "?start=3&end=2", "?start=-1&end=2"],
-)
-def test_a_stretch_that_isnt_a_real_span_of_seconds_is_refused(rig: MeetingRig, query: str) -> None:
-    folder = rig.saved_meeting("2026-10-16 20-20 Ops Onboarding", [("them", 0, 0.0, "Hi.")])
-    _write_track(folder, "them", np.full(_RATE, 0.5, np.float32))
+@pytest.mark.parametrize("damage", [
+    lambda folder: None,
+    lambda folder: (folder / "them.flac").write_bytes(b""),
+    lambda folder: (folder / "them.flac").write_bytes(b"not a flac at all"),
+    lambda folder: (_write_track(folder, "them", np.zeros(_RATE, np.float32)), _write_track(folder, "me", np.zeros(_RATE, np.float32), 48000)),
+], ids=["gone", "empty", "unreadable", "two-rates"])
+def test_a_meeting_whose_recording_is_gone_or_unreadable_says_it_cant_be_played(
+    rig: MeetingRig, damage: Callable[[Path], object],
+) -> None:
+    damage(rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")]))
 
-    status, _kind, body = rig.fetch(f"/api/meetings/2026-10-16 20-20 Ops Onboarding/audio{query}")
-
-    assert status == 400 and json.loads(body)["error"] == "Say which part of the meeting to play."
-
-
-def test_a_meeting_whose_recording_is_gone_says_it_cant_be_played(rig: MeetingRig) -> None:
-    rig.saved_meeting("2026-10-16 20-20 Ops Onboarding", [("them", 0, 0.0, "Hi.")])
-
-    status, _kind, body = rig.fetch("/api/meetings/2026-10-16 20-20 Ops Onboarding/audio?start=0&end=1")
+    status, _headers, body = rig.sound(_PLAYED)
 
     assert status == 404 and json.loads(body)["error"] == "This meeting's recording can't be played."
 
 
-@pytest.mark.parametrize("meeting_id", ["..", "missing"])
+@pytest.mark.parametrize("meeting_id", ["..", "missing", "vocabulary.txt"])
 def test_only_meetings_in_the_meetings_folder_can_be_played(rig: MeetingRig, meeting_id: str) -> None:
     rig.root.mkdir(parents=True)
+    (rig.root / "vocabulary.txt").write_text("Northwind\n", encoding="utf-8")
 
-    assert rig.fetch(f"/api/meetings/{meeting_id}/audio?start=0&end=1")[0] in (400, 404)
+    assert rig.sound(meeting_id)[0] in (400, 404)
 
 
-def test_a_line_of_the_meeting_being_recorded_plays_from_what_was_heard_so_far(rig: MeetingRig) -> None:
+def test_the_sound_takes_the_token_in_its_address_since_an_audio_element_cant_send_a_header(
+    rig: MeetingRig, app_caplog: pytest.LogCaptureFixture,
+) -> None:
+    app_caplog.set_level(logging.DEBUG, logger="skryb")
+    _two_sides(rig)
+
+    status, _headers, body = rig.sound(_PLAYED, "bytes=0-", token=rig.server.token)
+
+    assert status == 206 and len(body) == _FIVE_SECONDS
+    assert rig.sound(_PLAYED, token="not-" + rig.server.token)[0] == 401
+    assert rig.sound(_PLAYED, token="")[0] == 401
+    assert "audio.wav?token=***" in app_caplog.text and rig.server.token not in app_caplog.text
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("GET", "/api/meetings"),
+    ("GET", f"/api/meetings/{_PLAYED}"),
+    ("GET", f"/api/meetings/{_PLAYED}/thumbnail"),
+    ("POST", f"/api/meetings/{_PLAYED}/undo"),
+    ("DELETE", f"/api/meetings/{_PLAYED}/lines/0"),
+    ("POST", f"/api/meetings/{_PLAYED}/audio.wav"),
+    ("GET", f"/api/meetings/{_PLAYED}/audio.wave"),
+    ("GET", f"/api/meetings/{_PLAYED}/audio.wav/x"),
+])
+def test_a_token_in_the_address_is_refused_everywhere_but_the_sound(rig: MeetingRig, method: str, path: str) -> None:
+    folder = _two_sides(rig)
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{rig.server.port}{urllib.request.quote(path)}?token={rig.server.token}", method=method,
+    )
+
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS)
+
+    with refused.value:
+        assert refused.value.code == 401
+    assert len(Transcript.load(folder).entries) == 2
+
+
+def test_a_player_hanging_up_part_way_through_is_not_an_error(rig: MeetingRig, app_caplog: pytest.LogCaptureFixture) -> None:
+    app_caplog.set_level(logging.DEBUG, logger="skryb")
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
+    _write_track(folder, "them", np.full(10 * 60 * _RATE, 0.2, np.float32))  # 19 MB as a WAV, far more than a socket holds
+    connection = http.client.HTTPConnection("127.0.0.1", rig.server.port, timeout=_TIMEOUT_SECONDS)
+
+    connection.request("GET", urllib.request.quote(f"/api/meetings/{_PLAYED}/audio.wav"),
+                       headers={"Authorization": f"Bearer {rig.server.token}"})
+    response = connection.getresponse()
+    assert response.status == 200 and len(response.read(64 * 1024)) == 64 * 1024
+    response.close()
+    connection.close()
+
+    deadline = time.monotonic() + _TIMEOUT_SECONDS
+    while "the client stopped reading part way" not in app_caplog.text:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert [record for record in app_caplog.records if record.levelno >= logging.WARNING] == []
+
+
+# -- correcting a saved meeting -----------------------------------------------------------
+
+_LIVE = "2026-10-29 14-05"
+_PLANNING = "2026-11-03 09-30 Quarterly planning – منصوبہ"
+_LINES = [
+    ("them", 0, 0.0, "Morning all, shall we start with the Kwik numbers?"),
+    ("me", 0, 4.0, "Haan, Kwik ka dashboard ready hai."),
+    ("them", 1, 8.0, "بكرة نروح السوق"),
+    ("them", 0, 12.0, "“Kwik” looks good 🚀 — kwik, KWIK, Kwiker."),
+    ("me", 0, 16.0, "Okay."),
+    ("them", 1, 20.0, "Okay."),
+]
+_EVERY_CORRECTION = [
+    ("POST", "lines/0/text", {"text": "Morning all."}),
+    ("POST", "lines/0/revert", None),
+    ("DELETE", "lines/0", None),
+    ("POST", "lines/0/speaker", {"key": "new"}),
+    ("POST", "lines/0/join", None),
+    ("POST", "replace", {"find": "jump", "replace": "leap"}),
+    ("POST", "speakers/merge", {"from": "them:0", "into": "me:0"}),
+    ("POST", "undo", None),
+]
+
+
+def _planning(rig: MeetingRig) -> Path:
+    return rig.saved_meeting(_PLANNING, _LINES)
+
+
+def _at(path: str) -> str:
+    return f"/api/meetings/{_PLANNING}/{path}"
+
+
+def _until_a_line(rig: MeetingRig) -> None:
     stream = rig.events()
     rig.call("POST", "/api/meetings/start")
-    event = stream.until("meeting")
-    while event["type"] != "entry":
-        event = stream.until("meeting")
+    while stream.until("meeting")["type"] != "entry":
+        pass
     stream.close()
-    entry = event["entry"]
 
-    status, _kind, body = rig.fetch(f"/api/meetings/2026-10-29 14-05/audio?start={entry['start']}&end={entry['end']}")
-    audio = _wav(body)
 
-    assert status == 200 and len(audio) > 0
-    assert np.abs(audio).max() > 0.05  # the fake speaker's voice, not silence
+def test_correcting_a_line_answers_with_the_whole_transcript_and_saves_it(rig: MeetingRig) -> None:
+    folder = _planning(rig)
+
+    status, view = rig.call("POST", _at("lines/0/text"), {"text": "  Morning all, shall we start with the Quick numbers?  "})
+
+    assert status == 200 and set(view) == {"folder", "started", "names", "entries", "undoable"}
+    assert view["undoable"] == 1
+    line = view["entries"][0]
+    assert {key: line[key] for key in ("text", "heard", "edited", "speaker_key", "key")} == {
+        "text": "Morning all, shall we start with the Quick numbers?", "heard": _LINES[0][3], "edited": True,
+        "speaker_key": "", "key": "them:0",
+    }
+    assert rig.call("GET", f"/api/meetings/{_PLANNING}") == (200, view)
+    assert "start with the Quick numbers?" in (folder / "transcript.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [
+    ("POST", "lines/1/text", {"text": "Haan, Quick ka dashboard ready hai."}),
+    ("DELETE", "lines/5", None),
+    ("POST", "lines/3/speaker", {"key": "me:0"}),
+    ("POST", "lines/3/speaker", {"key": "new"}),
+    ("POST", "lines/4/join", None),
+    ("POST", "replace", {"find": "kwik", "replace": "Quick"}),
+    ("POST", "speakers/merge", {"from": "them:1", "into": "them:0"}),
+])
+def test_each_correction_changes_the_meeting_and_undo_takes_it_back(rig: MeetingRig, method: str, path: str, body: object) -> None:
+    folder = _planning(rig)
+    original = rig.call("GET", f"/api/meetings/{_PLANNING}")[1]
+
+    status, changed = rig.call(method, _at(path), body)
+    assert status == 200 and changed["undoable"] == 1
+    assert {**changed, "undoable": 0, "changed": None} != {**original, "changed": None}
+    status, undone = rig.call("POST", _at("undo"))
+
+    assert (status, undone) == (200, original)
+    assert [e.text for e in Transcript.load(folder).entries] == [line[3] for line in _LINES]
+
+
+def test_a_corrected_line_goes_back_to_what_was_heard(rig: MeetingRig) -> None:
+    _planning(rig)
+    rig.call("POST", _at("lines/1/text"), {"text": "Haan, Quick ka dashboard ready hai."})
+
+    status, view = rig.call("POST", _at("lines/1/revert"))
+
+    assert status == 200
+    assert {key: view["entries"][1][key] for key in ("text", "heard", "edited")} == {"text": _LINES[1][3], "heard": "", "edited": False}
+
+
+def test_a_line_moved_to_a_new_speaker_gets_the_next_number(rig: MeetingRig) -> None:
+    _planning(rig)
+
+    status, view = rig.call("POST", _at("lines/3/speaker"), {"key": "new"})
+
+    assert status == 200 and view["entries"][3]["key"] == "them:2" and view["names"]["them:2"] == "Speaker 3"
+
+
+def test_replace_everywhere_says_how_many_lines_it_changed(rig: MeetingRig) -> None:
+    _planning(rig)
+
+    status, view = rig.call("POST", _at("replace"), {"find": "KWIK", "replace": "Quick"})
+    assert (status, view["changed"], view["undoable"]) == (200, 3, 1)
+
+    status, view = rig.call("POST", _at("replace"), {"find": "nowhere", "replace": "x"})
+    assert (status, view["changed"], view["undoable"]) == (200, 0, 1)
+
+
+def test_naming_a_speaker_is_a_step_undo_takes_back(rig: MeetingRig) -> None:
+    _planning(rig)
+
+    assert rig.call("POST", _at("rename"), {"key": "them:0", "name": "Tomas Reil"})[0] == 204
+    assert rig.call("GET", f"/api/meetings/{_PLANNING}")[1]["undoable"] == 1
+    status, view = rig.call("POST", _at("undo"))
+
+    assert status == 200 and view["names"]["them:0"] == "Speaker 1" and view["undoable"] == 0
+
+
+@pytest.mark.parametrize(("method", "path", "body", "status"), [
+    ("POST", "lines/99/text", {"text": "Hi."}, 404),
+    ("POST", "lines/abc/text", {"text": "Hi."}, 404),
+    ("POST", "lines/-1/text", {"text": "Hi."}, 404),
+    ("POST", f"lines/{'9' * 5000}/text", {"text": "Hi."}, 404),
+    ("POST", "lines/0/text", {"text": "   "}, 400),
+    ("POST", "lines/0/text", {"text": 5}, 400),
+    ("POST", "lines/0/text", None, 400),
+    ("POST", "lines/0/revert", None, 409),
+    ("POST", "lines/99/revert", None, 404),
+    ("DELETE", "lines/99", None, 404),
+    ("POST", "lines/0/speaker", {"key": "them:9"}, 404),
+    ("POST", "lines/0/speaker", {"key": "../me:0"}, 400),
+    ("POST", "lines/0/speaker", {}, 400),
+    ("POST", "lines/0/join", None, 409),
+    ("POST", "lines/99/join", None, 404),
+    ("POST", "replace", {"find": "  ", "replace": "x"}, 400),
+    ("POST", "replace", {"find": "kwik"}, 400),
+    ("POST", "replace", ["kwik", "Quick"], 400),
+    ("POST", "speakers/merge", {"from": "them:0", "into": "them:0"}, 400),
+    ("POST", "speakers/merge", {"from": "them:7", "into": "them:0"}, 400),
+    ("POST", "speakers/merge", {"from": "them:0"}, 400),
+    ("POST", "undo", None, 409),
+])
+def test_a_correction_that_cant_be_made_is_refused_and_changes_nothing(
+    rig: MeetingRig, method: str, path: str, body: object, status: int,
+) -> None:
+    folder = _planning(rig)
+    before = (folder / "transcript.json").read_bytes()
+
+    answer = rig.call(method, _at(path), body)
+
+    assert answer[0] == status and answer[1]["error"]
+    assert (folder / "transcript.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(("method", "path", "body"), _EVERY_CORRECTION)
+def test_a_correction_to_a_meeting_not_in_the_meetings_folder_is_refused(rig: MeetingRig, method: str, path: str, body: object) -> None:
+    rig.root.mkdir(parents=True)
+
+    assert rig.call(method, f"/api/meetings/missing/{path}", body)[0] == 404
+
+
+def test_a_meeting_still_being_recorded_can_be_neither_played_nor_corrected(rig: MeetingRig) -> None:
+    _until_a_line(rig)
+
+    status, _headers, body = rig.sound(_LIVE)
+    assert (status, json.loads(body)["error"]) == (409, _STILL_RECORDING)
+    for method, path, correction in _EVERY_CORRECTION:
+        status, answer = rig.call(method, f"/api/meetings/{_LIVE}/{path}", correction)
+        assert (status, answer["error"]) == (409, _STILL_RECORDING)
+    # Naming a speaker while they talk still works.
+    assert rig.call("POST", f"/api/meetings/{_LIVE}/rename", {"key": "them:0", "name": "Ines Varga"})[0] == 204
+
+
+def test_the_meeting_just_recorded_can_be_played_and_corrected_once_it_is_saved(rig: MeetingRig) -> None:
+    _until_a_line(rig)
+    rig.call("POST", "/api/meetings/stop")
+    held = rig.recorder.live_session(_LIVE)
+    assert held is not None and held.status == "Saved"
+
+    status, headers, body = rig.sound(_LIVE)
+    assert status == 200 and int(headers["Content-Length"]) == len(body) > 44
+    status, view = rig.call("POST", f"/api/meetings/{_LIVE}/lines/0/text", {"text": "Right, let's begin."})
+
+    assert status == 200 and view["entries"][0]["text"] == "Right, let's begin."
+    assert held.transcript.entries[0].text == "Right, let's begin."
+    assert Transcript.load(rig.root / _LIVE).entries[0].heard == "All right, let's jump in."
+
+
+def test_an_edit_a_rename_and_english_arriving_together_on_a_saved_meeting_all_survive(rig: MeetingRig) -> None:
+    folder = rig.saved_meeting("2026-10-16 Souq", [
+        ("them", 0, 0.0, "وين المفاتيح؟"), ("me", 0, 3.0, "In the car."), ("them", 1, 6.0, "زين، بجيبها بكرة"),
+    ])
+    waiting: list[tuple[str, Callable[[Translation], None]]] = []
+    rig.english = lambda line, done: waiting.append((line, done))
+
+    assert rig.call("POST", "/api/meetings/2026-10-16 Souq/english") == (200, {"lines": 2})
+    assert rig.call("POST", "/api/meetings/2026-10-16 Souq/lines/1/text", {"text": "In the blue car."})[0] == 200
+    assert rig.call("POST", "/api/meetings/2026-10-16 Souq/rename", {"key": "them:1", "name": "Ines Varga"})[0] == 204
+    for line, done in waiting:
+        done(Translation(f"EN {line}", []))
+
+    saved = Transcript.load(folder)
+    assert [(e.text, e.english) for e in saved.entries] == [
+        ("وين المفاتيح؟", "EN وين المفاتيح؟"), ("In the blue car.", ""), ("زين، بجيبها بكرة", "EN زين، بجيبها بكرة"),
+    ]
+    assert saved.names == {"them:1": "Ines Varga"}
+
+
+def test_english_for_a_line_corrected_while_it_was_being_translated_is_dropped(rig: MeetingRig) -> None:
+    folder = rig.saved_meeting("2026-10-16 Souq", [("them", 0, 0.0, "وين المفاتيح؟")])
+    waiting: list[tuple[str, Callable[[Translation], None]]] = []
+    rig.english = lambda line, done: waiting.append((line, done))
+
+    rig.call("POST", "/api/meetings/2026-10-16 Souq/english")
+    rig.call("POST", "/api/meetings/2026-10-16 Souq/lines/0/text", {"text": "وين مفاتيح السيارة؟"})
+    for line, done in reversed(waiting):  # the English for the old words arrives last
+        done(Translation(f"EN {line}", []))
+
+    assert [line for line, _done in waiting] == ["وين المفاتيح؟", "وين مفاتيح السيارة؟"]
+    assert Transcript.load(folder).entries[0].english == "EN وين مفاتيح السيارة؟"
+
+
+def test_a_transcript_another_program_changed_is_read_again(rig: MeetingRig) -> None:
+    folder = _planning(rig)
+    rig.call("POST", _at("lines/0/text"), {"text": "Morning all."})
+
+    other = Transcript.load(folder)
+    other.rename("them:1", "Rafa Quint")
+    later = (folder / "transcript.json").stat().st_mtime_ns + 1_000_000_000
+    os.utime(folder / "transcript.json", ns=(later, later))
+    status, view = rig.call("GET", f"/api/meetings/{_PLANNING}")
+
+    assert status == 200 and view["names"]["them:1"] == "Rafa Quint" and view["entries"][0]["text"] == "Morning all."
+    assert view["undoable"] == 0
+
+
+def test_a_renamed_meeting_is_corrected_in_its_new_folder(rig: MeetingRig) -> None:
+    _planning(rig)
+    rig.call("POST", _at("lines/0/text"), {"text": "Morning all."})
+
+    status, renamed = rig.call("POST", _at("name"), {"name": "Roadmap"})
+    assert (status, renamed) == (200, {"id": "2026-11-03 09-30 Roadmap"})
+    assert rig.call("POST", "/api/meetings/2026-11-03 09-30 Roadmap/lines/1/text", {"text": "Haan."})[0] == 200
+
+    saved = Transcript.load(rig.root / "2026-11-03 09-30 Roadmap")
+    assert [e.text for e in saved.entries[:2]] == ["Morning all.", "Haan."]
+    assert rig.call("POST", _at("lines/2/text"), {"text": "Gone."})[0] == 404
+
+
+def test_a_meeting_deleted_and_made_again_under_the_same_name_is_read_afresh(rig: MeetingRig) -> None:
+    _planning(rig)
+    rig.call("POST", _at("lines/0/text"), {"text": "Morning all."})
+
+    assert rig.call("DELETE", f"/api/meetings/{_PLANNING}")[0] == 204
+    rig.saved_meeting(_PLANNING, [("them", 0, 0.0, "A different meeting.")])
+    view = rig.call("GET", f"/api/meetings/{_PLANNING}")[1]
+
+    assert [e["text"] for e in view["entries"]] == ["A different meeting."] and view["undoable"] == 0

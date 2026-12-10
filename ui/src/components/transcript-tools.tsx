@@ -1,23 +1,14 @@
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { useLocation } from "react-router";
-import { clipFrom, findMatches, firstMatchFrom, lineAt, occurrences, placeInLine, sameMatch, stepMatch, type FindMatch } from "../lib/search";
+import { findMatches, firstMatchFrom, lineAt, occurrences, placeInLine, sameMatch, stepMatch, type FindMatch } from "../lib/search";
 import type { MeetingEntry } from "../lib/types";
 import { Button } from "./ui/button";
 
-/** What the meeting page's own player offers; `position` is seconds into the meeting, null while nothing plays. */
-export interface Playback {
-  playing: string | null;
-  toggle: (key: string, start: number, end: number) => void;
-  position: () => number | null;
-}
-
-/** What the cards beside the transcript may ask of it: the notes play and show a moment through this. */
+/** What the cards beside the transcript may ask of it: the notes show a moment through this. */
 export interface OpenTranscript {
-  playing: string | null;
-  position: () => number | null;
-  /** Scrolls to the line being said then and marks it; with `play`, plays on from that moment, or stops if it already is. */
-  showMoment: (seconds: number, play: boolean) => void;
+  /** Scrolls to the line being said then and marks it. */
+  showMoment: (seconds: number) => void;
 }
 
 /** Where a link into a meeting lands: on a line, or on the line being said at a moment. */
@@ -26,11 +17,6 @@ export interface Landing {
   moment?: number | null;
   /** A note to show in the notes pane: its stamp and its words. */
   note?: { start: number | null; snippet: string };
-}
-
-/** What the player calls the stretch played from a note's stamp. */
-export function momentKey(seconds: number): string {
-  return `moment-${Math.floor(seconds)}`;
 }
 
 // One transcript is on screen at a time; the cards beside it are not its children, so they find it here.
@@ -82,12 +68,13 @@ function rangesIn(line: HTMLElement, needle: string): Range[] {
 
 /**
  * Lives inside the transcript's card. Ctrl+F opens a find bar over it; a link from a search result lands on
- * its line; and the notes beside it show and play a moment through `useOpenTranscript`. It reads the lines
- * drawn on the page by their `data-line`, so how a line is drawn is none of its business.
+ * its line; and the notes beside it show a moment through `useOpenTranscript`. It reads the lines drawn on
+ * the page by their `data-line`, so how a line is drawn is none of its business. `onJump` hears of each
+ * scroll it makes, right after it makes it.
  */
-export function TranscriptTools({ box, entries, meetingId, playback }: { box: RefObject<HTMLDivElement | null>; entries: MeetingEntry[]; meetingId?: string; playback: Playback }) {
-  const latest = useRef({ entries, playback });
-  latest.current = { entries, playback };
+export function TranscriptTools({ box, entries, meetingId, onJump }: { box: RefObject<HTMLDivElement | null>; entries: MeetingEntry[]; meetingId?: string; onJump?: () => void }) {
+  const latest = useRef({ entries, onJump });
+  latest.current = { entries, onJump };
   const landedLine = useRef<{ line: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   /** Scrolls line `id` to the middle of the pane and marks it for a moment; false when the page has no such line. */
@@ -97,6 +84,7 @@ export function TranscriptTools({ box, entries, meetingId, playback }: { box: Re
       const line = scroller?.querySelector<HTMLElement>(`[data-line="${id}"]`);
       if (!scroller || !line) return false;
       centre(scroller, line.getBoundingClientRect(), behavior);
+      latest.current.onJump?.();
       if (landedLine.current) {
         clearTimeout(landedLine.current.timer);
         landedLine.current.line.removeAttribute("data-landed");
@@ -114,17 +102,12 @@ export function TranscriptTools({ box, entries, meetingId, playback }: { box: Re
   useEffect(() => {
     if (!meetingId) return publish(null);
     publish({
-      playing: playback.playing,
-      position: () => latest.current.playback.position(),
-      showMoment: (seconds, play) => {
-        const now = latest.current;
-        const line = lineAt(now.entries, seconds);
+      showMoment: (seconds) => {
+        const line = lineAt(latest.current.entries, seconds);
         if (line) show(line.id, "smooth");
-        const clip = play ? clipFrom(now.entries, seconds) : null;
-        if (clip) now.playback.toggle(momentKey(seconds), clip.start, clip.end);
       },
     });
-  }, [meetingId, playback.playing, show]);
+  }, [meetingId, show]);
   useEffect(() => () => publish(null), []);
 
   // A link from a search result: land once per visit, as soon as its line is on the page.
@@ -201,7 +184,9 @@ export function TranscriptTools({ box, entries, meetingId, playback }: { box: Re
       revealed.current = asked;
       const spot = (range ?? line).getBoundingClientRect();
       const frame = scroller.getBoundingClientRect();
-      if (spot.top < frame.top + CLEAR_OF_BAR || spot.bottom > frame.bottom - 24) centre(scroller, spot, "instant");
+      if (spot.top >= frame.top + CLEAR_OF_BAR && spot.bottom <= frame.bottom - 24) return;
+      centre(scroller, spot, "instant");
+      latest.current.onJump?.();
     };
     paint();
     // Lines arrive, and their English after them: what is drawn changes under the highlights.

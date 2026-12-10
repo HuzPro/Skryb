@@ -11,7 +11,8 @@ pass `--shell-exe` so the mock can reopen it).
 """
 
 import argparse
-import io
+import copy
+import functools
 import json
 import math
 import queue
@@ -21,7 +22,6 @@ import struct
 import subprocess
 import threading
 import time
-import wave
 import zlib
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -333,21 +333,28 @@ def _saved_meetings():
             key, text = MEETING_LINES[index % len(MEETING_LINES)]
             length = round(1.2 + rng.random() * 9, 2)
             entries.append({"id": index, "track": key.split(":")[0], "speaker": int(key.split(":")[1]),
-                            "start": round(at, 2), "end": round(at + length, 2), "text": text, "key": key})
+                            "start": round(at, 2), "end": round(at + length, 2), "text": text, "key": key,
+                            "heard": "", "edited": False, "speaker_key": ""})
             at += length + rng.random() * 2
             index += 1
+        if "garden" in pattern:
+            # One line already corrected by hand, and one moved from the microphone to a remote speaker.
+            entries[1].update(heard=entries[1]["text"], edited=True, text="Sounds good. I pulled the sign-ups from the quote desk this morning.")
+            entries[14].update(key="them:2", speaker_key="them:2")
         meeting_id = pattern.format(started)
         keys = sorted({entry["key"] for entry in entries})
         shown = {key: names.get(key) or ("Me" if key.startswith("me:") else f"Speaker {int(key[5:]) + 1}") for key in keys}
         meetings[meeting_id] = {"folder": f"{MEETINGS_FOLDER}\\{meeting_id}", "started": started.isoformat(timespec="seconds"),
-                                "names": shown, "entries": entries, "thumbnail": thumbnail}
+                                "names": shown, "entries": entries, "thumbnail": thumbnail,
+                                # One meeting whose recording is gone: it opens and can be edited, not played.
+                                "has_audio": "22-53" not in pattern}
     # An Arabic meeting saved with Show English on; its last line has no English yet, so opening it asks for some.
     started = now - timedelta(days=3, hours=2)
     meeting_id = f"{started:%Y-%m-%d} Souq stall planning"
     entries = []
     for index, (key, text) in enumerate(ARABIC_MEETING_LINES):
         entry = {"id": index, "track": key.split(":")[0], "speaker": int(key.split(":")[1]), "start": 3.0 + index * 6.5,
-                 "end": 8.5 + index * 6.5, "text": text, "key": key}
+                 "end": 8.5 + index * 6.5, "text": text, "key": key, "heard": "", "edited": False, "speaker_key": ""}
         if index < len(ARABIC_MEETING_LINES) - 1:
             entry.update(_english_of(text) or {})
         entries.append(entry)
@@ -441,19 +448,102 @@ def _search_meeting(meeting_id: str, meeting: dict, notes: str, words: list[str]
     return hits
 
 
-def _tone_wav(start: float, end: float, rate: int = 16000) -> bytes:
-    """A stand-in for a stretch of a meeting: *end* - *start* seconds of a soft tone, its pitch set by *start*."""
-    seconds = max(0.0, end - start) + 0.4
-    pitch = 220.0 * 2 ** ((int(start) % 12) / 12)
-    count = int(seconds * rate)
-    samples = (int(6000 * math.sin(2 * math.pi * pitch * i / rate) * min(1.0, i / 800, (count - i) / 800)) for i in range(count))
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as out:
-        out.setnchannels(1)
-        out.setsampwidth(2)
-        out.setframerate(rate)
-        out.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
-    return buffer.getvalue()
+AUDIO_RATE = 16000
+WAV_HEADER_BYTES = 44
+# A whole number of hertz, so a second of each tone ends where it began and seconds tile without a click.
+PITCHES = (262, 294, 330, 349, 392, 440, 494, 523)
+MICROPHONE_PITCH = 196
+
+
+@functools.cache
+def _tone_second(pitch: int) -> bytes:
+    return b"".join(struct.pack("<h", int(5000 * math.sin(2 * math.pi * pitch * i / AUDIO_RATE))) for i in range(AUDIO_RATE))
+
+
+def _wav_header(samples: int) -> bytes:
+    data = samples * 2
+    return (b"RIFF" + struct.pack("<I", 36 + data) + b"WAVEfmt "
+            + struct.pack("<IHHIIHH", 16, 1, 1, AUDIO_RATE, AUDIO_RATE * 2, 2, 16) + b"data" + struct.pack("<I", data))
+
+
+def _meeting_samples(entries: list) -> int:
+    return int((max((entry["end"] for entry in entries), default=0.0) + 1.0) * AUDIO_RATE)
+
+
+def _meeting_wav(spoken: list, samples: int, first: int, last: int):
+    """Bytes *first* to *last* of a meeting's WAV, a second at a time: each speaker's tone while a line is said,
+    silence between. *spoken* is (start, end, pitch) per line. Nothing is kept: a seek asks for another range."""
+    header = _wav_header(samples)
+    if first < WAV_HEADER_BYTES:
+        yield header[first:last + 1]
+    at = max(first, WAV_HEADER_BYTES)
+    while at <= last:
+        sample = (at - WAV_HEADER_BYTES) // 2
+        until = min(samples, sample + AUDIO_RATE)
+        second = bytearray((until - sample) * 2)
+        for start, end, pitch in spoken:
+            begin, stop = max(sample, int(start * AUDIO_RATE)), min(until, int(end * AUDIO_RATE))
+            if begin < stop:
+                phase = (begin % AUDIO_RATE) * 2
+                second[(begin - sample) * 2:(stop - sample) * 2] = (_tone_second(pitch) * 2)[phase:phase + (stop - begin) * 2]
+        offset = at - WAV_HEADER_BYTES - sample * 2
+        piece = bytes(second[offset:offset + last + 1 - at])
+        yield piece
+        at += len(piece)
+
+
+def _default_name(key: str) -> str:
+    return "Me" if key.startswith("me:") else f"Speaker {int(key.split(':')[1]) + 1}"
+
+
+def _meeting_view(meeting: dict) -> dict:
+    """The whole transcript, as every change to a saved meeting answers."""
+    return {**{key: meeting[key] for key in ("folder", "started", "names", "entries")}, "undoable": len(meeting.get("undo", []))}
+
+
+STILL_GOING = "This meeting is still being recorded or transcribed. Stop it first."
+NO_MEETING = "That meeting is no longer in the meetings folder."
+NO_LINE = "That line isn't in this meeting any more."
+SPEAKER_KEY = re.compile(r"(?:me|them):[0-9]+")
+LINE_ID = re.compile(r"[0-9]{1,15}")
+BYTE_RANGE = re.compile(r"bytes=([0-9]{1,15})-([0-9]{0,15})")
+
+
+def _malformed(rest: list, body: object) -> tuple[str, str]:
+    """Why a change's body can't be read, whatever meeting it is for; ("", "") when it can."""
+    wanted = {"replace": ("find", "replace"), "merge": ("from", "into"), "text": ("text",), "speaker": ("key",)}.get(rest[-1], ())
+    if wanted:
+        missing = {
+            "replace": "Say which words to replace, and with what.",
+            "merge": "Say which speaker to merge into which.",
+            "text": "Say what the line should say.",
+            "speaker": "Say who said the line.",
+        }[rest[-1]]
+        if not isinstance(body, dict):
+            return missing, "body must be an object."
+        for name in wanted:
+            if name not in body:
+                return missing, f"body.{name} is missing."
+            if not isinstance(body[name], str):
+                return missing, f"body.{name} must be text."
+    if rest[-1] in ("replace", "text") and not body[wanted[0]].strip():
+        return {"replace": "Say which words to replace.", "text": "A line can't be blank. Delete it instead."}[rest[-1]], ""
+    if rest[-1] == "speaker" and body["key"] != "new" and not SPEAKER_KEY.fullmatch(body["key"]):
+        return "That is not a speaker in this meeting.", ""
+    return "", ""
+
+
+def _in_order(entries: list) -> list:
+    return sorted(entries, key=lambda entry: (entry["start"], entry["id"]))
+
+
+def _set_text(entry: dict, text: str) -> bool:
+    """A human's new text for a line: the heard text is kept the first time, and typing it back is a revert."""
+    if text == entry["text"]:
+        return False
+    heard = entry.get("heard") or entry["text"]
+    entry.update(text=text, heard="" if text == heard else heard, edited=text != heard, english="", words=[])
+    return True
 
 
 def _new_meeting_id(meetings: dict, meeting_id: str, raw: str) -> str:
@@ -671,7 +761,7 @@ class Core:
         entries = meeting["entries"]
         return {"id": meeting_id, "started": meeting["started"], "seconds": max((e["end"] for e in entries), default=0.0),
                 "speakers": len({e["key"] for e in entries}), "lines": len(entries),
-                "words": sum(len(e["text"].split()) for e in entries), "has_audio": True,
+                "words": sum(len(e["text"].split()) for e in entries), "has_audio": meeting.get("has_audio", True),
                 "has_thumbnail": meeting.get("thumbnail") is not None,
                 "me_seconds": round(sum(max(0.0, e["end"] - e["start"]) for e in entries if e["key"].startswith("me")), 1),
                 "talk_seconds": round(sum(max(0.0, e["end"] - e["start"]) for e in entries), 1)}
@@ -688,7 +778,7 @@ class Core:
         meeting_id = f"{started:%Y-%m-%d %H-%M}"
         self.live_meeting = {"id": meeting_id, "recording": True, "status": "Loading models", "device": "Headset Earphone (Jabra Evolve2 65)",
                              "warning": None, "folder": f"{self.settings['meetings']['folder']}\\{meeting_id}",
-                             "started": started.isoformat(), "names": {}, "entries": []}
+                             "started": started.isoformat(), "names": {}, "entries": [], "undoable": 0}
         self.app["meeting_recording"] = True
         self.emit("meeting", {"type": "started", **{k: v for k, v in self.live_meeting.items() if k != "recording"}})
         self.emit("app", self.app)
@@ -707,8 +797,11 @@ class Core:
 
         def ready() -> None:
             with self.lock:
-                entry.update(english)
-                self.emit("meeting", {"type": "entry", "id": meeting_id, "entry": entry})
+                meeting = self.meetings.get(meeting_id) or self.live_meeting or {"entries": []}
+                # A line edited, deleted or undone meanwhile has no use for English of its old text.
+                if any(line is entry for line in meeting["entries"]) and _english_of(entry["text"]) == english:
+                    entry.update(english)
+                    self.emit("meeting", {"type": "entry", "id": meeting_id, "entry": entry})
 
         self.later(seconds, ready)
 
@@ -740,7 +833,7 @@ class Core:
         meeting_id = f"{started:%Y-%m-%d %H-%M} {name.rsplit('.', 1)[0]}"
         self.live_meeting = {"id": meeting_id, "recording": True, "status": "Reading the file", "device": None,
                              "warning": None, "folder": f"{self.settings['meetings']['folder']}\\{meeting_id}",
-                             "started": started.isoformat(), "names": {}, "entries": [], "source": name, "progress": 0.0}
+                             "started": started.isoformat(), "names": {}, "entries": [], "undoable": 0, "source": name, "progress": 0.0}
         self.app["meeting_recording"] = True
         self.emit("meeting", {"type": "started", **{k: v for k, v in self.live_meeting.items() if k != "recording"}})
         self.emit("app", self.app)
@@ -907,7 +1000,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = parse_qs(url.query)
         if not self._authorized(query):
-            self._error(401, "Not allowed.")
+            self._error(401, "This request needs the app's token.")
             return
         parts = [unquote(part) for part in url.path.strip("/").split("/")]
         if parts[:1] != ["api"]:
@@ -919,11 +1012,19 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "Not found.")
             return
         with_lock = area != "events"
+        self.stream = None
         if with_lock:
             with self.core.lock:
                 handler(method, rest, query)
         else:
             handler(method, rest, query)
+        # A long body goes out after the lock is let go: a player reads it slowly, and the rest must keep answering.
+        if self.stream is not None:
+            try:
+                for piece in self.stream:
+                    self.wfile.write(piece)
+            except OSError:
+                pass  # every seek hangs up on the range before it
 
     # -- endpoints --------------------------------------------------------
     def _events(self, method: str, rest: list, query: dict) -> None:
@@ -1230,7 +1331,7 @@ class Handler(BaseHTTPRequestHandler):
             if meeting is None:
                 self._error(404, "That meeting is no longer in the meetings folder.")
                 return
-            self._send(200, {key: meeting[key] for key in ("folder", "started", "names", "entries")})
+            self._send(200, _meeting_view(meeting))
         elif len(rest) == 2 and rest[1] == "thumbnail" and method == "GET":
             colour = (core.meetings.get(rest[0]) or {}).get("thumbnail")
             if colour is None:
@@ -1244,7 +1345,9 @@ class Handler(BaseHTTPRequestHandler):
             if meeting is None or ":" not in key:
                 self._error(400, "That is not a speaker in this meeting.")
                 return
-            meeting["names"][key] = name or ("Me" if key.startswith("me:") else f"Speaker {int(key.split(':')[1]) + 1}")
+            if meeting is not live or live["status"] == "Saved":
+                self._remember(meeting)
+            meeting["names"][key] = name or _default_name(key)
             core.emit("meeting", {"type": "names", "id": rest[0], "names": meeting["names"]})
             self._send(204)
         elif len(rest) == 1 and method == "DELETE":
@@ -1267,19 +1370,10 @@ class Handler(BaseHTTPRequestHandler):
             core.meetings[renamed] = core.meetings.pop(rest[0])
             core.move_papers(rest[0], renamed)
             self._send(200, {"id": renamed})
-        elif len(rest) == 2 and rest[1] == "audio" and method == "GET":
-            try:
-                start, end = float(query["start"][0]), float(query["end"][0])
-            except (KeyError, ValueError):
-                self._error(400, "Say which part of the meeting to play.")
-                return
-            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
-                self._error(400, "Say which part of the meeting to play.")
-                return
-            if rest[0] not in core.meetings and not (live and live["id"] == rest[0]):
-                self._error(404, "That meeting is no longer in the meetings folder.")
-                return
-            self._send(200, _tone_wav(start, end), "audio/wav")
+        elif len(rest) == 2 and rest[1] == "audio.wav" and method == "GET":
+            self._meeting_audio(rest[0])
+        elif len(rest) >= 2 and rest[1] in ("lines", "replace", "speakers", "undo"):
+            self._change_meeting(method, rest[0], rest[1:])
         elif len(rest) == 2 and rest[1] == "open":
             self._send(204)
         elif len(rest) == 2 and rest[1] in ("notes", "summary"):
@@ -1321,6 +1415,148 @@ class Handler(BaseHTTPRequestHandler):
         command = "C:\\Users\\dana\\AppData\\Local\\Programs\\Skryb\\python\\skryb-cli.exe"
         config = json.dumps({"mcpServers": {"skryb": {"command": command, "args": ["mcp"]}}}, indent=2)
         self._send(200, {"command": command, "args": ["mcp"], "config_json": config, "command_line": f'"{command}" mcp'})
+
+    def _busy(self, meeting_id: str) -> bool:
+        live = self.core.live_meeting
+        return bool(live and live["id"] == meeting_id and live["status"] != "Saved")
+
+    def _meeting_audio(self, meeting_id: str) -> None:
+        """The whole meeting as one WAV, in the byte range asked for."""
+        meeting = self.core.meetings.get(meeting_id)
+        if self._busy(meeting_id):
+            self._error(409, STILL_GOING)
+            return
+        if meeting is None:
+            self._error(404, NO_MEETING)
+            return
+        if not meeting.get("has_audio", True):
+            self._error(404, "This meeting's recording can't be played.", detail=f"{meeting['folder']} has no recording.")
+            return
+        samples = _meeting_samples(meeting["entries"])
+        size = WAV_HEADER_BYTES + samples * 2
+        # `bytes=a-b` and `bytes=a-` get that part, or 416 when it is past the end; anything else gets the whole recording.
+        asked = BYTE_RANGE.fullmatch((self.headers.get("Range") or "").strip())
+        first, last = (int(asked.group(1)), min(size - 1, int(asked.group(2) or size - 1))) if asked else (0, size - 1)
+        status = 206 if asked else 200
+        if first > last:
+            self.send_response(416)
+            self._cors()
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        self.send_header("Content-Length", str(last - first + 1))
+        self.end_headers()
+        spoken = [(entry["start"], entry["end"], MICROPHONE_PITCH if entry["key"].startswith("me:") else PITCHES[int(entry["key"][5:]) % 8])
+                  for entry in meeting["entries"]]
+        self.stream = _meeting_wav(spoken, samples, first, last)
+
+    def _remember(self, meeting: dict) -> None:
+        """Before a change: what Undo puts back."""
+        meeting.setdefault("undo", []).append((copy.deepcopy(meeting["entries"]), dict(meeting["names"])))
+
+    def _change_meeting(self, method: str, meeting_id: str, rest: list) -> None:
+        """Editing a saved meeting: every call answers with the whole transcript."""
+        core = self.core
+        meeting = core.meetings.get(meeting_id)
+        body = self._body()
+        malformed, detail = _malformed(rest, body) if method == "POST" else ("", "")
+        if malformed:
+            self._error(400, malformed, **({"detail": detail} if detail else {}))
+            return
+        if self._busy(meeting_id):
+            self._error(409, STILL_GOING)
+            return
+        if meeting is None:
+            self._error(404, NO_MEETING)
+            return
+        entries = meeting["entries"]
+        keys = {entry["key"] for entry in entries} | set(meeting["names"])
+        extra = {}
+        if rest == ["undo"]:
+            if not meeting.get("undo"):
+                self._error(409, "Nothing to undo.")
+                return
+            meeting["entries"], meeting["names"] = meeting["undo"].pop()
+            self._send(200, _meeting_view(meeting))
+            return
+        if rest == ["replace"]:
+            find, replace = body["find"].strip(), body["replace"].strip()
+            self._remember(meeting)
+            pattern = re.compile(rf"(?<!\w){re.escape(find)}(?!\w)", re.IGNORECASE)
+            changed = [entry for entry in entries if _set_text(entry, pattern.sub(lambda _: replace, entry["text"]).strip() or entry["text"])]
+            for entry in changed:
+                core.english_later(meeting_id, entry)
+            extra = {"changed": len(changed)}
+        elif rest == ["speakers", "merge"]:
+            source, into = body["from"], body["into"]
+            if source == into or source not in keys or into not in keys:
+                self._error(400, "Pick two different speakers in this meeting to merge.")
+                return
+            self._remember(meeting)
+            for entry in entries:
+                if entry["key"] == source:
+                    entry.update(key=into, speaker_key="" if into == f"{entry['track']}:{entry['speaker']}" else into)
+            meeting["names"].pop(source, None)
+        elif rest[:1] == ["lines"] and len(rest) in (2, 3):
+            entry_id = int(rest[1]) if LINE_ID.fullmatch(rest[1]) else -1
+            entry = next((entry for entry in entries if entry["id"] == entry_id), None)
+            verb = "delete" if method == "DELETE" and len(rest) == 2 else rest[2] if method == "POST" and len(rest) == 3 else ""
+            if entry is None:
+                self._error(404, NO_LINE)
+                return
+            if verb == "text":
+                self._remember(meeting)
+                if _set_text(entry, body["text"].strip()):
+                    core.english_later(meeting_id, entry)
+            elif verb == "revert":
+                if not entry.get("edited"):
+                    self._error(409, "This line hasn't been changed.")
+                    return
+                self._remember(meeting)
+                if _set_text(entry, entry.get("heard") or entry["text"]):
+                    core.english_later(meeting_id, entry)
+            elif verb == "delete":
+                self._remember(meeting)
+                entries.remove(entry)
+            elif verb == "speaker":
+                key = body["key"]
+                if key == "new":
+                    key = next(f"them:{n}" for n in range(len(keys) + 1) if f"them:{n}" not in keys)
+                elif key not in keys and key != "me:0":
+                    self._error(404, "That speaker isn't in this meeting.")
+                    return
+                self._remember(meeting)
+                entry.update(key=key, speaker_key="" if key == f"{entry['track']}:{entry['speaker']}" else key)
+                meeting["names"].setdefault(key, _default_name(key))
+            elif verb == "join":
+                ordered = _in_order(entries)
+                at = ordered.index(entry)
+                if at == 0:
+                    self._error(409, "The first line has no line above it to join.")
+                    return
+                self._remember(meeting)
+                above = ordered[at - 1]
+                heard = f"{above.get('heard') or above['text']} {entry.get('heard') or entry['text']}"
+                above.update(text=f"{above['text']} {entry['text']}", end=max(above["end"], entry["end"]), heard=heard, edited=True, english="", words=[])
+                entries.remove(entry)
+                core.english_later(meeting_id, above)
+            else:
+                self._error(404, "Not found.")
+                return
+        else:
+            self._error(404, "Not found.")
+            return
+        # A change that changed nothing is not a step to undo.
+        if meeting["undo"][-1] == (meeting["entries"], meeting["names"]):
+            meeting["undo"].pop()
+        self._send(200, {**_meeting_view(meeting), **extra})
 
     def _translation(self, method, rest, query) -> None:
         """Show English: the model's status, English for History's lines, and a retried download."""

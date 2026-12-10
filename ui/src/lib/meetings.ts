@@ -33,10 +33,15 @@ export interface Turn {
   lines: MeetingEntry[];
 }
 
+/** Lines in the order they were said; two that start together keep the order they arrived in. */
+export function inOrder(entries: MeetingEntry[]): MeetingEntry[] {
+  return [...entries].sort((a, b) => a.start - b.start || a.id - b.id);
+}
+
 /** Lines in time order, consecutive lines from one speaker under one heading. */
 export function turnsOf(entries: MeetingEntry[]): Turn[] {
   const turns: Turn[] = [];
-  for (const entry of [...entries].sort((a, b) => a.start - b.start || a.id - b.id)) {
+  for (const entry of inOrder(entries)) {
     const last = turns.at(-1);
     if (last && last.key === entry.key) last.lines.push(entry);
     else turns.push({ key: entry.key, start: entry.start, lines: [entry] });

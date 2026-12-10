@@ -232,7 +232,9 @@ const EXIT_MS = 160;
 
 export interface MenuItem {
   label: string;
-  icon: LucideIcon;
+  icon?: LucideIcon;
+  /** A speaker's colour, shown as that speaker's square where the icon would be. */
+  swatch?: string;
   onSelect: () => void;
   /** The key that does the same without the menu, shown on the right. */
   shortcut?: string;
@@ -297,9 +299,10 @@ export function ContextMenu({ x, y, label, items, onClose: closed }: { x: number
       onKeyDown={keys}
       onContextMenu={(event) => event.preventDefault()}
       style={place}
-      className={cn("surface fixed z-50 min-w-[176px] origin-top-left rounded-lg border border-edge bg-popover p-1 shadow-lg", leaving ? "pointer-events-none exit-pop" : "enter-pop")}
+      // Its own width whatever room is left of the window where it opens: it is measured, then moved inside.
+      className={cn("surface fixed z-50 w-max min-w-[176px] origin-top-left rounded-lg border border-edge bg-popover p-1 shadow-lg", leaving ? "pointer-events-none exit-pop" : "enter-pop")}
     >
-      {items.map(({ label: name, icon: Icon, onSelect, shortcut, danger }) => (
+      {items.map(({ label: name, icon: Icon, swatch, onSelect, shortcut, danger }) => (
         <button
           key={name}
           role="menuitem"
@@ -312,7 +315,7 @@ export function ContextMenu({ x, y, label, items, onClose: closed }: { x: number
             danger ? "text-destructive" : "text-foreground",
           )}
         >
-          <Icon />
+          {swatch ? <span className="mx-[3px] size-2.5 shrink-0 rounded-[3px]" style={{ background: swatch }} /> : Icon ? <Icon /> : null}
           <span className="flex-1 text-left">{name}</span>
           {shortcut ? <span className="text-[11.5px] text-muted-foreground">{shortcut}</span> : null}
         </button>

@@ -10,8 +10,9 @@ import type { DictionarySave } from "../lib/store";
 import { cn } from "../lib/utils";
 import { SaveCue } from "../pages/dictionary";
 import { formatDuration } from "../pages/history";
+import { useMeetingPlayer } from "../pages/meeting-player";
 import { Card, InlineError } from "./parts";
-import { momentKey, useOpenTranscript, type Landing } from "./transcript-tools";
+import { useOpenTranscript, type Landing } from "./transcript-tools";
 
 /** Notes go to the core this long after the last change, so a burst of typing is one save. */
 const SAVE_DELAY_MS = 600;
@@ -155,13 +156,14 @@ const TABS: { value: Tab; label: string }[] = [
 /**
  * Notes beside the transcript. Each line shows the meeting time at which it was started; clicking that time
  * shows the moment in the transcript and, once the meeting is saved, plays from it. While recording, a new
- * line is stamped with the time since the meeting started (`recordingSince`); afterwards with the time of
- * the audio that is playing, or not at all. A saved summary sits behind a second tab.
+ * line is stamped with the time since the meeting started (`recordingSince`); afterwards with the playhead's
+ * time once something has been played, or not at all. A saved summary sits behind a second tab.
  */
 export function NotesCard({ meetingId, recordingSince, withSummary = false, className }: { meetingId: string; recordingSince: string | null; withSummary?: boolean; className?: string }) {
   const { notes, edit, save, retry, problem } = useNotes(meetingId);
   const summary = useSummary(meetingId, withSummary);
   const transcript = useOpenTranscript();
+  const player = useMeetingPlayer();
   const location = useLocation();
   const landing = (location.state as Landing | null)?.note;
   const [picked, setPicked] = useState<Tab | null>(null);
@@ -171,7 +173,7 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
   const lines = notes?.lines ?? [];
   const last = lines.length - 1;
 
-  const now = (): number | null => (recordingSince ? Math.max(0, (Date.now() - Date.parse(recordingSince)) / 1000) : (transcript?.position() ?? null));
+  const now = (): number | null => (recordingSince ? Math.max(0, (Date.now() - Date.parse(recordingSince)) / 1000) : player && player.lineId !== null ? player.position() : null);
   const field = (at: number) => body.current?.querySelector<HTMLTextAreaElement>(`[data-note="${at}"] textarea`) ?? null;
   // The caret is put where an edit left it once the lines are drawn again.
   useLayoutEffect(() => {
@@ -233,9 +235,12 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
     change((current) => pasteLines(current, at, from, to, text, time));
   };
 
+  const playable = Boolean(player && !player.problem);
   const hint = recordingSince
     ? "Each line takes the meeting time when you start it. Click a time to see what was being said."
-    : "Click a time to play from that moment. A new line takes the time of the audio that is playing.";
+    : playable
+      ? "Click a time to play from that moment. A new line takes the time the playhead is at."
+      : "Click a time to see what was being said.";
   return (
     <Card className={cn("notes-card flex flex-col overflow-hidden", className)}>
       <div className="flex min-h-[19px] shrink-0 items-center gap-4 px-4 pt-4 pb-2.5">
@@ -290,8 +295,7 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
             {lines.map((line, at) => {
               const stamp = line.stamp;
               const time = stamp === null ? "" : formatDuration(stamp);
-              const playing = stamp !== null && transcript?.playing === momentKey(stamp);
-              const action = recordingSince ? `Show ${time} in the transcript` : playing ? "Stop" : `Play from ${time}`;
+              const action = playable ? `Play from ${time}` : `Show ${time} in the transcript`;
               return (
                 <div key={at} data-note={at} className="-mx-1.5 grid grid-cols-[50px_minmax(0,1fr)] items-start gap-x-2 rounded-md px-1.5">
                   {stamp === null ? (
@@ -301,13 +305,12 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
                       type="button"
                       aria-label={action}
                       title={action}
-                      aria-pressed={recordingSince ? undefined : playing}
                       disabled={!transcript}
-                      onClick={() => transcript?.showMoment(stamp, !recordingSince)}
-                      className={cn(
-                        "mt-[3px] -ml-1 h-[22px] cursor-pointer justify-self-start rounded-md px-1 text-[11.5px] leading-[22px] text-primary tabular-nums outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40",
-                        playing && "bg-[color-mix(in_oklab,var(--primary)_16%,transparent)] hover:bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]",
-                      )}
+                      onClick={() => {
+                        transcript?.showMoment(stamp);
+                        if (playable) player?.playFrom(stamp);
+                      }}
+                      className="mt-[3px] -ml-1 h-[22px] cursor-pointer justify-self-start rounded-md px-1 text-[11.5px] leading-[22px] text-primary tabular-nums outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40"
                     >
                       {time}
                     </button>

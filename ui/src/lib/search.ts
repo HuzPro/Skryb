@@ -114,16 +114,6 @@ export function lineAt(entries: MeetingEntry[], seconds: number): MeetingEntry |
   return lines.findLast((entry) => entry.start <= seconds) ?? lines[0] ?? null;
 }
 
-/** The stretch to play from `seconds`: on to the end of the line being said `least` seconds later; null past the meeting's end. */
-export function clipFrom(entries: MeetingEntry[], seconds: number, least = 20): { start: number; end: number } | null {
-  const lines = inOrder(entries);
-  const last = Math.max(0, ...lines.map((entry) => entry.end));
-  const start = Math.max(0, seconds);
-  if (start >= last) return null;
-  const end = lines.find((entry) => entry.end >= start + least)?.end ?? last;
-  return { start, end };
-}
-
 const SNIPPET_BEFORE = 5;
 const SNIPPET_WORDS = 12;
 

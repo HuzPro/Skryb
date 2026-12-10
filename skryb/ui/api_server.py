@@ -1,10 +1,11 @@
 """The loopback HTTP server the UI shell talks to.
 
 Standard library only. Every request carries the bearer token the shell was
-started with; the event stream, which ``EventSource`` cannot add a header
-to, takes it as ``?token=``. The shell's page is served from its own origin,
-so responses allow any origin: the token, not the origin, is what grants
-access. Handlers run on the server's threads, never on the GUI thread.
+started with; the event stream and a meeting's sound, which ``EventSource``
+and ``<audio>`` cannot add a header to, take it as ``?token=``. The shell's
+page is served from its own origin, so responses allow any origin: the
+token, not the origin, is what grants access. Handlers run on the server's
+threads, never on the GUI thread.
 """
 
 import hmac
@@ -14,8 +15,8 @@ import queue
 import re
 import secrets
 import threading
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Generator, Iterable
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -25,10 +26,11 @@ _logger = logging.getLogger(__name__)
 
 _HOST = "127.0.0.1"
 _EVENTS_PATH = "/api/events"
+_SOUND_PATH = re.compile(r"/api/meetings/[^/]+/audio\.wav")
 _MAX_BODY_BYTES = 8 * 1024 * 1024
 _PARAMETER = re.compile(r"\{(\w+)\}")
-# The event stream's request line carries the token, and the session log
-# keeps debug lines.
+# The event stream's and a meeting's sound's request lines carry the token,
+# and the session log keeps debug lines.
 _TOKEN_IN_QUERY = re.compile(r"token=[^&\s]*")
 _CORS_HEADERS = (
     ("Access-Control-Allow-Origin", "*"),
@@ -44,14 +46,20 @@ class ApiRequest:
     params: dict[str, str]
     query: dict[str, str]
     body: object = None
+    # Named in lower case.
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class ApiResponse:
     status: int = 204
+    # ``bytes`` go out as is; a generator of byte chunks goes out as it is read, ``length`` bytes in all;
+    # anything else goes out as JSON.
     body: object = None
-    # The type of a ``bytes`` body, which goes out as is; any other body goes out as JSON.
+    # The type of a ``bytes`` or generator body.
     content_type: str = "application/octet-stream"
+    headers: tuple[tuple[str, str], ...] = ()
+    length: int = 0
 
 
 class ApiError(Exception):
@@ -85,6 +93,11 @@ _CompiledRoute = tuple[str, re.Pattern[str], Handler]
 
 def sse_frame(name: str, data: object) -> bytes:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
+
+
+def _sound_token(method: str, path: str, query: dict[str, str]) -> str:
+    """The ``?token=`` of a request for a meeting's sound, which an ``<audio>`` element makes with no header."""
+    return query.get("token", "") if method == "GET" and _SOUND_PATH.fullmatch(path) else ""
 
 
 class ApiServer:
@@ -128,12 +141,14 @@ class ApiServer:
     def token_matches(self, given: str) -> bool:
         return hmac.compare_digest(given.encode(), self.token.encode())
 
-    def handle(self, method: str, path: str, query: dict[str, str], body: object) -> ApiResponse:
+    def handle(
+        self, method: str, path: str, query: dict[str, str], body: object, headers: dict[str, str],
+    ) -> ApiResponse:
         for route_method, pattern, handler in self._routes:
             match = pattern.match(path)
             if match and route_method == method:
                 params = {key: unquote(value) for key, value in match.groupdict().items()}
-                return handler(ApiRequest(params, query, body))
+                return handler(ApiRequest(params, query, body, headers))
         raise ApiError(404, "There is nothing at that address.")
 
 
@@ -187,11 +202,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             self._stream_events()
             return
-        if not api.token_matches(self._bearer_token()):
+        if not api.token_matches(self._bearer_token() or _sound_token(method, url.path, query)):
             self._send_json(401, {"error": "This request needs the app's token."})
             return
+        headers = {name.lower(): value for name, value in self.headers.items()}
         try:
-            response = api.handle(method, url.path, query, self._read_body())
+            response = api.handle(method, url.path, query, self._read_body(), headers)
         except ApiError as error:
             self._send_json(error.status, error.body())
             return
@@ -199,14 +215,38 @@ class _RequestHandler(BaseHTTPRequestHandler):
             _logger.exception("UI API %s %s failed", method, url.path)
             self._send_json(500, {"error": "Something went wrong.", "detail": str(exc)})
             return
-        if isinstance(response.body, bytes):
-            self._send(response.status, response.body, response.content_type)
+        if isinstance(response.body, Generator):
+            self._stream(response, response.body)
+        elif isinstance(response.body, bytes):
+            self._send(response.status, response.body, response.content_type, response.headers)
         else:
             self._send_json(response.status, response.body)
 
     def _bearer_token(self) -> str:
         scheme, _space, token = self.headers.get("Authorization", "").partition(" ")
         return token.strip() if scheme.lower() == "bearer" else ""
+
+    def _stream(self, response: ApiResponse, chunks: Generator[bytes, None, None]) -> None:
+        """Send a body read as it goes. A player that seeks hangs up part way through, which is normal."""
+        try:
+            self._send_chunks(response, chunks)
+        except ConnectionError:
+            _logger.debug("UI API: the client stopped reading part way.")
+        except Exception:  # the status has gone out; the log gets the traceback
+            _logger.exception("UI API: an answer stopped part way")
+        finally:
+            chunks.close()
+
+    def _send_chunks(self, response: ApiResponse, chunks: Generator[bytes, None, None]) -> None:
+        self.send_response(response.status)
+        self._send_cors()
+        self.send_header("Content-Type", response.content_type)
+        self.send_header("Content-Length", str(response.length))
+        for name, value in response.headers:
+            self.send_header(name, value)
+        self.end_headers()
+        for chunk in chunks:
+            self.wfile.write(chunk)
 
     def _read_body(self) -> object:
         try:
@@ -227,12 +267,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
         payload = b"" if body is None else json.dumps(body, ensure_ascii=False).encode()
         self._send(status, payload, "application/json; charset=utf-8")
 
-    def _send(self, status: int, payload: bytes, content_type: str) -> None:
+    def _send(self, status: int, payload: bytes, content_type: str, headers: Iterable[tuple[str, str]] = ()) -> None:
         self.send_response(status)
         self._send_cors()
         if payload:
             self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(payload)
 

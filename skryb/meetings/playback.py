@@ -1,13 +1,17 @@
-"""A stretch of a meeting to play back: every track mixed, as the meeting sounded."""
+"""A saved meeting played back: every track mixed, as the meeting sounded, sent as one WAV read as it goes."""
 
-import io
+import struct
+from collections.abc import Generator
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 
-from skryb.meetings.capture import RATE
-
 TRACKS = ("me", "them")
+# A 16-bit mono WAV's header, after which sample i is at byte 44 + 2i.
+WAV_HEADER_BYTES = 44
+# Samples read from each track at a time: about two seconds, so memory stays flat however long the meeting.
+_CHUNK_SAMPLES = 1 << 15
 
 
 def mixed(tracks: list[np.ndarray]) -> np.ndarray:
@@ -18,25 +22,45 @@ def mixed(tracks: list[np.ndarray]) -> np.ndarray:
     return np.clip(together, -1.0, 1.0)
 
 
-def read_mixed(folder: Path, start: float, end: float) -> np.ndarray:
-    """*start* to *end* seconds of the saved tracks in *folder*, mixed; FileNotFoundError when it has none."""
+def recording(folder: Path) -> tuple[list[Path], int, int]:
+    """The saved tracks in *folder*, their sample rate and the longest one's length in samples;
+    FileNotFoundError when it has none. A track that never got any sound is an empty file, which is no track."""
     import soundfile
 
-    paths = [folder / f"{track}.flac" for track in TRACKS if (folder / f"{track}.flac").is_file()]
+    paths = [path for path in (folder / f"{track}.flac" for track in TRACKS) if path.is_file() and path.stat().st_size]
     if not paths:
         raise FileNotFoundError(f"{folder} has no recording.")
-    tracks = []
-    for path in paths:
-        with soundfile.SoundFile(path) as sound:
-            sound.seek(min(int(start * sound.samplerate), sound.frames))
-            audio = sound.read(max(0, int((end - start) * sound.samplerate)), dtype="float32")
-        tracks.append(audio.mean(axis=1) if audio.ndim > 1 else audio)
-    return mixed(tracks)
+    infos = [soundfile.info(str(path)) for path in paths]
+    rates = {info.samplerate for info in infos}
+    if len(rates) > 1:
+        raise ValueError(f"{folder}'s tracks were recorded at different rates: {sorted(rates)}.")
+    return paths, rates.pop(), max(info.frames for info in infos)
 
 
-def wav(audio: np.ndarray) -> bytes:
+def wav_header(rate: int, samples: int) -> bytes:
+    data = 2 * samples
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data, b"WAVE", b"fmt ", 16, 1, 1, rate, 2 * rate, 2, 16, b"data", data,
+    )
+
+
+def wav_bytes(paths: list[Path], rate: int, samples: int, first: int, last: int) -> Generator[bytes, None, None]:
+    """Bytes *first* to *last*, both included, of the tracks at *paths* mixed into a WAV of *samples* samples."""
     import soundfile
 
-    buffer = io.BytesIO()
-    soundfile.write(buffer, audio, RATE, format="WAV", subtype="PCM_16")
-    return buffer.getvalue()
+    header = wav_header(rate, samples)
+    if first < WAV_HEADER_BYTES:
+        yield header[first:last + 1]
+    begin, end = max(first, WAV_HEADER_BYTES) - WAV_HEADER_BYTES, last + 1 - WAV_HEADER_BYTES
+    if end <= begin:
+        return
+    with ExitStack() as files:
+        tracks = [files.enter_context(soundfile.SoundFile(path)) for path in paths]
+        for track in tracks:
+            track.seek(min(begin // 2, track.frames))
+        for sample in range(begin // 2, (end + 1) // 2, _CHUNK_SAMPLES):
+            count = min(_CHUNK_SAMPLES, (end + 1) // 2 - sample)
+            # A track that has ended reads as silence for the rest of the chunk.
+            heard = [track.read(count, dtype="float32", always_2d=True).mean(axis=1) for track in tracks]
+            pcm = (mixed([np.zeros(count, np.float32), *heard]) * 32767).astype("<i2").tobytes()
+            yield pcm[max(begin - 2 * sample, 0):end - 2 * sample]

@@ -48,7 +48,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   throw new ApiError(response.status, message, parsed.license ?? null, parsed.detail ?? "");
 }
 
-/** A picture or sound the core serves, as a URL an <img> or Audio can use; the request carries the token they can't. */
+/** A picture the core serves, as a URL an <img> can use; the request carries the token it can't. */
 async function fileUrl(path: string): Promise<string> {
   const response = await fetch(base + path, { headers: { Authorization: `Bearer ${token}` } });
   if (!response.ok) {
@@ -58,9 +58,28 @@ async function fileUrl(path: string): Promise<string> {
   return URL.createObjectURL(await response.blob());
 }
 
+/** A sound the core serves in parts, as a URL an <audio> can seek in; the token rides in the address, as the element sends no header. */
+function streamUrl(path: string): string {
+  return `${base}${path}?token=${encodeURIComponent(token)}`;
+}
+
+/** Why the core won't serve `path`, or null when it will; the file itself is not read. */
+async function refusal(path: string): Promise<{ status: number; message: string } | null> {
+  const stop = new AbortController();
+  const response = await fetch(base + path, { headers: { Authorization: `Bearer ${token}` }, signal: stop.signal });
+  if (response.ok) {
+    stop.abort();
+    return null;
+  }
+  const parsed = (await response.json().catch(() => ({}))) as ErrorBody;
+  return { status: response.status, message: parsed.error ?? `Request failed (${response.status}).` };
+}
+
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   fileUrl,
+  streamUrl,
+  refusal,
   put: <T = void>(path: string, body: unknown) => request<T>("PUT", path, body),
   post: <T = void>(path: string, body?: unknown) => request<T>("POST", path, body ?? {}),
   del: <T = void>(path: string) => request<T>("DELETE", path),

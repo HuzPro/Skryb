@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  clipFrom,
   findMatches,
   firstMatchFrom,
   groupHits,
@@ -269,19 +268,6 @@ describe("a note's stamp in the transcript", () => {
   it("points at the first line for a time before anyone spoke, and at nothing in an empty meeting", () => {
     expect(lineAt([line(5, 30, "late start")], 2)?.id).toBe(5);
     expect(lineAt([], 12)).toBeNull();
-  });
-
-  it("plays from the stamp to the end of the line being said twenty seconds later", () => {
-    expect(clipFrom(talk, 12)).toEqual({ start: 12, end: 40 });
-    expect(clipFrom(talk, 12, 5)).toEqual({ start: 12, end: 25 });
-    expect(clipFrom(talk, -3)).toEqual({ start: 0, end: 25 });
-  });
-
-  it("plays to the end of the meeting when less than that is left, and nothing past the end", () => {
-    expect(clipFrom(talk, 60)).toEqual({ start: 60, end: 70 });
-    expect(clipFrom(talk, 70)).toBeNull();
-    expect(clipFrom(talk, 4000)).toBeNull();
-    expect(clipFrom([], 0)).toBeNull();
   });
 });
 

@@ -510,6 +510,27 @@ def test_lines_are_picked_by_speaker_name_or_key_in_any_case_and_by_time(root: P
     assert transcript_page(meeting, []).text.endswith("[No lines match.]")
 
 
+def test_a_line_moved_to_another_speaker_in_the_app_is_found_shown_and_picked_under_that_speaker(
+    root: Path, library: MeetingLibrary,
+) -> None:
+    saved = Transcript.load(_planning(root))
+    saved.move(1, "them:1")  # "Thursday works for me." was said by Speaker 2, not Me.
+    saved.move(3, "new")  # The Arabic line was a third remote voice.
+    saved.rename("them:2", "نادیہ رحمان")
+
+    meeting = library.find("20261118-140032")
+    moved = {line.entry_id: line for line in meeting.lines}
+
+    assert (moved[1].key, moved[1].speaker) == ("them:1", "Speaker 2")
+    assert (moved[3].key, moved[3].speaker) == ("them:2", "نادیہ رحمان")
+    assert meeting.speakers == ("Farah Siddiqui", "Speaker 2", "نادیہ رحمان", "Me")
+    assert [(hit.speaker, hit.line.key) for hit in _hits(library, "Thursday works")] == [("Speaker 2", "them:1")]
+    assert [hit.speaker for hit in _hits(library, "الدرس")] == ["نادیہ رحمان"]
+    assert [line.start for line in select_lines(meeting, speaker="me")] == [30.0, 760.0]
+    assert [line.start for line in select_lines(meeting, speaker="them:1")] == [9.5, 15.0, 41.5]
+    assert line_text(moved[3]).startswith("[00:00:22] نادیہ رحمان: ")
+
+
 def test_a_page_says_its_lines_are_data_and_shows_english_under_the_line(root: Path, library: MeetingLibrary) -> None:
     _planning(root)
     meeting = library.find("20261118-140032")
