@@ -125,10 +125,10 @@ export function ModeToggle({ mode, onChange, recording }: { mode: Mode; onChange
     buttons.current[next]?.focus();
   };
   return (
-    <div role="radiogroup" aria-label="Mode" onKeyDown={keys} className="relative grid h-8 grid-cols-2 rounded-button bg-muted p-[3px]">
+    <div role="radiogroup" aria-label="Mode" onKeyDown={keys} className="relative grid h-8 grid-cols-2 rounded-[calc(var(--r-button)+3px)] bg-muted p-[3px]">
       <span
         aria-hidden
-        className="absolute inset-y-[3px] left-[3px] w-[calc(50%-3px)] transition-transform duration-[var(--page-dur)] rounded-[calc(var(--r-button)-3px)] border border-edge bg-card shadow-xs"
+        className="absolute inset-y-[3px] left-[3px] w-[calc(50%-3px)] transition-transform duration-[var(--page-dur)] rounded-button border border-edge bg-card shadow-xs"
         style={{ transform: `translateX(${at * 100}%)` }}
       />
       {MODES.map(({ value, label, icon: Icon, tip }, index) => {
@@ -149,7 +149,7 @@ export function ModeToggle({ mode, onChange, recording }: { mode: Mode; onChange
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(value)}
             className={cn(
-              "group relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--r-button)-3px)] text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:-ml-0.5 [&_svg]:size-3.5",
+              "group relative flex cursor-pointer items-center justify-center gap-1.5 rounded-button text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:-ml-0.5 [&_svg]:size-3.5",
               selected && "text-foreground",
             )}
           >

@@ -76,11 +76,11 @@
   --title-weight: 600;
   --title-tracking: -0.01em;
 
-  --r-md: 6px;
-  --r-lg: 8px;
-  --r-xl: 12px;
-  --r-button: 6px;
-  --r-nav: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  --r-button: 8px;
+  --r-nav: 8px;
   --sh-xs: 0 1px 2px rgb(0 0 0 / 0.05);
   --sh-card: 0 1px 2px rgb(0 0 0 / 0.03);
   --sh-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
@@ -122,18 +122,19 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0f0f11;
-    --sidebar: #0a0a0c;
-    --card: #17171a;
+    /* True black window; cards lift a step and white-alpha lines separate them. */
+    --background: #000000;
+    --sidebar: #000000;
+    --card: #111111;
     --foreground: #ececef;
-    --muted: #1e1e22;
+    --muted: #191919;
     --muted-foreground: #9a9aa4;
-    --border: #26262b;
-    --input: #35353c;
+    --border: rgb(255 255 255 / 0.08);
+    --input: rgb(255 255 255 / 0.16);
     --ring: #4f8bff;
     --primary: #3b7bf6;
     --primary-foreground: #ffffff;
-    --accent: #212126;
+    --accent: #1c1c1c;
     --selected: #15213a;
     --destructive: #f26b5f;
     --success: #4ade80;
@@ -351,6 +352,11 @@
   --title-size: 24px;
   --title-weight: 600;
   --title-tracking: 0;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-xl: 12px;
+  --r-button: 6px;
+  --r-nav: 6px;
   --sh-xs: 0 1px 1px rgb(60 45 20 / 0.05);
   --sh-card: 0 1px 2px rgb(60 45 20 / 0.05);
   --sidebar-edge: transparent;
