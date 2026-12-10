@@ -711,12 +711,12 @@ class TestNumbers:
     ) -> None:
         assert _batch(spoken, options=DictionaryOptions(numbers=True)) == expected
 
-    def test_should_apply_number_formatting_after_dictionary_rules(self) -> None:
+    def test_a_rule_that_types_number_words_keeps_them_as_words(self) -> None:
         rules = (LiteralRule(("a score",), "twenty"),)
 
         assert _batch(
             "a score percent", rules, DictionaryOptions(numbers=True),
-        ) == "20%"
+        ) == "twenty percent"
 
     def test_should_leave_number_words_when_the_module_is_off(self) -> None:
         assert _batch("twenty percent") == "twenty percent"
@@ -771,6 +771,103 @@ class TestNumbers:
         ) == 1000
         assert "1000000" not in typed
         assert "a 100" not in typed
+
+
+_DIGIT_RULES = (
+    LiteralRule(("V 3 lab",), "V3 Lab"),
+    LiteralRule(("K 5 cli",), "K5 CLI"),
+    LiteralRule(("21 clouds",), "Twenty-One Clouds"),
+)
+
+
+def _numbers_then_rules(
+    spoken: str,
+    context: CaretContext | None = None,
+    options: DictionaryOptions = DictionaryOptions(numbers=True),
+) -> str:
+    return TextPipeline.for_batch(
+        DictionaryConfig(options=options, rules=_DIGIT_RULES),
+        caret_context=lambda: context or CaretContext("", "", ""),
+    ).process(spoken)
+
+
+class TestNumbersAreTypedBeforeDictionaryRules:
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("We moved to V three lab.", "We moved to V3 Lab. "),
+        ("Install the K five cli first", "Install the K5 CLI first"),
+        ("Book twenty one clouds", "Book Twenty-One Clouds"),
+    ])
+    def test_a_rule_written_with_digits_matches_the_number_said_as_words(self, spoken: str, typed: str) -> None:
+        assert _numbers_then_rules(spoken) == typed
+
+    def test_a_rule_written_with_digits_does_not_fire_on_number_words_when_numbers_are_off(self) -> None:
+        assert _numbers_then_rules("We moved to V three lab", options=DictionaryOptions()) == (
+            "We moved to V three lab"
+        )
+
+    def test_a_replacement_spelling_out_a_number_is_not_turned_back_into_digits(self) -> None:
+        assert _numbers_then_rules("Book twenty one clouds and twenty one seats") == (
+            "Book Twenty-One Clouds and 21 seats"
+        )
+
+    @pytest.mark.parametrize(("before", "after"), [
+        ("I use ", " every day."),
+        ("I use ", ""),
+        ("Tools: K5 CLI, ", " and more."),
+    ])
+    def test_a_rule_landing_mid_sentence_keeps_its_capitals(self, before: str, after: str) -> None:
+        typed = _numbers_then_rules("V three lab.", CaretContext(before, "", after))
+
+        assert typed.strip(" .") == "V3 Lab"
+
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("Park in bay zero", "Park in bay zero"),
+        ("Park in bay one", "Park in bay one"),
+        ("Park in bay two", "Park in Bay Two"),
+        ("Park in bay three", "Park in Bay 3"),
+        ("Park in bay forty two", "Park in Bay 42"),
+    ])
+    def test_zero_to_two_stay_words_for_the_rules_and_three_up_are_digits(self, spoken: str, typed: str) -> None:
+        rules = (LiteralRule(("bay two",), "Bay Two"), RegexRule(r"\bbay (\d+)\b", r"Bay \1"))
+
+        assert _batch(spoken, rules, DictionaryOptions(numbers=True)) == typed
+
+    @pytest.mark.parametrize(("selected", "spoken", "typed"), [
+        ("3", "Two.", "2"),
+        ("42", "twenty five", "25"),
+        ("three", "Two.", "two"),
+    ])
+    def test_a_number_said_over_a_selected_number_still_follows_the_selection(
+        self, selected: str, spoken: str, typed: str,
+    ) -> None:
+        assert _numbers_then_rules(spoken, CaretContext("Row ", selected, " is free")) == typed
+
+    def test_spoken_numbers_still_carry_on_a_comma_list_at_the_caret(self) -> None:
+        assert _numbers_then_rules("Nine, ten, eleven.", CaretContext("Seats 7, 8", "", "")) == ", 9, 10, 11. "
+
+    def test_spoken_commands_numbers_and_rules_work_together(self) -> None:
+        options = DictionaryOptions(numbers=True, spoken_commands=True)
+
+        typed = _numbers_then_rules("install K five cli comma then book twenty one clouds period", options=options)
+
+        assert typed == "install K5 CLI, then book Twenty-One Clouds. "
+
+    def test_repeats_and_unicode_around_a_rule_are_each_handled(self) -> None:
+        assert _numbers_then_rules("Café V three lab, naïve V three lab — V three lab.") == (
+            "Café V3 Lab, naïve V3 Lab — V3 Lab. "
+        )
+
+    @pytest.mark.parametrize("spoken", ["", "   "])
+    def test_a_blank_dictation_stays_blank(self, spoken: str) -> None:
+        assert _numbers_then_rules(spoken).strip() == ""
+
+    def test_a_long_dictation_applies_every_rule_after_its_numbers(self) -> None:
+        spoken = " ".join(["Use V three lab with K five cli for twenty one clouds and thirty jobs."] * 1000)
+
+        typed = _numbers_then_rules(spoken)
+
+        assert typed.count("Use V3 Lab with K5 CLI for Twenty-One Clouds and 30 jobs.") == 1000
+        assert "three" not in typed and "five" not in typed
 
 
 class TestSpokenVersionNumbers:

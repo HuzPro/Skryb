@@ -345,7 +345,7 @@ def _caret_stage(
             swapped = swap(text)
             protected = preserve_case + _swapped_leading_capital(text, swapped)
             fitted = fit_to_context(swapped, context, preserve_case=protected)
-            # Only here is the selection known, so the numbers stage after this can't tell.
+            # Only here is the selection known, so the numbers stage before this leaves zero to two as words.
             if numbers and _WRITTEN_NUMBER.fullmatch(context.selected.strip()):
                 fitted = _number_over_a_number(fitted)
             if context.selected.strip():
@@ -397,12 +397,13 @@ class TextPipeline:
         if config.options.spoken_commands:
             stages.append(apply_spoken_commands)
         stages.append(add_trailing_sentence_space)
+        # Before the dictionary, so rules match what the numbers stage types ("V 3 lab", not "V three lab").
+        if config.options.numbers:
+            stages.append(format_numbers)
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
             config.options.numbers, _preserve_case_phrases(config.rules, terms), on_correction,
         ))
-        if config.options.numbers:
-            stages.append(format_numbers)
         stages.append(_search_entry_stage(target_app))
         return cls(tuple(stages))
 
