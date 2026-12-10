@@ -141,3 +141,42 @@ class TestWin32KeySenderPasteMethods:
 
         units = b"".join(unit.to_bytes(2, "little") for unit in typed)
         assert units.decode("utf-16-le") == text
+
+
+class TestWin32KeySenderBackspaces:
+    @patch.object(wks, "_user32")
+    def test_sends_thousands_of_tagged_backspaces_in_bounded_batches(self, mock_user32):
+        batches: list[int] = []
+
+        def send_input(count, events, size):
+            assert size == ctypes.sizeof(wks._Input)
+            assert count <= 128
+            for index in range(count):
+                ki = events[index].union.ki
+                assert ki.wVk == 0x08
+                assert ki.dwExtraInfo == wks.SKRYB_INPUT_TAG
+                expected_flag = _KEYEVENTF_KEYUP if index % 2 else 0
+                assert ki.dwFlags == expected_flag
+            batches.append(count // 2)
+            return count
+
+        mock_user32.SendInput.side_effect = send_input
+
+        Win32KeySender().send_backspaces(2500)
+
+        assert sum(batches) == 2500
+        assert len(batches) == 40
+
+    @patch.object(wks, "_user32")
+    def test_zero_or_negative_backspaces_call_send_input_zero_times(self, mock_user32):
+        Win32KeySender().send_backspaces(0)
+        Win32KeySender().send_backspaces(-5)
+
+        mock_user32.SendInput.assert_not_called()
+
+    @patch.object(wks, "_user32")
+    def test_refused_backspace_injection_raises(self, mock_user32):
+        mock_user32.SendInput.return_value = 0
+
+        with pytest.raises(OutputError):
+            Win32KeySender().send_backspaces(3)

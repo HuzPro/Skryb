@@ -29,6 +29,9 @@ class _FakeKeySender(KeySender):
     def send_paste(self, method: PasteMethod, text: str) -> None:
         self.journal.append("paste")
 
+    def send_backspaces(self, count: int) -> None:
+        self.journal.append(f"backspace:{count}")
+
 
 class _FakeModifierKeyStateReader:
     """Replays a scripted sequence of "any modifier down?" answers.
@@ -128,3 +131,22 @@ class TestModifierReleaseWaitingKeySenderIsAKeySender:
         sender, *_ = _build_sender(answers=[False])
 
         assert isinstance(sender, KeySender)
+
+
+class TestModifierReleaseWaitingKeySenderBackspaces:
+    def test_waits_for_held_shortcut_modifiers_before_sending_backspaces(self):
+        sender, _, sleeper, journal = _build_sender(answers=[True, True, False])
+
+        sender.send_backspaces(14)
+
+        assert journal == ["poll:down", "poll:down", "poll:up", "backspace:14"]
+        assert len(sleeper.requested_durations) == 2
+
+    def test_zero_or_negative_backspaces_never_poll_or_inject(self):
+        sender, _, sleeper, journal = _build_sender(answers=[True])
+
+        sender.send_backspaces(0)
+        sender.send_backspaces(-3)
+
+        assert journal == []
+        assert sleeper.requested_durations == []

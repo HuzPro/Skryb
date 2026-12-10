@@ -469,6 +469,11 @@ def _build_output(
         gui_output = _deliver_with_hooks(
             hooks, gui_output, inner, writer, gui_dispatcher,
             app_aware=mode is not OutputMode.CLIPBOARD_ONLY,
+            erase=(
+                functools.partial(_erase_on_gui, gui_dispatcher, key_sender)
+                if mode is not OutputMode.CLIPBOARD_ONLY
+                else None
+            ),
         )
     dictionary = (
         load_dictionary(dictionary_path)
@@ -540,6 +545,14 @@ def _start_once_idle(event_bus: EventBus, *starters: Callable[[], None]) -> None
     event_bus.subscribe(StateChangedEvent, start)
 
 
+def _erase_on_gui(
+    gui_dispatcher: GuiThreadDispatcher,
+    key_sender: ModifierReleaseWaitingKeySender,
+    count: int,
+) -> None:
+    gui_dispatcher.dispatch(functools.partial(key_sender.send_backspaces, count))
+
+
 def _deliver_with_hooks(
     hooks: DeliveryHooks,
     gui_output: TextOutputHandler,
@@ -548,6 +561,7 @@ def _deliver_with_hooks(
     gui_dispatcher: GuiThreadDispatcher,
     *,
     app_aware: bool,
+    erase: Callable[[int], None] | None = None,
 ) -> TextOutputHandler:
     """Remember each dictation for paste-last, and paste only into text fields."""
     delivery = gui_output
@@ -564,6 +578,8 @@ def _deliver_with_hooks(
         copy=GuiThreadOutputDecorator(
             inner=ClipboardAdapter(writer=writer), dispatcher=gui_dispatcher,
         ),
+        erase=erase,
+        paste_memory=_paste_memory,
     )
     return LastDictationDecorator(delivery, hooks.last_dictation)
 
@@ -603,6 +619,8 @@ def _hotkey_actions(
         dictate_deactivate=use_case.on_hotkey_deactivated,
         paste_last=use_case.paste_last,
         copy_last=use_case.copy_last,
+        undo_last=use_case.undo_last,
+        restore_raw=use_case.restore_raw,
         toggle_meeting=toggle_meeting,
     )
 

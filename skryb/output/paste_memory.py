@@ -57,6 +57,8 @@ class PasteMemory:
         self._key_character = key_character
         self._lock = threading.Lock()
         self._text = ""
+        self._last_paste = ""
+        self._before_last_paste = ""
         self._hwnd = 0
         self._clicks = 0
         self._held: set[int] = set()
@@ -72,17 +74,42 @@ class PasteMemory:
         hwnd = self._foreground()
         with self._lock:
             follows_last_paste = self._still_in_place(hwnd)
-            self._text = ((self._text if follows_last_paste else "") + text)[
-                -CONTEXT_CHARS:
-            ]
+            previous = self._text if follows_last_paste else ""
+            self._text = (previous + text)[-CONTEXT_CHARS:]
+            self._last_paste = text
+            self._before_last_paste = previous
             self._hwnd = hwnd
             self._clicks = self._click_count()
+
+    def peek_last_paste(self) -> str | None:
+        """The latest paste if the caret has not moved since, else ``None``."""
+        hwnd = self._foreground()
+        with self._lock:
+            if not self._still_in_place(hwnd):
+                self._forget()
+                return None
+            return self._last_paste or None
+
+    def take_last_paste(self) -> str | None:
+        """Claim the latest paste for take-back if the caret is still right after it."""
+        hwnd = self._foreground()
+        with self._lock:
+            if not self._still_in_place(hwnd):
+                self._forget()
+                return None
+            pasted = self._last_paste
+            if not pasted:
+                return None
+            self._text = self._before_last_paste
+            self._last_paste = ""
+            self._before_last_paste = ""
+            return pasted
 
     def context(self) -> CaretContext:
         hwnd = self._foreground()
         with self._lock:
             if not self._still_in_place(hwnd):
-                self._text = ""
+                self._forget()
                 return NO_CONTEXT
             return CaretContext(self._text, "", "")
 
@@ -95,7 +122,7 @@ class PasteMemory:
         """
         with self._lock:
             if self._click_count() != self._clicks:
-                self._text = ""
+                self._forget()
 
     def excuse_click(self) -> None:
         """Let a click on the pill itself leave the paste in place.
@@ -103,7 +130,7 @@ class PasteMemory:
         The pill never takes the focus, so clicking it cannot move the caret.
         """
         with self._lock:
-            if self._text:
+            if self._text or self._last_paste:
                 self._clicks = self._click_count()
 
     def observe_key(self, is_key_down: bool, vk: int, flags: int, extra: int) -> None:
@@ -125,8 +152,11 @@ class PasteMemory:
 
         Keys another program injects and shortcuts with Ctrl or Alt (paste,
         undo, delete a word) can change the text in ways the memory cannot
-        follow.
+        follow. Any manual keystroke also invalidates undo-last-paste so
+        take-back never deletes what the user typed since.
         """
+        self._last_paste = ""
+        self._before_last_paste = ""
         if flags & _LLKHF_INJECTED or self._held & _CTRL_ALT_KEYS:
             self._text = ""
             return
@@ -143,9 +173,14 @@ class PasteMemory:
             self._text, self._hwnd, self._clicks = "", hwnd, self._click_count()
         self._text = (self._text + typed)[-CONTEXT_CHARS:]
 
+    def _forget(self) -> None:
+        self._text = ""
+        self._last_paste = ""
+        self._before_last_paste = ""
+
     def _still_in_place(self, hwnd: int) -> bool:
         return (
-            bool(self._text)
+            bool(self._text or self._last_paste)
             and hwnd != 0
             and hwnd == self._hwnd
             and self._click_count() == self._clicks

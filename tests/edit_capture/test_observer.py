@@ -219,3 +219,11 @@ class TestWin32EditObserver:
             capture.paste("draft")
 
         assert capture.of_kind("sent")[0]["reason"] == "shutdown"
+
+    def test_should_abandon_with_undo_when_our_own_backspaces_erase_the_paste(self):
+        with _Capture() as capture:
+            capture.paste("draft")
+            capture.observer.observe_key(True, 0x08, 0, SKRYB_INPUT_TAG)
+
+        sent = capture.of_kind("sent")[0]
+        assert "undo" in sent["flags"]

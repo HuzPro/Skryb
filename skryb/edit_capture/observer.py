@@ -18,6 +18,7 @@ from skryb.output.win32_key_sender import SKRYB_INPUT_TAG
 
 _logger = logging.getLogger(__name__)
 
+_VK_BACK = 0x08
 _VK_V = 0x56
 _VK_CAPITAL = 0x14
 _VK_SHIFT = 0xA0, 0xA1, 0x10
@@ -168,6 +169,8 @@ class Win32EditObserver:
             if clicked_since_last_check():
                 self._recorder.abandon(EditFlag.MOUSE_CLICK)
             self._recorder.pasted(foreground_window())
+        elif raw.is_down and raw.vk == _VK_BACK:
+            self._recorder.abandon(EditFlag.UNDO)
 
     def _track_caps_lock(self, raw: _RawKey) -> None:
         if raw.is_down:

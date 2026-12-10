@@ -17,6 +17,8 @@ TYPED_FIELD = "typed_text"
 class DictationTrace:
     # The text the output chain was given after every stage, ``None`` until then.
     typed: str | None = None
+    # The text the engine produced before the text pipeline ran.
+    raw: str | None = None
 
 
 _local = threading.local()

@@ -20,6 +20,8 @@ const MODE_CHOICES = [
 const OPTIONAL: { action: BindingAction; title: string; description: string }[] = [
   { action: "paste_last", title: "Paste last dictation", description: "Paste it again where the cursor is." },
   { action: "copy_last", title: "Copy last dictation", description: "Put it on the clipboard." },
+  { action: "undo_last", title: "Undo last dictation", description: "Delete the last dictation if the cursor has not moved." },
+  { action: "restore_raw", title: "Restore raw transcript", description: "Replace the last dictation with what the engine heard, before cleanup." },
   { action: "toggle_meeting", title: "Start or stop a meeting", description: "Starts or stops recording a meeting." },
 ];
 

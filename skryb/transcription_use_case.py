@@ -24,6 +24,7 @@ from skryb.core.events import (
     TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
     TranscriptionStartedEvent,
+    UndoUnavailableEvent,
 )
 from skryb.core.exceptions import EngineSwapError
 from skryb.core.state_machine import AppState, AppStateMachine
@@ -31,7 +32,7 @@ from skryb.diagnostics.session import SessionDiagnostics
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import begin_trace, end_trace
 from skryb.output.handler import TextOutputHandler
-from skryb.output.last_dictation import LastDictation
+from skryb.output.last_dictation import LastDictation, UndoOutcome
 from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment, load_wav
@@ -189,6 +190,16 @@ class RecordAndTranscribeUseCase:
             lambda: self._repeat_last_dictation(self._last_dictation.copy),
         )
 
+    def undo_last(self) -> None:
+        """Erase the last dictation from the active box if the cursor has not moved."""
+        self._dispatcher.dispatch(self._undo_last_dictation)
+
+    def restore_raw(self) -> None:
+        """Replace the last dictation with what the engine heard, or paste it raw."""
+        self._dispatcher.dispatch(
+            lambda: self._repeat_last_dictation(self._last_dictation.restore_raw),
+        )
+
     def retry_last_recording(self) -> None:
         """Transcribe the last cancelled or failed recording and deliver it."""
         self._dispatcher.dispatch(self._transcribe_unfinished)
@@ -196,6 +207,13 @@ class RecordAndTranscribeUseCase:
     def _repeat_last_dictation(self, send: Callable[[], bool]) -> None:
         if not send():
             self._event_bus.publish(NoLastDictationEvent())
+
+    def _undo_last_dictation(self) -> None:
+        outcome = self._last_dictation.undo()
+        if outcome is UndoOutcome.NO_DICTATION:
+            self._event_bus.publish(NoLastDictationEvent())
+        elif outcome is UndoOutcome.NOT_IN_PLACE:
+            self._event_bus.publish(UndoUnavailableEvent())
 
     def _keep_unfinished(self, audio: AudioSegment | None) -> bool:
         if audio is None or audio.duration_seconds < _MIN_DURATION_SECONDS:
@@ -216,8 +234,14 @@ class RecordAndTranscribeUseCase:
         except Exception as exc:  # noqa: BLE001 - offered again beside the failure
             self._report_unfinished_failure(audio, exc, requested_at)
             return
-        self._deliver_transcribed_text(result)
-        self._diagnostics.transcription_finished(audio, result, requested_at)
+        begin_trace()
+        try:
+            self._deliver_transcribed_text(result)
+        finally:
+            trace = end_trace()
+        self._diagnostics.transcription_finished(
+            audio, result, requested_at, trace=trace,
+        )
         self._event_bus.publish(
             TranscriptionCompletedEvent(
                 text=result.text,

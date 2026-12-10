@@ -18,6 +18,7 @@ from skryb.core.events import (
     StateChangedEvent,
     TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
+    UndoUnavailableEvent,
 )
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.downloads.download_manager import DownloadManager
@@ -155,6 +156,9 @@ class SystemTrayApp:
         )
         self._event_bus.subscribe(
             NoLastDictationEvent, self._handle_no_last_dictation,
+        )
+        self._event_bus.subscribe(
+            UndoUnavailableEvent, self._handle_undo_unavailable,
         )
         self._event_bus.subscribe(RetryStartedEvent, self._handle_retry_started)
 
@@ -355,6 +359,11 @@ class SystemTrayApp:
         if self._icon is None:
             return
         self._icon.notify("Skryb", "No dictation yet.")
+
+    def _handle_undo_unavailable(self, _event: UndoUnavailableEvent) -> None:
+        if self._icon is None:
+            return
+        self._icon.notify("Skryb", "Nothing to undo here.")
 
     def _handle_retry_started(self, _event: RetryStartedEvent) -> None:
         self._error_sticky = False

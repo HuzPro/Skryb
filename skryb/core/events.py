@@ -188,7 +188,12 @@ class DeliveryFailedEvent(DomainEvent):
 
 @dataclass(frozen=True)
 class NoLastDictationEvent(DomainEvent):
-    """Paste-last or copy-last was asked for before anything was dictated."""
+    """Paste-last, copy-last, undo-last or restore-raw was asked for before anything was dictated."""
+
+
+@dataclass(frozen=True)
+class UndoUnavailableEvent(DomainEvent):
+    """Undo-last was asked for after the cursor moved or nothing was pasted."""
 
 
 @dataclass(frozen=True)

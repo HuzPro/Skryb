@@ -12,10 +12,15 @@ from skryb.core.events import (
     RecordingCancelledEvent,
     TranscriptionCompletedEvent,
     TranscriptionFailedEvent,
+    UndoUnavailableEvent,
 )
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
+from skryb.output.dictionary_config import DictionaryConfig, DictionaryOptions
 from skryb.output.last_dictation import LastDictation, LastDictationDecorator
+from skryb.output.paste_memory import PasteMemory
+from skryb.output.text_filter_decorator import TextFilterDecorator
+from skryb.output.text_pipeline import PipelineMode, build_pipeline
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
@@ -35,24 +40,52 @@ def _result(text: str) -> TranscriptionResult:
     )
 
 
+class _MemoryRecordingOutput(FakeTextOutputHandler):
+    """Records every delivered paste into *memory* the way DeliveryRecordingDecorator does."""
+
+    def __init__(self, memory: PasteMemory) -> None:
+        super().__init__()
+        self._memory = memory
+
+    def output(self, text: str) -> None:
+        self._memory.remember(text)
+        super().output(text)
+
+
 class App:
     """The use case with its output chain split the way bootstrap splits it."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, with_pipeline: bool = False) -> None:
         self.event_bus = SimpleEventBus()
         self.state_machine = AppStateMachine(self.event_bus, initial_state=AppState.IDLE)
         self.recorder = MagicMock()
         self.engine = FakeTranscriptionEngine()
-        self.pasted = FakeTextOutputHandler()
+        self.window = 101
+        self.clicks = 0
+        self.memory = PasteMemory(lambda: self.window, lambda: self.clicks, 0x56325458)
+        self.pasted = _MemoryRecordingOutput(self.memory)
         self.copied = FakeTextOutputHandler()
+        self.erased: list[int] = []
         self.diagnostics = MagicMock(spec=SessionDiagnostics)
         self.diagnostics.estimate_transcription_seconds.return_value = None
         last = LastDictation()
-        last.route(paste=self.pasted, copy=self.copied)
+        last.route(
+            paste=self.pasted,
+            copy=self.copied,
+            erase=self.erased.append,
+            paste_memory=self.memory,
+        )
+        chain: object = LastDictationDecorator(self.pasted, last)
+        if with_pipeline:
+            pipeline = build_pipeline(
+                DictionaryConfig(options=DictionaryOptions(remove_fillers=True)),
+                PipelineMode.BATCH,
+            )
+            chain = TextFilterDecorator(chain, pipeline)
         self.use_case = RecordAndTranscribeUseCase(
             recorder=self.recorder,
             engine=self.engine,
-            output=LastDictationDecorator(self.pasted, last),
+            output=chain,
             state_machine=self.state_machine,
             event_bus=self.event_bus,
             action_dispatcher=InlineActionDispatcher(),
@@ -63,6 +96,7 @@ class App:
         for event_type in (
             NoLastDictationEvent, RecordingCancelledEvent,
             TranscriptionCompletedEvent, TranscriptionFailedEvent,
+            UndoUnavailableEvent,
         ):
             self.event_bus.subscribe(event_type, self.events.append)
 
@@ -213,3 +247,109 @@ def test_a_retry_failure_never_disturbs_a_recording_in_progress() -> None:
 
     assert app.state_machine.state == AppState.RECORDING
     assert len(app.of_type(TranscriptionFailedEvent)) == 2
+
+
+def test_undo_last_before_any_dictation_notifies_and_sends_no_backspaces() -> None:
+    app = App()
+
+    app.use_case.undo_last()
+
+    assert app.erased == []
+    assert len(app.of_type(NoLastDictationEvent)) == 1
+    assert app.of_type(UndoUnavailableEvent) == []
+
+
+def test_undo_last_erases_the_exact_paste_once_and_refuses_a_second_undo() -> None:
+    app = App()
+    app.dictate(_audio(2.0), "Line one\r\nnaïve café ✓")
+
+    app.use_case.undo_last()
+    app.use_case.undo_last()
+
+    assert app.erased == [len("Line one\nnaïve café ✓")]
+    assert len(app.of_type(UndoUnavailableEvent)) == 1
+
+
+def test_undo_last_refuses_to_delete_after_a_click_or_window_switch() -> None:
+    app = App()
+    app.dictate(_audio(2.0), "Keep this text safe.")
+    app.clicks += 1
+
+    app.use_case.undo_last()
+
+    assert app.erased == []
+    assert len(app.of_type(UndoUnavailableEvent)) == 1
+
+
+def test_tray_notifies_when_undo_is_unavailable() -> None:
+    app = App()
+    icon = MagicMock()
+    icon.run.side_effect = lambda setup: setup(icon)
+    SystemTrayApp(
+        use_case=app.use_case,
+        state_machine=app.state_machine,
+        event_bus=app.event_bus,
+        hotkey_listener=MagicMock(),
+        tray_factory=lambda **_kwargs: icon,
+    ).run()
+    app.dictate(_audio(2.0), "Keep this.")
+    app.window = 202
+
+    app.use_case.undo_last()
+
+    icon.notify.assert_called_with("Skryb", "Nothing to undo here.")
+
+
+def test_restore_raw_before_any_dictation_notifies_and_pastes_nothing() -> None:
+    app = App(with_pipeline=True)
+
+    app.use_case.restore_raw()
+
+    assert app.pasted.outputs == []
+    assert app.erased == []
+    assert len(app.of_type(NoLastDictationEvent)) == 1
+
+
+def test_restore_raw_replaces_cleaned_dictation_in_place_is_idempotent_and_can_be_undone() -> None:
+    app = App(with_pipeline=True)
+    raw = "Um, I want, I want to go to the café."
+    app.dictate(_audio(2.0), raw)
+    assert app.pasted.outputs == ["I want to go to the café. "]
+
+    app.use_case.restore_raw()
+    app.use_case.restore_raw()
+
+    assert app.erased == [len("I want to go to the café. ")]
+    assert app.pasted.outputs == ["I want to go to the café. ", raw + " "]
+
+    app.use_case.undo_last()
+
+    assert app.erased == [len("I want to go to the café. "), len(raw + " ")]
+
+
+def test_restore_raw_preserves_leading_space_mid_sentence_and_pastes_without_erasing_after_a_click() -> None:
+    app = App()
+    app.use_case._last_dictation.remember(" okay", raw="Um, okay")
+    app.memory.remember(" okay")
+
+    app.use_case.restore_raw()
+    assert app.erased == [5]
+    assert app.pasted.outputs == [" Um, okay"]
+
+    app.clicks += 1
+    app.use_case.restore_raw()
+    assert app.erased == [5]
+    assert app.pasted.outputs == [" Um, okay", "Um, okay"]
+
+
+def test_restore_raw_works_after_retrying_a_cancelled_recording() -> None:
+    app = App(with_pipeline=True)
+    app.cancel(_audio(2.0))
+    raw = "Uh, send send the invoice."
+    app.engine.will_return(_result(raw))
+
+    app.use_case.retry_last_recording()
+    app.use_case.restore_raw()
+
+    assert app.pasted.outputs == ["Send the invoice. ", raw + " "]
+    assert app.erased == [len("Send the invoice. ")]

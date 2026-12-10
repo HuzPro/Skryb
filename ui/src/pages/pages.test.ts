@@ -211,6 +211,13 @@ describe("settings helpers", () => {
     expect(added[1]).toEqual({ keys: "ctrl+alt+v", mode: "press", action: "paste_last" });
     expect(setOptionalKeys(added, "paste_last", "f13")[1]?.keys).toBe("f13");
     expect(setOptionalKeys(added, "paste_last", "")).toEqual(base);
+    const withUndo = setOptionalKeys(base, "undo_last", "ctrl+alt+z");
+    const withRaw = setOptionalKeys(withUndo, "restore_raw", "ctrl+alt+r");
+    expect(withRaw.map((b) => [b.action, b.mode, b.keys])).toEqual([
+      ["dictate", "toggle", "ctrl+alt+m"],
+      ["undo_last", "press", "ctrl+alt+z"],
+      ["restore_raw", "press", "ctrl+alt+r"],
+    ]);
   });
 
   it("switching to Live picks an installed streaming model and back to Batch keeps a batch one", () => {

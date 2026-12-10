@@ -504,3 +504,67 @@ class TestClicksOnTheRecordingPill:
         memory.excuse_click()
 
         assert memory.context() == NO_CONTEXT
+
+
+class TestTakeLastPaste:
+    def test_claims_the_full_pasted_text_past_context_width_and_clears_it_once_claimed(
+        self, memory,
+    ):
+        long_paste = "Grüße aus 東京, naïve café ✓ " * 120
+        assert len(long_paste) > CONTEXT_CHARS
+        memory.remember(long_paste)
+
+        assert memory.peek_last_paste() == long_paste
+        assert memory.take_last_paste() == long_paste
+        assert memory.peek_last_paste() is None
+        assert memory.take_last_paste() is None
+
+    def test_taking_back_the_second_paste_restores_the_first_as_caret_context(
+        self, memory,
+    ):
+        memory.remember("First sentence. ")
+        memory.remember("Second sentence. ")
+
+        assert memory.take_last_paste() == "Second sentence. "
+        assert memory.context() == CaretContext("First sentence. ", "", "")
+        assert memory.take_last_paste() is None
+
+    @pytest.mark.parametrize(
+        "action",
+        ["type_letter", "backspace", "arrow", "ctrl_shortcut", "external_key", "click", "window"],
+    )
+    def test_invalidates_take_back_as_soon_as_the_user_types_clicks_or_moves(
+        self, typing_memory, desktop, action,
+    ):
+        typing_memory.remember("Send it on Tuesday. ")
+
+        if action == "type_letter":
+            type_text(typing_memory, "x")
+        elif action == "backspace":
+            press(typing_memory, _VK_BACK)
+        elif action == "arrow":
+            press(typing_memory, _VK_LEFT)
+        elif action == "ctrl_shortcut":
+            press(typing_memory, _VK_LCONTROL)
+            press(typing_memory, _VK_Z)
+        elif action == "external_key":
+            press(typing_memory, _VK_A, flags=_INJECTED)
+        elif action == "click":
+            desktop.clicks += 1
+        elif action == "window":
+            desktop.window = _BROWSER
+
+        assert typing_memory.peek_last_paste() is None
+        assert typing_memory.take_last_paste() is None
+
+    def test_keeps_take_back_across_hotkeys_own_input_and_excused_pill_clicks(
+        self, memory, desktop,
+    ):
+        memory.remember("Keep this ready. ")
+        press_hotkey(memory)
+        press(memory, _VK_LCONTROL, flags=_INJECTED, extra=_OWN_TAG)
+        press(memory, _VK_V, flags=_INJECTED, extra=_OWN_TAG)
+        desktop.clicks += 1
+        memory.excuse_click()
+
+        assert memory.take_last_paste() == "Keep this ready. "

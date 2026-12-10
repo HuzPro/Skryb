@@ -24,11 +24,17 @@ class BindingAction(StrEnum):
     DICTATE = "dictate"
     PASTE_LAST = "paste_last"
     COPY_LAST = "copy_last"
+    UNDO_LAST = "undo_last"
+    RESTORE_RAW = "restore_raw"
     TOGGLE_MEETING = "toggle_meeting"
 
 
 _PRESS_ACTIONS = frozenset({
-    BindingAction.PASTE_LAST, BindingAction.COPY_LAST, BindingAction.TOGGLE_MEETING,
+    BindingAction.PASTE_LAST,
+    BindingAction.COPY_LAST,
+    BindingAction.UNDO_LAST,
+    BindingAction.RESTORE_RAW,
+    BindingAction.TOGGLE_MEETING,
 })
 _ACTION_NAMES = frozenset(action.value for action in BindingAction)
 _LEGACY_KEYS = ("combination", "mode")

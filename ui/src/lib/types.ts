@@ -4,7 +4,7 @@ export type TranscriptionMode = "batch" | "streaming";
 export type Duck = "off" | "lower" | "mute";
 export type PasteMethod = "ctrl_v" | "ctrl_shift_v" | "shift_insert" | "type";
 export type BindingMode = "toggle" | "hold" | "press";
-export type BindingAction = "dictate" | "paste_last" | "copy_last" | "toggle_meeting";
+export type BindingAction = "dictate" | "paste_last" | "copy_last" | "undo_last" | "restore_raw" | "toggle_meeting";
 /** The window's look; each follows Windows' light or dark setting. */
 export type Theme = "default" | "glass" | "material" | "paper";
 /** A theme's accent colour, tuned to each theme; green is the Skryb icon's. */

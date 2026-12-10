@@ -106,6 +106,20 @@ _PHRASE_STUTTER_WORDS = _STUTTER_WORDS | frozenset({
     "because", "while", "since", "until", "unless", "not", "also", "still",
 })
 _PHRASE_WORD = r"[^\W\d_][\w'’]*"
+# Any 1-4 word repeat said straight after itself ("I want, I want to go"), past the lists above. Tuned on
+# 3,095 of Huz's dictations (2026-12): it left all 500 plain ones alone. Every guard below came from a
+# real harm. Repeats that are grammatical or deliberate stay ("no no", "so so", "haan haan").
+_KEPT_REPEATS = frozenset({
+    "that", "had", "is", "her", "very", "no", "yeah", "yes", "ok", "okay", "bye", "ha", "so", "really", "go", "come", "on",
+    "super", "blah", "et", "cetera", "etc", "hmm", "la", "ji", "haan", "acha", "chalo", "balley", "something", "what",
+})
+_NUMBER_WORD = re.compile(
+    r"^(\d[\d.,]*|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty"
+    r"|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|point|oh)$"
+)
+# After a comma only these single words repeat by accident; "click on it, it plays" is grammatical.
+_SEAM_STUTTER_WORDS = frozenset({"the", "a", "an", "to", "and", "of", "in", "for", "with", "my"})
+_REPEAT_WORD = re.compile(r"[\w']+")
 _PHRASE_STUTTER = re.compile(
     rf"(?<![\w'’-])({_PHRASE_WORD}(?:[ \t]+{_PHRASE_WORD}){{1,3}})(?:,?[ \t]+\1)+(?![\w'’-])",
     re.IGNORECASE,
@@ -477,7 +491,60 @@ def collapse_stutters(text: str) -> str:
         return phrase if _is_stutter_phrase(phrase) else match.group(0)
 
     collapsed = _STUTTER.sub(collapse_word, text)
-    return _PHRASE_STUTTER.sub(collapse_phrase, collapsed)
+    return _drop_repeats(_PHRASE_STUTTER.sub(collapse_phrase, collapsed))
+
+
+def _drop_repeats(text: str) -> str:
+    """Drop an accidental immediate repeat of 1-4 words, keeping the second copy."""
+    if "\n" in text:
+        return "\n".join(_drop_repeats(line) for line in text.split("\n"))
+    kept: list[str] = []
+    for token in text.split(" "):
+        kept.append(token)
+        for size in (4, 3, 2, 1):
+            if len(kept) >= 2 * size and _is_accidental_repeat(kept, size):
+                _drop_first_copy(kept, size)
+                break
+    return " ".join(kept)
+
+
+def _repeat_key(token: str) -> str:
+    return "".join(_REPEAT_WORD.findall(token.lower()))
+
+
+def _is_accidental_repeat(tokens: list[str], size: int) -> bool:
+    first, second = tokens[-2 * size:-size], tokens[-size:]
+    words = [_repeat_key(token) for token in second]
+    if [_repeat_key(token) for token in first] != words or not all(words):
+        return False
+    if any(word in _KEPT_REPEATS or _NUMBER_WORD.match(word) for word in words):
+        return False
+    # A name said that way ("Bora Bora", "Walla Walla").
+    if all(token[:1].isupper() for token in second) and words != ["i"]:
+        return False
+    if "time to time" in " ".join(_repeat_key(token) for token in tokens[-2 * size - 1:]):
+        return False
+    # "If it's there, it's there." closes on the repeat; "I want, I want to go" runs on.
+    if first[-1][-1:] == "," and second[-1][-1:] in ".?!,":
+        return False
+    if size == 1 and first[0][-1:] in ",;:" and words[0] not in _SEAM_STUTTER_WORDS:
+        return False
+    # Two sentences that each stand ("That's it. It was"), and spelled letters ("L L M").
+    if any(token[-1:] in ".?!\"" for token in first) or any(len(w) == 1 and w not in ("i", "a") for w in words):
+        return False
+    # Deliberate reduplication in Urdu and Hindi script.
+    if any(ord(character) > 0x24F for word in words for character in word):
+        return False
+    # Three or more in a row is emphasis ("always, always, always").
+    return not (len(tokens) > 2 * size and [_repeat_key(token) for token in tokens[-3 * size:-2 * size]] == words)
+
+
+def _drop_first_copy(tokens: list[str], size: int) -> None:
+    """Keep the second copy, which carries the sentence on, with the first copy's capital."""
+    opened_sentence = tokens[-2 * size][:1].isupper()
+    del tokens[-2 * size:-size]
+    if opened_sentence and not tokens[-size][:1].isupper():
+        tokens[-size] = tokens[-size][:1].upper() + tokens[-size][1:]
 
 
 def _is_stutter_phrase(phrase: str) -> bool:

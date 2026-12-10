@@ -13,6 +13,7 @@ class TextFilterDecorator(TextOutputHandler):
         processed = self._pipeline.process(text)
         trace = current_trace()
         if trace is not None:
+            trace.raw = text
             trace.typed = processed
         self._inner.output(processed)
 

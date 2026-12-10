@@ -1407,6 +1407,64 @@ class TestAppAwareOutputChain:
         assert preserver_cls.return_value.restore.call_count == 2
         assert failures == []
 
+    @patch("skryb.bootstrap.caps_lock_enabled", return_value=False)
+    @patch("skryb.bootstrap.Win32ModifierKeyStateReader")
+    @patch("skryb.bootstrap.text_field_focused", return_value=True)
+    @patch("skryb.bootstrap.read_caret_context", return_value=NO_CONTEXT)
+    @patch("skryb.bootstrap.Win32ClipboardPreserver")
+    @patch("skryb.bootstrap.Win32KeySender")
+    @patch("skryb.bootstrap.Win32ClipboardWriter")
+    def test_undo_and_restore_raw_erase_and_replace_through_the_wired_chain(
+        self, writer_cls, sender_cls, preserver_cls, _context, _field,
+        modifier_reader_cls, _caps, monkeypatch, tmp_path,
+    ):
+        from skryb.output.dictation_trace import begin_trace, end_trace
+        from skryb.output.dictionary_config import (
+            DictionaryConfig,
+            DictionaryOptions,
+            save_dictionary,
+        )
+        from skryb.output.last_dictation import UndoOutcome
+        from skryb.output.paste_memory import PasteMemory
+
+        dictionary = tmp_path / "dictionary.json"
+        save_dictionary(
+            dictionary,
+            DictionaryConfig(options=DictionaryOptions(remove_fillers=True)),
+        )
+        memory = PasteMemory(lambda: 101, lambda: 0, 0)
+        monkeypatch.setattr("skryb.bootstrap._paste_memory", memory)
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = lambda action: action()
+        modifier_reader_cls.return_value.any_modifier_down.return_value = False
+        hooks = self._hooks([])
+
+        output = _build_output(
+            OutputMode.DIRECT_PASTE, dispatcher, dictionary_path=dictionary, hooks=hooks,
+        )
+        begin_trace()
+        try:
+            output.output("Um, send send the invoice.")
+        finally:
+            end_trace()
+
+        assert hooks.last_dictation.restore_raw() is True
+        assert hooks.last_dictation.undo() is UndoOutcome.UNDONE
+        assert sender_cls.return_value.send_backspaces.call_args_list == [
+            call(len("Send the invoice. ")),
+            call(len("Um, send send the invoice. ")),
+        ]
+
+    def test_hotkey_actions_wire_undo_last_and_restore_raw(self):
+        from skryb.bootstrap import _hotkey_actions
+        from skryb.hotkeys.bindings import BindingAction
+
+        use_case = MagicMock()
+        actions = _hotkey_actions(use_case)
+
+        assert actions.for_action(BindingAction.UNDO_LAST) == (use_case.undo_last, None)
+        assert actions.for_action(BindingAction.RESTORE_RAW) == (use_case.restore_raw, None)
+
     def test_clipboard_only_and_streaming_never_ask_about_text_fields(self):
         from skryb.output.app_aware_delivery import AppAwareDelivery
         from skryb.output.last_dictation import LastDictationDecorator

@@ -192,10 +192,54 @@ class TestFillerRemoval:
         assert TextPipeline.for_streaming(config).process("for the, for the team") == "for the team"
 
     def test_thousands_of_phrase_stutters_collapse_cleanly(self) -> None:
-        spoken = " ".join(["for the, for the team"] * 1000)
+        spoken = " ".join(["For the, for the team."] * 1000)
         result = _batch(spoken, options=DictionaryOptions(remove_fillers=True))
-        assert result.count("for the team") == 1000
-        assert "for the, for the" not in result
+        assert result.count("For the team.") == 1000
+        assert "for the, for the" not in result.lower()
+
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("I want, I want to go.", "I want to go. "),
+        ("The parcel went to the depot the depot on Friday.", "The parcel went to the depot on Friday. "),
+        ("Grab the blue folder, the blue folder from the shelf.", "Grab the blue folder from the shelf. "),
+        ("It wasn't the, the cable.", "It wasn't the cable. "),
+        ("Ünïcode café café now.", "Ünïcode café now. "),
+        ("Paint paint the fence.", "Paint the fence. "),
+    ])
+    def test_any_short_repeat_said_straight_after_itself_is_kept_once(self, spoken: str, expected: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
+
+    @pytest.mark.parametrize("spoken", [
+        "We met in October, twenty twenty six.",
+        "It costs four hundred, four hundred and ten.",
+        "Order the cake, cake makes everyone happy.",
+        "Always, always, always check.",
+        "That's it. It was fine.",
+        "That's done. That's done.",
+        "If they stay, they stay.",
+        "We need a whole L L M for that.",
+        "From time to time to check in.",
+        "Bora Bora was lovely.",
+        "Haan haan, theek hai.",
+        "یہ یہ ٹھیک ہے",
+        "Okay okay, fine.",
+        "Something something, you know.",
+    ])
+    def test_repeats_that_are_meant_names_numbers_and_sentence_seams_stay(self, spoken: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)).strip() == spoken
+
+    def test_repeat_rule_keeps_line_breaks_and_double_spaces_where_they_were(self) -> None:
+        spoken = "Fix the the lamp.\nSend send it.  Then rest."
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)).strip() == (
+            "Fix the lamp.\nSend it.  Then rest."
+        )
+
+    def test_repeat_rule_leaves_thousands_of_plain_sentences_and_blanks_untouched(self) -> None:
+        sentences = ["Pick up the milk on the way home.", "", "Tell Ana the build passed.", "   "] * 1000
+        for sentence in sentences:
+            assert _batch(sentence, options=DictionaryOptions(remove_fillers=True)).strip() == sentence.strip()
+
+    def test_repeats_stay_with_filler_removal_off(self) -> None:
+        assert _batch("I want, I want to go") == "I want, I want to go"
 
 
 class TestSpokenCommands:

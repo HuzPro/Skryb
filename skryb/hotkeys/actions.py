@@ -28,6 +28,8 @@ class HotkeyActions:
     dictate_deactivate: Action | None = None
     paste_last: Action | None = None
     copy_last: Action | None = None
+    undo_last: Action | None = None
+    restore_raw: Action | None = None
     toggle_meeting: Action | None = None
 
     def for_action(self, action: BindingAction) -> tuple[Action | None, Action | None]:
@@ -35,6 +37,8 @@ class HotkeyActions:
             BindingAction.DICTATE: (self.dictate_activate, self.dictate_deactivate),
             BindingAction.PASTE_LAST: (self.paste_last, None),
             BindingAction.COPY_LAST: (self.copy_last, None),
+            BindingAction.UNDO_LAST: (self.undo_last, None),
+            BindingAction.RESTORE_RAW: (self.restore_raw, None),
             BindingAction.TOGGLE_MEETING: (self.toggle_meeting, None),
         }[action]
 

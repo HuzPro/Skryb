@@ -2,7 +2,7 @@ import ctypes
 import ctypes.wintypes as _wt
 
 from skryb.core.exceptions import OutputError
-from skryb.output.paste_method import PasteMethod, utf16_chunks
+from skryb.output.paste_method import TYPE_CHUNK_UNITS, PasteMethod, utf16_chunks
 
 
 _user32 = ctypes.windll.user32
@@ -11,6 +11,7 @@ _INPUT_KEYBOARD = 1
 _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 _KEYEVENTF_UNICODE = 0x0004
+_VK_BACK = 0x08
 _VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
 _VK_INSERT = 0x2D
@@ -100,6 +101,10 @@ class Win32KeySender:
         else:
             _send_combination(_COMBINATIONS[method])
 
+    def send_backspaces(self, count: int) -> None:
+        if count > 0:
+            _send_backspaces(count)
+
 
 def send_menu_mask() -> None:
     """Tap a key that does nothing, so releasing a held Win or Alt is not a
@@ -158,6 +163,24 @@ def _type_text(text: str) -> None:
             ],
             "typed",
         )
+
+
+def _send_backspaces(count: int) -> None:
+    remaining = count
+    while remaining > 0:
+        batch = min(remaining, TYPE_CHUNK_UNITS)
+        _send(
+            [
+                event
+                for _ in range(batch)
+                for event in (
+                    _key_event(_VK_BACK, key_up=False),
+                    _key_event(_VK_BACK, key_up=True),
+                )
+            ],
+            "backspace",
+        )
+        remaining -= batch
 
 
 def _send(inputs: list[_Input], what: str) -> None:

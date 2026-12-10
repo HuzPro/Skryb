@@ -35,6 +35,12 @@ class ModifierReleaseWaitingKeySender(KeySender):
         self._wait_for_modifier_release()
         self._inner.send_paste(method, text)
 
+    def send_backspaces(self, count: int) -> None:
+        if count <= 0:
+            return
+        self._wait_for_modifier_release()
+        self._inner.send_backspaces(count)
+
     def _wait_for_modifier_release(self) -> None:
         for _ in range(_MAX_POLLS):
             if not self._modifier_state.any_modifier_down():
