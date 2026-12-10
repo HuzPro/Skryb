@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from skryb.core.exceptions import TranscriptionError
+from skryb.core.exceptions import ConfigurationError, TranscriptionError
 from skryb.core.paths import AppPaths
 from skryb.meetings.capture import RATE
 from skryb.meetings.diarization import NativeDiarizer
@@ -32,17 +32,20 @@ from skryb.transcription.engine_registry import EngineRegistry, EngineSpec
 from skryb.transcription.engine_selector import rank_engines
 from skryb.transcription.engine_turns import EngineTurns
 from skryb.transcription.hardware_detector import HardwareDetector
-from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+from skryb.transcription.hf_model_manager import loadable_snapshot_dir, repo_has_loadable_snapshot
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.model_info import get_model_info
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, native_diarizer_dll
 from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber
-from skryb.transcription.roman_urdu import urdu_spelling
+from skryb.transcription.roman_urdu import romanize, urdu_spelling
 
 QWEN3_ASR = "qwen3-asr-1.7b"
 JAIS_ASR = "jais-asr"
 # The meeting languages that hear each line with the Roman Urdu model first.
 URDU_LANGUAGES = ("ur", "auto")
+# Confirmed Urdu turns in an English-mode meeting before switching the rest of the call to Apex-first routing.
+_URDU_PROMOTE_TURNS = 2
+_DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 # Roman Urdu words English doesn't use; "to", "na" and "ho" are English words too, so they don't count.
 _URDU_WORDS = re.compile(
     r"\b(hai|hain|nahin|nahi|kya|ke|ki|ka|aur|main|mein|tha|thi|hum|ham|aap|aapka|yah|vah|yeh|woh|kar|raha|rahi|rahe"
@@ -73,6 +76,9 @@ def diarizer_snapshot(models_dir: Path) -> Path:
 
 
 def roman_urdu_snapshot(models_dir: Path) -> Path:
+    repo_dir = models_dir / f"models--{ROMAN_URDU.repo_id.replace('/', '--')}"
+    if not repo_has_loadable_snapshot(repo_dir, ROMAN_URDU.revision):
+        raise ConfigurationError(f"{ROMAN_URDU.repo_id} is not installed")
     return loadable_snapshot_dir(models_dir, ROMAN_URDU.repo_id, ROMAN_URDU.revision)
 
 
@@ -111,6 +117,9 @@ class MeetingModels:
         asr_model: str = QWEN3_ASR,
     ) -> None:
         self._urdu = language in URDU_LANGUAGES
+        self._lazy_urdu = language == "en"
+        self._urdu_turns = 0
+        self._apex_unavailable = False
         self._asr_language = "ar" if language == "ar" else "en"
         self._jais = asr_model == JAIS_ASR
         self._dictation_engine = dictation_engine
@@ -165,6 +174,15 @@ class MeetingModels:
             line = self._roman_urdu_engine().transcribe(audio)
             if reads_as_urdu(line):
                 return urdu_spelling(line)
+        text = self._transcribe_primary(audio, context)
+        if self._lazy_urdu and not self._urdu and _looks_like_urdu(text):
+            rerouted = self._retry_as_roman_urdu(audio)
+            if rerouted is not None:
+                return rerouted
+            return romanize(text)
+        return text
+
+    def _transcribe_primary(self, audio: np.ndarray, context: str | None) -> str:
         clip = AudioSegment(audio, RATE)
         with self._turns.meeting():
             engine = self._dictation_engine()
@@ -172,6 +190,19 @@ class MeetingModels:
                 return transcribe_with_hint(engine, clip, context, self._asr_language).text
         # ponytail: if dictation switches to Qwen3-ASR mid-meeting, the meeting keeps its own copy until it ends.
         return transcribe_with_hint(self._own_engine(), clip, context, self._asr_language).text
+
+    def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:
+        apex = self._lazy_roman_urdu_engine()
+        if apex is None:
+            return None
+        line = apex.transcribe(audio)
+        if not reads_as_urdu(line):
+            return None
+        self._urdu_turns += 1
+        if self._urdu_turns >= _URDU_PROMOTE_TURNS:
+            self._urdu = True
+            _logger.info("Urdu heard on %d turns; switching this meeting to Roman Urdu routing.", self._urdu_turns)
+        return urdu_spelling(line)
 
     def release(self) -> None:
         if isinstance(self._diarizer, (NativeDiarizer, OpenVinoDiarizer)):
@@ -214,6 +245,27 @@ class MeetingModels:
             _logger.info("Loaded Whisper Hindi2Hinglish Apex for an Urdu meeting.")
         return self._roman_urdu
 
+    def _lazy_roman_urdu_engine(self) -> RomanUrduAsr | NpuRomanUrduAsr | None:
+        if self._roman_urdu is not None:
+            return self._roman_urdu
+        if self._apex_unavailable:
+            return None
+        try:
+            return self._load_lazy_roman_urdu()
+        except ConfigurationError:
+            self._apex_unavailable = True
+            return None
+        except Exception:
+            self._apex_unavailable = True
+            _logger.warning("Whisper Hindi2Hinglish Apex didn't load on demand; staying on Qwen3-ASR.", exc_info=True)
+            return None
+
+    def _load_lazy_roman_urdu(self) -> RomanUrduAsr | NpuRomanUrduAsr:
+        snapshot = self._roman_urdu_snapshot()
+        self._roman_urdu = self._load_roman_urdu(snapshot)
+        _logger.info("Loaded Whisper Hindi2Hinglish Apex after hearing Urdu in an English meeting.")
+        return self._roman_urdu
+
     @staticmethod
     def _load_roman_urdu(snapshot: Path) -> RomanUrduAsr | NpuRomanUrduAsr:
         """On the GPU through PyTorch; without one, its encoder on the NPU, 4-6x faster than PyTorch on the CPU."""
@@ -224,6 +276,10 @@ class MeetingModels:
         except Exception:
             _logger.warning("Whisper Hindi2Hinglish Apex didn't load on the NPU; it runs on PyTorch", exc_info=True)
             return RomanUrduAsr(snapshot)
+
+
+def _looks_like_urdu(text: str) -> bool:
+    return bool(_DEVANAGARI.search(text)) or reads_as_urdu(text)
 
 
 def _is_jais(engine: TranscriptionEngine) -> bool:

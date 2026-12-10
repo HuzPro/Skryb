@@ -32,7 +32,17 @@ English = Callable[[str, Callable[[Translation], None]], None]
 TRANSCRIPT_JSON = "transcript.json"
 TRANSCRIPT_MD = "transcript.md"
 _ECHO_SHARE = 0.6
+_MERGE_GAP_SECONDS = 2.0
+_MERGE_MAX_SECONDS = 30.0
 _TRACKS = ("me", "them")
+# Words a sentence never ends on: a full stop right before a merged continuation was a pause, not a sentence end.
+_PAUSE_WORDS = frozenset({
+    "a", "an", "the", "and", "or", "but", "my", "your", "our", "their", "like",
+    "ke", "ki", "ka", "aur", "se", "ko",
+})
+_DANGLING_PAUSE = re.compile(r"(?<=\s)([^\W\d_]+)\.$")
+_LEADING_WORD = re.compile(r"^([^\W\d_][\w'’]*)")
+_MID_SENTENCE_CAPITAL = re.compile(r"(?<=[\w,;:] )([A-Z][\w'’]*)")
 _logger = logging.getLogger(__name__)
 
 
@@ -130,7 +140,6 @@ class Transcript:
             return
         with self._lock:
             entry = Entry(self._next_id, track, segment.speaker, round(segment.start, 2), round(segment.end, 2), text.strip())
-            self._next_id += 1
             others = [e for e in self.entries if e.track != track]
             # ponytail: on speakers without echo cancellation the mic re-hears remote voices; drop those
             # mic lines by text match. Add WebRTC AEC if overlapping talk gets lost.
@@ -140,15 +149,46 @@ class Transcript:
             echoes = [e for e in others if track == "them" and is_echo(e, entry)]
             for echo in echoes:
                 self.entries.remove(echo)
-            self.entries.append(entry)
-            self.entries.sort(key=lambda e: e.start)
+            published = self._insert_or_merge(entry)
             self._save()
+            published_view = self.entry_view(published)
+            english = self.english
+            arabic_job = (
+                (published.id, published.text)
+                if published is entry and english is not None and has_arabic(published.text)
+                else None
+            )
         for echo in echoes:
             self._publish({"type": "remove", "entry_id": echo.id})
-        self._publish({"type": "entry", "entry": self.entry_view(entry)})
-        english = self.english
-        if english is not None and has_arabic(entry.text):
-            english(entry.text, functools.partial(self.annotate, entry.id))
+        self._publish({"type": "entry", "entry": published_view})
+        if arabic_job is not None and english is not None:
+            english(arabic_job[1], functools.partial(self.annotate, arabic_job[0]))
+
+    def _insert_or_merge(self, entry: Entry) -> Entry:
+        pos = len(self.entries)
+        while pos > 0 and self.entries[pos - 1].start > entry.start:
+            pos -= 1
+        prev = self.entries[pos - 1] if pos > 0 else None
+        if prev is not None and self._can_merge(prev, entry):
+            prev.end = max(prev.end, entry.end)
+            prev.text = _join_turn_text(prev.text, entry.text)
+            return prev
+        self._next_id += 1
+        self.entries.insert(pos, entry)
+        return entry
+
+    def _can_merge(self, prev: Entry, entry: Entry) -> bool:
+        if prev.key != entry.key:
+            return False
+        if entry.start - prev.end > _MERGE_GAP_SECONDS + 1e-9:
+            return False
+        if max(prev.end, entry.end) - prev.start > _MERGE_MAX_SECONDS + 1e-9:
+            return False
+        if prev.english or prev.words or entry.english or entry.words:
+            return False
+        if self.english is not None and (has_arabic(prev.text) or has_arabic(entry.text)):
+            return False
+        return True
 
     def request_english(self, english: English) -> int:
         """Hand every Arabic line still without English to *english*, and each new one from now on; how many went."""
@@ -221,6 +261,26 @@ class Transcript:
         }
         write_atomic(self.folder / TRANSCRIPT_JSON, json.dumps(data, indent=1, ensure_ascii=False))
         write_atomic(self.folder / TRANSCRIPT_MD, self.markdown())
+
+
+def _join_turn_text(first: str, second: str) -> str:
+    """Join two consecutive fragments from the same speaker, smoothing a mid-sentence pause period."""
+    match = _DANGLING_PAUSE.search(first)
+    if match is None or match.group(1) not in _PAUSE_WORDS:
+        return f"{first} {second}"
+    merged = first[:-1]
+    lead = _LEADING_WORD.match(second)
+    if lead is not None:
+        word = lead.group(1)
+        keep_case = (
+            word == "I"
+            or word.startswith(("I'", "I’"))
+            or any(ch.isupper() for ch in word[1:])
+            or word in set(_MID_SENTENCE_CAPITAL.findall(f"{first} {second}"))
+        )
+        if word[0].isupper() and not keep_case:
+            second = word[0].lower() + second[1:]
+    return f"{merged} {second}"
 
 
 def _clock(seconds: float) -> str:

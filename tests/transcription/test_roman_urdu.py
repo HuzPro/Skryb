@@ -12,7 +12,7 @@ from skryb.transcription.roman_urdu import romanize, urdu_spelling
     ("करते", "karte"),
     ("उसके अंदर", "uske andar"),
     ("समझते", "samajhte"),
-    ("हम", "ham"),
+    ("हम", "hum"),
     ("लोगों", "logon"),
     ("दोस्तों", "doston"),
     ("कपड़े", "kapre"),
@@ -43,6 +43,33 @@ def test_lines_without_hindi_script_are_returned_unchanged() -> None:
 
 def test_hindi_digits_become_ascii_digits() -> None:
     assert romanize("२० लोग") == "20 log"
+
+
+@pytest.mark.parametrize("hindi, urdu", [
+    ("क्योंकि", "kyunke"),
+    ("अच्छा", "acha"),
+    ("अच्छी", "achi"),
+    ("अच्छे", "ache"),
+    ("पहले", "pehle"),
+    ("चीज़", "cheez"),
+    ("ठीक", "theek"),
+    ("ठीक।", "theek."),
+    ("वह", "woh"),
+    ("वह।", "woh."),
+    ("वो", "woh"),
+    ("यह", "yeh"),
+    ("मैंने", "maine"),
+    ("कुछ", "kuch"),
+    ("वक्त", "waqt"),
+    ("चाहिए", "chahiye"),
+    ("वाह", "waah"),
+])
+def test_devanagari_romanization_uses_natural_urdu_spelling(hindi: str, urdu: str) -> None:
+    assert romanize(hindi) == urdu
+
+
+def test_devanagari_urdu_respelling_leaves_english_words_in_mixed_lines_alone() -> None:
+    assert romanize("ham sandwich और cheese पहले रखो।") == "ham sandwich aur cheese pehle rakho."
 
 
 def test_precomposed_and_combining_nukta_letters_read_the_same() -> None:

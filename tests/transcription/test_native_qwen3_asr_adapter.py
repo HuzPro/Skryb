@@ -45,8 +45,8 @@ def test_transcribing_before_loading_is_refused(tmp_path: Path) -> None:
 class _FakeQasr:
     """Stands in for qasr.dll: writes a fixed transcript into the caller's buffer."""
 
-    def __init__(self, transcript: str, question_probability: float = -1.0) -> None:
-        self._transcript = transcript.encode()
+    def __init__(self, transcript: str | bytes, question_probability: float = -1.0) -> None:
+        self._transcript = transcript.encode() if isinstance(transcript, str) else transcript
         self._question_probability = question_probability
 
     def qasr_question_probability(self, handle) -> float:  # noqa: ANN001
@@ -65,7 +65,32 @@ def test_spoken_urdu_written_in_hindi_script_is_typed_as_roman_urdu(tmp_path: Pa
     adapter._lib, adapter._handle = _FakeQasr("Slack से निकाल रहे हैं, ठीक है?"), 1
     audio = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
 
-    assert adapter.transcribe(audio).text == "Slack se nikal rahe hain, thik hai?"
+    assert adapter.transcribe(audio).text == "Slack se nikal rahe hain, theek hai?"
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("हम काम कर रहे हैं".encode()[:-1], "hum kaam kar rahe hai"),
+    ("हम काम कर रहे हैं".encode()[:-2], "hum kaam kar rahe hai"),
+    ("ठीक है ".encode() + b"\xe0\xa4", "theek hai"),
+    ("हम ठीक हैं".encode() + b"\xef\xbf\xbd", "hum theek hain"),
+    ("हम ठीक हैं \ufffd\ufffd ".encode(), "hum theek hain"),
+    (b"Ship it \xf0\x9f\x98", "Ship it"),
+    (b"Ship it\x80\xbf", "Ship it"),
+    (b"\xe0\xa4\xe0\xa4", ""),
+    (b"\x80\x80", ""),
+    ("Café résumé naïve".encode(), "Café résumé naïve"),
+])
+def test_truncated_trailing_utf8_bytes_or_replacement_chars_never_leak_into_text(
+    tmp_path: Path, raw: bytes, expected: str,
+) -> None:
+    adapter = NativeQwen3AsrAdapter(tmp_path)
+    adapter._lib, adapter._handle = _FakeQasr(raw), 1
+    audio = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
+
+    text = adapter.transcribe(audio).text
+
+    assert "\ufffd" not in text
+    assert text == expected
 
 
 def test_dispose_before_loading_does_nothing(tmp_path: Path) -> None:

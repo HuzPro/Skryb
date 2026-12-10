@@ -105,6 +105,23 @@ uint16_t to_bf16_bits(float v) {
     return (uint16_t)(u >> 16);
 }
 
+// Drop any trailing incomplete UTF-8 sequence so stopping mid-character never emits U+FFFD.
+void trim_incomplete_utf8_tail(std::string& s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
+    while (!s.empty()) {
+        size_t i = s.size() - 1;
+        while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i--;
+        const unsigned char lead = (unsigned char)s[i];
+        const size_t need = lead < 0x80 ? 1
+                          : (lead >= 0xC2 && lead <= 0xDF) ? 2
+                          : (lead >= 0xE0 && lead <= 0xEF) ? 3
+                          : (lead >= 0xF0 && lead <= 0xF4) ? 4 : 0;
+        if (need == 0 || s.size() - i < need) s.resize(i);
+        else if (s.size() - i > need) { s.resize(i + need); break; }
+        else break;
+    }
+}
+
 // UTF-8 bytes to code points, invalid sequences become U+FFFD (what from_utf8_lossy does).
 std::u32string utf8_decode(const std::string& s) {
     std::u32string out;
@@ -691,6 +708,7 @@ std::string QasrEngine::detokenize(const std::vector<int>& ids) {
     std::string bytes;
     for (int id : ids)
         if (id >= 0 && id < cfg.vocab) bytes.append((const char*)vocab.data() + vocab_off[id], vocab_off[id + 1] - vocab_off[id]);
+    trim_incomplete_utf8_tail(bytes);
     std::u32string text = strip(utf8_decode(bytes));
     if (text.empty()) return "";
     text = fix_pattern_repeats(fix_char_repeats(text, 20), 20);
@@ -778,7 +796,8 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     raw_marks.clear();
     const int n_eff = std::max(n, 8000);
     const int frames = n_eff / 160, fpad = cdiv(frames, 100) * 100, chunks = fpad / 100;
-    const int max_new = (int)(n / 16000.0 * 8) + 32;
+    // Devanagari takes ~2-3x more BPE tokens per word than English, so leave safe headroom per second.
+    const int want_new = (int)(n / 16000.0 * 16) + 64;
 
     // Packed encoder positions: each chunk keeps (len-1)/2+1 three times over of its 13 slots.
     std::vector<int> out_map(chunks * 13, -1);
@@ -827,7 +846,9 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     }
     const size_t rows = std::max(std::min(L, kPrefillRows), kMaxRows);
     buf<bf16>("dx", rows * DD);
-    if ((size_t)L + max_new + kMaxRows + 1 > (size_t)kMaxSplits * kSplitKeys) throw std::runtime_error("audio too long");
+    const int kv_room = kMaxSplits * kSplitKeys - L - kMaxRows - 1;
+    if (kv_room < 64) throw std::runtime_error("audio too long");
+    const int max_new = std::min(want_new, kv_room);
     // Sized once for the whole call: growing it mid-decode needs old and new copies at once, and when
     // VRAM is short Windows places the new one in system memory, which halves decode speed.
     buf<bf16>("kv", ((size_t)L + max_new + kMaxRows + 1) * KVW * 2 * cfg.dec_layers);

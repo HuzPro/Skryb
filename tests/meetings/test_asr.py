@@ -468,3 +468,143 @@ def test_an_arabic_meeting_asks_its_own_qwen3_asr_for_arabic_when_dictation_uses
     models.transcribe(_CLIP, None)
 
     assert built == [own] and own.calls[0][2] == "ar"
+
+
+class _ScriptedQwen(FakeQwen):
+    """Returns a scripted sequence of transcripts from Qwen3-ASR."""
+
+    def __init__(self, texts: list[str]) -> None:
+        super().__init__()
+        self._texts = list(texts)
+
+    def transcribe_prompted(self, audio: AudioSegment, context: str | None, language: str | None) -> TranscriptionResult:
+        self.text = self._texts.pop(0)
+        return super().transcribe_prompted(audio, context, language)
+
+
+def test_an_english_meeting_lazily_loads_apex_on_urdu_and_promotes_after_two_confirmed_turns() -> None:
+    dictation = _ScriptedQwen([
+        "Let's check the quarterly numbers.",
+        "Vah keh rahe the ke kal meeting hai.",
+        "Sounds good, send the deck over.",
+        "Main kal tak woh sheet bhej dunga.",
+        "Sure, let's ship it on Friday.",
+    ])
+    models, _built = _models(dictation, language="en")
+    FakeApex.lines = [
+        "Vah kah rahe the ki kal meeting hai.",
+        "Main kal tak vah sheet bhej dunga.",
+        "Achchha, kyonki hum pahle bhi yeh kar chuke hain.",
+        "Sure, let's ship it on Friday.",
+    ]
+
+    models.speaker_labeller()
+    assert FakeApex.built == []
+
+    # Turn 1: pure English stays Qwen-only, zero Apex load.
+    assert models.transcribe(_CLIP, None) == "Let's check the quarterly numbers."
+    assert FakeApex.built == []
+
+    # Turn 2: first Urdu turn lazily loads Apex and re-transcribes with Urdu spelling.
+    assert models.transcribe(_CLIP, None) == "Woh kah rahe the ki kal meeting hai."
+    assert len(FakeApex.built) == 1
+
+    # Turn 3: still Qwen-first after only 1 Urdu turn, so English skips Apex.
+    assert models.transcribe(_CLIP, None) == "Sounds good, send the deck over."
+    assert len(FakeApex.built[0].heard) == 1
+
+    # Turn 4: second confirmed Urdu turn promotes the rest of the meeting to Apex-first.
+    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert len(FakeApex.built[0].heard) == 2
+
+    # Turn 5: now Apex-first, so Urdu does not even call Qwen3-ASR.
+    qwen_calls_before = len(dictation.calls)
+    assert models.transcribe(_CLIP, None) == "Acha, kyunke hum pehle bhi yeh kar chuke hain."
+    assert len(dictation.calls) == qwen_calls_before
+
+    # Turn 6: Apex-first falls back to Qwen3-ASR with vocabulary hints on English turns.
+    hint = "Names and terms that may come up: Northwind."
+    assert models.transcribe(_CLIP, hint) == "Sure, let's ship it on Friday."
+    assert dictation.calls[-1] == (3.0, hint, "en")
+
+    models.release()
+    assert models._roman_urdu is None
+
+
+def test_an_english_meeting_without_apex_installed_stays_on_qwen_without_downloading(tmp_path: Path) -> None:
+    dictation = _ScriptedQwen([
+        "हम काम कर रहे हैं।",
+        "Main kal tak woh sheet bhej dunga.",
+    ])
+    checked = 0
+
+    def missing_snapshot() -> Path:
+        nonlocal checked
+        checked += 1
+        return asr.roman_urdu_snapshot(tmp_path)
+
+    models = MeetingModels(
+        language="en", dictation_engine=lambda: dictation, turns=EngineTurns(),
+        build_asr=lambda: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
+        roman_urdu_snapshot=missing_snapshot,
+    )
+
+    assert models.transcribe(_CLIP, None) == "hum kaam kar rahe hain."
+    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert FakeApex.built == []
+    assert checked == 1  # checked once on disk, then cached as unavailable
+
+
+def test_an_english_meeting_ignores_an_incomplete_apex_snapshot_on_disk(tmp_path: Path) -> None:
+    repo_dir = tmp_path / f"models--{asr.ROMAN_URDU.repo_id.replace('/', '--')}"
+    (repo_dir / "refs").mkdir(parents=True)
+    (repo_dir / "refs" / "main").write_text(asr.ROMAN_URDU.revision, encoding="utf-8")
+    (repo_dir / "snapshots" / asr.ROMAN_URDU.revision).mkdir(parents=True)  # no config or weights
+
+    dictation = FakeQwen("Main kal tak woh sheet bhej dunga.")
+    models = MeetingModels(
+        language="en", dictation_engine=lambda: dictation, turns=EngineTurns(),
+        build_asr=lambda: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
+        roman_urdu_snapshot=lambda: asr.roman_urdu_snapshot(tmp_path),
+    )
+
+    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert FakeApex.built == []
+
+
+def test_a_false_positive_where_apex_hears_english_does_not_promote_an_english_meeting() -> None:
+    dictation = _ScriptedQwen([
+        "The main par value is fine.",
+        "Another main par check.",
+        "Regular English line.",
+    ])
+    models, _built = _models(dictation, language="en")
+    FakeApex.lines = ["nan", "Another market check."]
+
+    assert models.transcribe(_CLIP, None) == "The main par value is fine."
+    assert models.transcribe(_CLIP, None) == "Another main par check."
+    assert models.transcribe(_CLIP, None) == "Regular English line."
+    assert not models._urdu
+    assert len(FakeApex.built) == 1 and len(FakeApex.built[0].heard) == 2
+
+
+def test_a_lazy_apex_load_failure_keeps_an_english_meeting_running_on_qwen(monkeypatch: pytest.MonkeyPatch) -> None:
+    def oom(snapshot: Path) -> None:
+        raise RuntimeError("out of GPU memory")
+
+    monkeypatch.setattr(asr, "RomanUrduAsr", oom)
+    dictation = FakeQwen("Main kal tak woh sheet bhej dunga.")
+    models, _built = _models(dictation, language="en")
+
+    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert not models._urdu
+
+
+def test_an_arabic_meeting_never_triggers_lazy_apex_even_on_roman_urdu_words() -> None:
+    dictation = FakeQwen("Main kal tak woh sheet bhej dunga.")
+    models, _built = _models(dictation, language="ar")
+
+    models.speaker_labeller()
+    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert FakeApex.built == []

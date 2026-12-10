@@ -99,7 +99,7 @@ def test_clearing_a_name_goes_back_to_the_numbered_label(tmp_path: Path) -> None
 def test_consecutive_lines_from_one_speaker_share_a_heading(tmp_path: Path) -> None:
     t = make(tmp_path)
     t.add("me", Segment(61.0, 62.0, 0), "I think that's just it.")
-    t.add("me", Segment(63.0, 64.0, 0), "Yeah.")
+    t.add("me", Segment(65.0, 66.0, 0), "Yeah.")
     t.add("them", Segment(3725.0, 3726.0, 0), "That's amazing.")
     assert t.markdown() == (
         "# Meeting 2026-10-16 20:20\n\n\n**Me** [00:01:01]\nI think that's just it.\nYeah.\n\n"
@@ -311,3 +311,128 @@ def test_saved_glosses_that_are_not_word_pairs_read_as_no_gloss(tmp_path: Path) 
     }), encoding="utf-8")
     entries = Transcript.load(tmp_path).entries
     assert [(e.english, e.words) for e in entries] == [("Hi", []), ("", [])]
+
+
+# -- consecutive same-speaker turn merging ----------------------------------------
+
+
+def test_consecutive_same_speaker_fragments_within_two_seconds_merge_in_place(tmp_path: Path) -> None:
+    events: list[Event] = []
+    t = make(tmp_path, events)
+    t.add("them", Segment(10.0, 12.0, 0), "Let's check the deployment logs.")
+    t.add("them", Segment(13.5, 16.0, 0), "Then we can tag the release.")
+
+    assert len(t.entries) == 1
+    entry = t.entries[0]
+    assert (entry.id, entry.start, entry.end) == (0, 10.0, 16.0)
+    assert entry.text == "Let's check the deployment logs. Then we can tag the release."
+
+    published = [e["entry"] for e in events if e["type"] == "entry"]
+    assert len(published) == 2
+    assert published[0]["id"] == published[1]["id"] == 0
+    assert published[1]["end"] == 16.0 and published[1]["text"] == entry.text
+
+    saved = json.loads((tmp_path / "transcript.json").read_text(encoding="utf-8"))
+    assert len(saved["entries"]) == 1 and saved["entries"][0]["end"] == 16.0
+    markdown = (tmp_path / "transcript.md").read_text(encoding="utf-8")
+    assert "Let's check the deployment logs. Then we can tag the release." in markdown
+
+
+@pytest.mark.parametrize(("first", "second", "joined"), [
+    ("We should deploy the.", "New build tonight.", "We should deploy the new build tonight."),
+    ("Make a plan and.", "I will review it.", "Make a plan and I will review it."),
+    ("Send it over and.", "QuoteDesk will pick it up.", "Send it over and QuoteDesk will pick it up."),
+    ("We talked to Marta and.", "Marta said yes.", "We talked to Marta and Marta said yes."),
+    ("It was like.", "Ten minutes ago.", "It was like ten minutes ago."),
+    ("Main keh raha tha ke.", "Kal bhej dunga.", "Main keh raha tha ke kal bhej dunga."),
+    ("Check the API.", "Tomorrow morning.", "Check the API. Tomorrow morning."),
+    ("And.", "Then we left.", "And. Then we left."),
+    ("We waited...", "Until noon.", "We waited... Until noon."),
+])
+def test_merging_fragments_smooths_a_dangling_pause_period_without_corrupting_names(
+    tmp_path: Path, first: str, second: str, joined: str,
+) -> None:
+    t = make(tmp_path)
+    t.add("them", Segment(1.0, 3.0, 0), first)
+    t.add("them", Segment(3.8, 5.5, 0), second)
+
+    assert len(t.entries) == 1
+    assert t.entries[0].text == joined
+
+
+def test_merging_respects_the_two_second_gap_and_thirty_second_duration_limits(tmp_path: Path) -> None:
+    t = make(tmp_path)
+    t.add("them", Segment(0.0, 10.0, 0), "Part one.")
+    t.add("them", Segment(12.0, 20.0, 0), "Part two.")  # exact 2.0 s gap: merges
+    t.add("them", Segment(21.0, 30.0, 0), "Part three.")  # exact 30.0 s total: merges
+    t.add("them", Segment(31.0, 35.0, 0), "Part four.")  # 35.0 s > 30.0 s: new entry
+    t.add("them", Segment(37.01, 40.0, 0), "Part five.")  # 2.01 s gap > 2.0 s: new entry
+
+    assert [(e.start, e.end, e.text) for e in t.entries] == [
+        (0.0, 30.0, "Part one. Part two. Part three."),
+        (31.0, 35.0, "Part four."),
+        (37.01, 40.0, "Part five."),
+    ]
+
+
+def test_another_speaker_in_between_prevents_merging_even_within_two_seconds(tmp_path: Path) -> None:
+    t = make(tmp_path)
+    t.add("them", Segment(1.0, 3.0, 0), "First half.")
+    t.add("me", Segment(3.2, 3.8, 0), "Right.")
+    t.add("them", Segment(4.0, 5.5, 0), "Second half.")
+
+    assert [(e.key, e.text) for e in t.entries] == [
+        ("them:0", "First half."),
+        ("me:0", "Right."),
+        ("them:0", "Second half."),
+    ]
+
+
+def test_echo_dropped_between_same_speaker_fragments_still_allows_merging(tmp_path: Path) -> None:
+    t = make(tmp_path)
+    t.add("them", Segment(0.0, 2.0, 0), "Opening line.")
+    t.add("me", Segment(2.6, 4.9, 0), "the tailor can come to you")
+    t.add("them", Segment(2.5, 5.0, 0), "One of the perks of Lisbon is the tailor can come to you.")
+
+    assert len(t.entries) == 1
+    assert t.entries[0].key == "them:0"
+    assert t.entries[0].text == "Opening line. One of the perks of Lisbon is the tailor can come to you."
+
+
+def test_arabic_lines_do_not_merge_while_live_english_or_saved_annotations_would_desync(tmp_path: Path) -> None:
+    t = make(tmp_path)
+    sent = Sent()
+    t.english = sent
+    t.add("them", Segment(1.0, 3.0, 0), "بكرة نروح السوق")
+    t.add("them", Segment(3.5, 5.0, 0), "ونشتري خبز")
+    sent.answer()
+
+    assert len(t.entries) == 2
+    assert [e.english for e in t.entries] == ["EN 3 words", "EN 2 words"]
+
+    # Even after live translation stops, an already-annotated line is not merged into.
+    t.english = None
+    t.add("them", Segment(5.5, 7.0, 0), "Okay.")
+    assert len(t.entries) == 3
+
+
+def test_arabic_lines_without_live_translation_merge_and_translate_together_later(tmp_path: Path) -> None:
+    t = make(tmp_path)
+    t.add("them", Segment(1.0, 3.0, 0), "بكرة نروح السوق")
+    t.add("them", Segment(3.5, 5.0, 0), "ونشتري خبز")
+
+    assert len(t.entries) == 1
+    assert t.entries[0].text == "بكرة نروح السوق ونشتري خبز"
+    sent = Sent()
+    assert t.request_english(sent) == 1
+    assert sent.lines == ["بكرة نروح السوق ونشتري خبز"]
+
+
+def test_hundreds_of_consecutive_fragments_collapse_into_bounded_turns_quickly(tmp_path: Path) -> None:
+    t = make(tmp_path)
+    started = time.monotonic()
+    for i in range(400):
+        t.add("them", Segment(i * 2.5, i * 2.5 + 1.5, 0), f"Fragment {i}.")
+    assert time.monotonic() - started < 5.0
+    assert all(e.end - e.start <= 30.0 + 1e-9 for e in t.entries)
+    assert len(t.entries) < 60

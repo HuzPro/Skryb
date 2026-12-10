@@ -21,14 +21,21 @@ _SIGNS = {
     "ॉ": "o", "ॅ": "e",
 }
 _NUKTA, _VIRAMA, _NASALS, _VISARGA = "़", "्", "ँं", "ः"
-_OTHER = {"।": ".", "॥": ".", **{chr(0x0966 + d): str(d) for d in range(10)}}
-_WORD = re.compile(r"[ऀ-ॿ]+")
+_PUNCT_AND_DIGITS = str.maketrans({"।": ".", "॥": ".", **{chr(0x0966 + d): str(d) for d in range(10)}})
+_DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+_WORD = re.compile(r"[ऀ-ॣ॰-ॿ]+")
 
 
 def romanize(text: str) -> str:
-    if not _WORD.search(text):
+    if not _DEVANAGARI.search(text):
         return text
-    return _WORD.sub(lambda m: _word(m.group()), unicodedata.normalize("NFC", text))
+    normalized = unicodedata.normalize("NFC", text).translate(_PUNCT_AND_DIGITS)
+    return _WORD.sub(_roman_word, normalized)
+
+
+def _roman_word(match: re.Match[str]) -> str:
+    roman = _word(match.group())
+    return "woh" if roman == "wah" else _URDU_SPELLINGS.get(roman, roman)
 
 
 def _word(word: str) -> str:
@@ -67,8 +74,6 @@ def _syllables(word: str) -> list[list]:
         elif ch in _NASALS or ch == _VISARGA:
             if syllables:
                 syllables[-1][3] += "h" if ch == _VISARGA else "n"
-        elif ch in _OTHER:
-            syllables.append(["", "", False, _OTHER[ch]])
     return syllables
 
 
@@ -86,12 +91,12 @@ def _drop_silent_a(syllables: list[list]) -> None:
 
 # How a Hinglish model spells common words, and how Urdu speakers type them.
 _URDU_SPELLINGS = {
-    "vah": "woh", "vo": "woh", "yah": "yeh", "vahi": "wahi", "vahaan": "wahan", "yahaan": "yahan", "kahaan": "kahan",
+    "vah": "woh", "vo": "woh", "wo": "woh", "yah": "yeh", "vahi": "wahi", "vahaan": "wahan", "yahaan": "yahan", "kahaan": "kahan",
     "ham": "hum", "hamne": "humne", "hamen": "hamein", "hamaara": "hamara", "hamaare": "hamare", "hamaari": "hamari",
     "mainne": "maine", "unhonne": "unhon ne", "kuchh": "kuch", "kyon": "kyun", "kyonki": "kyunke",
-    "chaahie": "chahiye", "chaahiye": "chahiye", "zyaada": "zyada", "pahle": "pehle", "kahte": "kehte",
+    "chaahie": "chahiye", "chaahiye": "chahiye", "chahie": "chahiye", "zyaada": "zyada", "pahle": "pehle", "kahte": "kehte",
     "achchha": "acha", "achchhi": "achi", "achchhe": "ache", "bachcha": "bacha", "bachche": "bache",
-    "bachchon": "bachon", "usmen": "usmein", "jismen": "jismein", "vakt": "waqt", "thik": "theek", "chiz": "cheez",
+    "bachchon": "bachon", "usmen": "usmein", "jismen": "jismein", "vakt": "waqt", "wakt": "waqt", "thik": "theek", "chiz": "cheez",
     "vaala": "wala", "vaali": "wali", "vaale": "wale",
 }
 _HINDI_SPELLED = re.compile(r"\b(" + "|".join(_URDU_SPELLINGS) + r")\b", re.IGNORECASE)

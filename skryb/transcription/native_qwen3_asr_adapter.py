@@ -267,7 +267,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         if length < 0:
             raise TranscriptionError(f"Native Qwen3-ASR failed: {self._text.value.decode(errors='replace')}")
         _logger.debug("native qwen3-asr %s", self._stats())
-        text = self._text.raw[:length].decode("utf-8", errors="replace")
+        text = _decode_utf8_clean(self._text.raw[:length])
         return TranscriptionResult(
             text=self._finish(text, language),
             language=language or "",
@@ -395,3 +395,40 @@ def _rocm_runtime_dir() -> Path | None:
     if spec is None or not spec.submodule_search_locations:
         return None
     return Path(next(iter(spec.submodule_search_locations))) / "bin"
+
+
+def _trim_incomplete_utf8_tail(raw: bytes) -> bytes:
+    """Drop an incomplete trailing UTF-8 sequence so decoding never appends U+FFFD."""
+    end = len(raw)
+    while end > 0:
+        i = end - 1
+        while i > 0 and (raw[i] & 0xC0) == 0x80:
+            i -= 1
+        lead = raw[i]
+        if lead < 0x80:
+            need = 1
+        elif 0xC2 <= lead <= 0xDF:
+            need = 2
+        elif 0xE0 <= lead <= 0xEF:
+            need = 3
+        elif 0xF0 <= lead <= 0xF4:
+            need = 4
+        else:
+            need = 0
+        if need == 0 or end - i < need:
+            end = i
+        elif end - i > need:
+            end = i + need
+            break
+        else:
+            break
+    return raw[:end]
+
+
+def _decode_utf8_clean(raw: bytes) -> str:
+    """Decode engine bytes without trailing U+FFFD from a truncated multi-byte character."""
+    trimmed = _trim_incomplete_utf8_tail(raw)
+    text = trimmed.decode("utf-8", errors="replace")
+    if len(trimmed) < len(raw) or text.rstrip().endswith("\ufffd"):
+        text = text.rstrip(" \t\r\n\ufffd")
+    return text
