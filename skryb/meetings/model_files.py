@@ -8,8 +8,7 @@ hears the Arabic, and no download is asked for.
 
 from collections.abc import Callable
 
-from skryb.meetings.asr import JAIS_ASR, QWEN3_ASR, URDU_LANGUAGES
-from skryb.meetings.models import DIARIZER, ROMAN_URDU
+from skryb.meetings.models import DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES
 from skryb.transcription.model_info import get_model_info
 
 _DISPLAY_NAMES = {

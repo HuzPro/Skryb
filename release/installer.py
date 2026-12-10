@@ -13,8 +13,10 @@ running subprocesses are thin, separately-named steps.
 """
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -286,8 +288,101 @@ def _require_standalone_runtime(python_dir: Path) -> None:
         )
 
 
+# Stdlib trees kept loose on disk because they hold non-Python data, wheels,
+# launcher binaries, or third-party packages.
+_KEEP_LOOSE_STDLIB_DIRS = frozenset({
+    "site-packages",
+    "ensurepip",
+    "venv",
+    "tkinter",
+    "idlelib",
+    "turtledemo",
+    "lib2to3",
+    "pydoc_data",
+    "test",
+    "__pycache__",
+})
+
+_PACK_STDLIB_SCRIPT = (
+    "import pathlib, py_compile, sys, zipfile\n"
+    "lib_dir = pathlib.Path(sys.argv[1])\n"
+    "zip_path = pathlib.Path(sys.argv[2])\n"
+    "tmp_pyc = pathlib.Path(sys.argv[3])\n"
+    "keep = set(sys.argv[4:])\n"
+    "py_files = [\n"
+    "    (p, p.relative_to(lib_dir))\n"
+    "    for p in sorted(lib_dir.rglob('*.py'))\n"
+    "    if p.relative_to(lib_dir).parts[0] not in keep\n"
+    "]\n"
+    "with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_STORED) as zf:\n"
+    "    for src, rel in py_files:\n"
+    "        cfile = tmp_pyc / rel.with_suffix('.pyc')\n"
+    "        cfile.parent.mkdir(parents=True, exist_ok=True)\n"
+    "        py_compile.compile(str(src), cfile=str(cfile), dfile=rel.as_posix(), doraise=True)\n"
+    "        zf.write(cfile, rel.with_suffix('.pyc').as_posix())\n"
+)
+
+
+def stdlib_zip_name(python_dir: Path) -> str:
+    """The zip name CPython searches first on ``sys.path`` (e.g. ``python312.zip``)."""
+    for dll in sorted(python_dir.glob("python3*.dll")):
+        if re.fullmatch(r"python3\d+", dll.stem.lower()):
+            return f"{dll.stem.lower()}.zip"
+    return f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+
+
+def bundle_stdlib_zip(python_dir: Path, *, compiler_exe: Path | None = None) -> Path:
+    """Pack pure-Python stdlib bytecode into ``pythonXY.zip`` to slash Defender file opens."""
+    lib_dir = python_dir / "Lib"
+    zip_path = python_dir / stdlib_zip_name(python_dir)
+    interpreter = compiler_exe or (python_dir / "python.exe")
+    with tempfile.TemporaryDirectory() as scratch:
+        subprocess.run(
+            [
+                str(interpreter),
+                "-c",
+                _PACK_STDLIB_SCRIPT,
+                str(lib_dir),
+                str(zip_path),
+                scratch,
+                *sorted(_KEEP_LOOSE_STDLIB_DIRS),
+            ],
+            check=True,
+        )
+    _prune_packed_stdlib_files(lib_dir)
+    return zip_path
+
+
+def _prune_packed_stdlib_files(lib_dir: Path) -> None:
+    for path in list(lib_dir.rglob("*.py")):
+        if path.relative_to(lib_dir).parts[0] in _KEEP_LOOSE_STDLIB_DIRS:
+            continue
+        path.unlink(missing_ok=True)
+    for cache_dir in list(lib_dir.rglob("__pycache__")):
+        if cache_dir.relative_to(lib_dir).parts[0] in _KEEP_LOOSE_STDLIB_DIRS:
+            continue
+        shutil.rmtree(cache_dir, ignore_errors=True)
+    dirs = sorted(
+        (p for p in lib_dir.rglob("*") if p.is_dir()),
+        key=lambda p: len(p.parts),
+        reverse=True,
+    )
+    for directory in dirs:
+        if directory.relative_to(lib_dir).parts[0] in _KEEP_LOOSE_STDLIB_DIRS:
+            continue
+        _rmdir_if_empty(directory)
+
+
+def _rmdir_if_empty(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
+
+
 def _copy_python_runtime(python_dir: Path, destination: Path) -> None:
     shutil.copytree(python_dir, destination)
+    bundle_stdlib_zip(destination)
 
 
 def _copy_requirements(repo_root: Path, destination: Path) -> None:

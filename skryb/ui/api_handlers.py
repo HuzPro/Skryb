@@ -12,11 +12,11 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Protocol, TypeVar
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
+from skryb.core.build_info import app_version
 from skryb.core.events import (
     EngineLoadCompletedEvent,
     EngineLoadFailedEvent,
@@ -83,14 +83,6 @@ class CaptureBridge(Protocol):
 
     def start(self) -> None: ...
     def stop(self) -> None: ...
-
-
-@functools.cache
-def app_version() -> str:
-    try:
-        return version("skryb")
-    except PackageNotFoundError:
-        return "unknown"
 
 
 def open_with_shell(path: Path) -> None:

@@ -6,6 +6,8 @@ built once from the downloaded snapshot, inside the snapshot it came from
 (``snapshots/<sha>/.qasr``), the way Phonon-2 unpacks next to its archive.
 """
 
+from __future__ import annotations
+
 import ctypes
 import importlib.util
 import json
@@ -16,8 +18,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
@@ -26,6 +27,9 @@ from skryb.transcription.native_engine_dll import SHIPPED_DLL, cuda_dll_name, na
 from skryb.transcription.qwen3_asr_prompt import prompt_text
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 _logger = logging.getLogger(__name__)
@@ -195,6 +199,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
     """Batch Qwen3-ASR through ``qasr.dll``. One call at a time, like every adapter here."""
 
     encoder_device = "GPU"
+    # Precompiled HIP/CUDA kernels and async draft quantization already warm the GPU during load.
+    needs_startup_warmup = False
 
     def __init__(
         self, snapshot: Path, dll_path: Path | None = None, question_threshold: float | None = QUESTION_THRESHOLD,
@@ -215,6 +221,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         packed = self._packed_path()
         if not packed.exists():
             self._pack_snapshot(packed)
+        if not self._cuda and self._claim_host_preload(packed, started_at):
+            return
         if self._cuda:
             _logger.warning("Running the experimental NVIDIA build of the native engine: %s", self._dll_path.name)
         self._lib = _open_library(self._dll_path)
@@ -227,6 +235,20 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
             "[load_model native qwen3-asr] complete in %.2fs | %s",
             time.perf_counter() - started_at, self._stats(),
         )
+
+    def _claim_host_preload(self, packed: Path, started_at: float) -> bool:
+        from skryb.core.host_bridge import take_preloaded_qasr
+
+        preloaded = take_preloaded_qasr(packed)
+        if preloaded is None:
+            return False
+        self._lib = _configure_library(ctypes.CDLL("", handle=preloaded.dll_handle))
+        self._handle = preloaded.engine_handle
+        _logger.info(
+            "[load_model native qwen3-asr] claimed host preload (%.2fs, wait %.2fs) | %s",
+            preloaded.load_ms / 1000.0, time.perf_counter() - started_at, self._stats(),
+        )
+        return True
 
     def is_model_loaded(self) -> bool:
         return self._handle is not None
@@ -246,6 +268,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         if not hasattr(lib, "qasr_transcribe_prompted"):
             self._warn_unprompted_once()
             return self.transcribe(audio)
+        import numpy as np
+
         prefix, suffix = (np.array(self._token_ids(text), np.int32) for text in self._prompt(context, language))
         ints = ctypes.POINTER(ctypes.c_int)
         return self._decoded(lambda: lib.qasr_transcribe_prompted(
@@ -259,6 +283,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
             raise TranscriptionError("Model not loaded")
         if audio.sample_rate != _SAMPLE_RATE:
             raise TranscriptionError(f"Native Qwen3-ASR needs {_SAMPLE_RATE} Hz audio, got {audio.sample_rate}")
+        import numpy as np
+
         return self._lib, self._handle, np.ascontiguousarray(audio.data, dtype=np.float32)
 
     def _decoded(self, run: Callable[[], int], language: str | None) -> TranscriptionResult:
@@ -364,7 +390,10 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
     hip_bin = _rocm_runtime_dir()
     if hip_bin is not None:
         os.add_dll_directory(str(hip_bin))
-    lib = ctypes.CDLL(str(dll_path))
+    return _configure_library(ctypes.CDLL(str(dll_path)))
+
+
+def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.qasr_load.restype = ctypes.c_void_p
     lib.qasr_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     lib.qasr_transcribe.restype = ctypes.c_int

@@ -35,7 +35,7 @@ _MSVC_FINDER = Path("native") / "tdt" / "build.py"
 _NO_INSTALLED_DLLS = ("/NODEFAULTLIB:libucrt.lib", "ucrt.lib", "/DELAYLOAD:python312.dll", "delayimp.lib")
 # (the exe, the Python program it stands in for, compiler flags, linker flags)
 _BUILDS = (
-    (WINDOWED_EXE, "pythonw.exe", ("/MT",), ("/SUBSYSTEM:WINDOWS", *_NO_INSTALLED_DLLS)),
+    (WINDOWED_EXE, "pythonw.exe", ("/MT",), ("/SUBSYSTEM:WINDOWS", "/IMPLIB:app.lib", *_NO_INSTALLED_DLLS, "user32.lib", "shell32.lib")),
     (CONSOLE_EXE, "python.exe", ("/MD", "/DSKRYB_CONSOLE"), ("/SUBSYSTEM:CONSOLE",)),
 )
 _LARGEST_VERSION_PART = 65535
@@ -179,6 +179,7 @@ def _require_no_installed_dlls(exe: Path, dumpbin: Path, environment: dict[str, 
 
 def _check_it_starts_python(exe: Path, interpreter: Path, work: Path) -> None:
     (work / "skryb").mkdir()
+    (work / "skryb" / "__init__.py").write_text("", encoding="utf-8")
     (work / "skryb" / "__main__.py").write_text(_REPORTER, encoding="utf-8")
     report = work / "started.json"
     arguments = ["--page", "Größe ✓ and spaces", ""]

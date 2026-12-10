@@ -4,10 +4,10 @@ import logging
 import threading
 from collections import deque
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import cast
 
+from skryb.core.build_info import app_version as _fast_app_version
 from skryb.core.config import ConfigurationStore, ConfigValue
 from skryb.core.startup_log import session_id
 
@@ -152,10 +152,20 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def version(distribution: str) -> str:
+    if distribution == "skryb":
+        found = _fast_app_version()
+        if found != "unknown":
+            return found
+    from importlib.metadata import version as dist_version
+
+    return dist_version(distribution)
+
+
 def _app_version() -> str:
     try:
         return version("skryb")
-    except PackageNotFoundError:
+    except LookupError:
         return "unknown"
 
 
@@ -165,21 +175,30 @@ class JsonConfigAdapter(ConfigurationStore):
         self._path = Path(path)
         self._data: dict[str, object] = {}
         self._lock = threading.Lock()
+        self._dirty = False
+        self._loaded_from_disk = False
+        self._persisted_raw: dict[str, object] | None = None
 
     def load(self) -> None:
         with self._lock:
             if self._path.exists():
-                self._data = deep_merge_config(
-                    DEFAULT_CONFIG,
-                    load_json_object(self._path),
-                )
+                raw = load_json_object(self._path)
+                self._persisted_raw = raw
+                self._loaded_from_disk = True
+                self._data = deep_merge_config(DEFAULT_CONFIG, raw)
             else:
+                self._persisted_raw = None
+                self._loaded_from_disk = False
                 self._data = copy.deepcopy(DEFAULT_CONFIG)
+            self._dirty = False
 
     def has_persisted_value(self, key: str) -> bool:
-        if not self._path.exists():
-            return False
-        raw = json.loads(self._path.read_text(encoding="utf-8"))
+        if self._persisted_raw is not None:
+            raw: object = self._persisted_raw
+        else:
+            if not self._path.exists():
+                return False
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
         current: object = raw
         for part in key.split("."):
             if not isinstance(current, dict) or part not in current:
@@ -195,7 +214,17 @@ class JsonConfigAdapter(ConfigurationStore):
                 json.dumps(self._data, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
+            self._dirty = False
+            self._loaded_from_disk = True
+            self._persisted_raw = copy.deepcopy(self._data)
             self._record_history(previous)
+
+    def save_if_changed(self) -> None:
+        """Persist only when config changed in memory or has never been written to disk."""
+        with self._lock:
+            needs_write = self._dirty or not self._loaded_from_disk
+        if needs_write:
+            self.save()
 
     def get(self, key: str, default: ConfigValue = None) -> ConfigValue:
         with self._lock:
@@ -217,6 +246,7 @@ class JsonConfigAdapter(ConfigurationStore):
                     current[part] = {}
                 current = current[part]
             current[parts[-1]] = value
+            self._dirty = True
 
     def get_all(self) -> dict[str, object]:
         with self._lock:
@@ -225,6 +255,7 @@ class JsonConfigAdapter(ConfigurationStore):
     def replace_all(self, data: dict[str, object]) -> None:
         with self._lock:
             self._data = copy.deepcopy(data)
+            self._dirty = True
 
     def _history_baseline(self) -> dict[str, object]:
         if not self._path.exists():

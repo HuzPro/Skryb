@@ -1,18 +1,22 @@
 """Starts and stops meeting recordings, from the tray or the window, one at a time."""
 
+from __future__ import annotations
+
 import logging
 import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from skryb.meetings.file_session import Decode, FileSession
-from skryb.meetings.media_file import MediaFileError, check, decode_audio
-from skryb.meetings.session import MeetingCapture, Models, Session
 from skryb.meetings.storage import MeetingSettings, new_meeting_folder, rename_meeting
-from skryb.meetings.thumbnail import Grab, grab_shell_thumbnail
 from skryb.meetings.transcript import English, Event
+
+if TYPE_CHECKING:
+    from skryb.meetings.file_session import Decode, FileSession
+    from skryb.meetings.session import MeetingCapture, Models, Session
+    from skryb.meetings.thumbnail import Grab
 
 _logger = logging.getLogger(__name__)
 _FILE_BUSY = "Skryb is transcribing a file. Cancel it on the Meetings page first."
@@ -43,9 +47,9 @@ class MeetingRecorder:
         people: Path,
         on_change: Callable[[bool], None] = _nothing,
         clock: Callable[[], datetime] = datetime.now,
-        check_file: Callable[[Path], None] = check,
-        decode_file: Decode = decode_audio,
-        grab_thumbnail: Grab = grab_shell_thumbnail,
+        check_file: Callable[[Path], None] | None = None,
+        decode_file: Decode | None = None,
+        grab_thumbnail: Grab | None = None,
         english: Callable[[], English | None] = _no_english,
     ) -> None:
         self._english = english
@@ -81,7 +85,7 @@ class MeetingRecorder:
         return {"recording": session is self._current, **session.state(), "name": self._later_name}
 
     def transcribing_file(self) -> bool:
-        return isinstance(self._current, FileSession)
+        return _is_file_session(self._current)
 
     def live_session(self, meeting_id: str) -> Session | FileSession | None:
         session = self._current or self._last
@@ -106,7 +110,7 @@ class MeetingRecorder:
 
     def start(self) -> None:
         with self._turn:
-            if isinstance(self._current, FileSession):
+            if _is_file_session(self._current):
                 raise MeetingError(_FILE_BUSY)
             if self._current is not None:
                 return
@@ -114,6 +118,8 @@ class MeetingRecorder:
             missing = self._missing_models(settings.language)
             if missing:
                 raise MeetingError(f"Download the meeting models first: {', '.join(missing)}.")
+            from skryb.meetings.session import Session
+
             started = self._clock()
             session = Session(
                 new_meeting_folder(settings.folder, started), started,
@@ -140,13 +146,20 @@ class MeetingRecorder:
             raise MeetingError("Pick English, Urdu or Arabic for the file.")
         with self._turn:
             if self._current is not None:
-                raise MeetingError(_FILE_BUSY if isinstance(self._current, FileSession) else
+                raise MeetingError(_FILE_BUSY if _is_file_session(self._current) else
                                    "A meeting is being recorded. Stop it before transcribing a file.")
             missing = self._missing_models(language)
             if missing:
                 raise MeetingError(f"Download the meeting models first: {', '.join(missing)}.")
+            from skryb.meetings.file_session import FileSession
+            from skryb.meetings.media_file import MediaFileError, check, decode_audio
+            from skryb.meetings.thumbnail import grab_shell_thumbnail
+
+            check_file = self._check_file or check
+            decode_file = self._decode_file or decode_audio
+            grab_thumbnail = self._grab_thumbnail or grab_shell_thumbnail
             try:
-                self._check_file(path)
+                check_file(path)
             except MediaFileError as exc:
                 raise MeetingError(str(exc)) from exc
             settings = replace(self._settings(), language=language)
@@ -158,8 +171,8 @@ class MeetingRecorder:
                 people=self._people,
                 publish=self._publish,
                 on_done=self._file_done,
-                decode=self._decode_file,
-                grab_thumbnail=self._grab_thumbnail,
+                decode=decode_file,
+                grab_thumbnail=grab_thumbnail,
             )
             session.transcript.english = self._english()
             try:
@@ -187,7 +200,7 @@ class MeetingRecorder:
             if session is None:
                 return
             self._last = session
-            if isinstance(session, Session):
+            if not _is_file_session(session):
                 self._on_change(False)
             session.stop()
             _logger.info("Meeting saved in %s", session.folder)
@@ -218,9 +231,17 @@ class MeetingRecorder:
             session.close_quickly()
 
     def toggle(self) -> None:
-        if isinstance(self._current, FileSession):
+        if _is_file_session(self._current):
             raise MeetingError(_FILE_BUSY)
         if self.is_recording():
             self.stop()
         else:
             self.start()
+
+
+def _is_file_session(session: object) -> bool:
+    if session is None:
+        return False
+    from skryb.meetings.file_session import FileSession
+
+    return isinstance(session, FileSession)

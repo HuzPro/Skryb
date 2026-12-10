@@ -8,7 +8,9 @@ thin I/O steps exercised in CI. The launcher shim and the runtime NOTICE
 text are also pinned down, since both ship verbatim to users.
 """
 
+import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -19,9 +21,11 @@ from release.installer import (
     _require_standalone_runtime,
     _stage_wheel_source,
     build_iscc_args,
+    bundle_stdlib_zip,
     cmd_shim_text,
     iss_defines,
     notice_text,
+    stdlib_zip_name,
 )
 from skryb.ui.launcher import SETTINGS_WINDOW_FLAG
 
@@ -86,6 +90,41 @@ class TestValidatingThePythonRuntime:
 
         with pytest.raises(InstallerBuildError):
             _require_standalone_runtime(tmp_path)
+
+
+class TestBundlingStdlibZip:
+    def test_matches_the_python_dll_version_in_the_runtime_folder(self, tmp_path: Path):
+        (tmp_path / "python3.dll").write_bytes(b"")
+        (tmp_path / "python312.dll").write_bytes(b"")
+
+        assert stdlib_zip_name(tmp_path) == "python312.zip"
+
+    def test_packs_pure_stdlib_bytecode_and_leaves_site_packages_and_data_loose(self, tmp_path: Path):
+        (tmp_path / "python312.dll").write_bytes(b"")
+        lib = tmp_path / "Lib"
+        (lib / "demo_pkg").mkdir(parents=True)
+        (lib / "demo_pkg" / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
+        (lib / "demo_pkg" / "sub.py").write_text("def greet(): return 'ok'\n", encoding="utf-8")
+        (lib / "helper.py").write_text("X = 1\n", encoding="utf-8")
+        (lib / "site-packages" / "third_party").mkdir(parents=True)
+        (lib / "site-packages" / "third_party" / "__init__.py").write_text("KEEP = True\n", encoding="utf-8")
+        (lib / "ensurepip").mkdir(parents=True)
+        (lib / "ensurepip" / "__init__.py").write_text("WHEEL = True\n", encoding="utf-8")
+        (lib / "ctypes" / "macholib").mkdir(parents=True)
+        (lib / "ctypes" / "macholib" / "README.ctypes").write_text("keep data\n", encoding="utf-8")
+        (lib / "ctypes" / "__init__.py").write_text("C = 1\n", encoding="utf-8")
+
+        zip_path = bundle_stdlib_zip(tmp_path, compiler_exe=Path(sys.executable))
+
+        assert zip_path == tmp_path / "python312.zip"
+        with zipfile.ZipFile(zip_path) as archive:
+            names = set(archive.namelist())
+        assert names == {"helper.pyc", "demo_pkg/__init__.pyc", "demo_pkg/sub.pyc", "ctypes/__init__.pyc"}
+        assert not (lib / "helper.py").exists()
+        assert not (lib / "demo_pkg").exists()
+        assert (lib / "site-packages" / "third_party" / "__init__.py").is_file()
+        assert (lib / "ensurepip" / "__init__.py").is_file()
+        assert (lib / "ctypes" / "macholib" / "README.ctypes").is_file()
 
 
 class TestRuntimeNotice:

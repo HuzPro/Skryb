@@ -1,16 +1,20 @@
+from __future__ import annotations
+
 import ctypes
 import ctypes.wintypes as _wt
 import logging
 import threading
 import time
-import tkinter
 from collections.abc import Callable, Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from skryb.core.state_machine import AppState
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.tray.duration_format import format_duration
-from skryb.tray.win32_icons import FRAME_MS, create_icon_frames
+from skryb.tray.win32_icons import FRAME_MS, create_bgra_frames, create_icon_frames
+
+if TYPE_CHECKING:
+    import tkinter
 
 _logger = logging.getLogger(__name__)
 
@@ -295,13 +299,15 @@ def create_hicons(state: AppState, size: int = _ICON_SIZE, meeting: bool = False
 
     The caller owns the returned handles and must ``DestroyIcon`` them.
     """
-    return [image_to_hicon(frame) for frame in create_icon_frames(state, size, meeting)]
+    return [bgra_to_hicon(size, size, frame) for frame in create_bgra_frames(state, size, meeting)]
 
 
 def image_to_hicon(image: object) -> int:
     width, height = image.size
-    bgra = image.tobytes("raw", "BGRA")
+    return bgra_to_hicon(width, height, image.tobytes("raw", "BGRA"))
 
+
+def bgra_to_hicon(width: int, height: int, bgra: bytes) -> int:
     header = _BITMAPINFOHEADER()
     header.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
     header.biWidth = width

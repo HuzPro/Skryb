@@ -4,16 +4,19 @@ Torch is imported here only when a meeting starts, so a launch that never
 records a meeting never pays for it.
 """
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-import numpy as np
-
-from skryb.meetings.capture import RATE
-from skryb.meetings.diarization import DiarizerStream
 from skryb.meetings.segmenter import SILENCE
 from skryb.transcription.model_info import ModelInfo
+
+if TYPE_CHECKING:
+    import numpy as np
+
+RATE = 16000
 
 # NVIDIA's streaming diarizer: up to 8 speakers, numbered by first appearance.
 DIARIZER = ModelInfo(
@@ -33,6 +36,10 @@ ROMAN_URDU = ModelInfo(
     revision="f3214eed20b4e4d4144e739982d911f87b9cb223",
 )
 _SPEECH = 0.5
+QWEN3_ASR = "qwen3-asr-1.7b"
+JAIS_ASR = "jais-asr"
+# The meeting languages that hear each line with the Roman Urdu model first.
+URDU_LANGUAGES = ("ur", "auto")
 
 
 class Labeller(Protocol):
@@ -81,9 +88,13 @@ class Vad:
 
         self._model = load_silero_vad()
         self._torch.set_num_threads(threads)
+        import numpy as np
+
         self._rest = np.zeros(0, np.float32)
 
     def push(self, audio: np.ndarray, last: bool = False) -> list[int]:
+        import numpy as np
+
         audio = np.concatenate([self._rest, audio])
         whole = len(audio) // self.WINDOW * self.WINDOW
         self._rest = audio[whole:]
@@ -114,6 +125,8 @@ class Diarizer:
         model = AutoModelForAudioFrameClassification.from_pretrained(snapshot, dtype=torch.float32)
         self._model: Any = model.to(self._device).eval()
         self._cache: Any = None
+        from skryb.meetings.diarization import DiarizerStream
+
         self._stream = DiarizerStream(snapshot, self._model_step)
 
     def push(self, audio: np.ndarray, last: bool = False) -> list[int]:

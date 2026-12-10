@@ -78,6 +78,9 @@ class EnginePreload:
         engine.load_model()
         self._engine = engine
         milestone("model-loaded")
+        if not getattr(engine, "needs_startup_warmup", True):
+            self._warmed = True
+            return
         started_at = time.monotonic()
         try:
             engine.warmup()

@@ -1,12 +1,16 @@
+from __future__ import annotations
+
 import logging
 import queue
 import threading
 import time
-import tkinter
-import _tkinter
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
+
+if TYPE_CHECKING:
+    import tkinter
 
 
 _logger = logging.getLogger(__name__)
@@ -26,16 +30,26 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
     queue - never the widget tree.
     """
 
-    def __init__(self, root: tkinter.Misc) -> None:
+    def __init__(self, root: Any) -> None:
         self._root = root
         self._queue: queue.Queue[Callable[[], None]] = queue.Queue()
-        self._after_id = self._root.after(_DRAIN_INTERVAL_MS, self._drain)
+        self._wake = getattr(root, "wake", None)
+        self._pump_once = getattr(root, "pump_once", None)
+        self._set_wake_callback = getattr(root, "set_wake_callback", None)
+        self._draining = False
+        self._after_id: str | None = None
+        if self._set_wake_callback is not None:
+            self._set_wake_callback(self._drain_queue)
+        else:
+            self._after_id = self._root.after(_DRAIN_INTERVAL_MS, self._drain)
 
     def dispatch(self, action: Callable[[], None]) -> None:
         self._queue.put(action)
+        if self._wake is not None:
+            self._wake()
 
     def sleep(self, seconds: float) -> None:
-        """Wait while Tk keeps handling events. GUI thread only.
+        """Wait while the GUI loop keeps handling events. GUI thread only.
 
         Our own settings window reads an injected Ctrl+V from this thread, so
         blocking it would leave the paste queued until after the clipboard is
@@ -50,6 +64,24 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
             time.sleep(seconds)
             return
         deadline = time.monotonic() + seconds
+        if self._pump_once is not None:
+            self._sleep_win32(deadline)
+            return
+        self._sleep_tk(deadline)
+
+    def _sleep_win32(self, deadline: float) -> None:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return
+            handled = self._pump_once(0)
+            if not handled:
+                time.sleep(min(_PUMP_INTERVAL_SECONDS, remaining))
+
+    def _sleep_tk(self, deadline: float) -> None:
+        import _tkinter
+        import tkinter
+
         while time.monotonic() < deadline:
             try:
                 handled = self._root.tk.dooneevent(_tkinter.DONT_WAIT)
@@ -61,17 +93,31 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
 
     def cancel(self) -> None:
         """Stop the drain poller (idempotent). Used on shutdown/teardown."""
+        if self._set_wake_callback is not None:
+            self._set_wake_callback(None)
         if self._after_id is not None:
             self._root.after_cancel(self._after_id)
             self._after_id = None
 
-    def _drain(self) -> None:
+    def _drain_queue(self) -> None:
+        if self._draining:
+            return
+        self._draining = True
+        try:
+            self._run_pending_actions()
+        finally:
+            self._draining = False
+
+    def _run_pending_actions(self) -> None:
         while True:
             try:
                 action = self._queue.get_nowait()
             except queue.Empty:
-                break
+                return
             self._invoke(action)
+
+    def _drain(self) -> None:
+        self._drain_queue()
         self._after_id = self._root.after(_DRAIN_INTERVAL_MS, self._drain)
 
     def _invoke(self, action: Callable[[], None]) -> None:

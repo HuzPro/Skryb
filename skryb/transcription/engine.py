@@ -1,7 +1,5 @@
 from abc import ABC, abstractmethod
 
-import numpy as np
-
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.result import TranscriptionResult
 
@@ -46,6 +44,8 @@ class TranscriptionEngine(ABC):
 
 
 def _build_silent_warmup_audio() -> AudioSegment:
+    import numpy as np
+
     samples = int(_WARMUP_SAMPLE_RATE * _WARMUP_DURATION_SECONDS)
     return AudioSegment(
         data=np.zeros(samples, dtype=np.float32),

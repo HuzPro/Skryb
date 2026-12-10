@@ -15,6 +15,9 @@ typedef __half f16;
 #define hipErrorNotReady cudaErrorNotReady
 #define hipGetErrorString cudaGetErrorString
 #define hipSetDevice cudaSetDevice
+#define hipDriverGetVersion cudaDriverGetVersion
+#define hipGetDeviceProperties cudaGetDeviceProperties
+#define hipDeviceProp_t cudaDeviceProp
 #define hipDeviceGetAttribute cudaDeviceGetAttribute
 #define hipDeviceAttributeMultiprocessorCount cudaDevAttrMultiProcessorCount
 #define hipDeviceSynchronize cudaDeviceSynchronize
@@ -49,6 +52,7 @@ typedef __half f16;
 #define hipEventDisableTiming cudaEventDisableTiming
 #define hipEventRecord cudaEventRecord
 #define hipEventQuery cudaEventQuery
+#define hipEventSynchronize cudaEventSynchronize
 #define hipEventDestroy cudaEventDestroy
 // Every shuffle here runs on a full warp.
 #define __shfl_xor(v, m, w) __shfl_xor_sync(0xffffffffu, v, m, w)

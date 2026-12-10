@@ -227,8 +227,7 @@ struct QasrEngine {
     int* conv3_map = nullptr;
     unsigned* gmax = nullptr;
     unsigned long long* argkeys = nullptr;
-    int* ids_one = nullptr;
-    int* host_tok = nullptr;
+    void* fixed_mem = nullptr;
     std::string stats;
     int rounds = 0, accepted = 0;
     // QASR_PROFILE=1: sync after each op and total host time per op, reported in stats.
@@ -333,19 +332,69 @@ void QasrEngine::embed_rows(const int* ids, const bf16* audio, int audio_start, 
     else embed(s, ids, w("dec.embed"), audio, audio_start, out, rows, cfg.dec_d);
 }
 
+static std::string self_check_stamp_key() {
+    HMODULE mod = nullptr;
+    wchar_t dll_path[MAX_PATH] = {};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)&self_check_stamp_key, &mod) ||
+        !GetModuleFileNameW(mod, dll_path, MAX_PATH))
+        return "";
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(dll_path, GetFileExInfoStandard, &attr)) return "";
+    hipDeviceProp_t prop{};
+    int drv = 0;
+    if (hipGetDeviceProperties(&prop, 0) != hipSuccess) return "";
+    (void)hipDriverGetVersion(&drv);
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "%lu:%lu:%lu:%lu|%s|%d", (unsigned long)attr.nFileSizeHigh,
+                  (unsigned long)attr.nFileSizeLow, (unsigned long)attr.ftLastWriteTime.dwHighDateTime,
+                  (unsigned long)attr.ftLastWriteTime.dwLowDateTime, prop.name, drv);
+    return buf;
+}
+
+static std::string self_check_stamp_path() {
+    const char* local = std::getenv("LOCALAPPDATA");
+    if (!local || !*local) return "";
+    return std::string(local) + "\\Skryb\\qasr-self-check.stamp";
+}
+
+static bool self_check_already_passed(const std::string& stamp_path, const std::string& key) {
+    if (stamp_path.empty() || key.empty() || std::getenv("QASR_SELF_CHECK")) return false;
+    HANDLE h = CreateFileA(stamp_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char got[512] = {};
+    DWORD n = 0;
+    const BOOL ok = ReadFile(h, got, sizeof(got) - 1, &n, nullptr);
+    CloseHandle(h);
+    return ok && std::string(got, n) == key;
+}
+
+static void write_self_check_stamp(const std::string& stamp_path, const std::string& key) {
+    if (stamp_path.empty() || key.empty()) return;
+    const size_t slash = stamp_path.find_last_of('\\');
+    if (slash != std::string::npos) CreateDirectoryA(stamp_path.substr(0, slash).c_str(), nullptr);
+    HANDLE h = CreateFileA(stamp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(h, key.data(), (DWORD)key.size(), &written, nullptr);
+    CloseHandle(h);
+}
+
+static size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
+
 void QasrEngine::load(const char* path) {
     const auto t0 = Clock::now();
-    HIP_OK(hipSetDevice(0));
-    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
-    const double hip_ms = ms_since(t0);
-    if (const std::string bad = gpu_self_check(s); !bad.empty()) throw std::runtime_error("GPU self-check failed: " + bad);
-
+    // Open the packed file and start prefetching weights into RAM BEFORE hipSetDevice / hipMalloc,
+    // so NVMe / page-cache reads overlap completely with driver init and VRAM allocation.
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
     std::vector<char> head(kHeader);
     DWORD got = 0;
-    if (!ReadFile(f, head.data(), (DWORD)kHeader, &got, nullptr) || got != kHeader || std::memcmp(head.data(), "QASR0001", 8))
+    if (!ReadFile(f, head.data(), (DWORD)kHeader, &got, nullptr) || got != kHeader || std::memcmp(head.data(), "QASR0001", 8)) {
+        CloseHandle(f);
         throw std::runtime_error("not a qasr.bin");
+    }
     uint32_t count;
     std::memcpy(&count, head.data() + 8, 4);
     uint64_t dev_end = kHeader;
@@ -359,21 +408,29 @@ void QasrEngine::load(const char* path) {
         if (!e.host) dev_end = std::max(dev_end, e.off + e.bytes);
     }
     const uint64_t dev_bytes = dev_end - kHeader;
-    const auto t_alloc = Clock::now();
-    HIP_OK(hipMalloc(&dev, dev_bytes));
-    const double alloc_ms = ms_since(t_alloc);
-
-    const auto t_read = Clock::now();
     const char* io = std::getenv("QASR_IO");
     const char* readers = std::getenv("QASR_READERS");
-    stream_to_device(path, kHeader, io && std::string(io) == "unbuffered", readers ? std::max(1, std::atoi(readers)) : 4, dev,
-                     dev_bytes);
+    const bool unbuffered = io && std::string(io) == "unbuffered";
+    const int n_readers = readers ? std::max(1, std::atoi(readers)) : 4;
+    WeightPrefetcher prefetcher(path, kHeader, unbuffered, n_readers, dev_bytes);
 
     auto host_entry = [&](const char* name) -> const Entry& { return table.at(name); };
-    vocab_off.resize(host_entry("vocab.offsets").bytes / 4);
-    read_host(f, host_entry("vocab.offsets"), vocab_off.data());
-    vocab.resize(host_entry("vocab.bytes").bytes);
-    read_host(f, host_entry("vocab.bytes"), vocab.data());
+    try {
+        vocab_off.resize(host_entry("vocab.offsets").bytes / 4);
+        read_host(f, host_entry("vocab.offsets"), vocab_off.data());
+        vocab.resize(host_entry("vocab.bytes").bytes);
+        read_host(f, host_entry("vocab.bytes"), vocab.data());
+        read_config(f);
+        prefix.resize(host_entry("prompt.prefix").bytes / 4);
+        read_host(f, host_entry("prompt.prefix"), prefix.data());
+        suffix.resize(host_entry("prompt.suffix").bytes / 4);
+        read_host(f, host_entry("prompt.suffix"), suffix.data());
+    } catch (...) {
+        CloseHandle(f);
+        throw;
+    }
+    CloseHandle(f);
+
     for (int id = 0; id + 1 < (int)vocab_off.size(); id++) {
         if (vocab_off[id + 1] - vocab_off[id] != 1) continue;
         const char c = (char)vocab[vocab_off[id]];
@@ -381,16 +438,9 @@ void QasrEngine::load(const char* path) {
         if (c == '?' && question_id < 0) question_id = id;
         if (c == ',' && comma_id < 0) comma_id = id;
     }
-    // The head's odds across ".", "?" and "," need its bf16 rows.
-    read_config(f);
     if (cfg.q4) dot_id = question_id = comma_id = -1;
-    prefix.resize(host_entry("prompt.prefix").bytes / 4);
-    read_host(f, host_entry("prompt.prefix"), prefix.data());
-    suffix.resize(host_entry("prompt.suffix").bytes / 4);
-    read_host(f, host_entry("prompt.suffix"), suffix.data());
-    CloseHandle(f);
 
-    // Constants computed on the host, the same way the reference computes them.
+    // Constants computed on the host while reader threads are already filling the ring buffer.
     const auto tab = dft_tables();
     const auto fil = mel_filters();
     std::vector<float> inv(64);
@@ -404,36 +454,90 @@ void QasrEngine::load(const char* path) {
             pos[t * ed + i] = to_bf16_bits(std::sin(a));
             pos[t * ed + half + i] = to_bf16_bits(std::cos(a));
         }
-    // conv3 writes [chunk][t=ox][f=oy][c] so conv_out reads one contiguous row per (chunk, t).
     std::vector<int> map3(kChunkBatch * 208);
     for (int c = 0; c < kChunkBatch; c++)
         for (int oy = 0; oy < 16; oy++)
             for (int ox = 0; ox < 13; ox++) map3[c * 208 + oy * 13 + ox] = c * 208 + ox * 16 + oy;
+    std::vector<AttnTile> tiles((size_t)kMaxRows * kMaxSplits);
+    for (int m = 1; m <= kMaxRows; m++)
+        for (int sp = 0; sp < kMaxSplits; sp++)
+            tiles[(size_t)(m - 1) * kMaxSplits + sp] = {0, m, sp * kSplitKeys, (sp + 1) * kSplitKeys};
 
-    HIP_OK(hipMalloc(&tables, tab.size() * 4));
-    HIP_OK(hipMalloc(&filters, fil.size() * 4));
-    HIP_OK(hipMalloc(&inv_freq, 64 * 4));
-    HIP_OK(hipMalloc(&pos13, pos.size() * 2));
-    HIP_OK(hipMalloc(&conv3_map, map3.size() * 4));
-    HIP_OK(hipMalloc(&gmax, 4));
-    HIP_OK(hipMalloc(&argkeys, kMaxRows * 8));
-    HIP_OK(hipMalloc(&ids_one, 8 * 4));
-    HIP_OK(hipHostMalloc(&host_tok, 8 * 4, hipHostMallocDefault));
-    HIP_OK(hipMemcpyAsync(tables, tab.data(), tab.size() * 4, hipMemcpyHostToDevice, s));
-    HIP_OK(hipMemcpyAsync(filters, fil.data(), fil.size() * 4, hipMemcpyHostToDevice, s));
-    HIP_OK(hipMemcpyAsync(inv_freq, inv.data(), 64 * 4, hipMemcpyHostToDevice, s));
-    HIP_OK(hipMemcpyAsync(pos13, pos.data(), pos.size() * 2, hipMemcpyHostToDevice, s));
-    HIP_OK(hipMemcpyAsync(conv3_map, map3.data(), map3.size() * 4, hipMemcpyHostToDevice, s));
-    HIP_OK(hipStreamSynchronize(s));
+    const auto t_hip = Clock::now();
+    HIP_OK(hipSetDevice(0));
+    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    const double hip_ms = ms_since(t_hip);
+
+    const std::string stamp_path = self_check_stamp_path();
+    const std::string stamp_key = self_check_stamp_key();
+    if (!self_check_already_passed(stamp_path, stamp_key)) {
+        if (const std::string bad = gpu_self_check(s); !bad.empty())
+            throw std::runtime_error("GPU self-check failed: " + bad);
+        write_self_check_stamp(stamp_path, stamp_key);
+    }
+
+    // Pack all fixed small buffers into one hipMalloc and upload all host constants in one memcpy.
+    const size_t o_tab = 0;
+    const size_t o_fil = align256(o_tab + tab.size() * 4);
+    const size_t o_inv = align256(o_fil + fil.size() * 4);
+    const size_t o_pos = align256(o_inv + 64 * 4);
+    const size_t o_map = align256(o_pos + pos.size() * 2);
+    const size_t o_tiles = align256(o_map + map3.size() * 4);
+    const size_t upload_bytes = align256(o_tiles + tiles.size() * sizeof(AttnTile));
+    const size_t o_gmax = upload_bytes;
+    const size_t o_argkeys = align256(o_gmax + 4);
+    const size_t o_part_o = align256(o_argkeys + kMaxRows * 8);
+    const size_t o_part_ml = align256(o_part_o + (size_t)kMaxSplits * cfg.q_heads * 16 * 128 * 4);
+    const size_t o_ids_round = align256(o_part_ml + (size_t)kMaxSplits * cfg.q_heads * 16 * 2 * 4);
+    const size_t o_ids_ver = align256(o_ids_round + kMaxRows * 4);
+    const size_t o_pair = align256(o_ids_ver + kMaxRows * 4);
+    const size_t o_comma = align256(o_pair + kMaxRows * 2 * 4);
+    const size_t fixed_bytes = align256(o_comma + kMaxRows * 2 * 4);
+
+    const auto t_alloc = Clock::now();
+    HIP_OK(hipMalloc(&dev, dev_bytes));
+    HIP_OK(hipMalloc(&fixed_mem, fixed_bytes));
+    const double alloc_ms = ms_since(t_alloc);
+
+    char* fm = (char*)fixed_mem;
+    tables = (float*)(fm + o_tab);
+    filters = (float*)(fm + o_fil);
+    inv_freq = (float*)(fm + o_inv);
+    pos13 = (bf16*)(fm + o_pos);
+    conv3_map = (int*)(fm + o_map);
+    dec_tiles = (AttnTile*)(fm + o_tiles);
+    gmax = (unsigned*)(fm + o_gmax);
+    argkeys = (unsigned long long*)(fm + o_argkeys);
+    part_o = (float*)(fm + o_part_o);
+    part_ml = (float*)(fm + o_part_ml);
+    ids_round = (int*)(fm + o_ids_round);
+    ids_ver = (int*)(fm + o_ids_ver);
+    pair = (float*)(fm + o_pair);
+    comma_pair = (float*)(fm + o_comma);
+
+    std::vector<char> host_consts(upload_bytes, 0);
+    std::memcpy(host_consts.data() + o_tab, tab.data(), tab.size() * 4);
+    std::memcpy(host_consts.data() + o_fil, fil.data(), fil.size() * 4);
+    std::memcpy(host_consts.data() + o_inv, inv.data(), 64 * 4);
+    std::memcpy(host_consts.data() + o_pos, pos.data(), pos.size() * 2);
+    std::memcpy(host_consts.data() + o_map, map3.data(), map3.size() * 4);
+    std::memcpy(host_consts.data() + o_tiles, tiles.data(), tiles.size() * sizeof(AttnTile));
+
+    const auto t_read = Clock::now();
+    HIP_OK(hipMemcpyAsync(fixed_mem, host_consts.data(), upload_bytes, hipMemcpyHostToDevice, s));
+    prefetcher.upload(dev, s);  // synchronizes stream s before returning, so host_consts is also done
     const double weights_ms = ms_since(t_read);
+
+    // Queue 4-bit draft quantization on stream s without blocking host return: stream s is in-order,
+    // so any later transcribe() call waits for quantization automatically if it has not finished yet.
     const auto t_prep = Clock::now();
     prepare_decoder();
-    HIP_OK(hipStreamSynchronize(s));
+    const double prep_ms = ms_since(t_prep);
     char msg[256];
     std::snprintf(msg, sizeof msg,
                   "{\"hip_init_ms\":%.1f,\"alloc_ms\":%.1f,\"weights_ms\":%.1f,\"draft_prep_ms\":%.1f,"
                   "\"load_ms\":%.1f,\"weights_gib\":%.2f}",
-                  hip_ms, alloc_ms, weights_ms, ms_since(t_prep), ms_since(t0), dev_bytes / 1073741824.0);
+                  hip_ms, alloc_ms, weights_ms, prep_ms, ms_since(t0), dev_bytes / 1073741824.0);
     stats = msg;
 }
 
@@ -505,18 +609,6 @@ void QasrEngine::prepare_decoder() {
         q_embed = packed_q4("dec.embed");
         draft_len = 0;
     }
-    std::vector<AttnTile> tiles((size_t)kMaxRows * kMaxSplits);
-    for (int m = 1; m <= kMaxRows; m++)
-        for (int sp = 0; sp < kMaxSplits; sp++)
-            tiles[(size_t)(m - 1) * kMaxSplits + sp] = {0, m, sp * kSplitKeys, (sp + 1) * kSplitKeys};
-    HIP_OK(hipMalloc(&dec_tiles, tiles.size() * sizeof(AttnTile)));
-    HIP_OK(hipMemcpy(dec_tiles, tiles.data(), tiles.size() * sizeof(AttnTile), hipMemcpyHostToDevice));
-    HIP_OK(hipMalloc(&part_o, (size_t)kMaxSplits * cfg.q_heads * 16 * 128 * 4));
-    HIP_OK(hipMalloc(&part_ml, (size_t)kMaxSplits * cfg.q_heads * 16 * 2 * 4));
-    HIP_OK(hipMalloc(&ids_round, kMaxRows * 4));
-    HIP_OK(hipMalloc(&ids_ver, kMaxRows * 4));
-    HIP_OK(hipMalloc(&pair, kMaxRows * 2 * 4));
-    HIP_OK(hipMalloc(&comma_pair, kMaxRows * 2 * 4));
     if (const char* v = std::getenv("QASR_DRAFT"); v && !cfg.q4) draft_len = std::max(0, std::min(kMaxRows - 1, std::atoi(v)));
     if (!draft_len) return;
 
@@ -979,10 +1071,8 @@ QASR_API void qasr_free(QasrEngine* e) {
     if (!e) return;
     (void)hipDeviceSynchronize();
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
-    void* devs[] = {e->dev, e->tables, e->filters, e->inv_freq, e->pos13, e->conv3_map, e->gmax, e->argkeys, e->ids_one,
-                    e->dec_tiles, e->part_o, e->part_ml, e->ids_round, e->ids_ver, e->q4_mem, e->pair, e->comma_pair};
+    void* devs[] = {e->dev, e->fixed_mem, e->q4_mem};
     for (void* p : devs) if (p) (void)hipFree(p);
-    if (e->host_tok) (void)hipHostFree(e->host_tok);
     if (e->s) (void)hipStreamDestroy(e->s);
     delete e;
 }

@@ -6,9 +6,14 @@ then looks again off the Tk thread: re-scanning restarts PortAudio, which
 takes longer than a frame.
 """
 
+from __future__ import annotations
+
 import logging
-import tkinter
 from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import tkinter
 
 from skryb.core.event_bus import EventBus
 from skryb.core.events import MicrophoneConnectedEvent

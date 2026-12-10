@@ -6,22 +6,24 @@ is on disk, and a Win32 job object ends it with the app. A child that has died i
 the next request.
 """
 
-import http.client
+from __future__ import annotations
+
 import json
 import logging
 import os
 import re
-import secrets
 import socket
 import subprocess
 import threading
 import time
-import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Protocol, cast
+from typing import IO, TYPE_CHECKING, Protocol, cast
+
+if TYPE_CHECKING:
+    import urllib.request
 
 from skryb.translation.win32_job import bind_to_app_lifetime
 
@@ -88,10 +90,14 @@ def _popen(args: list[str], *, env: dict[str, str], stdout: IO[str], cwd: str) -
 
 def loopback_opener() -> urllib.request.OpenerDirector:
     """An opener that never routes loopback traffic through a system proxy."""
+    import urllib.request
+
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _is_healthy(endpoint: Endpoint) -> bool:
+    import urllib.request
+
     request = urllib.request.Request(endpoint.base_url + "/health", headers={"Authorization": f"Bearer {endpoint.api_key}"})
     try:
         return _answers_ok(request)
@@ -183,6 +189,8 @@ class LlamaServer:
                 return self._endpoint
             self._child, self._endpoint = None, None
             launch = self._launch()
+            import secrets
+
             endpoint = Endpoint(f"http://127.0.0.1:{_free_port()}", secrets.token_urlsafe(32))
             child = self._spawn(launch, endpoint)
             self._bind_quietly(child)
@@ -242,6 +250,9 @@ def chat(
         payload["grammar"] = grammar
     if options:
         payload["chat_template_kwargs"] = dict(options)
+    import http.client
+    import urllib.request
+
     request = urllib.request.Request(
         endpoint.base_url + "/v1/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),

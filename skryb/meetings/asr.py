@@ -23,7 +23,8 @@ from skryb.meetings.capture import RATE
 from skryb.meetings.diarization import NativeDiarizer
 from skryb.meetings.openvino_diarizer import OpenVinoDiarizer
 from skryb.meetings.models import (
-    DIARIZER, ROMAN_URDU, Diarizer, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
+    DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES,
+    Diarizer, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
 )
 from skryb.people.hints import transcribe_with_hint
 from skryb.recording.audio_segment import AudioSegment
@@ -39,10 +40,6 @@ from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, native_diari
 from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber
 from skryb.transcription.roman_urdu import romanize, urdu_spelling
 
-QWEN3_ASR = "qwen3-asr-1.7b"
-JAIS_ASR = "jais-asr"
-# The meeting languages that hear each line with the Roman Urdu model first.
-URDU_LANGUAGES = ("ur", "auto")
 # Confirmed Urdu turns in an English-mode meeting before switching the rest of the call to Apex-first routing.
 _URDU_PROMOTE_TURNS = 2
 _DEVANAGARI = re.compile(r"[\u0900-\u097f]")

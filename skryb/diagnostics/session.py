@@ -1,16 +1,17 @@
+from __future__ import annotations
+
 import logging
-import platform
 import shutil
+import sys
 import threading
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
-
+from skryb.core.build_info import app_version
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
 from skryb.core.paths import AppPaths
@@ -37,6 +38,9 @@ from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.model_info import DEFAULT_MODEL, get_model_info
 from skryb.transcription.result import TranscriptionResult
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _logger = logging.getLogger(__name__)
 
@@ -69,6 +73,8 @@ def _trace_fields(trace: DictationTrace | None, capture_content: bool) -> dict[s
 
 
 def _audio_levels(audio: AudioSegment) -> _AudioLevels:
+    import numpy as np
+
     samples = np.asarray(audio.data, dtype=np.float32).reshape(-1)
     if samples.size == 0:
         return _AudioLevels(rms=0.0, peak=0.0, noise_floor=0.0)
@@ -80,6 +86,8 @@ def _audio_levels(audio: AudioSegment) -> _AudioLevels:
 
 
 def _noise_floor(samples: np.ndarray, sample_rate: int) -> float:
+    import numpy as np
+
     frame = max(int(sample_rate * _LEVEL_FRAME_SECONDS), 1)
     whole_frames = samples.size // frame
     if whole_frames == 0:
@@ -96,6 +104,8 @@ class SessionDiagnostics:
         config: ConfigurationStore,
         registry: EngineRegistry,
         hardware_detector: HardwareDetector,
+        *,
+        defer_startup_io: bool = False,
     ) -> None:
         self._paths = paths
         self._config = config
@@ -112,14 +122,41 @@ class SessionDiagnostics:
         self._lock = threading.Lock()
         self._transcription_count = 0
         self._stopped = False
+        self._housekeeping_started = False
         self._active_model, self._active_engine = self._model_context()
         self._active_device = self._configured_device()
         self._timing = TranscriptionTimeEstimate()
-        self._prune_sessions()
+        if not defer_startup_io:
+            self._prune_sessions()
         self._record_app_started()
+        if not defer_startup_io:
+            self._housekeeping_started = True
+            self._start_timing_seed_thread()
+
+    def start_background_housekeeping(self) -> None:
+        """Run session pruning and timing-seed off the startup path once the app is idle."""
+        with self._lock:
+            if self._housekeeping_started:
+                return
+            self._housekeeping_started = True
+        threading.Thread(
+            target=self._run_housekeeping,
+            name="diagnostics-housekeeping",
+            daemon=True,
+        ).start()
+
+    def _run_housekeeping(self) -> None:
+        self._prune_sessions()
+        self._timing.seed_from(
+            self._paths.diagnostics_dir,
+            self._paths.session_dir,
+            target_key=self._engine_key(),
+        )
+
+    def _start_timing_seed_thread(self) -> None:
         threading.Thread(
             target=self._timing.seed_from,
-            args=(paths.diagnostics_dir, paths.session_dir),
+            args=(self._paths.diagnostics_dir, self._paths.session_dir),
             name="timing-seed",
             daemon=True,
         ).start()
@@ -318,8 +355,8 @@ class SessionDiagnostics:
                     self._config, self._registry, self._hardware_detector,
                     self._paths.models_dir,
                 ),
-                "os": platform.platform(),
-                "python_version": platform.python_version(),
+                "os": _os_label(),
+                "python_version": _python_version(),
             }
         )
 
@@ -390,6 +427,8 @@ class SessionDiagnostics:
 
     @staticmethod
     def _save_audio(path: Path, audio: AudioSegment) -> None:
+        import numpy as np
+
         path.parent.mkdir(parents=True, exist_ok=True)
         pcm = np.clip(audio.data * 32768.0, -32768, 32767).astype("<i2")
         with wave.open(str(path), "wb") as output:
@@ -405,7 +444,19 @@ class SessionDiagnostics:
 
     @staticmethod
     def _app_version() -> str:
-        try:
-            return version("skryb")
-        except PackageNotFoundError:
-            return "unknown"
+        return app_version()
+
+
+def _os_label() -> str:
+    if sys.platform == "win32":
+        ver = sys.getwindowsversion()
+        release = "11" if ver.major == 10 and ver.build >= 22000 else str(ver.major)
+        return f"Windows-{release}-{ver.major}.{ver.minor}.{ver.build}"
+    import platform
+
+    return platform.platform()
+
+
+def _python_version() -> str:
+    info = sys.version_info
+    return f"{info.major}.{info.minor}.{info.micro}"

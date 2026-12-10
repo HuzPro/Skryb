@@ -1,11 +1,15 @@
 import json
 import math
+import os
 import re
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from skryb.output.dictation_trace import TYPED_FIELD
+
+_INDEX_CACHE_VERSION = 1
 
 # Matches the folder names ``startup_log`` gives sessions. The ownership
 # marker is not required: sessions from before it existed still hold
@@ -140,6 +144,10 @@ def empty_state_message(
 
 
 def _session_entries(session_dir: Path) -> list[HistoryEntry]:
+    return _session_entries_with_cacheability(session_dir)[0]
+
+
+def _session_entries_with_cacheability(session_dir: Path) -> tuple[list[HistoryEntry], bool]:
     try:
         started_at = datetime.strptime(
             session_dir.name[:16], _SESSION_TIME_FORMAT,
@@ -149,7 +157,7 @@ def _session_entries(session_dir: Path) -> list[HistoryEntry]:
         ) as stream:
             lines = stream.readlines()
     except (OSError, ValueError):
-        return []
+        return [], True
     events = [
         (line_number, event)
         for line_number, event in enumerate(map(_parsed, lines))
@@ -160,12 +168,319 @@ def _session_entries(session_dir: Path) -> list[HistoryEntry]:
         if event.get("event") == _DELETED_EVENT
     }
     deleted.discard(None)
-    entries = []
+    entries: list[HistoryEntry] = []
+    cacheable = True
     for line_number, event in events:
         entry = _entry(event, session_dir, line_number, started_at)
+        if _depends_on_external_transcript(event, entry):
+            cacheable = False
         if entry is not None and entry.seq not in deleted:
             entries.append(entry)
-    return entries
+    return entries, cacheable
+
+
+def _depends_on_external_transcript(event: dict, entry: HistoryEntry | None) -> bool:
+    if event.get("event") != "transcription":
+        return False
+    text = event.get("text")
+    has_inline_text = isinstance(text, str) and bool(text.strip())
+    transcript_rel = event.get("transcript_path")
+    has_transcript_path = isinstance(transcript_rel, str) and bool(transcript_rel.strip())
+    if has_inline_text or not has_transcript_path:
+        return False
+    # An empty dictation with an empty transcript file carries no external text to go stale.
+    if event.get("is_empty") is True and (entry is None or not entry.text.strip()):
+        return False
+    return True
+
+
+def _relative_posix(session_dir: Path, target: Path | None) -> str | None:
+    if target is None:
+        return None
+    try:
+        return target.relative_to(session_dir).as_posix()
+    except ValueError:
+        return None
+
+
+def _encode_entry(session_dir: Path, entry: HistoryEntry) -> list[object]:
+    return [
+        entry.key[1],
+        entry.at.isoformat(),
+        entry.text,
+        entry.audio_seconds,
+        _relative_posix(session_dir, entry.audio_path),
+        entry.status,
+        entry.error,
+        entry.seq,
+        _relative_posix(session_dir, entry.transcript_path),
+        entry.typed,
+    ]
+
+
+def _decode_entry(session_dir: Path, row: object) -> HistoryEntry | None:
+    if not isinstance(row, list) or len(row) != 10:
+        return None
+    line_no, at_raw, text, audio_sec, audio_rel, status, error, seq, transcript_rel, typed = row
+    if not isinstance(line_no, int) or isinstance(line_no, bool):
+        return None
+    if not isinstance(at_raw, str) or not isinstance(text, str) or not isinstance(status, str):
+        return None
+    if not isinstance(typed, str):
+        return None
+    try:
+        at = datetime.fromisoformat(at_raw)
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return HistoryEntry(
+        key=(session_dir.name, line_no),
+        at=at,
+        text=text,
+        audio_seconds=_seconds(audio_sec),
+        audio_path=_session_file(session_dir, audio_rel),
+        status=status,
+        error=error if isinstance(error, str) else None,
+        seq=_seq(seq),
+        transcript_path=_session_file(session_dir, transcript_rel),
+        typed=typed,
+    )
+
+
+def _stat_session_jsonl(session_dir: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(session_dir / "session.jsonl")
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _list_session_dirs(diagnostics_dir: Path) -> list[tuple[str, Path]] | None:
+    try:
+        with os.scandir(diagnostics_dir) as scan:
+            return [
+                (entry.name, Path(entry.path))
+                for entry in scan
+                if _SESSION_NAME.fullmatch(entry.name)
+            ]
+    except OSError:
+        return None
+
+
+class HistoryIndex:
+    """Stat-keyed session cache with optional NVMe persistence.
+
+    Single-flight locked so concurrent ``/api/history`` and ``/api/history/usage``
+    calls share one directory scan instead of racing on a slow log drive.
+    """
+
+    def __init__(self, cache_path: Path | None = None) -> None:
+        self._cache_path = cache_path
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._loaded_disk = False
+        self._root: str | None = None
+        self._sessions: dict[str, tuple[int, int, list[HistoryEntry]]] = {}
+        self._last_sig: tuple[tuple[str, int, int], ...] | None = None
+        self._last_entries: list[HistoryEntry] = []
+
+    def load(self, diagnostics_dir: Path) -> list[HistoryEntry]:
+        return self.snapshot(diagnostics_dir)[1]
+
+    def snapshot(self, diagnostics_dir: Path) -> tuple[tuple[tuple[str, int, int], ...] | None, list[HistoryEntry]]:
+        with self._lock:
+            return self._snapshot_locked(diagnostics_dir)
+
+    def invalidate_session(self, session_name: str) -> None:
+        with self._lock:
+            self._sessions.pop(session_name, None)
+            self._last_sig = None
+
+    def warm_from_disk(self, diagnostics_dir: Path) -> None:
+        """Load the NVMe cache file into memory without touching *diagnostics_dir*."""
+        if self._cache_path is None:
+            return
+        with self._lock:
+            root_key = str(diagnostics_dir)
+            if self._root == root_key and self._loaded_disk:
+                return
+            self._sessions.clear()
+            self._last_sig = None
+            self._last_entries = []
+            self._root = root_key
+            self._loaded_disk = True
+            self._load_disk_cache(diagnostics_dir)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._sessions.clear()
+            self._last_sig = None
+            self._last_entries = []
+        if self._cache_path is not None:
+            self._remove_disk_cache()
+
+    def _snapshot_locked(
+        self, diagnostics_dir: Path,
+    ) -> tuple[tuple[tuple[str, int, int], ...] | None, list[HistoryEntry]]:
+        root_key = str(diagnostics_dir)
+        if self._root != root_key:
+            self._sessions.clear()
+            self._last_sig = None
+            self._last_entries = []
+            self._root = root_key
+            self._loaded_disk = False
+        if not self._loaded_disk:
+            self._loaded_disk = True
+            self._load_disk_cache(diagnostics_dir)
+
+        session_dirs = _list_session_dirs(diagnostics_dir)
+        if session_dirs is None:
+            return None, []
+
+        active_names: set[str] = set()
+        sig_parts: list[tuple[str, int, int]] = []
+        all_cacheable = True
+        dirty = False
+        parsed_uncacheable: dict[str, list[HistoryEntry]] = {}
+
+        for name, session_dir in session_dirs:
+            active_names.add(name)
+            stat = _stat_session_jsonl(session_dir)
+            if stat is None:
+                if name in self._sessions:
+                    del self._sessions[name]
+                    dirty = True
+                continue
+            mtime_ns, size = stat
+            cached = self._sessions.get(name)
+            if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+                sig_parts.append((name, mtime_ns, size))
+                continue
+            entries, cacheable = _session_entries_with_cacheability(session_dir)
+            if cacheable:
+                self._sessions[name] = (mtime_ns, size, entries)
+                sig_parts.append((name, mtime_ns, size))
+                dirty = True
+            else:
+                if name in self._sessions:
+                    del self._sessions[name]
+                    dirty = True
+                parsed_uncacheable[name] = entries
+                all_cacheable = False
+
+        removed = [name for name in self._sessions if name not in active_names]
+        for name in removed:
+            del self._sessions[name]
+            dirty = True
+
+        sig = tuple(sorted(sig_parts)) if all_cacheable else None
+        if sig is not None and sig == self._last_sig:
+            return sig, list(self._last_entries)
+
+        combined: list[HistoryEntry] = []
+        for _mtime, _size, session_entries in self._sessions.values():
+            combined.extend(session_entries)
+        for session_entries in parsed_uncacheable.values():
+            combined.extend(session_entries)
+        combined.sort(key=lambda entry: (entry.at, entry.key), reverse=True)
+        self._last_sig = sig
+        self._last_entries = combined
+
+        if dirty and self._cache_path is not None:
+            payload = self._serialize_cache(diagnostics_dir)
+            threading.Thread(
+                target=self._write_disk_cache,
+                args=(payload,),
+                name="history-index-save",
+                daemon=True,
+            ).start()
+        return sig, list(combined)
+
+    def _serialize_cache(self, diagnostics_dir: Path) -> dict[str, object]:
+        return {
+            "v": _INDEX_CACHE_VERSION,
+            "root": str(diagnostics_dir),
+            "sessions": {
+                name: {
+                    "m": mtime_ns,
+                    "s": size,
+                    "e": [_encode_entry(diagnostics_dir / name, entry) for entry in entries],
+                }
+                for name, (mtime_ns, size, entries) in self._sessions.items()
+            },
+        }
+
+    def _load_disk_cache(self, diagnostics_dir: Path) -> None:
+        if self._cache_path is None:
+            return
+        data = _read_json_file(self._cache_path)
+        if not isinstance(data, dict):
+            return
+        if data.get("v") != _INDEX_CACHE_VERSION or data.get("root") != str(diagnostics_dir):
+            return
+        raw_sessions = data.get("sessions")
+        if not isinstance(raw_sessions, dict):
+            return
+        for name, record in raw_sessions.items():
+            if not isinstance(name, str) or not _SESSION_NAME.fullmatch(name) or not isinstance(record, dict):
+                continue
+            mtime_ns = record.get("m")
+            size = record.get("s")
+            rows = record.get("e")
+            if (
+                not isinstance(mtime_ns, int)
+                or not isinstance(size, int)
+                or not isinstance(rows, list)
+            ):
+                continue
+            session_dir = diagnostics_dir / name
+            decoded: list[HistoryEntry] = []
+            valid = True
+            for row in rows:
+                entry = _decode_entry(session_dir, row)
+                if entry is None:
+                    valid = False
+                    break
+                decoded.append(entry)
+            if valid:
+                self._sessions[name] = (mtime_ns, size, decoded)
+
+    def _write_disk_cache(self, payload: dict[str, object]) -> None:
+        if self._cache_path is None:
+            return
+        with self._write_lock:
+            _write_json_atomic(self._cache_path, payload)
+
+    def _remove_disk_cache(self) -> None:
+        if self._cache_path is None:
+            return
+        with self._write_lock:
+            _unlink_quietly(self._cache_path)
+
+
+def _read_json_file(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        temp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        temp.replace(path)
+    except OSError:
+        pass
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _parsed(line: str) -> dict | None:

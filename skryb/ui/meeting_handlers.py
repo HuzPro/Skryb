@@ -4,25 +4,29 @@ The live meeting's lines, names and status reach the window as ``meeting``
 server events; a saved meeting is read from its folder on request.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import math
 from collections.abc import Callable
 from pathlib import Path
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.recycle_bin import move_to_recycle_bin
 from skryb.meetings.model_files import MeetingModelFiles
-from skryb.meetings.playback import read_mixed, wav
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
-from skryb.meetings.storage import list_meetings, meeting_folder, rename_meeting
-from skryb.meetings.thumbnail import THUMBNAIL_JPG
+from skryb.meetings.storage import MeetingSummaryCache, meeting_folder, rename_meeting
 from skryb.meetings.transcript import English, Transcript, is_speaker_key
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route
 from skryb.ui.event_hub import EventHub
 from skryb.ui.shapes import Fields
+
+if TYPE_CHECKING:
+    import numpy as np
+
+THUMBNAIL_JPG = "thumbnail.jpg"
 
 _logger = logging.getLogger(__name__)
 
@@ -50,6 +54,7 @@ class MeetingApi:
         run_in_background: Callable[[Callable[[], None]], None] = _IN_BACKGROUND.dispatch,
         recycle: Callable[[Path], None] = move_to_recycle_bin,
         english: Callable[[], English | None] = _no_english,
+        cache_path: Path | None = None,
     ) -> None:
         self._english = english
         self._recorder = recorder
@@ -59,6 +64,7 @@ class MeetingApi:
         self._open_path = open_path
         self._run_in_background = run_in_background
         self._recycle = recycle
+        self._meetings_cache = MeetingSummaryCache(cache_path=cache_path)
 
     def routes(self) -> list[Route]:
         return [
@@ -95,7 +101,7 @@ class MeetingApi:
                 {**view, "download": self._hub.download_of(str(view["name"]))}
                 for view in self._model_files.views()
             ],
-            "meetings": [summary.json() for summary in list_meetings(self._folder())],
+            "meetings": [summary.json() for summary in self._meetings_cache.list_meetings(self._folder())],
         })
 
     def _live(self, _request: ApiRequest) -> ApiResponse:
@@ -159,6 +165,8 @@ class MeetingApi:
             audio = self._audio_between(request, start - _PLAY_MARGIN_SECONDS, end + _PLAY_MARGIN_SECONDS)
         except (OSError, RuntimeError) as exc:  # soundfile's errors are RuntimeErrors
             raise ApiError(404, "This meeting's recording can't be played.", str(exc)) from exc
+        from skryb.meetings.playback import wav
+
         return ApiResponse(200, wav(audio), "audio/wav")
 
     def _audio_between(self, request: ApiRequest, start: float, end: float) -> np.ndarray:
@@ -166,6 +174,8 @@ class MeetingApi:
         live = self._recorder.live_session(request.params["id"])
         if live is not None:
             return live.audio_between(start, end)
+        from skryb.meetings.playback import read_mixed
+
         return read_mixed(self._meeting_folder(request), start, end)
 
     def _rename(self, request: ApiRequest) -> ApiResponse:

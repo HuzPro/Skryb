@@ -194,14 +194,31 @@ class SystemTrayApp:
         self._hotkey_listener.resume()
 
     def _on_setup(self, icon: TrayIcon) -> None:
-        icon.visible = True
+        from skryb.core.host_bridge import handoff_early_hotkey, handoff_early_tray
         from skryb.core.startup_log import milestone
 
+        handoff_early_tray()
+        icon.visible = True
         milestone("tray-visible")
         if self._meeting_recording:
             icon.set_meeting_recording(True)
         self._replay_engine_outcome(icon)
         self._hotkey_listener.start()
+        self._replay_early_host_input(handoff_early_hotkey())
+
+    def _replay_early_host_input(self, handoff: object) -> None:
+        activations = getattr(handoff, "dictate_activations", 0)
+        deactivations = getattr(handoff, "dictate_deactivations", 0)
+        # If the user pressed (or pressed & released) their dictation shortcut while Skryb
+        # was still booting, replay the net activation so recording queues or starts at once.
+        if activations > deactivations:
+            self._use_case.on_hotkey_activated()
+        elif activations > 0 and activations == deactivations:
+            # Pressed and released a toggle/hold shortcut before Python finished booting.
+            self._use_case.on_hotkey_activated()
+            self._use_case.on_hotkey_deactivated()
+        if getattr(handoff, "open_settings_requested", False):
+            self._handle_settings_clicked()
 
     def _replay_engine_outcome(self, icon: TrayIcon) -> None:
         if self._pending_engine_failure is not None:
@@ -258,12 +275,19 @@ class SystemTrayApp:
         steps.extend([
             ("download_manager.shutdown", self._shutdown_download_manager),
             ("icon.stop", self._stop_icon),
+            ("host_mutex.release", self._release_host_mutex),
         ])
         for step_name, step in steps:
             try:
                 step()
             except Exception:
                 _logger.exception("quit cleanup step '%s' failed", step_name)
+
+    @staticmethod
+    def _release_host_mutex() -> None:
+        from skryb.core.host_bridge import release_host_mutex
+
+        release_host_mutex()
 
     def _shutdown_download_manager(self) -> None:
         if self._download_manager is not None:

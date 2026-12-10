@@ -8,11 +8,14 @@ The tile is emerald unless a caller picks another colourway's gradient
 from ``TILE_GRADIENTS``; the installed app icon follows the chosen one.
 """
 
+from __future__ import annotations
+
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import numpy
-from PIL import Image, ImageDraw
+if TYPE_CHECKING:
+    from PIL import Image
 
 GRID = 256
 TILE_RADIUS = 58
@@ -73,6 +76,8 @@ def render_mark(
     ``zoom`` scales the mark about the centre; without the tile the mark
     can fill more of a small tray square.
     """
+    from PIL import Image
+
     big = size * _SUPERSAMPLE
     image = _tile(big, gradient) if tile else Image.new("RGBA", (big, big), (0, 0, 0, 0))
     unit = big / GRID * zoom
@@ -163,6 +168,9 @@ def svg(*, tile: bool = True, ink: str = "#FFFFFF", gradient: Gradient = EMERALD
 
 def _tile(big: int, gradient: Gradient) -> Image.Image:
     """The squircle, its gradient running from top left to bottom right."""
+    import numpy
+    from PIL import Image, ImageDraw
+
     ramp = numpy.add.outer(numpy.arange(big), numpy.arange(big)) / max(2 * (big - 1), 1)
     light = numpy.array(gradient[0], dtype=numpy.float32)
     deep = numpy.array(gradient[1], dtype=numpy.float32)
@@ -182,6 +190,8 @@ def _composite(image: Image.Image, alpha: float, shape, ink: tuple[int, int, int
     """
     if alpha <= 0.004:
         return
+    from PIL import Image, ImageDraw
+
     layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
     shape(ImageDraw.Draw(layer), (*ink, round(255 * min(alpha, 1.0))))
     image.alpha_composite(layer)

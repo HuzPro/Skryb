@@ -6,7 +6,9 @@ the running commit, and the one a restart would pick up once they differ.
 Reads the files under .git directly; there may be no git on PATH.
 """
 
+import functools
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +32,73 @@ class Build:
 def source_checkout() -> Path:
     """The folder holding this package's checkout, when it runs from one."""
     return Path(__file__).resolve().parents[2]
+
+
+@functools.cache
+def app_version() -> str:
+    """Installed package version without paying ``importlib.metadata``'s import cost."""
+    root = source_checkout()
+    from_dist = _version_from_dist_info(root)
+    if from_dist is not None:
+        return from_dist
+    from_pyproject = _version_from_pyproject(root / "pyproject.toml")
+    if from_pyproject is not None:
+        return from_pyproject
+    return _version_from_importlib()
+
+
+def _version_from_dist_info(root: Path) -> str | None:
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return None
+    for entry in entries:
+        lower = entry.name.lower()
+        if lower.startswith("skryb-") and lower.endswith(".dist-info") and entry.is_dir():
+            parsed = _read_metadata_version(Path(entry.path) / "METADATA")
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _read_metadata_version(path: Path) -> str | None:
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            for line in stream:
+                if line.startswith("Version:"):
+                    return line.split(":", 1)[1].strip() or None
+                if not line.strip():
+                    break
+    except OSError:
+        return None
+    return None
+
+
+def _version_from_pyproject(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        in_project = False
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if line.startswith("["):
+                in_project = line == "[project]"
+            elif in_project and line.startswith("version") and "=" in line:
+                value = line.split("=", 1)[1].strip().strip("\"'")
+                if value:
+                    return value
+    except OSError:
+        return None
+    return None
+
+
+def _version_from_importlib() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("skryb")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 def read_build(checkout: Path) -> Build | None:

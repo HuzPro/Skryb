@@ -1,9 +1,9 @@
+from __future__ import annotations
+
 import logging
 import threading
 from collections.abc import Callable, Sequence
-
-import numpy as np
-import sounddevice as sd
+from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import AudioRecorderError
 from skryb.recording.audio_segment import AudioSegment
@@ -15,7 +15,21 @@ from skryb.recording.input_devices import (
 )
 from skryb.recording.recorder import AudioRecorder
 
+if TYPE_CHECKING:
+    import numpy as np
+    import sounddevice as sd
+
 _logger = logging.getLogger(__name__)
+sd: object | None = None
+
+
+def _sounddevice() -> object:
+    global sd
+    if sd is None:
+        import sounddevice as _sd
+
+        sd = _sd
+    return sd
 
 
 def _system_default() -> str:
@@ -65,6 +79,7 @@ class SoundDeviceAdapter(AudioRecorder):
         self._is_recording: bool = False
         self._paused = False
         self._on_frame: Callable[[np.ndarray], None] | None = None
+        self._np: object | None = None
         self._lock = threading.Lock()
         self.current_rms = 0.0
         # What the last recording opened; SYSTEM_DEFAULT for Windows' default.
@@ -82,10 +97,14 @@ class SoundDeviceAdapter(AudioRecorder):
             self._on_frame = on_frame
             name = self._microphone_to_use()
             device: int | None = None
+            import numpy as np
+
+            self._np = np
+            sd_mod = _sounddevice()
             try:
                 device = self._resolve(name)
                 self._stream = self._open(device)
-            except sd.PortAudioError:
+            except sd_mod.PortAudioError:
                 if name == SYSTEM_DEFAULT:
                     raise
                 _logger.warning("Opening microphone %r failed.", name, exc_info=True)
@@ -105,7 +124,8 @@ class SoundDeviceAdapter(AudioRecorder):
         return preferred or self._device_name()
 
     def _open(self, device: int | None) -> sd.InputStream:
-        return sd.InputStream(
+        sd_mod = _sounddevice()
+        return sd_mod.InputStream(
             samplerate=self._sample_rate,
             device=device,
             channels=1,
@@ -152,6 +172,8 @@ class SoundDeviceAdapter(AudioRecorder):
             self.current_rms = 0.0
         if not chunks:
             return None
+        import numpy as np
+
         audio_data = np.concatenate(chunks, axis=0).flatten()
         return AudioSegment(data=audio_data, sample_rate=self._sample_rate)
 
@@ -190,7 +212,12 @@ class SoundDeviceAdapter(AudioRecorder):
         if self._paused:
             return
         chunk = indata.reshape(-1).copy()
-        self.current_rms = float(np.sqrt(np.mean(np.square(chunk))))
+        np_mod = self._np
+        if np_mod is None:
+            import numpy as np_mod
+
+            self._np = np_mod
+        self.current_rms = float(np_mod.sqrt(np_mod.mean(np_mod.square(chunk))))
         self._chunks.append(chunk)
         on_frame = self._on_frame
         if on_frame is not None:

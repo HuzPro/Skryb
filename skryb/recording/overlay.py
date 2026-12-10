@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ctypes
 import ctypes.wintypes as wintypes
 import functools
@@ -6,13 +8,14 @@ import math
 import sys
 import threading
 import time
-import tkinter
 from collections.abc import Callable
 from functools import cache
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-import numpy
-from PIL import Image
+if TYPE_CHECKING:
+    import tkinter
+    import numpy
+    from PIL import Image
 
 from skryb.core.event_bus import EventBus
 from skryb.core.events import (
@@ -188,6 +191,8 @@ class BlendFunction(ctypes.Structure):
 
 
 def premultiplied_array(image: Image.Image) -> numpy.ndarray:
+    import numpy
+
     rgba = numpy.asarray(image, dtype=numpy.uint8)
     alpha = rgba[:, :, 3]
     scaled = (rgba[:, :, :3].astype(numpy.uint16) * alpha[:, :, None]) // 255
@@ -202,7 +207,7 @@ def premultiplied_bgra(image: Image.Image) -> bytes:
 # Receives ``(is_button_down, x, y)`` in window pixels.
 MouseHandler = Callable[[bool, int, int], None]
 # Turns a copy of the screen behind a window (BGRA) into what its glass shows (RGB).
-Frost = Callable[[numpy.ndarray], numpy.ndarray]
+Frost = Callable[["numpy.ndarray"], "numpy.ndarray"]
 
 
 class OverlayWindowApi(Protocol):
@@ -484,6 +489,8 @@ class Win32LayeredOverlayWindow:
     def push_frame(self, pixels: bytes) -> None:
         if self._pixels is None:
             return
+        import numpy
+
         # A numpy copy into the DIB stays inside Python, where memmove
         # would give the GIL away and have to wait to win it back.
         self._pixels[:] = numpy.frombuffer(pixels, dtype=numpy.uint8)
@@ -609,6 +616,8 @@ class Win32LayeredOverlayWindow:
         self._memory_dc = self._gdi32.CreateCompatibleDC(self._screen_dc)
         width, height = self._screen_size()
         self._bitmap = self._create_dib(self._screen_dc, width, height, self._bits)
+        import numpy
+
         self._pixels = numpy.ctypeslib.as_array(
             ctypes.cast(self._bits, ctypes.POINTER(ctypes.c_uint8)),
             shape=(width * height * 4,),
@@ -674,6 +683,8 @@ class Win32LayeredOverlayWindow:
         bitmap = self._create_dib(screen, width, height, bits)
         previous = self._gdi32.SelectObject(memory, bitmap)
         copied = self._gdi32.BitBlt(memory, 0, 0, width, height, screen, x, y, _SRCCOPY)
+        import numpy
+
         pixels = numpy.ctypeslib.as_array(
             ctypes.cast(bits, ctypes.POINTER(ctypes.c_uint8)), shape=(height, width, 4),
         ).copy() if copied else None
@@ -772,7 +783,7 @@ class RecordingOverlay:
         self._transcribing_since = 0.0
         self._skin_source = skin
         self._skin = skin()
-        self._settled_label = self._settled_label_pixels()
+        self._settled_label: numpy.ndarray | None = None
         self._switch_interval: float | None = None
         self._pressed: Button | None = None
         self._work_area = (0, 0, 0, 0)
@@ -857,7 +868,7 @@ class RecordingOverlay:
         skin = self._backed(self._skin_source())
         if skin != self._skin:
             self._skin = skin
-            self._settled_label = self._settled_label_pixels()
+            self._settled_label = None
 
     def _backed(self, skin: PillSkin) -> PillSkin:
         """``skin``, with its window copying what is behind it for glass; solid if it can't."""
@@ -1026,10 +1037,12 @@ class RecordingOverlay:
         hovered = self._hovered()
         self._window_api.set_hand_cursor(hovered is not None)
         self._frame = self._current_frame(hovered)
-        base = (
-            self._settled_label if is_settled_label(self._frame)
-            else premultiplied_array(render(self._frame, display_scale(), self._skin))
-        )
+        if is_settled_label(self._frame):
+            if self._settled_label is None:
+                self._settled_label = self._settled_label_pixels()
+            base = self._settled_label
+        else:
+            base = premultiplied_array(render(self._frame, display_scale(), self._skin))
         behind = self._window_api.backdrop() if self._skin.glass else None
         if behind is not None:
             base = glaze_pill(base, behind, self._frame, display_scale(), self._skin)

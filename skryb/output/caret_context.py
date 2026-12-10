@@ -3,8 +3,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from text_to_num import alpha2digit
-
 _NEWLINES = "\n\r"
 # Arabic's own question mark, and its comma and semicolon.
 _ARABIC_QUESTION_MARK = "\u061f"
@@ -216,6 +214,8 @@ def _continue_number_list(core: str, before: str) -> str | None:
     """Spoken numbers after "1, 2, 3" as ", 4, 5", or ``None`` when that does not apply."""
     if not _NUMBER_LIST_END.search(_current_line(before)):
         return None
+    from text_to_num import alpha2digit
+
     run = _SPOKEN_NUMBER_RUN.fullmatch(alpha2digit(core, "en", threshold=0).strip())
     if run is None:
         return None

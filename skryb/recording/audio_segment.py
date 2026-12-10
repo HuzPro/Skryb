@@ -1,8 +1,12 @@
+from __future__ import annotations
+
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 
 @dataclass(frozen=True)
@@ -10,10 +14,10 @@ class AudioSegment:
     data: np.ndarray
     sample_rate: int
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.data.size == 0:
             raise ValueError("Audio data must not be empty")
-        if self.data.dtype != np.float32:
+        if self.data.dtype.name != "float32":
             raise ValueError(f"Audio data must be float32, got {self.data.dtype}")
         if self.sample_rate <= 0:
             raise ValueError(f"sample_rate must be positive, got {self.sample_rate}")
@@ -29,6 +33,8 @@ class AudioSegment:
 
 def load_wav(path: Path) -> AudioSegment:
     """Read a 16-bit PCM recording, as the diagnostics logs save them, as mono."""
+    import numpy as np
+
     with wave.open(str(path), "rb") as source:
         if source.getsampwidth() != 2:
             raise wave.Error("only 16-bit recordings can be read")

@@ -1,17 +1,18 @@
+from __future__ import annotations
+
 import atexit
 import functools
 import logging
 import threading
 import time
-import tkinter
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skryb.core.action_dispatcher import (
     ActionDispatcher,
     ThreadedActionDispatcher,
 )
-from skryb.core.app_icon import paint_app_icon_in_background
 from skryb.core.build_info import (
     RunningBuild,
     source_changed_since,
@@ -118,10 +119,6 @@ from skryb.output.win32_modifier_key_state_reader import (
     Win32ModifierKeyStateReader,
 )
 from skryb.history.retention import HistoryPruner, history_retention_days
-from skryb.meetings.asr import (
-    MeetingModels, build_meeting_asr, diarizer_snapshot, native_diarizer_for, roman_urdu_snapshot,
-)
-from skryb.meetings.capture import Capture
 from skryb.meetings.model_files import MeetingModelFiles
 from skryb.meetings.models import DIARIZER, ROMAN_URDU
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
@@ -208,6 +205,9 @@ from skryb.telemetry.events import FILE_NAME as TELEMETRY_FILE
 from skryb.telemetry.events import TelemetryStore
 from skryb.ui.translation_handlers import TranslationApi
 
+if TYPE_CHECKING:
+    import tkinter
+
 _logger = logging.getLogger(__name__)
 
 
@@ -273,9 +273,45 @@ def migrate_paper_colourway(config: JsonConfigAdapter) -> None:
     config.save()
 
 
+def _paint_app_icon(config: JsonConfigAdapter) -> None:
+    from skryb.core.app_icon import paint_app_icon_in_background
+
+    paint_app_icon_in_background(functools.partial(active_colourway, config))
+
+
 def _app_icon_painter(config: JsonConfigAdapter) -> Callable[[], None]:
     """Repaint the installed app icon in the chosen colourway, off the calling thread."""
-    return functools.partial(paint_app_icon_in_background, functools.partial(active_colourway, config))
+    return functools.partial(_paint_app_icon, config)
+
+
+_DICTATION_WARM_LIBRARIES = (
+    "sounddevice",
+    "numpy",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "jellyfish",
+    "text_to_num",
+)
+
+
+def _warm_dictation_libraries_in_background() -> None:
+    """Import first-dictation libraries after the engine is ready so startup pays zero GIL cost."""
+    threading.Thread(
+        target=_import_libraries_quietly,
+        args=(_DICTATION_WARM_LIBRARIES,),
+        daemon=True,
+        name="dictation-library-warm",
+    ).start()
+
+
+def _import_libraries_quietly(names: tuple[str, ...]) -> None:
+    import contextlib
+    import importlib
+
+    for name in names:
+        with contextlib.suppress(ImportError, OSError):
+            importlib.import_module(name)
 
 
 def _ignore_delivery(text: str) -> None:
@@ -1050,6 +1086,8 @@ def _warmup_safely(engine: TranscriptionEngine) -> None:
 
 
 def _run_warmup(engine: TranscriptionEngine) -> None:
+    if not getattr(engine, "needs_startup_warmup", True):
+        return
     engine.warmup()
 
 
@@ -1110,10 +1148,16 @@ def _build_meetings(
         is_installed=settings_service.is_installed,
         start_download=settings_service.start_download,
     )
-    recorder = MeetingRecorder(
-        settings=functools.partial(meeting_settings_from, config),
-        missing_models=files.missing,
-        make_models=lambda settings: MeetingModels(
+    def make_models(settings: object) -> object:
+        from skryb.meetings.asr import (
+            MeetingModels,
+            build_meeting_asr,
+            diarizer_snapshot,
+            native_diarizer_for,
+            roman_urdu_snapshot,
+        )
+
+        return MeetingModels(
             language=settings.language,
             dictation_engine=use_case.current_engine,
             turns=use_case.engine_turns,
@@ -1125,8 +1169,18 @@ def _build_meetings(
             diarizer_snapshot=functools.partial(diarizer_snapshot, paths.models_dir),
             roman_urdu_snapshot=functools.partial(roman_urdu_snapshot, paths.models_dir),
             native_diarizer=functools.partial(native_diarizer_for, hardware_detector),
-        ),
-        make_capture=Capture,
+        )
+
+    def make_capture(record_microphone: bool) -> object:
+        from skryb.meetings.capture import Capture
+
+        return Capture(record_microphone)
+
+    recorder = MeetingRecorder(
+        settings=functools.partial(meeting_settings_from, config),
+        missing_models=files.missing,
+        make_models=make_models,
+        make_capture=make_capture,
         publish=publish,
         people=paths.people_path,
         on_change=on_change,
@@ -1210,13 +1264,15 @@ def _build_settings_service(
         hardware_detector=hardware_detector,
         repaint_app_icon=_app_icon_painter(config),
     )
-    # Populate the cache on a background thread so the first settings
-    # open doesn't pay the filesystem-scan cost.
-    threading.Thread(
-        target=install_cache.populate_all,
-        daemon=True,
-        name="install-cache-populate",
-    ).start()
+    # Populate the cache on a background thread once IDLE so startup pays zero scan cost.
+    _start_once_idle(
+        event_bus,
+        lambda: threading.Thread(
+            target=install_cache.populate_all,
+            daemon=True,
+            name="install-cache-populate",
+        ).start(),
+    )
     return service
 
 
@@ -1299,11 +1355,12 @@ def build_app(
     EngineReadyBeeper(event_bus, cue_player)
 
     state_machine = AppStateMachine(event_bus, initial_state=AppState.LOADING)
-    diagnostics = SessionDiagnostics(paths, config, registry, hardware_detector)
+    diagnostics = SessionDiagnostics(
+        paths, config, registry, hardware_detector, defer_startup_io=True,
+    )
     atexit.register(diagnostics.dispose)
     log_caret_text_when(functools.partial(content_recording_enabled, config))
     edit_capture = _build_edit_capture(config, paths)
-    import_vocabulary(paths.people_path, meeting_settings_from(config).folder / "vocabulary.txt")
     rule_counts = RuleCounts(paths.rule_counts_path)
     if edit_capture is not None:
         atexit.register(edit_capture.stop)
@@ -1501,6 +1558,12 @@ def build_app(
         app.notify(message)
         show_page("meetings")
 
+    history_service = HistoryService(
+        paths.diagnostics_dir,
+        record_and_transcribe_use_case.retranscribe,
+        cache_path=local_data_dir() / "cache" / "history-index-v1.json",
+    )
+
     # The shell's requests arrive on the API server's threads; applying
     # settings rebuilds the output chain and the hotkey hook, which the
     # settings window always did on the GUI thread.
@@ -1523,9 +1586,7 @@ def build_app(
         ),
         people_path=paths.people_path,
         rule_counts=rule_counts,
-        history=HistoryService(
-            paths.diagnostics_dir, record_and_transcribe_use_case.retranscribe,
-        ),
+        history=history_service,
         updates=updater,
         preview_sound=cue_player.preview,
         meetings=MeetingApi(
@@ -1535,6 +1596,7 @@ def build_app(
             model_files=meeting_files,
             open_path=open_with_shell,
             english=functools.partial(english_for_meetings, config, translation),
+            cache_path=local_data_dir() / "cache" / "meetings-index-v1.json",
         ),
         translation=TranslationApi(translation, api_server.hub, enabled=functools.partial(show_english, config)),
         telemetry=TelemetryStore(
@@ -1620,7 +1682,10 @@ def build_app(
         daemon=True,
         name="engine-device-watch",
     ).start()
-    config.save()
+    if hasattr(config, "save_if_changed"):
+        config.save_if_changed()
+    else:
+        config.save()
     model_name = config.get("transcription.model_size")
     _logger.info(
         "Tray online. Loading '%s' in the background. "
@@ -1633,7 +1698,23 @@ def build_app(
         _start_once_idle(event_bus, edit_capture.start)
     # Every start, as an update's Setup puts the emerald icon back. And once Windows has seen
     # this program's tray icon, it gets the place on the taskbar the user gave it as pythonw.exe.
-    _start_once_idle(event_bus, _app_icon_painter(config), keep_tray_icon_shown_in_background)
+    # Diagnostics pruning, timing-seed, vocabulary import and dictation library warming also wait
+    # until IDLE so startup does zero spinning-HDD or GIL work before the engine is ready.
+    _start_once_idle(
+        event_bus,
+        diagnostics.start_background_housekeeping,
+        history_service.warm_cache_in_background,
+        lambda: action_dispatcher.dispatch(
+            functools.partial(
+                import_vocabulary,
+                paths.people_path,
+                meeting_settings_from(config).folder / "vocabulary.txt",
+            ),
+        ),
+        _warm_dictation_libraries_in_background,
+        _app_icon_painter(config),
+        keep_tray_icon_shown_in_background,
+    )
     _spawn_engine_load_thread(
         config, paths, registry, hardware_detector, license_policy, diagnostics,
         use_case=record_and_transcribe_use_case,

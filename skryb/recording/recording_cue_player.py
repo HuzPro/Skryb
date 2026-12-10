@@ -1,6 +1,7 @@
-from abc import ABC, abstractmethod
+from __future__ import annotations
 
-import numpy as np
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
 
 from skryb.core.event_bus import EventBus
 from skryb.core.events import (
@@ -11,6 +12,9 @@ from skryb.core.events import (
     StateChangedEvent,
 )
 from skryb.core.state_machine import AppState
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 SAMPLE_RATE = 16000
@@ -40,6 +44,8 @@ def tone_to_samples(
     amplitude: float = _AMPLITUDE,
 ) -> np.ndarray:
     """Render a short, click-free sine tone as float32 mono samples."""
+    import numpy as np
+
     count = int(seconds * sample_rate)
     time_axis = np.arange(count, dtype=np.float32) / sample_rate
     wave = amplitude * np.sin(2.0 * np.pi * frequency_hz * time_axis)
@@ -48,6 +54,8 @@ def tone_to_samples(
 
 def _envelope(count: int, sample_rate: int) -> np.ndarray:
     """Linear fade in/out so the tone doesn't click at the edges."""
+    import numpy as np
+
     envelope = np.ones(count, dtype=np.float32)
     fade = min(count // 2, int(_FADE_SECONDS * sample_rate))
     if fade <= 0:
@@ -60,6 +68,8 @@ def _envelope(count: int, sample_rate: int) -> np.ndarray:
 
 def warning_to_samples(sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Render the soft two-tap 'limit is near' cue as float32 mono samples."""
+    import numpy as np
+
     tap = tone_to_samples(
         WARNING_FREQUENCY_HZ, _WARNING_TAP_SECONDS, sample_rate, _WARNING_AMPLITUDE,
     )
@@ -69,6 +79,8 @@ def warning_to_samples(sample_rate: int = SAMPLE_RATE) -> np.ndarray:
 
 def ready_chime_to_samples(sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Render the two-note ascending 'ready' chime as float32 mono samples."""
+    import numpy as np
+
     low = tone_to_samples(READY_LOW_FREQUENCY_HZ, sample_rate=sample_rate)
     high = tone_to_samples(READY_HIGH_FREQUENCY_HZ, sample_rate=sample_rate)
     return np.concatenate([low, high])

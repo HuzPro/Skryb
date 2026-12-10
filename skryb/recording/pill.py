@@ -5,17 +5,51 @@ changes size, so the window never moves or resizes mid-animation and the
 transparent margin passes clicks through to whatever is underneath.
 """
 
+from __future__ import annotations
+
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cache, lru_cache
-
-import numpy
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from typing import TYPE_CHECKING, Any
 
 from skryb.core.brand_mark import EMERALD_DEEP, EMERALD_LIGHT
 from skryb.core.screen_scaling import scaled_size
+
+if TYPE_CHECKING:
+    import numpy
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+_IMAGING_LOADED = False
+numpy: Any = None
+Image: Any = None
+ImageChops: Any = None
+ImageDraw: Any = None
+ImageFilter: Any = None
+ImageFont: Any = None
+
+
+def _ensure_imaging() -> None:
+    global _IMAGING_LOADED, numpy, Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+    if _IMAGING_LOADED:
+        return
+    import numpy as _numpy
+    from PIL import (
+        Image as _Image,
+        ImageChops as _ImageChops,
+        ImageDraw as _ImageDraw,
+        ImageFilter as _ImageFilter,
+        ImageFont as _ImageFont,
+    )
+
+    numpy = _numpy
+    Image = _Image
+    ImageChops = _ImageChops
+    ImageDraw = _ImageDraw
+    ImageFilter = _ImageFilter
+    ImageFont = _ImageFont
+    _IMAGING_LOADED = True
 
 CANVAS_WIDTH = 248
 CANVAS_HEIGHT = 72
@@ -532,6 +566,7 @@ def shimmered(pixels: numpy.ndarray, frame: Frame, skin: PillSkin = DEFAULT_SKIN
     """``pixels`` (premultiplied BGRA) with the shimmer band drawn at ``frame.shimmer``."""
     if frame.shimmer < 0 or frame.label <= 0:
         return pixels
+    _ensure_imaging()
     left, _top, right, _bottom = pill_box(frame.width, frame.height)
     centre = left - _SHIMMER_WIDTH / 2 + (right - left + _SHIMMER_WIDTH) * frame.shimmer
     scale = pixels.shape[1] / CANVAS_WIDTH
@@ -571,6 +606,7 @@ def is_settled_label(frame: Frame) -> bool:
 
 def render(frame: Frame, screen_scale: float = 1.0, skin: PillSkin = DEFAULT_SKIN) -> Image.Image:
     """The canvas with ``frame`` drawn on it in ``skin``, ``screen_scale`` screen pixels to each of the design's."""
+    _ensure_imaging()
     scale = _SUPERSAMPLE
     image = Image.new(
         "RGBA", (CANVAS_WIDTH * scale, CANVAS_HEIGHT * scale), (0, 0, 0, 0),
@@ -697,6 +733,7 @@ def frosted(
     screen_scale: float,
 ) -> numpy.ndarray:
     """``pixels`` (BGRA, as captured) blurred and bent at the rim of the body in ``box``, as RGB."""
+    _ensure_imaging()
     blurred = numpy.asarray(
         Image.fromarray(numpy.ascontiguousarray(pixels[:, :, 2::-1])).filter(
             ImageFilter.GaussianBlur(_FROST_BLUR * screen_scale),
@@ -728,6 +765,7 @@ def glazed(pixels: numpy.ndarray, behind: numpy.ndarray, coverage: numpy.ndarray
 
     A ``behind`` of another size, from before the window changed size, is left out.
     """
+    _ensure_imaging()
     if behind.shape[:2] != pixels.shape[:2] or coverage.shape != pixels.shape[:2]:
         return pixels
     under = coverage * (1.0 - pixels[:, :, 3].astype(numpy.float32) / 255.0)
@@ -759,6 +797,7 @@ def glaze_pill(
     pixels: numpy.ndarray, behind: numpy.ndarray, frame: Frame, screen_scale: float, skin: PillSkin,
 ) -> numpy.ndarray:
     """The rendered ``frame`` (premultiplied BGRA) over the frosted ``behind``, fading with the pill."""
+    _ensure_imaging()
     scale = _SUPERSAMPLE
     covered = _coverage(
         (CANVAS_WIDTH * scale, CANVAS_HEIGHT * scale),
@@ -1042,6 +1081,7 @@ def render_notice(
     screen_scale: float = 1.0,
     skin: PillSkin = DEFAULT_SKIN,
 ) -> Image.Image:
+    _ensure_imaging()
     scale = _SUPERSAMPLE
     image = _body(
         (layout.width * scale, layout.height * scale), _notice_box(layout), _NOTICE_HEIGHT * scale / 2 * skin.roundness, skin,
@@ -1103,6 +1143,7 @@ def glaze_notice(
     pixels: numpy.ndarray, behind: numpy.ndarray, layout: NoticeLayout, screen_scale: float, skin: PillSkin,
 ) -> numpy.ndarray:
     """A rendered notice (premultiplied BGRA) over the frosted ``behind``."""
+    _ensure_imaging()
     scale = _SUPERSAMPLE
     covered = _coverage(
         (layout.width * scale, layout.height * scale),
@@ -1136,6 +1177,7 @@ def _text_width(text: str, size: int) -> float:
 
 @cache
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    _ensure_imaging()
     # Segoe UI Semibold ships as seguisb.ttf.
     for name in ("seguisb.ttf", "segoeui.ttf", "arial.ttf"):
         try:

@@ -10,81 +10,221 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
-// Reader threads fill a ring of ordinary (pageable) buffers and the calling thread copies each one to
-// VRAM in order. Pinning host memory costs ~230 ms on first use under ROCm, while pageable copies
-// still run at ~20 GB/s, well above what the disk or the page cache delivers, so reading is the only
-// cost left. Unbuffered reads skip the page cache: steady disk speed, but they never warm the cache; they
-// need a 4096-aligned start.
-inline void stream_to_device(const char* path, uint64_t start, bool unbuffered, int readers, char* dev, uint64_t bytes) {
-    constexpr uint64_t kStep = 16ull << 20;
-    constexpr int kSlots = 16;
-    const uint64_t chunks = (bytes + kStep - 1) / kStep;
-    char* ring = (char*)VirtualAlloc(nullptr, kSlots * kStep, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!ring) throw std::runtime_error("cannot allocate the read ring");
-    std::mutex mu;
-    std::condition_variable cv;
-    std::vector<int64_t> filled(kSlots, -1);  // chunk each slot holds, -1 when free
-    uint64_t consumed = 0;
-    std::string error;
-    auto fail = [&](const std::string& why) {
-        std::lock_guard<std::mutex> lk(mu);
-        if (error.empty()) error = why;
-        cv.notify_all();
-    };
-    auto reader = [&](int r) {
-        HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                               unbuffered ? FILE_FLAG_NO_BUFFERING : FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return fail(std::string("cannot open ") + path);
-        for (uint64_t c = r; c < chunks; c += readers) {
-            {
-                std::unique_lock<std::mutex> lk(mu);
-                cv.wait(lk, [&] { return c < consumed + kSlots || !error.empty(); });
-                if (!error.empty()) break;
+// Reader threads fill a ring of ordinary (pageable) buffers starting immediately on construction,
+// overlapping disk / page-cache reads with HIP init and VRAM allocation. The calling thread then
+// streams any ready slot to VRAM asynchronously on `stream`. Pinning host memory costs ~230 ms on
+// first use under ROCm, while pageable copies still run at ~20 GB/s, well above what the disk or
+// the page cache delivers. Unbuffered reads skip the page cache (steady disk speed, never warms
+// the cache; need a 4096-aligned start).
+class WeightPrefetcher {
+   public:
+    static constexpr uint64_t kStep = 16ull << 20;
+    static constexpr int kSlots = 24;
+
+    WeightPrefetcher(const char* path, uint64_t start, bool unbuffered, int readers, uint64_t bytes)
+        : bytes_(bytes), chunks_((bytes + kStep - 1) / kStep), state_(kSlots, kFree), chunk_of_(kSlots, -1) {
+        if (chunks_ == 0) return;
+        const int n_readers = std::max(1, std::min<int>(readers, (int)std::min<uint64_t>(chunks_, kSlots)));
+        ring_ = (char*)VirtualAlloc(nullptr, (size_t)kSlots * kStep, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!ring_) throw std::runtime_error("cannot allocate the read ring");
+        const std::string path_str(path);
+        const DWORD flags = unbuffered ? FILE_FLAG_NO_BUFFERING : FILE_FLAG_SEQUENTIAL_SCAN;
+        pool_.reserve(n_readers);
+        for (int r = 0; r < n_readers; r++) {
+            pool_.emplace_back([this, path_str, start, unbuffered, flags, r, n_readers]() {
+                HANDLE h = CreateFileA(path_str.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags,
+                                       nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    fail(std::string("cannot open ") + path_str);
+                    return;
+                }
+                for (uint64_t c = (uint64_t)r; c < chunks_; c += (uint64_t)n_readers) {
+                    const int slot = (int)(c % kSlots);
+                    {
+                        std::unique_lock<std::mutex> lk(mu_);
+                        cv_.wait(lk, [&] { return state_[slot] == kFree || cancelled_ || !error_.empty(); });
+                        if (cancelled_ || !error_.empty()) break;
+                        state_[slot] = kReading;
+                    }
+                    const uint64_t at = start + c * kStep;
+                    const uint64_t want = std::min(kStep, bytes_ - c * kStep);
+                    OVERLAPPED ov{};
+                    ov.Offset = (DWORD)at;
+                    ov.OffsetHigh = (DWORD)(at >> 32);
+                    DWORD got = 0;
+                    const DWORD ask = (DWORD)(unbuffered ? (want + 4095) / 4096 * 4096 : want);
+                    if (!ReadFile(h, ring_ + (size_t)slot * kStep, ask, &got, &ov) || got < want) {
+                        fail("short read");
+                        break;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        chunk_of_[slot] = (int64_t)c;
+                        state_[slot] = kReady;
+                        ready_slots_.push_back(slot);
+                    }
+                    cv_.notify_all();
+                }
+                CloseHandle(h);
+            });
+        }
+    }
+
+    WeightPrefetcher(const WeightPrefetcher&) = delete;
+    WeightPrefetcher& operator=(const WeightPrefetcher&) = delete;
+
+    ~WeightPrefetcher() { stop(); }
+
+    void upload(char* dev, hipStream_t stream) {
+        if (chunks_ == 0) return;
+        std::vector<hipEvent_t> events(kSlots, nullptr);
+        auto destroy_events = [&]() {
+            for (hipEvent_t ev : events)
+                if (ev) (void)hipEventDestroy(ev);
+        };
+        for (int i = 0; i < kSlots; i++) {
+            const hipError_t e = hipEventCreateWithFlags(&events[i], hipEventDisableTiming);
+            if (e != hipSuccess) {
+                destroy_events();
+                stop();
+                throw std::runtime_error(std::string("hipEventCreateWithFlags: ") + hipGetErrorString(e));
             }
-            const int slot = (int)(c % kSlots);
-            const uint64_t at = start + c * kStep, want = std::min(kStep, bytes - c * kStep);
-            OVERLAPPED ov{};
-            ov.Offset = (DWORD)at;
-            ov.OffsetHigh = (DWORD)(at >> 32);
-            DWORD got = 0;
-            const DWORD ask = (DWORD)(unbuffered ? (want + 4095) / 4096 * 4096 : want);
-            if (!ReadFile(h, ring + slot * kStep, ask, &got, &ov) || got < want) {
-                fail("short read");
+        }
+        std::deque<int> in_flight;
+        auto release_completed = [&](bool wait_oldest) {
+            bool freed = false;
+            while (!in_flight.empty()) {
+                const int slot = in_flight.front();
+                const hipError_t q = hipEventQuery(events[slot]);
+                if (q == hipSuccess) {
+                    in_flight.pop_front();
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        state_[slot] = kFree;
+                        chunk_of_[slot] = -1;
+                    }
+                    freed = true;
+                } else if (q == hipErrorNotReady) {
+                    if (wait_oldest && !freed) {
+                        const hipError_t se = hipEventSynchronize(events[slot]);
+                        if (se != hipSuccess) {
+                            fail(std::string("hipEventSynchronize: ") + hipGetErrorString(se));
+                            return;
+                        }
+                        in_flight.pop_front();
+                        {
+                            std::lock_guard<std::mutex> lk(mu_);
+                            state_[slot] = kFree;
+                            chunk_of_[slot] = -1;
+                        }
+                        freed = true;
+                    }
+                    break;
+                } else {
+                    fail(std::string("hipEventQuery: ") + hipGetErrorString(q));
+                    return;
+                }
+            }
+            if (freed) cv_.notify_all();
+        };
+
+        uint64_t uploaded = 0;
+        while (uploaded < chunks_) {
+            int slot = -1;
+            int64_t chunk = -1;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                if (ready_slots_.empty() && error_.empty() && !in_flight.empty()) {
+                    lk.unlock();
+                    release_completed(false);
+                    lk.lock();
+                }
+                while (ready_slots_.empty() && error_.empty()) {
+                    if (!in_flight.empty()) {
+                        lk.unlock();
+                        release_completed(true);
+                        lk.lock();
+                    } else {
+                        cv_.wait(lk, [&] { return !ready_slots_.empty() || !error_.empty(); });
+                    }
+                }
+                if (!error_.empty()) break;
+                slot = ready_slots_.front();
+                ready_slots_.pop_front();
+                chunk = chunk_of_[slot];
+                state_[slot] = kCopying;
+            }
+            const uint64_t c = (uint64_t)chunk;
+            const uint64_t want = std::min(kStep, bytes_ - c * kStep);
+            const hipError_t ce = hipMemcpyAsync(dev + c * kStep, ring_ + (size_t)slot * kStep, want,
+                                                 hipMemcpyHostToDevice, stream);
+            if (ce != hipSuccess) {
+                fail(std::string("hipMemcpyAsync: ") + hipGetErrorString(ce));
                 break;
             }
-            std::lock_guard<std::mutex> lk(mu);
-            filled[slot] = (int64_t)c;
-            cv.notify_all();
+            const hipError_t re = hipEventRecord(events[slot], stream);
+            if (re != hipSuccess) {
+                fail(std::string("hipEventRecord: ") + hipGetErrorString(re));
+                break;
+            }
+            in_flight.push_back(slot);
+            uploaded++;
+            release_completed(false);
         }
-        CloseHandle(h);
-    };
-    std::vector<std::thread> pool;
-    for (int r = 0; r < readers; r++) pool.emplace_back(reader, r);
-    for (uint64_t c = 0; c < chunks; c++) {
-        const int slot = (int)(c % kSlots);
-        {
-            std::unique_lock<std::mutex> lk(mu);
-            cv.wait(lk, [&] { return filled[slot] == (int64_t)c || !error.empty(); });
-            if (!error.empty()) break;
-        }
-        const hipError_t e = hipMemcpy(dev + c * kStep, ring + slot * kStep, std::min(kStep, bytes - c * kStep),
-                                       hipMemcpyHostToDevice);
-        if (e != hipSuccess) {
-            fail(std::string("hipMemcpy: ") + hipGetErrorString(e));
-            break;
-        }
-        std::lock_guard<std::mutex> lk(mu);
-        filled[slot] = -1;
-        consumed = c + 1;
-        cv.notify_all();
+        // Wait for every in-flight copy from `ring_` before freeing it.
+        const hipError_t sync_err = hipStreamSynchronize(stream);
+        if (sync_err != hipSuccess) fail(std::string("hipStreamSynchronize: ") + hipGetErrorString(sync_err));
+        destroy_events();
+        stop();
+        if (!error_.empty()) throw std::runtime_error(error_);
     }
-    for (auto& t : pool) t.join();
-    VirtualFree(ring, 0, MEM_RELEASE);
-    if (!error.empty()) throw std::runtime_error(error);
+
+   private:
+    enum SlotState : uint8_t { kFree = 0, kReading = 1, kReady = 2, kCopying = 3 };
+
+    void fail(const std::string& why) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (error_.empty()) error_ = why;
+        cv_.notify_all();
+    }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            cancelled_ = true;
+        }
+        cv_.notify_all();
+        for (auto& t : pool_)
+            if (t.joinable()) t.join();
+        pool_.clear();
+        if (ring_) {
+            VirtualFree(ring_, 0, MEM_RELEASE);
+            ring_ = nullptr;
+        }
+    }
+
+    uint64_t bytes_ = 0;
+    uint64_t chunks_ = 0;
+    char* ring_ = nullptr;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::vector<SlotState> state_;
+    std::vector<int64_t> chunk_of_;
+    std::deque<int> ready_slots_;
+    bool cancelled_ = false;
+    std::string error_;
+    std::vector<std::thread> pool_;
+};
+
+inline void stream_to_device(const char* path, uint64_t start, bool unbuffered, int readers, char* dev, uint64_t bytes,
+                             hipStream_t stream = nullptr) {
+    WeightPrefetcher prefetcher(path, start, unbuffered, readers, bytes);
+    prefetcher.upload(dev, stream);
 }

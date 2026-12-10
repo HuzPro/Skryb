@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from skryb.recording.audio_segment import AudioSegment
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class AudioRecorder(ABC):

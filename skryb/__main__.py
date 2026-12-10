@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import argparse
 import logging
 import os
 import sys
-import traceback
-from concurrent.futures import Future
-from dataclasses import dataclass
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import argparse
     import tkinter
     from collections.abc import Callable
+    from concurrent.futures import Future
     from pathlib import Path
 
     from skryb.core.config import ConfigurationStore
@@ -86,7 +84,26 @@ def _apply_hf_cache_env_overrides(paths: AppPaths) -> None:
     os.environ.setdefault("HF_HUB_CACHE", str(paths.models_dir))
 
 
-def _parse_cli(arguments: list[str] | None = None) -> argparse.Namespace:
+def _parse_cli(arguments: list[str] | None = None) -> SimpleNamespace:
+    raw = sys.argv[1:] if arguments is None else list(arguments)
+    if not raw:
+        return SimpleNamespace(
+            doctor=False,
+            create_shortcut=False,
+            enable_autostart=False,
+            disable_autostart=False,
+            restart=False,
+        )
+    if raw == ["--restart"]:
+        return SimpleNamespace(
+            doctor=False,
+            create_shortcut=False,
+            enable_autostart=False,
+            disable_autostart=False,
+            restart=True,
+        )
+    import argparse
+
     parser = argparse.ArgumentParser(prog="skryb")
     maintenance = parser.add_mutually_exclusive_group()
     maintenance.add_argument("--doctor", action="store_true")
@@ -95,7 +112,7 @@ def _parse_cli(arguments: list[str] | None = None) -> argparse.Namespace:
     maintenance.add_argument("--disable-autostart", action="store_true")
     # Passed by a copy restarting onto newer code to the copy replacing it.
     parser.add_argument("--restart", action="store_true", help=argparse.SUPPRESS)
-    return parser.parse_args(arguments)
+    return parser.parse_args(raw)
 
 
 def main() -> None:
@@ -104,7 +121,6 @@ def main() -> None:
 
     become_dpi_aware()
     begin_startup_timing()
-    _start_library_prewarm()
     options = _parse_cli()
     _move_settings_from_voicetotext()
 
@@ -117,11 +133,16 @@ def main() -> None:
     if maintenance_code is not None:
         raise SystemExit(maintenance_code)
 
-    from skryb.core.single_instance import SingleInstanceMutex
+    from skryb.core.host_bridge import host_owns_mutex, release_host_mutex
 
-    mutex = SingleInstanceMutex()
-    if not _take_instance_lock(mutex, paths, restarting=options.restart):
-        raise SystemExit(0)
+    native_holds_mutex = host_owns_mutex()
+    mutex: SingleInstanceMutex | None = None
+    if not native_holds_mutex:
+        from skryb.core.single_instance import SingleInstanceMutex
+
+        mutex = SingleInstanceMutex()
+        if not _take_instance_lock(mutex, paths, restarting=options.restart):
+            raise SystemExit(0)
 
     try:
         paths.load_configured_diagnostics_root()
@@ -135,11 +156,16 @@ def main() -> None:
         startup = _prepare_startup(paths)
         _run(paths, startup, restarted=options.restart)
     except Exception:
+        import traceback
+
         logging.getLogger(__name__).exception("Startup failed")
         _show_error(traceback.format_exc())
         raise SystemExit(1)
     finally:
-        mutex.release()
+        if mutex is not None:
+            mutex.release()
+        if native_holds_mutex:
+            release_host_mutex()
 
 
 def _move_settings_from_voicetotext() -> None:
@@ -281,14 +307,23 @@ def _consume_torch_prewarm(prewarm: Future[ModuleType]) -> None:
     )
 
 
-@dataclass(frozen=True)
 class _Startup:
     """What ``main`` settles before the GUI thread has anything to build."""
 
-    config: JsonConfigAdapter
-    model_was_configured: bool
-    registry: EngineRegistry
-    await_torch_prewarm: Callable[[], None]
+    __slots__ = ("config", "model_was_configured", "registry", "await_torch_prewarm")
+
+    def __init__(
+        self,
+        *,
+        config: JsonConfigAdapter,
+        model_was_configured: bool,
+        registry: EngineRegistry,
+        await_torch_prewarm: Callable[[], None],
+    ) -> None:
+        self.config = config
+        self.model_was_configured = model_was_configured
+        self.registry = registry
+        self.await_torch_prewarm = await_torch_prewarm
 
 
 def _prepare_startup(paths: AppPaths) -> _Startup:
@@ -309,10 +344,10 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     )
 
     config = JsonConfigAdapter(paths.config_path)
+    config.load()
     model_was_configured = config.has_persisted_value(
         "transcription.model_size",
     )
-    config.load()
     milestone("config-loaded")
     migrate_removed_models(config)
     migrate_engine_field(config)
@@ -371,10 +406,9 @@ def _remembered_hardware(config: ConfigurationStore) -> HardwareProfile | None:
 
 
 def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None:
-    import tkinter
-
     from skryb.core.event_bus import SimpleEventBus
     from skryb.core.startup_log import milestone
+    from skryb.core.win32_event_loop import create_gui_loop
     from skryb.downloads.download_manager import DownloadManager
     from skryb.transcription.engine_factory import create_model_manager
     from skryb.transcription.license_policy import LicensePolicy
@@ -430,9 +464,9 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
         config, paths, registry, hardware_detector, license_policy,
     )
 
-    root = tkinter.Tk()
+    root = create_gui_loop()
     root.withdraw()
-    milestone("Tk-created")
+    milestone("loop-created")
     from skryb.core.single_instance import LaunchSignal, SecondLaunches
 
     second_launches = SecondLaunches(root, LaunchSignal())
@@ -448,7 +482,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
             diagnostics_dir=paths.diagnostics_dir,
         )
 
-    if not _configured_model_installed(config, model_manager):
+    if needs_setup and not _configured_model_installed(config, model_manager):
         root.destroy()
         return
 
@@ -554,7 +588,10 @@ def _run_first_time_setup(
     import functools
     import threading
 
+    from skryb.core.host_bridge import handoff_early_hotkey
     from skryb.bootstrap import build_first_run_settings_service
+
+    handoff_early_hotkey()
     from skryb.recording.input_devices import Microphones
     from skryb.hotkeys.win32_copilot_key import copilot_key_acts_as_right_ctrl
     from skryb.settings.win32_capture_bridge import Win32CaptureBridge
@@ -627,16 +664,7 @@ def _try_show_message(title: str, message: str) -> None:
 
 
 def _try_show_error_dialog(message: str) -> None:
-    try:
-        import tkinter
-        from tkinter import messagebox
-
-        root = tkinter.Tk()
-        root.withdraw()
-        messagebox.showerror("Skryb Error", message)
-        root.destroy()
-    except Exception:
-        pass
+    _try_show_message("Skryb Error", message)
 
 
 if __name__ == "__main__":

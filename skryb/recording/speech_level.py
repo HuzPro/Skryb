@@ -1,7 +1,5 @@
 import logging
 
-import numpy as np
-
 from skryb.recording.audio_segment import AudioSegment
 
 _logger = logging.getLogger(__name__)
@@ -20,6 +18,8 @@ _SMALLEST_USEFUL_GAIN = 1.05
 
 def boost_quiet_speech(audio: AudioSegment) -> AudioSegment:
     """Bring speech recorded far from the microphone up to a normal level."""
+    import numpy as np
+
     peak = float(np.max(np.abs(audio.data)))
     if peak < _SILENCE_PEAK:
         return audio

@@ -1,9 +1,10 @@
+from __future__ import annotations
+
 import logging
 import math
 import threading
 from collections.abc import Callable
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from skryb.recording.recording_cue_player import (
     SAMPLE_RATE,
@@ -16,6 +17,9 @@ from skryb.recording.recording_cue_player import (
     warning_to_samples,
 )
 from skryb.recording.preferences import RecordingPreferences
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 _logger = logging.getLogger(__name__)
@@ -52,38 +56,57 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
         self._sample_rate = sample_rate
         self._enabled = enabled
         self._volume = volume
-        self._start = tone_to_samples(START_FREQUENCY_HZ)
-        self._stop = tone_to_samples(STOP_FREQUENCY_HZ)
-        self._ready = ready_chime_to_samples()
-        self._warning = warning_to_samples()
+        self._start: np.ndarray | None = None
+        self._stop: np.ndarray | None = None
+        self._ready: np.ndarray | None = None
+        self._warning: np.ndarray | None = None
         self._lock = threading.Lock()
         self._stream = None
 
+    def _tone(self, name: str) -> np.ndarray:
+        if name == "start":
+            if self._start is None:
+                self._start = tone_to_samples(START_FREQUENCY_HZ)
+            return self._start
+        if name == "stop":
+            if self._stop is None:
+                self._stop = tone_to_samples(STOP_FREQUENCY_HZ)
+            return self._stop
+        if name == "ready":
+            if self._ready is None:
+                self._ready = ready_chime_to_samples()
+            return self._ready
+        if self._warning is None:
+            self._warning = warning_to_samples()
+        return self._warning
+
     def play_start(self) -> None:
-        self._play(self._start)
+        self._play("start")
 
     def play_stop(self) -> None:
-        self._play(self._stop)
+        self._play("stop")
 
     def play_ready(self) -> None:
-        self._play(self._ready)
+        self._play("ready")
 
     def play_warning(self) -> None:
-        self._play(self._warning)
+        self._play("warning")
 
     def preview(self, cue: str, volume: float) -> None:
         """The start or stop tone at *volume*, so the Settings slider can be heard before saving."""
-        self._play_at(self._stop if cue == "stop" else self._start, volume)
+        self._play_at(self._tone("stop" if cue == "stop" else "start"), volume)
 
-    def _play(self, samples: np.ndarray) -> None:
+    def _play(self, tone_name: str) -> None:
         if self._enabled():
-            self._play_at(samples, self._volume())
+            self._play_at(self._tone(tone_name), self._volume())
 
     def _play_at(self, samples: np.ndarray, volume: float) -> None:
         gain = min(max(volume, 0.0), 1.0) / _UNCHANGED_VOLUME
         if not math.isfinite(gain) or gain <= 0:
             return
         try:
+            import numpy as np
+
             self._emit(samples * np.float32(gain))
         except Exception:  # noqa: BLE001 - a cue must never break recording
             _logger.debug("recording cue playback failed", exc_info=True)

@@ -1,12 +1,15 @@
 """A small notice where the pill was, drawn the way the pill is, that never takes the focus."""
 
+from __future__ import annotations
+
 import functools
 import time
-import tkinter
 from collections.abc import Callable, Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-import numpy
+if TYPE_CHECKING:
+    import tkinter
+    import numpy
 
 from skryb.core.screen_scaling import display_scale
 from skryb.recording.overlay import (
@@ -336,6 +339,8 @@ class Notice:
             self._pixels[self._hovered] = pixels
         if behind is not None:
             pixels = glaze_notice(pixels, behind, self._layout, display_scale(), self._skin)
+        import numpy
+
         faded = pixels if level >= 255 else (pixels.astype(numpy.uint16) * level // 255).astype(numpy.uint8)
         if hidden is not None:
             rows = faded.shape[0] / self._layout.height

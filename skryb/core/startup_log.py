@@ -41,7 +41,11 @@ def is_owned_session(path: Path) -> bool:
 
 def begin_startup_timing() -> None:
     global _started_at, _started_at_utc
-    _started_at = time.perf_counter()
+    from skryb.core.host_bridge import host_start_elapsed_seconds
+
+    now = time.perf_counter()
+    prior = host_start_elapsed_seconds()
+    _started_at = now - prior if prior is not None else now
     _started_at_utc = datetime.now(UTC)
 
 
@@ -75,6 +79,11 @@ def initialize_session_log(
         logger.addHandler(console_handler)
     logger.propagate = False
     logger.info("session-start id=%s", _session_id)
+    from skryb.core.host_bridge import early_tray_ms
+
+    early_ms = early_tray_ms()
+    if early_ms is not None:
+        logger.info("milestone=early-tray-visible elapsed_ms=%d session=%s", round(early_ms), _session_id)
     milestone("process-start")
     return session_dir
 

@@ -6,6 +6,7 @@ import pytest
 
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.storage import (
+    MeetingSummaryCache,
     default_meetings_folder,
     list_meetings,
     meeting_folder,
@@ -115,6 +116,36 @@ def test_a_meetings_folder_with_hundreds_of_meetings_lists_them_all(tmp_path: Pa
 
     assert len(meetings) == 300
     assert [m.started for m in meetings] == sorted((m.started for m in meetings), reverse=True)
+
+
+def test_meeting_summary_cache_persists_and_invalidates_when_files_change(tmp_path: Path) -> None:
+    import time
+
+    meetings_root = tmp_path / "meetings"
+    cache_path = tmp_path / "cache" / "meetings-index.json"
+    folder = _meeting(meetings_root, "2026-10-20 10-00 Harbor sync", datetime(2026, 10, 20, 10, 0), [
+        ("them", 0, 0.0, "Hello everyone."),
+    ])
+
+    cache1 = MeetingSummaryCache(cache_path=cache_path)
+    first = cache1.list_meetings(meetings_root)
+    assert len(first) == 1
+    assert first[0].has_audio is False
+    assert first[0].has_thumbnail is False
+    deadline = time.monotonic() + 2.0
+    while not cache_path.is_file() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert cache_path.is_file()
+
+    # Fresh cache instance reads persisted entry and detects added audio + thumbnail files.
+    (folder / "them.flac").write_bytes(b"fake-audio")
+    (folder / "thumbnail.jpg").write_bytes(b"fake-jpeg")
+    cache2 = MeetingSummaryCache(cache_path=cache_path)
+    second = cache2.list_meetings(meetings_root)
+    assert len(second) == 1
+    assert second[0].has_audio is True
+    assert second[0].has_thumbnail is True
+    assert second == list_meetings(meetings_root)
 
 
 @pytest.mark.parametrize("meeting_id", ["", ".", "..", "../Windows", "a/b", "a\\b", "C:", "vocabulary.txt", "missing"])

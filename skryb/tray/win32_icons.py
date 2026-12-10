@@ -1,7 +1,12 @@
+from __future__ import annotations
+
+import os
+import struct
+import threading
 from collections.abc import Callable
 from functools import lru_cache
-
-from PIL import Image, ImageColor, ImageDraw
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skryb.core.brand_mark import Pose, loading_pose, recording_pose, render_mark, transcribing_pose
 from skryb.core.color_scheme import (
@@ -9,7 +14,11 @@ from skryb.core.color_scheme import (
     color_scheme_from_registry,
     detect_color_scheme,
 )
+from skryb.core.paths import local_data_dir
 from skryb.core.state_machine import AppState
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 # Re-exported so existing tray callers/tests keep importing the scheme and
 # detector from here; the canonical home is ``core.color_scheme``.
@@ -18,6 +27,7 @@ __all__ = [
     "color_scheme_from_registry",
     "detect_color_scheme",
     "FRAME_MS",
+    "create_bgra_frames",
     "create_icon_frames",
     "render_frames_for_scheme",
 ]
@@ -54,6 +64,76 @@ _MOTION: dict[AppState, tuple[Callable[[float], Pose], int]] = {
 _TRAY_ZOOM = 1.6
 # While a meeting records, a recording-red dot sits in the bottom-right corner.
 _BADGE_SHARE = 0.42
+_CACHE_MAGIC = b"SKRYBICN"
+_CACHE_VERSION = 1
+_HEADER_STRUCT = struct.Struct("<8sHHI")
+
+
+def create_bgra_frames(
+    state: AppState, size: int = 32, meeting: bool = False,
+) -> tuple[bytes, ...]:
+    """Raw BGRA frames for ``state`` in the detected scheme, cached on disk so startup skips PIL."""
+    return _bgra_frames_for_scheme(state, detect_color_scheme(), size, meeting)
+
+
+@lru_cache(maxsize=64)
+def _bgra_frames_for_scheme(
+    state: AppState, scheme: ColorScheme, size: int = 32, meeting: bool = False,
+) -> tuple[bytes, ...]:
+    cache_path = _icon_cache_path(state, scheme, size, meeting)
+    cached = _read_cached_frames(cache_path, size)
+    if cached is not None:
+        return cached
+    frames = tuple(
+        frame.tobytes("raw", "BGRA")
+        for frame in render_frames_for_scheme(state, scheme, size, meeting)
+    )
+    _write_cached_frames(cache_path, size, frames)
+    return frames
+
+
+def _icon_cache_path(state: AppState, scheme: ColorScheme, size: int, meeting: bool) -> Path:
+    return (
+        local_data_dir()
+        / "cache"
+        / "tray_icons_v1"
+        / f"{scheme.value}-{state.value}-{size}-{int(meeting)}.bgra"
+    )
+
+
+def _read_cached_frames(path: Path, size: int) -> tuple[bytes, ...] | None:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) < _HEADER_STRUCT.size:
+        return None
+    magic, version, count, stored_size = _HEADER_STRUCT.unpack_from(raw, 0)
+    frame_bytes = size * size * 4
+    if (
+        magic != _CACHE_MAGIC
+        or version != _CACHE_VERSION
+        or stored_size != size
+        or count <= 0
+        or len(raw) != _HEADER_STRUCT.size + count * frame_bytes
+    ):
+        return None
+    offset = _HEADER_STRUCT.size
+    return tuple(
+        raw[offset + i * frame_bytes : offset + (i + 1) * frame_bytes]
+        for i in range(count)
+    )
+
+
+def _write_cached_frames(path: Path, size: int, frames: tuple[bytes, ...]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        header = _HEADER_STRUCT.pack(_CACHE_MAGIC, _CACHE_VERSION, len(frames), size)
+        temp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        temp.write_bytes(header + b"".join(frames))
+        temp.replace(path)
+    except OSError:
+        pass
 
 
 def create_icon_frames(
@@ -73,6 +153,8 @@ def render_frames_for_scheme(
     Separated from :func:`create_icon_frames` so tests can verify palette
     routing without depending on the host's OS theme.
     """
+    from PIL import ImageColor
+
     palette = _DARK_PALETTE if scheme == ColorScheme.DARK else _LIGHT_PALETTE
     ink = ImageColor.getrgb(palette.get(state, palette[AppState.IDLE]))[:3]
     if state not in _MOTION:
@@ -90,6 +172,8 @@ def render_frames_for_scheme(
 
 
 def _with_meeting_badge(frame: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+    from PIL import ImageDraw
+
     image = frame.copy()
     size = image.width
     diameter = round(size * _BADGE_SHARE)

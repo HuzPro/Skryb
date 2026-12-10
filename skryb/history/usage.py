@@ -3,9 +3,16 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
-from statistics import median
 
 from skryb.history.entries import CANCELLED, EMPTY, FAILED, NOT_SAVED, HistoryEntry
+
+
+def _median(values: Iterable[float]) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return float(ordered[mid])
+    return 0.5 * (ordered[mid - 1] + ordered[mid])
 
 # Home's activity chart, pace, typical dictation and reliability cover this many days, today last.
 CHART_DAYS = 30
@@ -100,8 +107,8 @@ def report(entries: list[HistoryEntry], today: date, day_of: Callable[[HistoryEn
         days=tuple(words_by_day.get(first + timedelta(days=offset), 0) for offset in range(CHART_DAYS)),
         usual_day=usual_day(words_by_day, today),
         usual_week=usual_week(words_by_day, today),
-        typical_words=round(median(len(entry.shown_text.split()) for entry in recent_kept)) if recent_kept else None,
-        typical_seconds=round(median(entry.audio_seconds for entry in recent_kept), 1) if recent_kept else None,
+        typical_words=round(_median(len(entry.shown_text.split()) for entry in recent_kept)) if recent_kept else None,
+        typical_seconds=round(_median(entry.audio_seconds for entry in recent_kept), 1) if recent_kept else None,
         reliability=Reliability(
             typed=sum(1 for entry in recent if not entry.status or entry.status == NOT_SAVED),
             empty=sum(1 for entry in recent if entry.status == EMPTY),
@@ -114,7 +121,7 @@ def usual_day(words_by_day: dict[date, int], today: date) -> int | None:
     """The median words on the days dictated in the four weeks before today; None with fewer than five such days."""
     start = today - timedelta(days=USUAL_DAY_WINDOW)
     days = [words for day, words in words_by_day.items() if start <= day < today and words > 0]
-    return round(median(days)) if len(days) >= USUAL_DAY_MINIMUM else None
+    return round(_median(days)) if len(days) >= USUAL_DAY_MINIMUM else None
 
 
 def usual_week(words_by_day: dict[date, int], today: date) -> int | None:
@@ -133,7 +140,7 @@ def usual_week(words_by_day: dict[date, int], today: date) -> int | None:
         if start < began:
             break
         totals.append(sum(words_by_day.get(start + timedelta(days=offset), 0) for offset in range(span + 1)))
-    return round(median(totals)) if len(totals) >= USUAL_WEEK_MINIMUM else None
+    return round(_median(totals)) if len(totals) >= USUAL_WEEK_MINIMUM else None
 
 
 def streak(days: set[date], today: date) -> int:

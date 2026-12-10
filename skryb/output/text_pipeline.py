@@ -5,9 +5,6 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-import jellyfish
-from text_to_num import alpha2digit, text2num
-
 from skryb.output.caret_context import (
     NO_CONTEXT,
     CaretContext,
@@ -610,6 +607,8 @@ def _convert_plain_numbers(piece: str) -> str:
 def _convert_number_run(piece: str) -> str:
     if not piece:
         return piece
+    from text_to_num import alpha2digit
+
     normalized = _A_SCALE.sub(_replace_a_scale, piece)
     return alpha2digit(_DOTTED_NUMBER_PATTERN.sub(_format_dotted_number, normalized), "en")
 
@@ -634,12 +633,18 @@ def _number_over_a_number(text: str) -> str:
     Anywhere else zero, one and two said on their own stay words, as
     alpha2digit leaves them, so "one of them" and "one dot com" read as prose.
     """
+    from text_to_num import alpha2digit
+
     digits = alpha2digit(text, "en", threshold=0)
     return digits if _WRITTEN_NUMBER.fullmatch(digits.strip(_STRAY_MARKS + "\r\n")) else text
 
 
 def _digits_of(part: str) -> str:
-    return part if part[0].isdigit() else str(text2num(part.casefold().replace("-", " "), "en"))
+    if part[0].isdigit():
+        return part
+    from text_to_num import text2num
+
+    return str(text2num(part.casefold().replace("-", " "), "en"))
 
 
 class _RuleStage:
@@ -904,6 +909,8 @@ def _make_phonetic_rule(
 ) -> _PhoneticRule | None:
     if not isinstance(rule, LiteralRule) or not rule.enabled or not rule.phonetic:
         return None
+    import jellyfish
+
     targets: dict[str, list[str]] = {}
     for value in (*rule.spoken, rule.replacement):
         normalized = _normalize_phonetic_text(value)
@@ -924,6 +931,8 @@ def _phonetic_replacements(
 ) -> list[_Replacement]:
     if not rules:
         return []
+    import jellyfish
+
     matches: dict[tuple[int, int], list[tuple[float, _PhoneticRule]]] = {}
     for words in _word_runs(text):
         for start_index in range(len(words)):
@@ -992,6 +1001,8 @@ def _normalized_distance(left: str, right: str) -> float:
     length = max(len(left), len(right))
     if length == 0:
         return 0.0
+    import jellyfish
+
     return jellyfish.damerau_levenshtein_distance(left, right) / length
 
 

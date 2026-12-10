@@ -14,8 +14,8 @@ from pathlib import Path
 from PIL import Image
 
 from skryb.meetings.media_file import _call, _Guid, _guid, _release
+from skryb.meetings.storage import THUMBNAIL_JPG
 
-THUMBNAIL_JPG = "thumbnail.jpg"
 _LONG_EDGE = 480
 _JPEG_QUALITY = 85
 _COINIT_APARTMENTTHREADED = 0x2

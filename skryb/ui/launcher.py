@@ -10,14 +10,18 @@ as a DLL that Skryb.exe loads when started with ``--settings-window``
 program the app itself runs as, and Windows lists the two as one "Skryb".
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import subprocess
 import sys
-import tkinter
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    import tkinter
 
 _logger = logging.getLogger(__name__)
 
@@ -146,14 +150,21 @@ class ShellLauncher:
 
 
 def wait_for_setup(
-    root: tkinter.Misc, finished: Callable[[], bool], poll_ms: int = _SETUP_POLL_MS,
+    root: Any, finished: Callable[[], bool], poll_ms: int = _SETUP_POLL_MS,
 ) -> None:
-    """Keep Tk's events flowing, as ``wait_window`` did, until *finished* says so.
+    """Keep GUI events flowing, as ``wait_window`` did, until *finished* says so.
 
     No closure holds the variable, so it is freed here on the GUI thread
     rather than by the cycle collector on whichever thread it runs on,
     which Tk refuses.
     """
+    pump_once = getattr(root, "pump_once", None)
+    if pump_once is not None:
+        while not finished():
+            pump_once(poll_ms)
+        return
+    import tkinter
+
     tick = tkinter.BooleanVar(master=root)
     while not finished():
         root.after(poll_ms, tick.set, True)

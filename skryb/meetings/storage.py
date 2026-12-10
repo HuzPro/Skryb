@@ -8,14 +8,16 @@ from a video also keeps the video's ``thumbnail.jpg``.
 import json
 import os
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
-from skryb.meetings.thumbnail import THUMBNAIL_JPG
 from skryb.meetings.transcript import TRANSCRIPT_JSON, Transcript
+
+THUMBNAIL_JPG = "thumbnail.jpg"
 
 _SECOND_DRIVE = Path("D:/")
 # English; Urdu, written in Roman Urdu; each sentence in whichever of those two it is; or Arabic.
@@ -126,20 +128,236 @@ def meeting_folder(root: Path, meeting_id: str) -> Path | None:
 
 def _summary(entry: os.DirEntry[str]) -> MeetingSummary | None:
     folder = Path(entry.path)
+    return _summary_for_folder(
+        folder,
+        entry.name,
+        has_audio=(folder / "them.flac").is_file() or (folder / "me.flac").is_file(),
+        has_thumbnail=(folder / THUMBNAIL_JPG).is_file(),
+    )
+
+
+def _summary_for_folder(
+    folder: Path,
+    meeting_id: str,
+    *,
+    has_audio: bool,
+    has_thumbnail: bool,
+) -> MeetingSummary | None:
     try:
         transcript = Transcript.load(folder)
     except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     entries = transcript.entries
     return MeetingSummary(
-        id=entry.name,
+        id=meeting_id,
         started=transcript.started.isoformat(timespec="seconds"),
         seconds=max((e.end for e in entries), default=0.0),
         speakers=len({e.key for e in entries}),
         lines=len(entries),
         words=sum(len(e.text.split()) for e in entries),
-        has_audio=(folder / "them.flac").is_file() or (folder / "me.flac").is_file(),
-        has_thumbnail=(folder / THUMBNAIL_JPG).is_file(),
+        has_audio=has_audio,
+        has_thumbnail=has_thumbnail,
         me_seconds=sum(max(0.0, e.end - e.start) for e in entries if e.track == "me"),
         talk_seconds=sum(max(0.0, e.end - e.start) for e in entries),
     )
+
+
+_MEETINGS_CACHE_VERSION = 1
+
+
+def _probe_meeting_folder(folder: Path) -> tuple[int, int, bool, bool] | None:
+    """One scandir per meeting folder: transcript stat + audio/thumbnail flags."""
+    try:
+        with os.scandir(folder) as scan:
+            transcript_stat: tuple[int, int] | None = None
+            has_audio = False
+            has_thumbnail = False
+            for child in scan:
+                name = child.name.lower()
+                if name == TRANSCRIPT_JSON and child.is_file():
+                    st = child.stat()
+                    transcript_stat = (st.st_mtime_ns, st.st_size)
+                elif name in ("them.flac", "me.flac") and child.is_file():
+                    has_audio = True
+                elif name == THUMBNAIL_JPG and child.is_file():
+                    has_thumbnail = True
+    except OSError:
+        return None
+    if transcript_stat is None:
+        return None
+    return transcript_stat[0], transcript_stat[1], has_audio, has_thumbnail
+
+
+def _encode_meeting_summary(summary: MeetingSummary) -> list[object]:
+    return [
+        summary.id,
+        summary.started,
+        summary.seconds,
+        summary.speakers,
+        summary.lines,
+        summary.words,
+        summary.has_audio,
+        summary.has_thumbnail,
+        summary.me_seconds,
+        summary.talk_seconds,
+    ]
+
+
+def _decode_meeting_summary(row: object) -> MeetingSummary | None:
+    if not isinstance(row, list) or len(row) != 10:
+        return None
+    (
+        mid, started, seconds, speakers, lines, words,
+        has_audio, has_thumbnail, me_seconds, talk_seconds,
+    ) = row
+    if not isinstance(mid, str) or not isinstance(started, str):
+        return None
+    if not isinstance(has_audio, bool) or not isinstance(has_thumbnail, bool):
+        return None
+    if not isinstance(speakers, int) or not isinstance(lines, int) or not isinstance(words, int):
+        return None
+    if not isinstance(seconds, int | float) or not isinstance(me_seconds, int | float) or not isinstance(talk_seconds, int | float):
+        return None
+    return MeetingSummary(
+        id=mid,
+        started=started,
+        seconds=float(seconds),
+        speakers=speakers,
+        lines=lines,
+        words=words,
+        has_audio=has_audio,
+        has_thumbnail=has_thumbnail,
+        me_seconds=float(me_seconds),
+        talk_seconds=float(talk_seconds),
+    )
+
+
+class MeetingSummaryCache:
+    """Stat-keyed cache for ``list_meetings`` with optional NVMe persistence."""
+
+    def __init__(self, cache_path: Path | None = None) -> None:
+        self._cache_path = cache_path
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._root: str | None = None
+        self._loaded_disk = False
+        self._entries: dict[str, tuple[int, int, bool, bool, MeetingSummary]] = {}
+
+    def list_meetings(self, root: Path) -> list[MeetingSummary]:
+        with self._lock:
+            return self._list_locked(root)
+
+    def _list_locked(self, root: Path) -> list[MeetingSummary]:
+        root_key = str(root)
+        if self._root != root_key:
+            self._entries.clear()
+            self._root = root_key
+            self._loaded_disk = False
+        if not self._loaded_disk:
+            self._loaded_disk = True
+            self._load_disk_cache(root_key)
+        folders = _scan_meeting_dirs(root)
+        if folders is None:
+            return []
+        active: set[str] = set()
+        summaries: list[MeetingSummary] = []
+        dirty = False
+        for name, folder in folders:
+            probe = _probe_meeting_folder(folder)
+            if probe is None:
+                continue
+            active.add(name)
+            mtime_ns, size, has_audio, has_thumbnail = probe
+            cached = self._entries.get(name)
+            if (
+                cached is not None
+                and cached[0] == mtime_ns
+                and cached[1] == size
+                and cached[2] == has_audio
+                and cached[3] == has_thumbnail
+            ):
+                summaries.append(cached[4])
+                continue
+            summary = _summary_for_folder(
+                folder, name, has_audio=has_audio, has_thumbnail=has_thumbnail,
+            )
+            if summary is not None:
+                self._entries[name] = (mtime_ns, size, has_audio, has_thumbnail, summary)
+                summaries.append(summary)
+                dirty = True
+        for stale in [name for name in self._entries if name not in active]:
+            del self._entries[stale]
+            dirty = True
+        if dirty and self._cache_path is not None:
+            payload = {
+                "v": _MEETINGS_CACHE_VERSION,
+                "root": root_key,
+                "meetings": {
+                    name: [m, s, ha, ht, _encode_meeting_summary(summary)]
+                    for name, (m, s, ha, ht, summary) in self._entries.items()
+                },
+            }
+            threading.Thread(
+                target=self._write_disk_cache,
+                args=(payload,),
+                name="meetings-index-save",
+                daemon=True,
+            ).start()
+        return sorted(summaries, key=lambda summary: (summary.started, summary.id), reverse=True)
+
+    def _load_disk_cache(self, root_key: str) -> None:
+        if self._cache_path is None:
+            return
+        data = _read_meeting_cache_json(self._cache_path)
+        if not isinstance(data, dict):
+            return
+        if data.get("v") != _MEETINGS_CACHE_VERSION or data.get("root") != root_key:
+            return
+        raw = data.get("meetings")
+        if not isinstance(raw, dict):
+            return
+        for name, row in raw.items():
+            if not isinstance(name, str) or not isinstance(row, list) or len(row) != 5:
+                continue
+            mtime_ns, size, has_audio, has_thumbnail, encoded = row
+            if (
+                not isinstance(mtime_ns, int)
+                or not isinstance(size, int)
+                or not isinstance(has_audio, bool)
+                or not isinstance(has_thumbnail, bool)
+            ):
+                continue
+            summary = _decode_meeting_summary(encoded)
+            if summary is not None:
+                self._entries[name] = (mtime_ns, size, has_audio, has_thumbnail, summary)
+
+    def _write_disk_cache(self, payload: dict[str, object]) -> None:
+        if self._cache_path is None:
+            return
+        with self._write_lock:
+            _write_meeting_cache_atomic(self._cache_path, payload)
+
+
+def _scan_meeting_dirs(root: Path) -> list[tuple[str, Path]] | None:
+    try:
+        with os.scandir(root) as scan:
+            return [(entry.name, Path(entry.path)) for entry in scan if entry.is_dir()]
+    except OSError:
+        return None
+
+
+def _read_meeting_cache_json(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_meeting_cache_atomic(path: Path, payload: dict[str, object]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        temp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        temp.replace(path)
+    except OSError:
+        pass

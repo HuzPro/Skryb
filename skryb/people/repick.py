@@ -13,8 +13,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import jellyfish
-
 from skryb.output.caret_context import (
     CaretContext,
     at_sentence_start,
@@ -273,6 +271,8 @@ def _sounds_alike(first: str, second: str) -> bool:
     a, b = _squashed(first), _squashed(second)
     if not a or not b:
         return False
+    import jellyfish
+
     first_key, second_key = jellyfish.metaphone(a), jellyfish.metaphone(b)
     if first_key and first_key == second_key:
         return True
@@ -283,6 +283,8 @@ def _sounds_closely_alike(first: str, second: str) -> bool:
     a, b = _squashed(first), _squashed(second)
     if len(a) < 3 or len(b) < 3:
         return False
+    import jellyfish
+
     first_key, second_key = jellyfish.metaphone(a), jellyfish.metaphone(b)
     if not first_key or first_key != second_key:
         return False
@@ -295,6 +297,8 @@ def _phonetically_similar(heard: str, written: str) -> bool:
         return False
     if a == b:
         return True
+    import jellyfish
+
     distance = jellyfish.damerau_levenshtein_distance(a, b) / max(len(a), len(b))
     first_key, second_key = jellyfish.metaphone(a), jellyfish.metaphone(b)
     if first_key and first_key == second_key and len(first_key) >= 2 and distance <= _PHONETIC_LEARN_MAX_DISTANCE:

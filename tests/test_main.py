@@ -383,7 +383,10 @@ class TestBindingStartupOrder:
                 "skryb.__main__._start_engine_preload",
                 side_effect=lambda *_args: timeline.append("preload") or preload,
             ),
-            patch("tkinter.Tk", side_effect=lambda: timeline.append("tk") or root),
+            patch(
+                "skryb.core.win32_event_loop.create_gui_loop",
+                side_effect=lambda: timeline.append("loop") or root,
+            ),
             patch(
                 "skryb.__main__._start_api_server",
                 side_effect=lambda _bus: timeline.append("api-server") or api_server,
@@ -418,7 +421,7 @@ class TestBindingStartupOrder:
             "manager",
             "await-prewarm",
             "preload",
-            "tk",
+            "loop",
             "build-app",
         ]
         assert build_app.call_args.kwargs["preload"] is preload
@@ -532,7 +535,7 @@ class TestOneLicensePolicyForTheProcess:
         )
 
         with (
-            patch("tkinter.Tk", return_value=MagicMock()),
+            patch("skryb.core.win32_event_loop.create_gui_loop", return_value=MagicMock()),
             patch("skryb.__main__._start_api_server"),
             patch("skryb.downloads.download_manager.DownloadManager"),
             patch(
@@ -595,10 +598,10 @@ class TestShowError:
 
         dialog.assert_called_once_with("something broke")
 
-    def test_dialog_should_swallow_errors_when_tk_unavailable(self):
-        # Best-effort: a failure constructing the Tk dialog must not
+    def test_dialog_should_swallow_errors_when_dialog_unavailable(self):
+        # Best-effort: a failure showing the error dialog must not
         # propagate out of the crash-reporting path.
-        with patch("tkinter.Tk", side_effect=RuntimeError("no display")):
+        with patch("ctypes.windll", side_effect=RuntimeError("no display"), create=True):
             _try_show_error_dialog("import failed")
 
 
