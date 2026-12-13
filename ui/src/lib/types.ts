@@ -5,8 +5,10 @@ export type Duck = "off" | "lower" | "mute";
 export type PasteMethod = "ctrl_v" | "ctrl_shift_v" | "shift_insert" | "type";
 export type BindingMode = "toggle" | "hold" | "press";
 export type BindingAction = "dictate" | "paste_last" | "copy_last" | "undo_last" | "restore_raw" | "toggle_meeting";
-/** The window's look; each follows Windows' light or dark setting. */
+/** The window's look; each comes light and dark. */
 export type Theme = "default" | "glass" | "material" | "paper";
+/** Light or dark: Windows' own setting for apps, or one picked here whatever Windows says. */
+export type Appearance = "system" | "light" | "dark";
 /** A theme's accent colour, tuned to each theme; green is the Skryb icon's. */
 export type Colourway = "green" | "terracotta" | "ink" | "plum" | "graphite";
 
@@ -68,6 +70,7 @@ export interface Settings {
   /** Off until asked for: which pages, controls and settings are used, kept on this computer. */
   telemetry: boolean;
   theme: Theme;
+  appearance: Appearance;
   /** Each theme remembers its own colourway. */
   colourways: Record<Theme, Colourway>;
 }

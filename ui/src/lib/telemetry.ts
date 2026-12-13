@@ -23,7 +23,7 @@ export const USAGE_DATA_PROMISE =
 const FLUSH_MS = 5000;
 const FLUSH_AT = 50;
 /** Settings whose value is one of a fixed set of words, so it may be recorded; any other text is not. */
-const CHOICES = new Set(["model_size", "language", "device", "engine", "output_mode", "transcription_mode", "theme", "colourway", "meetings.language", "recording.duck_other_audio"]);
+const CHOICES = new Set(["model_size", "language", "device", "engine", "output_mode", "transcription_mode", "theme", "appearance", "colourway", "meetings.language", "recording.duck_other_audio"]);
 const CONTROLS = "[data-track],button,a,[role=option],[role=radio],[role=switch],[role=tab],[role=menuitem]";
 
 let enabled = false;

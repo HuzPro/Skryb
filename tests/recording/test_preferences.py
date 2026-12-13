@@ -141,6 +141,22 @@ class TestPillSkin:
             assert load_pill_skin(config, lambda: ColorScheme.DARK, lambda: True) == pill_skin(theme, True)
             assert load_pill_skin(config, lambda: ColorScheme.LIGHT, lambda: True) == pill_skin(theme, False)
 
+    def test_a_light_or_dark_appearance_picked_in_settings_wins_over_windows_setting(self):
+        for theme in ("default", "glass", "material", "paper"):
+            for windows in (ColorScheme.LIGHT, ColorScheme.DARK):
+                light = FakeConfig({"ui.theme": theme, "ui.appearance": "light"})
+                dark = FakeConfig({"ui.theme": theme, "ui.appearance": "dark"})
+
+                assert load_pill_skin(light, lambda: windows, lambda: True) == pill_skin(theme, False)
+                assert load_pill_skin(dark, lambda: windows, lambda: True) == pill_skin(theme, True)
+
+    def test_a_missing_or_unreadable_appearance_follows_windows(self):
+        for saved in ("system", "", "Dark", "dark ", "夜", 1, None, ["dark"]):
+            config = FakeConfig({"ui.theme": "paper", "ui.appearance": saved})
+
+            assert load_pill_skin(config, lambda: ColorScheme.DARK, lambda: True) == pill_skin("paper", True)
+            assert load_pill_skin(config, lambda: ColorScheme.LIGHT, lambda: True) == pill_skin("paper", False)
+
     def test_with_windows_transparency_effects_off_glass_is_solid_and_the_rest_are_unchanged(self):
         for theme in ("default", "glass", "material", "paper"):
             config = FakeConfig({"ui.theme": theme})

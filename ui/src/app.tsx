@@ -5,7 +5,7 @@ import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } 
 import { InstallBanner, InstallContext, useInstallWatch, useRestoredScroll } from "./components/install";
 import { markSvg } from "./components/mark";
 import { ConnectionBanner, LostContext, Prompts, SaveBar, Sidebar, TopBar, useAppInfo, type Mode, type NavItem } from "./components/shell";
-import { applyTheme, guardClose, onRelaunch, runBeforeClose, setWindowIcon, showWindow, windowControls, type LaunchArgs, type Page } from "./lib/platform";
+import { appliedAppearance, applyAppearance, applyTheme, guardClose, onRelaunch, runBeforeClose, setWindowIcon, showWindow, windowControls, type LaunchArgs, type Page } from "./lib/platform";
 import { prefetchPages, queryClient } from "./lib/queries";
 import { useServerEvent, useServerEvents } from "./lib/sse";
 import { StoreProvider, useStore, useStoreRef } from "./lib/store";
@@ -99,26 +99,31 @@ function ShowWhenReady() {
 }
 
 /**
- * Shows the theme being picked before it is saved; discarding puts the saved one back. The whole window
+ * Shows the theme and the light or dark mode being picked before they are saved; discarding puts the saved one back. The whole window
  * cross-fades as one picture, with colour transitions held off so no part of it fades on its own.
  */
 function ThemeSync() {
   const draft = useStore().settings?.draft;
   const theme = draft?.theme;
   const colourway = theme ? draft?.colourways[theme] : undefined;
+  const appearance = draft?.appearance;
   useEffect(paintWindowIcon, []);
   useEffect(() => {
     const root = document.documentElement;
-    if (!theme || (root.dataset.theme === theme && root.dataset.colourway === colourway)) return;
-    const swap = () => {
+    if (!theme) return;
+    const restyled = root.dataset.theme !== theme || root.dataset.colourway !== colourway;
+    const relit = (appearance ?? "system") !== appliedAppearance();
+    if (!restyled && !relit) return;
+    const swap = async () => {
       root.setAttribute("data-theme-switch", "");
       applyTheme(theme, colourway);
+      await applyAppearance(appearance).catch(() => undefined);
       paintWindowIcon();
     };
     const fade = document.startViewTransition?.(swap);
-    if (!fade) swap();
-    void (fade?.ready ?? Promise.resolve()).finally(() => root.removeAttribute("data-theme-switch"));
-  }, [theme, colourway]);
+    if (!fade) void swap();
+    void (fade?.ready ?? Promise.resolve()).catch(() => undefined).finally(() => root.removeAttribute("data-theme-switch"));
+  }, [theme, colourway, appearance]);
   return null;
 }
 

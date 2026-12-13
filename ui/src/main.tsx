@@ -2,7 +2,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import "./index.css";
 import { connectTo } from "./lib/api";
-import { applyTheme, readLaunchArgs } from "./lib/platform";
+import { applyAppearance, applyTheme, readLaunchArgs } from "./lib/platform";
 import { queries, queryClient } from "./lib/queries";
 
 async function start(): Promise<void> {
@@ -15,6 +15,7 @@ async function start(): Promise<void> {
     queryClient.fetchQuery({ ...queries.app, retry: false }).catch(() => undefined),
   ]);
   applyTheme(settings?.theme, settings?.colourways[settings.theme]);
+  await applyAppearance(settings?.appearance).catch(() => undefined);
   const root = document.getElementById("root");
   if (root) createRoot(root).render(<App launch={args} />);
 }

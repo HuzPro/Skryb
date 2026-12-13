@@ -25,6 +25,8 @@ from skryb.recording.pill import (
 _logger = logging.getLogger(__name__)
 
 DUCK_MODES = ("off", "lower", "mute")
+# Light or dark: Windows' own setting for apps, or one picked in Settings whatever Windows says.
+APPEARANCES = ("system", "light", "dark")
 
 
 @dataclass(frozen=True)
@@ -92,14 +94,22 @@ def load_pill_skin(
     scheme: Callable[[], ColorScheme] = detect_app_color_scheme,
     transparency: Callable[[], bool] = transparency_effects_on,
 ) -> PillSkin:
-    """The pill in the window's theme and its colourway, and Windows' light or dark setting for apps.
+    """The pill in the window's theme and its colourway, light or dark as the window is.
 
     With Windows' transparency effects off, glass is solid, as Windows' own materials are.
     """
     theme = config.get("ui.theme", "default")
     colourway = load_colourways(config).get(theme) if isinstance(theme, str) else None
-    skin = pill_skin(theme, scheme() is ColorScheme.DARK, colourway)
+    appearance = load_appearance(config)
+    dark = scheme() is ColorScheme.DARK if appearance == "system" else appearance == "dark"
+    skin = pill_skin(theme, dark, colourway)
     return skin if transparency() else without_glass(skin)
+
+
+def load_appearance(config: ConfigurationStore) -> str:
+    """Light, dark, or Windows' setting for apps; a missing or unknown one follows Windows."""
+    saved = config.get("ui.appearance", "system")
+    return saved if isinstance(saved, str) and saved in APPEARANCES else "system"
 
 
 def load_colourways(config: ConfigurationStore) -> dict[str, str]:

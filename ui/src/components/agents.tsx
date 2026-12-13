@@ -39,15 +39,15 @@ export function AgentAccess() {
   };
   const copied = Boolean(note.text) && !note.error;
   return (
-    <Section title="Agents" note="Off unless you turn it on.">
+    <Section title="Agents">
       <Rows>
         <Row
           title="Let agents read my meetings"
-          description="Coding agents you connect can read and search your meeting transcripts and notes, and save a summary into a meeting's folder. Nothing leaves this PC through Skryb itself."
+          description="Coding agents you connect can read and search your meeting transcripts and notes, and save a summary into a meeting's folder."
         >
           <Switch aria-label="Let agents read my meetings" checked={draft.enabled} onCheckedChange={(enabled) => edit({ enabled })} />
         </Row>
-        <Row title="Let them read my dictations too" description="The same agents can also read and search your dictation history. Needs the switch above.">
+        <Row title="Let them read my dictations too" description="Your dictation history as well. Needs the switch above.">
           <Switch
             aria-label="Let them read my dictations too"
             disabled={!draft.enabled}
@@ -59,7 +59,7 @@ export function AgentAccess() {
           title="Connect an agent"
           description={
             <>
-              {allowed ? "Paste this into your agent's MCP settings. It makes the agent run:" : "Turn on the first switch and save, then paste this into your agent's MCP settings. It makes the agent run:"}
+              {allowed ? "Paste this into your agent's MCP settings. It runs:" : "Turn on the first switch and save, then paste this into your agent's MCP settings. It runs:"}
               <code className="selectable mt-1 block font-mono text-[12px] break-all text-foreground">{setup.data?.command_line ?? (setup.isError ? errorText(setup.error) : "…")}</code>
             </>
           }

@@ -58,6 +58,7 @@ class SettingsDraft:
     # Read as each event arrives, so switching it off stops recording at once.
     telemetry: bool = False
     theme: str = "default"
+    appearance: str = "system"
     # Each theme's own colourway, by theme.
     colourways: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_COLOURWAYS))
 

@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Card, InlineError, NumberField, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET } from "../components/parts";
+import { InlineError, NumberField, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET } from "../components/parts";
 import { Button } from "../components/ui/button";
-import { Select } from "../components/ui/select";
+import { Select, type Option } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
 import { onBeforeClose } from "../lib/platform";
@@ -14,9 +14,9 @@ import type { Duck, Microphone, RecordingSettings, Settings } from "../lib/types
 import { cn } from "../lib/utils";
 
 const DUCK_CHOICES = [
-  { value: "off", label: "Leave other audio alone" },
-  { value: "lower", label: "Lower other apps" },
-  { value: "mute", label: "Mute other apps" },
+  { value: "off", label: "Leave them alone" },
+  { value: "lower", label: "Lower them" },
+  { value: "mute", label: "Mute them" },
 ];
 const METER_BARS = 12;
 const NO_SIGNAL_AFTER_MS = 2000;
@@ -122,6 +122,18 @@ function microphoneChoices(microphones: Microphone[], chosen: string): MicChoice
   return choices;
 }
 
+/** The same choices one line each, for a dropdown: what Windows' default is now, and which are unplugged. */
+export function microphoneOptions(microphones: Microphone[], chosen: string): Option[] {
+  const windowsDefault = microphones.find((microphone) => microphone.is_default);
+  const unplugged = (label: string) => `${label} (not connected)`;
+  return [
+    { value: "", label: windowsDefault ? `Windows default (${windowsDefault.label})` : "Windows default" },
+    ...microphones.map((microphone) => ({ value: microphone.name, label: microphone.connected ? microphone.label : unplugged(microphone.label) })),
+    ...(chosen && !microphones.some((microphone) => microphone.name === chosen) ? [{ value: chosen, label: unplugged(chosen) }] : []),
+  ];
+}
+
+/** One card per microphone, for first-run setup; the Microphone page has them in a dropdown. */
 export function MicrophonePicker({ settings, onChoose }: { settings: Settings; onChoose: (name: string) => void }) {
   const { microphones, rescan } = useMicrophones();
   const [error, setError] = useState("");
@@ -196,7 +208,8 @@ function VolumeSlider({ value, disabled, onChange }: { value: number; disabled: 
 
 export function MicrophonePage() {
   const { settings, editSettings } = useStore();
-  const { microphones } = useMicrophones();
+  const { microphones, rescan } = useMicrophones();
+  const [scanError, setScanError] = useState("");
   const draft = settings?.draft;
   if (!draft) return <PageBody><PageTitle title="Microphone & sounds" /></PageBody>;
 
@@ -220,83 +233,68 @@ export function MicrophonePage() {
     <PageBody>
       <PageTitle title="Microphone & sounds" />
       <Section title="Microphone">
-        <MicrophonePicker settings={draft} onChoose={(name) => editSettings((current) => ({ ...current, input_device: name }))} />
-      </Section>
-
-      <Section title="Preferred microphones" note="When one of these is plugged in, the first one in the list is used.">
-        <Card className="divide-y">
-          {preferred.length ? (
-            preferred.map((name, index) => (
-              <div key={name} className="flex items-center gap-3 px-4 py-2">
-                <span className="w-5 text-[12.5px] text-muted-foreground tabular-nums">{index + 1}.</span>
-                <span className="min-w-0 flex-1 truncate text-[13px]">
-                  {name}
-                  {connected.has(name) ? null : <span className="ml-2 text-[12px] text-muted-foreground">not connected</span>}
-                </span>
-                <Button variant="ghost" size="icon" aria-label={`Move ${name} up`} disabled={index === 0} onClick={() => move(index, -1)}>
-                  <ArrowUp />
-                </Button>
-                <Button variant="ghost" size="icon" aria-label={`Move ${name} down`} disabled={index === preferred.length - 1} onClick={() => move(index, 1)}>
-                  <ArrowDown />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Remove ${name}`}
-                  onClick={() => editRecording({ preferred_devices: preferred.filter((other) => other !== name) })}
-                >
-                  <X />
-                </Button>
-              </div>
-            ))
-          ) : (
-            <p className="px-4 py-3 text-[12.5px] text-muted-foreground">None yet. The microphone chosen above is used.</p>
-          )}
-        </Card>
-        <Button variant="link" className={cn(TEXT_INSET, "mt-3")} disabled={!canAdd} onClick={() => editRecording({ preferred_devices: [...preferred, chosenFullName] })}>
-          Add the chosen microphone
-        </Button>
+        <Rows>
+          <Row title="Microphone" description={<LevelMeter device={chosen} />} error={scanError}>
+            {/* The dropdown keeps the right edge every other control on the page ends at; the button sits before it. */}
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Look for new microphones"
+              title="Look for new microphones"
+              onClick={() => rescan().then(() => setScanError(""), (failure: unknown) => setScanError(errorText(failure)))}
+            >
+              <RefreshCw />
+            </Button>
+            <Select
+              label="Microphone"
+              className="w-72"
+              align="end"
+              value={chosen}
+              options={microphoneOptions(microphones, chosen)}
+              onChange={(name) => editSettings((current) => ({ ...current, input_device: name }))}
+            />
+          </Row>
+          <Row title="Preferred microphones" description="When one of these is plugged in, the first in the list is used.">
+            <Button variant="outline" disabled={!canAdd} onClick={() => editRecording({ preferred_devices: [...preferred, chosenFullName] })}>
+              <Plus />
+              Add the chosen one
+            </Button>
+          </Row>
+          {preferred.map((name, index) => (
+            <div key={name} className="flex items-center gap-3 px-4 py-1.5">
+              <span className="w-5 text-[12.5px] text-muted-foreground tabular-nums">{index + 1}.</span>
+              <span className="min-w-0 flex-1 truncate text-[13px]">
+                {name}
+                {connected.has(name) ? null : <span className="ml-2 text-[12px] text-muted-foreground">not connected</span>}
+              </span>
+              <Button variant="ghost" size="icon" aria-label={`Move ${name} up`} disabled={index === 0} onClick={() => move(index, -1)}>
+                <ArrowUp />
+              </Button>
+              <Button variant="ghost" size="icon" aria-label={`Move ${name} down`} disabled={index === preferred.length - 1} onClick={() => move(index, 1)}>
+                <ArrowDown />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`Remove ${name}`}
+                onClick={() => editRecording({ preferred_devices: preferred.filter((other) => other !== name) })}
+              >
+                <X />
+              </Button>
+            </div>
+          ))}
+        </Rows>
       </Section>
 
       <Section title="Recording">
         <Rows>
-          <Row
-            title="Boost quiet speech"
-            description="For when you're far from the mic. Raises quiet speech up to 10x without distortion."
-          >
+          <Row title="Boost quiet speech" description="Raises quiet speech up to 10x, for when you're far from the mic.">
             <Switch aria-label="Boost quiet speech" checked={draft.boost_quiet_speech} onCheckedChange={(on) => editSettings((current) => ({ ...current, boost_quiet_speech: on }))} />
           </Row>
-          <Row title="Warn when the microphone goes silent" description="The pill says so when no sound arrives while you record.">
+          <Row title="Warn when the microphone goes silent">
             <Switch aria-label="Warn when the microphone goes silent" checked={recording.warn_when_silent} onCheckedChange={(on) => editRecording({ warn_when_silent: on })} />
           </Row>
-        </Rows>
-      </Section>
-
-      <Section title="Sounds">
-        <Rows>
-          <Row title="Play sounds" description="A short tone when recording starts and stops, and when the app is ready.">
-            <VolumeSlider
-              value={recording.cue_volume}
-              disabled={!recording.cues_enabled}
-              onChange={(cue_volume) => editRecording({ cue_volume })}
-            />
-            <Switch aria-label="Play sounds" checked={recording.cues_enabled} onCheckedChange={(on) => editRecording({ cues_enabled: on })} />
-          </Row>
-          <Row title="While recording" description="What happens to music and calls from other apps.">
-            <Select
-              label="While recording"
-              className="w-52"
-              value={recording.duck_other_audio}
-              options={DUCK_CHOICES}
-              onChange={(value) => editRecording({ duck_other_audio: value as Duck })}
-            />
-          </Row>
-        </Rows>
-      </Section>
-
-      <Section title="Recording limit">
-        <Rows>
-          <Row title="Stop recording after" description="The pill counts down the last seconds before it stops.">
+          <Row title="Stop recording after">
             <NumberField
               label="Minutes"
               value={Math.round((recording.max_duration_seconds / 60) * 100) / 100}
@@ -314,6 +312,24 @@ export function MicrophonePage() {
               step={5}
               suffix="s warning"
               onChange={(seconds) => editRecording({ warn_before_cap_seconds: seconds })}
+            />
+          </Row>
+          <Row title="Play sounds" description="When recording starts and stops, and when Skryb is ready.">
+            <VolumeSlider
+              value={recording.cue_volume}
+              disabled={!recording.cues_enabled}
+              onChange={(cue_volume) => editRecording({ cue_volume })}
+            />
+            <Switch aria-label="Play sounds" checked={recording.cues_enabled} onCheckedChange={(on) => editRecording({ cues_enabled: on })} />
+          </Row>
+          <Row title="Other apps while recording">
+            <Select
+              label="Other apps while recording"
+              className="w-40"
+              align="end"
+              value={recording.duck_other_audio}
+              options={DUCK_CHOICES}
+              onChange={(value) => editRecording({ duck_other_audio: value as Duck })}
             />
           </Row>
         </Rows>

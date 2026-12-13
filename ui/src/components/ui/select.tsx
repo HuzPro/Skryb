@@ -20,6 +20,7 @@ export function Select({
   className,
   label,
   onOpenChange,
+  align = "start",
 }: {
   value: string;
   options: Option[];
@@ -28,6 +29,8 @@ export function Select({
   className?: string;
   label?: string;
   onOpenChange?: (open: boolean) => void;
+  /** Which edge of the field a list wider than it keeps to; "end" for a field at a card's right edge. */
+  align?: "start" | "end";
 }) {
   const encode = (raw: string) => (raw === "" ? "\u0000" : raw);
   const decode = (raw: string) => (raw === "\u0000" ? "" : raw);
@@ -46,6 +49,7 @@ export function Select({
       <SelectPrimitive.Portal>
         <SelectPrimitive.Content
           position="popper"
+          align={align}
           sideOffset={4}
           className="surface z-50 data-[state=closed]:exit-pop data-[state=open]:enter-pop max-h-72 min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-lg border border-edge bg-popover p-1 shadow-lg"
         >

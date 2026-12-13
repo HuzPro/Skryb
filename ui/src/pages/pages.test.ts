@@ -5,7 +5,7 @@ import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, spli
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, versusUsual } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
-import { nextCue } from "./microphone";
+import { microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { setOptionalKeys } from "./shortcuts";
 import { byTier, fitLanguageToModel, withLanguage, withMode } from "./transcription";
@@ -22,6 +22,43 @@ describe("the volume slider's preview", () => {
     for (let at = 0; at < 1000; at += 1) played.push((last = nextCue(last)));
     expect(played.slice(0, 4)).toEqual(["start", "stop", "start", "stop"]);
     expect(played.filter((cue) => cue === "start")).toHaveLength(500);
+  });
+});
+
+describe("the microphone dropdown", () => {
+  const mic = (name: string, extra: Partial<{ label: string; connected: boolean; is_default: boolean }> = {}) => ({
+    name, label: name, connected: true, is_default: false, ...extra,
+  });
+
+  it("lists Windows' default first, naming the microphone Windows is set to", () => {
+    const options = microphoneOptions([mic("Desk mic"), mic("Headset (2- USB)", { is_default: true })], "");
+    expect(options.map((option) => option.label)).toEqual(["Windows default (Headset (2- USB))", "Desk mic", "Headset (2- USB)"]);
+    expect(options[0]!.value).toBe("");
+  });
+
+  it("says only 'Windows default' when Windows has none, or no microphone is plugged in", () => {
+    expect(microphoneOptions([], "")).toEqual([{ value: "", label: "Windows default" }]);
+    expect(microphoneOptions([mic("Desk mic")], "")[0]!.label).toBe("Windows default");
+  });
+
+  it("marks an unplugged microphone, and keeps a chosen one Windows no longer lists", () => {
+    const options = microphoneOptions([mic("Mikrofon – Büro 🎙", { connected: false }), mic("Desk mic")], "Old webcam");
+    expect(options.map((option) => option.label)).toEqual(["Windows default", "Mikrofon – Büro 🎙 (not connected)", "Desk mic", "Old webcam (not connected)"]);
+    expect(options.at(-1)!.value).toBe("Old webcam");
+  });
+
+  it("shows a long name by its label and picks it by its name, and lists the chosen one once", () => {
+    const options = microphoneOptions([mic("Microphone (Realtek High Defini", { label: "Microphone (Realtek High Definition Audio)" })], "Microphone (Realtek High Defini");
+    expect(options).toHaveLength(2);
+    expect(options[1]).toEqual({ value: "Microphone (Realtek High Defini", label: "Microphone (Realtek High Definition Audio)" });
+  });
+
+  it("keeps every one of thousands of microphones, two with the same label among them", () => {
+    const many = Array.from({ length: 3000 }, (_, at) => mic(`mic-${at}`, { label: at < 2 ? "USB Audio Device" : `Mic ${at}`, connected: at % 7 !== 0 }));
+    const options = microphoneOptions(many, "mic-2999");
+    expect(options).toHaveLength(3001);
+    expect(new Set(options.map((option) => option.value)).size).toBe(3001);
+    expect(options.filter((option) => option.label.endsWith("(not connected)"))).toHaveLength(429);
   });
 });
 

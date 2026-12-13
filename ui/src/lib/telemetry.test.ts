@@ -37,6 +37,7 @@ const settings: Settings = {
   show_english: false,
   telemetry: true,
   theme: "material",
+  appearance: "system",
   colourways: { default: "ink", glass: "ink", material: "green", paper: "green" },
 };
 

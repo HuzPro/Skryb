@@ -83,6 +83,31 @@ export function applyTheme(theme: string | undefined, colourway: string | undefi
   else delete root.dataset.colourway;
 }
 
+let appearanceNow = "system";
+const SCHEME_WAIT_MS = 250;
+
+/** The light or dark mode last asked for. */
+export function appliedAppearance(): string {
+  return appearanceNow;
+}
+
+/**
+ * Light, dark, or Windows' own setting. The window takes it and hands it to the page as its
+ * `prefers-color-scheme`, so every theme's dark half in index.css follows with no rule of its own.
+ * Resolves once the page has it, or after a moment when nothing had to change; a browser has no window to ask.
+ */
+export async function applyAppearance(appearance: string | undefined): Promise<void> {
+  const next = appearance === "light" || appearance === "dark" ? appearance : "system";
+  if (next === appearanceNow) return;
+  appearanceNow = next;
+  if (!appWindow) return;
+  const dark = window.matchMedia("(prefers-color-scheme: dark)");
+  const was = dark.matches;
+  await appWindow.setTheme(next === "system" ? null : next);
+  const arrived = () => (next === "system" ? dark.matches !== was : dark.matches === (next === "dark"));
+  for (let waited = 0; !arrived() && waited < SCHEME_WAIT_MS; waited += 16) await new Promise((resolve) => setTimeout(resolve, 16));
+}
+
 /** Draws *svg* as the window's icon, which the taskbar shows; outside the app there is no window to draw it on. */
 export async function setWindowIcon(svg: string, size = 64): Promise<void> {
   if (!appWindow) return;

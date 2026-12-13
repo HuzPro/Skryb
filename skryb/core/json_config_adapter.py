@@ -86,6 +86,7 @@ DEFAULT_CONFIG = {
     },
     "ui": {
         "theme": "default",
+        "appearance": "system",
         "colourways": {"default": "ink", "glass": "ink", "material": "ink", "paper": "green"},
     },
 }

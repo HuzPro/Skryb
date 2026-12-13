@@ -102,6 +102,71 @@ export function RadioDot({ selected }: { selected: boolean }) {
   );
 }
 
+/**
+ * A few mutually exclusive options on one line, equal in width, the chosen one on a card that slides to it.
+ * Give it a width that is a whole number of segments, so two of them stacked share their dividing lines.
+ */
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  className,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+  label: string;
+  className?: string;
+}) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const at = Math.max(options.findIndex((option) => option.value === value), 0);
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const next = (at + step + options.length) % options.length;
+    onChange(options[next]!.value);
+    buttons.current[next]?.focus();
+  };
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={keys}
+      className={cn("relative grid h-8 rounded-[calc(var(--r-button)+3px)] bg-muted p-[3px]", className)}
+      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+    >
+      <span
+        aria-hidden
+        className="absolute inset-y-[3px] left-[3px] rounded-button border border-edge bg-card shadow-xs transition-transform duration-[var(--page-dur)]"
+        style={{ width: `calc((100% - 6px) / ${options.length})`, transform: `translateX(${at * 100}%)` }}
+      />
+      {options.map((option, index) => {
+        const selected = index === at;
+        return (
+          <button
+            key={option.value}
+            ref={(element) => {
+              buttons.current[index] = element;
+            }}
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected ? 0 : -1}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              "relative flex cursor-pointer items-center justify-center rounded-button text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+              selected && "text-foreground",
+            )}
+          >
+            <span className="label-centred">{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Mutually exclusive options as cards with a radio dot: Mode, Output mode. */
 export function ChoiceCards<T extends string>({ value, choices, onChange, label }: { value: T; choices: Choice<T>[]; onChange: (value: T) => void; label: string }) {
   return (

@@ -43,6 +43,7 @@ from skryb.recording.preferences import (
     RecordingPreferences,
     active_colourway,
     fold_paper_colourway,
+    load_appearance,
     load_colourways,
     save_pill_position,
 )
@@ -310,6 +311,7 @@ class SettingsService:
                 )
             ),
             theme=self._theme(),
+            appearance=load_appearance(self._config),
             colourways=load_colourways(self._config),
             show_english=self._config.get("translation.show_english", False) is True,
             capture_edits=self._config.get("diagnostics.capture_edits", False) is True,
@@ -360,6 +362,7 @@ class SettingsService:
         self._config.set("translation.show_english", draft.show_english)
         self._config.set("telemetry.enabled", draft.telemetry)
         self._config.set("ui.theme", draft.theme)
+        self._config.set("ui.appearance", draft.appearance)
         self._config.set("ui.colourways", cast(ConfigValue, dict(draft.colourways)))
         # A process name holds a dot, so the map is stored whole rather
         # than key by dotted key.

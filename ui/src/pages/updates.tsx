@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, FileDown, FileUp, FolderOpen, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { AgentAccess } from "../components/agents";
 import { installDescription, installTitle, useInstall } from "../components/install";
-import { PAGE_TITLE, PageBody, ProgressBar, RadioDot, Row, Rows, Section } from "../components/parts";
+import { PAGE_TITLE, PageBody, ProgressBar, Row, Rows, Section, Segmented } from "../components/parts";
 import { useAppInfo } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
@@ -13,14 +13,26 @@ import { chooseOpenPath, chooseSavePath } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import { deleteUsageData, USAGE_DATA_PROMISE } from "../lib/telemetry";
-import type { Colourway, Theme, UpdateStatus } from "../lib/types";
+import type { Appearance, Colourway, Theme, UpdateStatus } from "../lib/types";
 import { cn } from "../lib/utils";
 
-const THEMES: { value: Theme; title: string }[] = [
-  { value: "default", title: "Default" },
-  { value: "glass", title: "Glass" },
-  { value: "material", title: "Material" },
-  { value: "paper", title: "Paper" },
+const THEMES: { value: Theme; label: string }[] = [
+  { value: "default", label: "Default" },
+  { value: "glass", label: "Glass" },
+  { value: "material", label: "Material" },
+  { value: "paper", label: "Paper" },
+];
+
+const APPEARANCES: { value: Appearance; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+type Tab = "general" | "privacy";
+const TABS: { value: Tab; label: string }[] = [
+  { value: "general", label: "General" },
+  { value: "privacy", label: "Privacy" },
 ];
 
 const events = (count: number) => `${count.toLocaleString()} ${count === 1 ? "event" : "events"}`;
@@ -59,14 +71,14 @@ function UsageData() {
       return "Deleted.";
     });
   return (
-    <Section title="Usage data" note="Off unless you turn it on. It stays on this computer.">
+    <Section title="Usage data">
       <Rows>
         <Row title="Keep usage data" description={USAGE_DATA_PROMISE}>
           <Switch aria-label="Keep usage data" checked={draft.telemetry} onCheckedChange={(telemetry) => editSettings((current) => ({ ...current, telemetry }))} />
         </Row>
         <Row
           title={keptTitle(kept)}
-          description="Export it as one file to send to Skryb's developers, or to read yourself."
+          description="It stays on this computer unless you export it."
           error={note.error ? note.text : undefined}
         >
           {!note.error && note.text ? <span className="text-[12.5px] text-muted-foreground">{note.text}</span> : null}
@@ -92,36 +104,10 @@ const COLOURWAYS: { value: Colourway; label: string }[] = [
   { value: "graphite", label: "Graphite" },
 ];
 
-/** One card per theme; the colour is picked once, below, for every theme. */
-function ThemeCards({ theme, onPick }: { theme: Theme; onPick: (theme: Theme) => void }) {
-  return (
-    <div role="radiogroup" aria-label="Theme" className="grid grid-cols-4 gap-3">
-      {THEMES.map(({ value, title }) => {
-        const selected = value === theme;
-        return (
-          <button
-            key={value}
-            role="radio"
-            aria-checked={selected}
-            onClick={() => onPick(value)}
-            className={cn(
-              "surface flex items-center gap-2 rounded-xl border border-edge bg-card px-4 py-3 text-[13.5px] font-medium shadow-card outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/40",
-              selected && "border-primary bg-selected hover:bg-selected",
-            )}
-          >
-            <RadioDot selected={selected} />
-            {title}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /** One swatch per colourway, each drawn as the chosen theme draws it. */
 function ColourSwatches({ theme, colourway, onPick }: { theme: Theme; colourway: Colourway; onPick: (colourway: Colourway) => void }) {
   return (
-    <div role="radiogroup" aria-label="Colour" className="flex items-center gap-2">
+    <div role="radiogroup" aria-label="Colour" className="-mr-1 flex h-8 items-center gap-2">
       {COLOURWAYS.map(({ value, label }) => (
         <button
           key={value}
@@ -187,20 +173,24 @@ export function updateControls(update: UpdateStatus | null): ("progress" | "chec
  * The page title with a way out: back to the page Settings was opened from, or Home when the window opened on it.
  * The arrow fills the inset before the text line, starting at the cards' edge, so the title starts where every other page's does.
  */
-function SettingsTitle() {
+function SettingsTitle({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
   const opened = useLocation().key === "default";
   return (
-    <div className="mb-1 flex min-h-10 items-center">
+    <div className="mb-1 flex min-h-10 items-center pr-[17px]">
       <Button variant="ghost" size="icon" aria-label="Back" title="Back" className="-ml-[7px] size-6 text-muted-foreground hover:text-foreground" onClick={() => void (opened ? navigate("/home") : navigate(-1))}>
         <ArrowLeft />
       </Button>
-      <h1 className={PAGE_TITLE}>Settings</h1>
+      <h1 className={cn(PAGE_TITLE, "flex-1")}>Settings</h1>
+      {children}
     </div>
   );
 }
 
-/** Skryb's own settings, the same in both modes: updates, the look, the settings file and the logs. */
+/**
+ * Skryb's own settings, the same in both modes, on two tabs so neither scrolls in the window as it opens:
+ * General is the look, updates and the settings file and logs; Privacy is usage data and what agents may read.
+ */
 export function SettingsPage() {
   const app = useAppInfo();
   const install = useInstall();
@@ -208,6 +198,7 @@ export function SettingsPage() {
   const client = useQueryClient();
   const [requestError, setRequestError] = useState("");
   const [fileNote, setFileNote] = useState({ text: "", error: false });
+  const [tab, setTab] = useState<Tab>("general");
   const draft = settings?.draft;
   // Skryb is closed while setup runs, so this shows without it.
   if (install) {
@@ -247,6 +238,11 @@ export function SettingsPage() {
     await flushDictionary();
     await send("/api/updates/install");
   };
+  const tabs = (
+    <SettingsTitle>
+      <Segmented label="Settings" className="w-[176px]" value={tab} options={TABS} onChange={setTab} />
+    </SettingsTitle>
+  );
   const fileAction = async (work: () => Promise<string>) => {
     try {
       setFileNote({ text: await work(), error: false });
@@ -271,9 +267,44 @@ export function SettingsPage() {
       return "Settings imported.";
     });
 
+  if (tab === "privacy") {
+    return (
+      <PageBody>
+        {tabs}
+        <UsageData />
+        <AgentAccess />
+      </PageBody>
+    );
+  }
   return (
     <PageBody>
-      <SettingsTitle />
+      {tabs}
+      <Section title="Appearance">
+        <Rows>
+          <Row title="Mode">
+            <Segmented
+              label="Light or dark mode"
+              className="w-[228px]"
+              value={draft.appearance}
+              options={APPEARANCES}
+              onChange={(appearance) => editSettings((current) => ({ ...current, appearance }))}
+            />
+          </Row>
+          <Row title="Style">
+            <Segmented
+              label="Style"
+              className="w-[302px]"
+              value={draft.theme}
+              options={THEMES}
+              onChange={(theme) => editSettings((current) => ({ ...current, theme, colourways: everyTheme(current.colourways[current.theme]) }))}
+            />
+          </Row>
+          <Row title="Colour">
+            <ColourSwatches theme={draft.theme} colourway={colourway} onPick={(picked) => editSettings((current) => ({ ...current, colourways: everyTheme(picked) }))} />
+          </Row>
+        </Rows>
+      </Section>
+
       <Section title="Updates">
         <Rows>
           <Row
@@ -296,7 +327,7 @@ export function SettingsPage() {
           </Row>
           <Row
             title="Check for updates automatically"
-            description="Checks hourly and downloads in the background. Nothing installs until you say so."
+            description="Hourly, in the background. Nothing installs until you say so."
           >
             <Switch
               aria-label="Check for updates automatically"
@@ -306,22 +337,6 @@ export function SettingsPage() {
           </Row>
         </Rows>
       </Section>
-
-      <Section title="Theme" note="Follows Windows' light or dark mode.">
-        <ThemeCards
-          theme={draft.theme}
-          onPick={(theme) => editSettings((current) => ({ ...current, theme, colourways: everyTheme(current.colourways[current.theme]) }))}
-        />
-        <Rows className="mt-3">
-          <Row title="Colour" description={COLOURWAYS.find(({ value }) => value === colourway)?.label}>
-            <ColourSwatches theme={draft.theme} colourway={colourway} onPick={(picked) => editSettings((current) => ({ ...current, colourways: everyTheme(picked) }))} />
-          </Row>
-        </Rows>
-      </Section>
-
-      <UsageData />
-
-      <AgentAccess />
 
       <Section title="Settings and logs">
         <Rows>

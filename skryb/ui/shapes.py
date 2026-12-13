@@ -25,7 +25,7 @@ from skryb.output.output_mode import OutputMode
 from skryb.meetings.storage import LANGUAGES as MEETING_LANGUAGES
 from skryb.output.paste_method import PasteMethod, normalized_process_name
 from skryb.recording.pill import COLOURWAYS
-from skryb.recording.preferences import DUCK_MODES
+from skryb.recording.preferences import APPEARANCES, DUCK_MODES
 from skryb.settings.settings_draft import UI_THEMES, SettingsDraft
 from skryb.settings.transcription_mode import TranscriptionMode
 
@@ -126,6 +126,7 @@ def settings_json(draft: SettingsDraft) -> Json:
         "show_english": draft.show_english,
         "telemetry": draft.telemetry,
         "theme": draft.theme,
+        "appearance": draft.appearance,
         "colourways": dict(draft.colourways),
     }
 
@@ -170,6 +171,7 @@ def telemetry_settings_json(draft: SettingsDraft) -> Json:
         "agents": {"enabled": draft.agents_enabled, "dictation_history": draft.agents_dictation_history},
         "show_english": draft.show_english,
         "theme": draft.theme,
+        "appearance": draft.appearance,
         "colourway": draft.colourways.get(draft.theme),
     }
 
@@ -232,6 +234,7 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
         show_english=settings.flag("show_english"),
         telemetry=settings.flag("telemetry"),
         theme=settings.one_of("theme", UI_THEMES),
+        appearance=settings.one_of("appearance", APPEARANCES),
         colourways={theme: colourways.one_of(theme, COLOURWAYS) for theme in UI_THEMES},
     )
 

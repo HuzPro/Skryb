@@ -214,6 +214,7 @@ def _default_settings():
         "telemetry": False,
         "capture_edits": False,
         "theme": "default",
+        "appearance": "system",
         "colourways": {"default": "ink", "glass": "ink", "material": "ink", "paper": "green"},
     }
 

@@ -830,6 +830,7 @@ class TestMigratePaperColourway:
         saved = json.loads(path.read_text(encoding="utf-8"))["ui"]
         assert saved == {
             "theme": "paper",
+            "appearance": "system",
             "colourways": {"default": "ink", "glass": "ink", "material": "ink", "paper": "graphite"},
         }
 

@@ -29,7 +29,7 @@ _SETTINGS_KEYS = {
     "model_size", "language", "device", "engine", "output_mode", "transcription_mode",
     "question_marks", "capture_content", "input_device", "boost_quiet_speech",
     "hotkey_bindings", "double_tap_locks_hold", "recording",
-    "history_retention_days", "paste_method_overrides", "check_for_updates", "meetings", "theme",
+    "history_retention_days", "paste_method_overrides", "check_for_updates", "meetings", "theme", "appearance",
     "colourways", "show_english", "telemetry", "capture_edits", "agents",
 }
 _RECORDING_KEYS = {
@@ -357,6 +357,28 @@ def test_settings_without_the_edit_capture_switch_are_refused_and_nothing_change
     del settings["capture_edits"]
     assert rig.call("PUT", "/api/settings", settings)[0] == 400
     assert rig.config.get("diagnostics.capture_edits", False) is False
+
+
+def test_appearance_starts_following_windows_and_a_chosen_one_is_saved_and_comes_back(rig: Rig) -> None:
+    settings = _settings(rig)
+    assert settings["appearance"] == "system"
+    for chosen in ("dark", "light", "system"):
+        settings["appearance"] = chosen
+
+        assert rig.call("PUT", "/api/settings", settings)[0] == 200
+
+        assert rig.config.get("ui.appearance") == chosen
+        assert _settings(rig)["appearance"] == chosen
+
+
+def test_an_appearance_that_is_not_light_dark_or_system_is_refused_and_a_saved_one_follows_windows(rig: Rig) -> None:
+    settings = _settings(rig)
+    for wrong in ("Dark", "", "dark ", "夜", 1, None, ["dark"]):
+        status, body = rig.call("PUT", "/api/settings", {**settings, "appearance": wrong})
+        assert status == 400 and body["error"]
+    rig.config.set("ui.appearance", "sepia")
+
+    assert _settings(rig)["appearance"] == "system"
 
 
 def test_a_theme_this_version_does_not_know_reads_back_as_the_default(rig: Rig) -> None:
