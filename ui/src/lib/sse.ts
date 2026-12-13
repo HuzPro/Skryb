@@ -52,7 +52,15 @@ export function useServerEvents(): boolean {
       for (const key of SNAPSHOT_KEYS) {
         if (snapshot[key] !== before[key]) client.setQueryData([key], snapshot[key]);
       }
-      for (const key of refetch) void client.invalidateQueries({ queryKey: [key] });
+      for (const key of refetch) {
+        if (key === "history") {
+          // Reset infinite history lists back to page 1 so a new dictation never refetches thousands of rows.
+          client.setQueriesData<{ pages: unknown[]; pageParams: unknown[] }>({ queryKey: ["history", "list"] }, (old) =>
+            old ? { pages: old.pages.slice(0, 1), pageParams: old.pageParams.slice(0, 1) } : old,
+          );
+        }
+        void client.invalidateQueries({ queryKey: [key] });
+      }
       for (const listener of listeners) listener(name, data);
     };
 

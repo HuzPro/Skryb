@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 from skryb.output.caret_context import (
@@ -7,7 +9,11 @@ from skryb.output.caret_context import (
     CaretContext,
     fit_to_context,
 )
-from skryb.output.paste_memory import PasteMemory, read_or_remember
+from skryb.output.paste_memory import (
+    CaretContextPrefetcher,
+    PasteMemory,
+    read_or_remember,
+)
 
 _OWN_TAG = 0x56325458
 _INJECTED = 0x10
@@ -568,3 +574,31 @@ class TestTakeLastPaste:
         memory.excuse_click()
 
         assert memory.take_last_paste() == "Keep this ready. "
+
+
+class TestCaretContextPrefetcher:
+    def test_reuses_prefetched_context_when_foreground_window_stays_the_same_and_discards_on_switch(
+        self, memory, desktop,
+    ) -> None:
+        first = CaretContext("Already written ", "", "")
+        stale = CaretContext("Stale window ", "", "")
+        switched = CaretContext("New window ", "", "")
+        responses = iter([first, stale, switched])
+        done_second = threading.Event()
+
+        def read() -> CaretContext:
+            value = next(responses)
+            if value is stale:
+                done_second.set()
+            return value
+
+        prefetcher = CaretContextPrefetcher(read, lambda: desktop.window)
+        context = read_or_remember(read, memory, lambda: None, prefetcher=prefetcher)
+
+        prefetcher.start()
+        assert context() is first
+
+        prefetcher.start()
+        assert done_second.wait(timeout=2.0)
+        desktop.window = _BROWSER
+        assert context() is switched

@@ -99,7 +99,7 @@ def test_an_export_is_one_file_with_the_install_described_and_nothing_personal_i
     assert set(document["hardware"]) == {"kind", "device_name"}
     assert document["settings"]["model_size"] == "parakeet-ultra"
     assert document["settings"]["recording"]["preferred_devices"] == 0
-    assert document["dictation"]["all"] == {"words": 0, "seconds": 0.0, "dictations": 0, "lost_seconds": 0.0}
+    assert document["dictation"]["all"] == {"words": 0, "seconds": 0.0, "dictations": 0, "lost_seconds": 0.0, "not_saved": 0}
     for secret in ("Maono", "Private Meetings", str(tmp_path), json.dumps(str(tmp_path))[1:-1], rig.server.token):
         assert secret not in text
 

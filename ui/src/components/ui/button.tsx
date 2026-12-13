@@ -18,7 +18,8 @@ const buttonVariants = cva(
       size: {
         default: "h-8 px-3",
         sm: "h-7 px-2.5 text-xs",
-        icon: "size-7",
+        icon: "size-8",
+        "icon-sm": "size-7",
       },
     },
     compoundVariants: [{ variant: "link", class: "h-auto px-0 active:scale-100" }],

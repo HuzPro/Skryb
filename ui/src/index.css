@@ -56,6 +56,8 @@
   --primary-foreground: #ffffff;
   --accent: #ececef;
   --selected: #eef3ff;
+  --nav-active: var(--card);
+  --thumb-seg: var(--card);
   --destructive: #d92d20;
   --success: #15803d;
   --warning: #b45309;
@@ -260,8 +262,10 @@
   --edge: transparent;
   --input: oklch(0.8 calc(0.03 * var(--seed-c)) var(--seed-h));
   --ring: var(--primary);
-  --accent: oklch(0.91 calc(0.03 * var(--seed-c)) var(--seed-h));
-  --selected: oklch(0.89 calc(0.06 * var(--seed-c)) var(--seed-h));
+  --accent: oklch(0.938 calc(0.02 * var(--seed-c)) var(--seed-h));
+  --selected: oklch(0.885 calc(0.065 * var(--seed-c)) var(--seed-h));
+  --nav-active: var(--selected);
+  --thumb-seg: var(--selected);
   --destructive: oklch(0.53 0.19 27);
   --success: oklch(0.52 0.13 150);
   --warning: oklch(0.58 0.13 65);
@@ -313,6 +317,8 @@
     --input: oklch(0.42 calc(0.03 * var(--seed-c)) var(--seed-h));
     --accent: oklch(0.29 calc(0.026 * var(--seed-c)) var(--seed-h));
     --selected: oklch(0.36 calc(0.07 * var(--seed-c)) var(--seed-h));
+    --nav-active: var(--selected);
+    --thumb-seg: var(--selected);
     --destructive: oklch(0.78 0.12 27);
     --success: oklch(0.8 0.12 150);
     --warning: oklch(0.82 0.11 75);
@@ -605,8 +611,9 @@
   }
 }
 
-/* Blur reads what is behind a surface; a surface on its own window has nothing to blur. */
-@utility surface {
+/* Blur reads what is behind a floating surface (menus, popovers, dialogs, sidebar, save bar).
+ * Static cards stay translucent via bg-card without backdrop-filter, avoiding wasted GPU layers and trapped fixed menus. */
+@utility surface-float {
   backdrop-filter: var(--surface-filter);
 }
 
@@ -658,27 +665,25 @@
 }
 
 /*
- * A meeting's notes beside its transcript. From 1200 px they head the column of side cards and take the height
- * the others leave; wider windows widen that column, so there is room to type. Below 1200 px they sit beside
- * the speakers, above the transcript, exactly as tall as the speakers make that row: the transcript keeps its room.
+ * A meeting's notes beside its transcript. Sized off <main>'s container width so a wide sidebar never squeezes it.
  */
-@media (width >= 1200px) {
+@container (width >= 960px) {
   .notes-card {
     flex: 1 1 0;
     min-height: 260px;
   }
 }
-@media (width >= 1600px) {
+@container (width >= 1360px) {
   .meeting-columns:has(.notes-card) {
     grid-template-columns: minmax(0, 1fr) 460px;
   }
 }
-@media (width >= 2000px) {
+@container (width >= 1760px) {
   .meeting-columns:has(.notes-card) {
     grid-template-columns: minmax(0, 1fr) 540px;
   }
 }
-@media (width < 1200px) {
+@container (width < 960px) {
   .meeting-aside:has(.notes-card) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

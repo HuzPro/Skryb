@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from skryb.core.timestamps import utc_iso
 from skryb.edit_capture.replay import (
+    UNRELIABLE_FLAGS,
     VK_ESCAPE,
     VK_TAB,
     EditFlag,
@@ -247,6 +248,11 @@ class EditRecorder:
 
     def _finish(self, block: _Block, state: EditState, reason: str) -> None:
         self._block = None
+        checkpoint = (
+            {"unchanged_until_click": True}
+            if _unchanged_until_click(block, state)
+            else {}
+        )
         self._write({
             "event": "sent",
             "block": block.identifier,
@@ -256,6 +262,7 @@ class EditRecorder:
             "title": block.window.title,
             "text": state.text,
             "reliable": state.reliable,
+            **checkpoint,
             "flags": sorted(flag.value for flag in state.flags),
             "key_count": block.key_count,
             "spans": [
@@ -268,3 +275,13 @@ class EditRecorder:
                 if span.ordinal < len(block.deliveries)
             ],
         })
+
+
+def _unchanged_until_click(block: _Block, state: EditState) -> bool:
+    """Whether the paste stayed untouched until a mouse click ended tracking."""
+    if EditFlag.MOUSE_CLICK not in state.flags or block.key_count != 0 or not state.spans:
+        return False
+    other_unreliable = state.flags & (UNRELIABLE_FLAGS - {EditFlag.MOUSE_CLICK})
+    if other_unreliable:
+        return False
+    return all(span.final_text == span.pasted_text for span in state.spans)

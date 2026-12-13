@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -39,14 +40,33 @@ _PACK_FILENAME = "qwen3-asr.bin"
 _SAMPLE_RATE = 16000
 _TEXT_BUFFER_BYTES = 1 << 20
 _ERROR_BUFFER_BYTES = 1024
+_TOKEN_CACHE_LIMIT = 64
 # The engine's own odds of "?" over "." where it ended the transcript with a full stop. On 1,108 of
 # Huz's dictations, 0.3 turned 6 full stops into question marks: 2 clearly right, none clearly
 # wrong, 4 that read fine either way. Lower bars caught more but got about 3 in 10 wrong.
+# Sentences that start with a question word/auxiliary or end with a question tag (", right.") use
+# a lower bar so clear questions aren't flattened into statements.
 QUESTION_THRESHOLD = 0.3
+CUE_QUESTION_THRESHOLD = 0.12
 COMMA_DEMOTION_THRESHOLD = 0.4
 CONJUNCTION_COMMA_THRESHOLD = 0.3
+_LONG_CLIP_SECONDS = 45
+_LONG_CLIP_PIECE_SECONDS = 30
 QUESTION_MARKS = {"ar": "؟"}
 COMMA_MARKS = {"ar": "،"}
+_QUESTION_STARTERS = frozenset({
+    "what", "who", "where", "when", "why", "how", "which", "whose", "whom",
+    "can", "could", "would", "should", "will", "do", "does", "did",
+    "is", "are", "was", "were", "am", "have", "has", "had", "may", "might", "shall",
+    "isn't", "aren't", "wasn't", "weren't", "don't", "doesn't", "didn't",
+    "can't", "couldn't", "wouldn't", "shouldn't", "won't", "haven't", "hasn't", "hadn't",
+})
+_QUESTION_TAG = re.compile(
+    r",\s*(?:right|yeah|no|huh|eh|okay|ok|isn't it|aren't they|don't you|doesn't it|didn't you"
+    r"|can't we|wouldn't it|won't it|shouldn't it|is it|are they|do you|did you|would you)\s*$",
+    re.IGNORECASE,
+)
+_SENTENCE_BREAK = re.compile(r"[.?!؟\n]")
 _ABBREVIATIONS = frozenset({
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "vs", "etc",
     "inc", "ltd", "corp", "approx", "dept", "est",
@@ -65,6 +85,7 @@ def apply_punctuation_marks(
     question_threshold: float = QUESTION_THRESHOLD,
     language: str | None = None,
     comma_threshold: float = COMMA_DEMOTION_THRESHOLD,
+    cue_question_threshold: float = CUE_QUESTION_THRESHOLD,
 ) -> str:
     """Promote mid-dictation/final questions and demote comma-torn mid-sentence stops.
 
@@ -95,7 +116,12 @@ def apply_punctuation_marks(
 
         pq_denom = p_dot + p_question
         pq_ratio = (p_question / pq_denom) if pq_denom > 0.0 else 0.0
-        if pq_ratio >= question_threshold and (is_final or p_question >= p_comma):
+        effective_bar = (
+            min(question_threshold, cue_question_threshold)
+            if _has_question_cue(text, pos)
+            else question_threshold
+        )
+        if pq_ratio >= effective_bar and (is_final or p_question >= p_comma):
             parts.append(text[cursor:pos])
             parts.append(question_mark)
             cursor = pos + 1
@@ -172,6 +198,44 @@ def _is_protected_period(text: str, pos: int) -> bool:
     return bool(word) and (start == 0 or not text[start - 1].isalnum()) and word.casefold() in _ABBREVIATIONS
 
 
+def _has_question_cue(text: str, pos: int) -> bool:
+    """Whether the sentence ending at *pos* opens like a question or closes with a question tag."""
+    start = 0
+    for match in _SENTENCE_BREAK.finditer(text, 0, pos):
+        start = match.end()
+    sentence = text[start:pos].strip()
+    if not sentence:
+        return False
+    if _QUESTION_TAG.search(sentence):
+        return True
+    first = sentence.split(None, 1)[0].lstrip("\"'([“‘").rstrip(",;:")
+    return first.replace("’", "'").casefold() in _QUESTION_STARTERS
+
+
+def _final_question_probability(text: str, marks: Sequence[Mapping[str, object]]) -> float | None:
+    resolved = _resolve_mark_positions(text, marks)
+    for pos, mark in reversed(resolved):
+        is_final = bool(mark.get("is_final", False)) or not text[pos + 1:].strip()
+        if not is_final:
+            continue
+        p_dot = _as_probability(mark.get("p_dot"))
+        p_question = _as_probability(mark.get("p_question"))
+        denom = p_dot + p_question
+        return (p_question / denom) if denom > 0.0 else 0.0
+    return None
+
+
+def _split_long_audio(samples: np.ndarray) -> list[np.ndarray]:
+    """Split dictations past 45 s near 30 s pauses so Qwen3-ASR keeps punctuation."""
+    if samples.size <= _LONG_CLIP_SECONDS * _SAMPLE_RATE:
+        return [samples]
+    import numpy as np
+    from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
+
+    pieces = split_at_pauses(samples, _LONG_CLIP_PIECE_SECONDS * _SAMPLE_RATE) or [samples]
+    return [np.ascontiguousarray(piece, dtype=np.float32) for piece in pieces]
+
+
 def _lowercase_continuation(word: str, mid_capitals: set[str]) -> str:
     if word in mid_capitals or word == "I" or word.startswith(("I'", "I’")):
         return word
@@ -214,7 +278,18 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         self._handle: int | None = None
         self._text = ctypes.create_string_buffer(_TEXT_BUFFER_BYTES)
         self._tokenizer: Callable[[str], list[int]] | None = None
+        self._tokenizer_lock = threading.Lock()
+        self._token_cache: dict[str, tuple[int, ...]] = {}
+        self._last_question_probability: float | None = None
         self._warned_unprompted = False
+
+    @property
+    def uses_native_host_preload(self) -> bool:
+        if self._cuda:
+            return False
+        from skryb.core.host_bridge import host_owns_mutex
+
+        return host_owns_mutex()
 
     def load_model(self) -> None:
         started_at = time.perf_counter()
@@ -255,10 +330,14 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         lib, handle, samples = self._ready(audio)
-        return self._decoded(lambda: lib.qasr_transcribe(
-            handle, samples.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), samples.size,
-            self._text, _TEXT_BUFFER_BYTES,
-        ), "en")
+        return self._transcribe_pieces(
+            samples,
+            lambda piece: lib.qasr_transcribe(
+                handle, piece.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), piece.size,
+                self._text, _TEXT_BUFFER_BYTES,
+            ),
+            "en",
+        )
 
     def transcribe_prompted(
         self, audio: AudioSegment, context: str | None, language: str | None,
@@ -272,11 +351,41 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 
         prefix, suffix = (np.array(self._token_ids(text), np.int32) for text in self._prompt(context, language))
         ints = ctypes.POINTER(ctypes.c_int)
-        return self._decoded(lambda: lib.qasr_transcribe_prompted(
-            handle, samples.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), samples.size,
-            prefix.ctypes.data_as(ints), prefix.size, suffix.ctypes.data_as(ints), suffix.size,
-            self._text, _TEXT_BUFFER_BYTES,
-        ), language)
+        return self._transcribe_pieces(
+            samples,
+            lambda piece: lib.qasr_transcribe_prompted(
+                handle, piece.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), piece.size,
+                prefix.ctypes.data_as(ints), prefix.size, suffix.ctypes.data_as(ints), suffix.size,
+                self._text, _TEXT_BUFFER_BYTES,
+            ),
+            language,
+        )
+
+    def _transcribe_pieces(
+        self,
+        samples: np.ndarray,
+        run_piece: Callable[[np.ndarray], int],
+        language: str | None,
+    ) -> TranscriptionResult:
+        pieces = _split_long_audio(samples)
+        if len(pieces) == 1:
+            return self._decoded(lambda: run_piece(pieces[0]), language)
+        started_at = time.perf_counter()
+        parts: list[str] = []
+        last_question_prob: float | None = None
+        for piece in pieces:
+            step = self._decoded(lambda p=piece: run_piece(p), language)
+            if step.text:
+                parts.append(step.text)
+            if step.question_probability is not None:
+                last_question_prob = step.question_probability
+        return TranscriptionResult(
+            text=" ".join(parts),
+            language=language or "",
+            language_probability=0.0,
+            transcription_seconds=time.perf_counter() - started_at,
+            question_probability=last_question_prob,
+        )
 
     def _ready(self, audio: AudioSegment) -> tuple[ctypes.CDLL, int, np.ndarray]:
         if self._handle is None or self._lib is None:
@@ -293,12 +402,15 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         if length < 0:
             raise TranscriptionError(f"Native Qwen3-ASR failed: {self._text.value.decode(errors='replace')}")
         _logger.debug("native qwen3-asr %s", self._stats())
-        text = _decode_utf8_clean(self._text.raw[:length])
+        raw_text = _decode_utf8_clean(self._text.raw[:length])
+        self._last_question_probability = None
+        finished_text = self._finish(raw_text, language)
         return TranscriptionResult(
-            text=self._finish(text, language),
+            text=finished_text,
             language=language or "",
             language_probability=0.0,
             transcription_seconds=time.perf_counter() - started_at,
+            question_probability=self._last_question_probability,
         )
 
     def _packed_path(self) -> Path:
@@ -312,14 +424,20 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         return romanize(self._adjust_punctuation(text, language))
 
     def _adjust_punctuation(self, text: str, language: str | None) -> str:
+        adjusted, question_prob = self._adjust_punctuation_with_odds(text, language)
+        self._last_question_probability = question_prob
+        return adjusted
+
+    def _adjust_punctuation_with_odds(self, text: str, language: str | None) -> tuple[str, float | None]:
         if self._question_threshold is None:
-            return text
+            return text, None
         if hasattr(self._lib, "qasr_punctuation_marks"):
             marks = self._read_punctuation_marks()
             if marks:
-                return apply_punctuation_marks(text, marks, self._question_threshold, language)
-            return text
-        return self._with_heard_question(text, language)
+                prob = _final_question_probability(text, marks)
+                return apply_punctuation_marks(text, marks, self._question_threshold, language), prob
+            return text, None
+        return self._with_heard_question_and_odds(text, language)
 
     def _read_punctuation_marks(self) -> list[dict[str, object]]:
         raw = self._lib.qasr_punctuation_marks(self._handle)
@@ -333,26 +451,62 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
 
     def _with_heard_question(self, text: str, language: str | None) -> str:
+        adjusted, _ = self._with_heard_question_and_odds(text, language)
+        return adjusted
+
+    def _with_heard_question_and_odds(self, text: str, language: str | None) -> tuple[str, float | None]:
         """The final full stop as a question mark when the engine nearly chose one."""
         # A qasr.dll built before the readout existed can't hear questions; it still transcribes.
         if self._question_threshold is None or not hasattr(self._lib, "qasr_question_probability"):
-            return text
+            return text, None
         core = text.rstrip()
         if not core.endswith(".") or core.endswith(".."):
-            return text
-        probability = self._lib.qasr_question_probability(self._handle)
-        if probability < self._question_threshold:
-            return text
+            return text, None
+        probability = float(self._lib.qasr_question_probability(self._handle))
+        logged_prob = probability if math.isfinite(probability) and probability >= 0.0 else None
+        effective_bar = (
+            min(self._question_threshold, CUE_QUESTION_THRESHOLD)
+            if _has_question_cue(core, len(core) - 1)
+            else self._question_threshold
+        )
+        if probability < effective_bar:
+            return text, logged_prob
         _logger.info("Final full stop heard as a question (p=%.2f).", probability)
-        return core[:-1] + QUESTION_MARKS.get(language or "", "?") + text[len(core):]
+        return core[:-1] + QUESTION_MARKS.get(language or "", "?") + text[len(core):], logged_prob
+
+    def warm_after_ready(self) -> None:
+        """Load the tokenizer on a daemon thread once IDLE so the first hinted dictation never stalls."""
+        if self._tokenizer is not None:
+            return
+        threading.Thread(
+            target=self._warm_tokenizer_quietly, daemon=True, name="qasr-tokenizer-warm",
+        ).start()
+
+    def _warm_tokenizer_quietly(self) -> None:
+        try:
+            self._ensure_tokenizer()
+        except Exception:
+            _logger.debug("Background Qwen3-ASR tokenizer warmup failed", exc_info=True)
+
+    def _ensure_tokenizer(self) -> Callable[[str], list[int]]:
+        with self._tokenizer_lock:
+            if self._tokenizer is None:
+                from tokenizers import Tokenizer
+
+                tokenizer = Tokenizer.from_file(str(self._snapshot / "tokenizer.json"))
+                self._tokenizer = lambda piece: tokenizer.encode(piece, add_special_tokens=False).ids
+            return self._tokenizer
 
     def _token_ids(self, text: str) -> list[int]:
-        if self._tokenizer is None:
-            from tokenizers import Tokenizer
-
-            tokenizer = Tokenizer.from_file(str(self._snapshot / "tokenizer.json"))
-            self._tokenizer = lambda piece: tokenizer.encode(piece, add_special_tokens=False).ids
-        return self._tokenizer(text)
+        cached = self._token_cache.get(text)
+        if cached is not None:
+            return list(cached)
+        encode = self._ensure_tokenizer()
+        ids = encode(text)
+        if len(self._token_cache) >= _TOKEN_CACHE_LIMIT:
+            self._token_cache.clear()
+        self._token_cache[text] = tuple(ids)
+        return ids
 
     def _warn_unprompted_once(self) -> None:
         if self._warned_unprompted:

@@ -172,12 +172,12 @@ export function MeetingHistoryPage() {
           <MeetingSearchResults found={found} meetings={overview?.meetings ?? []} spaced={past.length > 0} />
         </nav>
         {!past.length && !found.groups.length ? <p className="absolute inset-0 grid place-items-center p-6 text-center text-[12.5px] text-muted-foreground">{empty}</p> : null}
-        {problem ? (
-          <p role="alert" className="selectable absolute inset-x-0 bottom-0 rounded-lg border bg-card px-4 py-2 text-[12px] text-destructive">
-            {problem}
-          </p>
-        ) : null}
       </div>
+      {problem ? (
+        <p role="alert" className="selectable shrink-0 rounded-lg border bg-card px-4 py-2 text-[12px] text-destructive">
+          {problem}
+        </p>
+      ) : null}
       {menu ? (
         <ContextMenu
           x={menu.x}
@@ -298,19 +298,15 @@ function RenameField({ meeting, onDone }: { meeting: MeetingSummary; onDone: (na
 
 /** The top of a meeting's card: the video's own thumbnail when it had one, else bars drawn from its name in the voices' colours. */
 function MeetingCover({ meeting }: { meeting: MeetingSummary }) {
-  const thumbnail = useQuery({
-    queryKey: ["meeting-thumbnail", meeting.id],
-    queryFn: () => api.fileUrl(`/api/meetings/${encodeURIComponent(meeting.id)}/thumbnail`),
-    enabled: meeting.has_thumbnail,
-    staleTime: Infinity,
-    retry: false,
-  }).data;
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [meeting.id, meeting.has_thumbnail]);
+  const thumbnail = meeting.has_thumbnail && !broken ? api.streamUrl(`/api/meetings/${encodeURIComponent(meeting.id)}/thumbnail`) : null;
   const bars = useMemo(() => coverBars(meeting.id), [meeting.id]);
   const voices = Math.max(1, Math.min(meeting.speakers, 8));
   return (
     <div className="relative aspect-[2/1] overflow-hidden bg-muted">
       {thumbnail ? (
-        <img src={thumbnail} alt="" draggable={false} className="size-full object-cover" />
+        <img src={thumbnail} alt="" draggable={false} onError={() => setBroken(true)} className="size-full object-cover" />
       ) : (
         <div aria-hidden className="flex size-full items-center justify-center gap-[3px] bg-gradient-to-br from-primary/15 to-primary/[0.03] px-8">
           {bars.map((height, index) => (
@@ -619,9 +615,9 @@ function MeetingLayout({
             {warning}
           </div>
         ) : null}
-        <div className="meeting-columns flex min-h-0 flex-1 flex-col gap-3 min-[1200px]:grid min-[1200px]:grid-cols-[minmax(0,1fr)_380px] min-[1200px]:grid-rows-[minmax(0,1fr)]">
-          <div className="order-2 flex min-h-0 flex-1 flex-col min-[1200px]:order-1">{transcript}</div>
-          <aside className="meeting-aside order-1 flex flex-col gap-3 overflow-y-auto min-[1200px]:order-2">{aside}</aside>
+        <div className="meeting-columns flex min-h-0 flex-1 flex-col gap-3 @min-[960px]:grid @min-[960px]:grid-cols-[minmax(0,1fr)_380px] @min-[960px]:grid-rows-[minmax(0,1fr)]">
+          <div className="order-2 flex min-h-0 flex-1 flex-col @min-[960px]:order-1">{transcript}</div>
+          <aside className="meeting-aside order-1 flex flex-col gap-3 overflow-y-auto @min-[960px]:order-2">{aside}</aside>
         </div>
       </div>
     </MeetingPlayer>

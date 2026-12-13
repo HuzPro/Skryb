@@ -1,6 +1,6 @@
 import { Plus, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { InlineError, KeyCaps, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET } from "../components/parts";
+import { InlineError, KeyCaps, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET, TwoColumnGrid } from "../components/parts";
 import { Button } from "../components/ui/button";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
@@ -168,6 +168,7 @@ export function ShortcutsPage() {
   return (
     <PageBody>
       <PageTitle title="Shortcuts" />
+      <TwoColumnGrid>
       <Section title="Dictation">
         <Rows>
           <Row
@@ -248,6 +249,7 @@ export function ShortcutsPage() {
           Click Record, then press keys or a mouse button (middle, 4 and 5 work). Clear a shortcut to turn it off.
         </p>
       </Section>
+      </TwoColumnGrid>
     </PageBody>
   );
 }

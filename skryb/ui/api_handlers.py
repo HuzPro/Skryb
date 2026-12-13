@@ -327,6 +327,7 @@ class CoreApi:
             ("DELETE", "/api/people/suggestions/{heard}", self._dismiss_suggestion),
             ("GET", "/api/history", self._list_history),
             ("GET", "/api/history/usage", self._history_usage),
+            ("GET", "/api/history/{id}", self._get_history_entry),
             ("DELETE", "/api/history", self._delete_all_history),
             ("POST", "/api/history/export", self._export_history_csv),
             ("DELETE", "/api/history/{id}", self._delete_history_entry),
@@ -747,10 +748,15 @@ class CoreApi:
         return entry
 
     def _list_history(self, request: ApiRequest) -> ApiResponse:
+        offset = _history_offset(request)
+        check_audio = "offset" not in request.query
         entries = self._require_history().entries(
-            request.query.get("query", ""), _history_limit(request),
+            request.query.get("query", ""), _history_limit(request), offset=offset,
         )
-        return ApiResponse(200, [history_entry_json(entry) for entry in entries])
+        return ApiResponse(200, [history_entry_json(entry, check_audio=check_audio) for entry in entries])
+
+    def _get_history_entry(self, request: ApiRequest) -> ApiResponse:
+        return ApiResponse(200, history_entry_json(self._find_entry(request), check_audio=True))
 
     def _history_usage(self, _request: ApiRequest) -> ApiResponse:
         return ApiResponse(200, usage_report_json(self._require_history().usage()))
@@ -853,6 +859,15 @@ def _history_limit(request: ApiRequest) -> int | None:
         return None
     if not (text.isascii() and text.isdigit()):
         raise ApiError(400, "limit must be a whole number.")
+    return int(text)
+
+
+def _history_offset(request: ApiRequest) -> int:
+    text = request.query.get("offset")
+    if text is None:
+        return 0
+    if not (text.isascii() and text.isdigit()):
+        raise ApiError(400, "offset must be a whole number.")
     return int(text)
 
 

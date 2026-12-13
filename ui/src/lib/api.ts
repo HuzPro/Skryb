@@ -48,17 +48,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   throw new ApiError(response.status, message, parsed.license ?? null, parsed.detail ?? "");
 }
 
-/** A picture the core serves, as a URL an <img> can use; the request carries the token it can't. */
-async function fileUrl(path: string): Promise<string> {
-  const response = await fetch(base + path, { headers: { Authorization: `Bearer ${token}` } });
-  if (!response.ok) {
-    const parsed = (await response.json().catch(() => ({}))) as ErrorBody;
-    throw new ApiError(response.status, parsed.error ?? `Request failed (${response.status}).`, null, parsed.detail ?? "");
-  }
-  return URL.createObjectURL(await response.blob());
-}
-
-/** A sound the core serves in parts, as a URL an <audio> can seek in; the token rides in the address, as the element sends no header. */
+/** A sound or image the core serves, as a URL an <audio> or <img> can load; the token rides in the address. */
 function streamUrl(path: string): string {
   return `${base}${path}?token=${encodeURIComponent(token)}`;
 }
@@ -77,7 +67,6 @@ async function refusal(path: string): Promise<{ status: number; message: string 
 
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
-  fileUrl,
   streamUrl,
   refusal,
   put: <T = void>(path: string, body: unknown) => request<T>("PUT", path, body),

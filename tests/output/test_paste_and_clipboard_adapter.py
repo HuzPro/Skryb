@@ -58,6 +58,20 @@ class TestPasteAndClipboardAdapterOutput:
 
         sleeper.sleep.assert_called_once()
 
+    def test_polls_briefly_when_another_window_holds_the_clipboard_open(self) -> None:
+        owners = iter([101, 101, 0])
+        sleeper = MagicMock(spec=Sleeper)
+        adapter = PasteAndClipboardAdapter(
+            sleeper=sleeper,
+            writer=MagicMock(spec=ClipboardWriter),
+            key_sender=MagicMock(spec=KeySender),
+            clipboard_owner=lambda: next(owners, 0),
+        )
+
+        adapter.output("queued text")
+
+        assert sleeper.sleep.call_count == 3
+
     def test_reports_the_paste_right_after_ctrl_v_goes_out(self):
         calls = MagicMock()
         writer = MagicMock(spec=ClipboardWriter)

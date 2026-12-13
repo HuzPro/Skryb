@@ -1,6 +1,6 @@
 import { Plus, X } from "lucide-react";
 import { useState } from "react";
-import { Card, ChoiceCards, PageBody, PageTitle, Row, Rows, Section } from "../components/parts";
+import { Card, ChoiceCards, PageBody, PageTitle, Row, Rows, Section, TwoColumnGrid } from "../components/parts";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
@@ -68,6 +68,7 @@ export function OutputPage() {
         />
       </Section>
 
+      <TwoColumnGrid>
       <Section
         title="Paste method per app"
         note="For apps that ignore Ctrl+V: add the app's .exe name and how to paste into it. mintty needs none."
@@ -119,6 +120,7 @@ export function OutputPage() {
           </Row>
         </Rows>
       </Section>
+      </TwoColumnGrid>
     </PageBody>
   );
 }

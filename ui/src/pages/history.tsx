@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Copy, Download, FileDown, Play, RotateCcw, Search, SlidersHorizontal, Square, Trash2, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -12,9 +12,10 @@ import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
+import { isDirty } from "../lib/draft";
 import { hasArabic } from "../lib/english";
 import { chooseFolder, chooseSavePath, copyText } from "../lib/platform";
-import { HISTORY_PAGE, queries } from "../lib/queries";
+import { queries } from "../lib/queries";
 import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
 import { byUse } from "../lib/telemetry";
@@ -26,12 +27,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAY_HEIGHT = 30;
 const ROW_HEIGHT = 52;
-// Each listed entry costs the core a disk check for its recording, so the list opens on PAGE_SIZE and asks
-// for MORE whenever the last LOAD_AHEAD rows come into view. Show all asks for every one at once.
-const PAGE_SIZE = HISTORY_PAGE;
-const MORE = 100;
-const LOAD_AHEAD = 8;
-const ALL = 1_000_000;
+const LOAD_AHEAD = 15;
 /** The list beside the reader: as wide as it was last dragged, within these, and never leaving the reader less than its least. */
 export const LIST = { standard: 340, least: 240, most: 900 };
 const READER_LEAST = 320;
@@ -148,9 +144,10 @@ function EnglishText({ text }: { text: string }) {
 
 /** What History keeps, for how long and where, and deleting all of it; opened from the page's settings button. */
 function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { settings, editSettings, confirm } = useStore();
+  const { settings, editSettings, saveSettings, confirm } = useStore();
   const app = useAppInfo();
   const [note, setNote] = useState({ text: "", error: false });
+  const [saving, setSaving] = useState(false);
   useServerEvent((name, data) => {
     if (name !== "history") return;
     const event = data as { event?: string; error?: string };
@@ -230,9 +227,24 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
           </Row>
         </div>
         <DialogFooter className="items-center">
-          <DialogDescription className="mr-auto text-[12.5px]">{note.error ? "" : note.text || "Changes take effect once you save them."}</DialogDescription>
-          <Button data-track="settings-done" onClick={onClose}>
-            Done
+          <DialogDescription className="mr-auto text-[12.5px]">
+            {note.error ? "" : note.text || (isDirty(settings) ? "Click Save to apply your changes." : "History settings are saved.")}
+          </DialogDescription>
+          <Button
+            data-track="settings-done"
+            disabled={saving}
+            onClick={async () => {
+              if (isDirty(settings)) {
+                setSaving(true);
+                const ok = await saveSettings();
+                setSaving(false);
+                if (ok) onClose();
+              } else {
+                onClose();
+              }
+            }}
+          >
+            {saving ? "Saving..." : isDirty(settings) ? "Save" : "Done"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -245,12 +257,9 @@ export function HistoryPage() {
   const client = useQueryClient();
   const [query, setQuery] = useState("");
   const search = useDebounced(query.trim(), 150);
-  const [shown, setShown] = useState({ search, limit: PAGE_SIZE });
-  const limit = shown.search === search ? shown.limit : PAGE_SIZE;
-  const history = useQuery({ ...queries.history(search, limit), placeholderData: keepPreviousData });
-  const entries = useMemo(() => history.data ?? [], [history.data]);
-  // Fewer than asked for means the end; previous data shown while more load is always fewer.
-  const hasMore = entries.length === limit;
+  const history = useInfiniteQuery({ ...queries.historyList(search), placeholderData: keepPreviousData });
+  const entries = useMemo(() => history.data?.pages.flat() ?? [], [history.data]);
+  const hasMore = Boolean(history.hasNextPage);
   const items = useMemo(() => groupByDay(entries, new Date(), (entry) => entry.at), [entries]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [retries, setRetries] = useState<Record<string, Retry>>({});
@@ -273,11 +282,24 @@ export function HistoryPage() {
   // The last row in view, not the last one drawn: rows drawn ahead of the scroll must not fetch the next page on their own.
   const lastInView = virtualizer.range?.endIndex ?? 0;
   useEffect(() => {
-    if (hasMore && lastInView >= items.length - LOAD_AHEAD) setShown({ search, limit: limit + MORE });
-  }, [hasMore, lastInView, items.length, search, limit]);
+    if (hasMore && !history.isFetchingNextPage && lastInView >= items.length - LOAD_AHEAD) {
+      void history.fetchNextPage();
+    }
+  }, [hasMore, history.isFetchingNextPage, history.fetchNextPage, lastInView, items.length]);
+
+  useEffect(() => {
+    if (!exportNote.text || exportNote.error) return;
+    const timer = setTimeout(() => setExportNote({ text: "", error: false }), 5000);
+    return () => clearTimeout(timer);
+  }, [exportNote]);
 
   // The newest dictation shows until another is picked, and when the picked one is no longer listed.
-  const selected = entries.find((entry) => entry.id === selectedId) ?? entries[0] ?? null;
+  const listedSelected = entries.find((entry) => entry.id === selectedId) ?? entries[0] ?? null;
+  const detail = useQuery({
+    ...queries.historyEntry(listedSelected?.id ?? ""),
+    enabled: Boolean(listedSelected?.id),
+  }).data;
+  const selected = detail && detail.id === listedSelected?.id ? detail : listedSelected;
   const retry = selected ? retries[selected.id] : undefined;
 
   useServerEvent((name, data) => {
@@ -417,10 +439,10 @@ export function HistoryPage() {
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input aria-label="Search history" placeholder="Search dictations" className="pl-8" value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
-        <Button variant="outline" size="icon" className="size-8" data-track="export" aria-label={search ? "Export results" : "Export history"} title={search ? "Export results" : "Export history"} disabled={!entries.length} onClick={() => void exportAll()}>
+        <Button variant="outline" size="icon" data-track="export" aria-label={search ? "Export results" : "Export history"} title={search ? "Export results" : "Export history"} disabled={!entries.length} onClick={() => void exportAll()}>
           <FileDown />
         </Button>
-        <Button variant="outline" size="icon" className="size-8" data-track="settings" aria-label="History settings" title="History settings" onClick={() => setSettingsOpen(true)}>
+        <Button variant="outline" size="icon" data-track="settings" aria-label="History settings" title="History settings" onClick={() => setSettingsOpen(true)}>
           <SlidersHorizontal />
         </Button>
       </div>
@@ -443,7 +465,15 @@ export function HistoryPage() {
             className="-right-[6px] rounded-full after:absolute after:top-1/2 after:left-1/2 after:h-7 after:w-0.5 after:-translate-x-1/2 after:-translate-y-1/2 after:rounded-full after:bg-input"
           />
           <Card className="relative flex h-full flex-col overflow-hidden">
-            <div ref={listRef} role="listbox" aria-label="Dictations" tabIndex={0} onKeyDown={moveSelection} className="min-h-0 flex-1 overflow-y-auto outline-none">
+            <div
+              ref={listRef}
+              role="listbox"
+              aria-label="Dictations"
+              aria-activedescendant={selected ? `history-opt-${selected.id}` : undefined}
+              tabIndex={0}
+              onKeyDown={moveSelection}
+              className="min-h-0 flex-1 overflow-y-auto outline-none"
+            >
               <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map((row) => {
                   const item = items[row.index];
@@ -462,6 +492,7 @@ export function HistoryPage() {
                   return (
                     <div
                       key={row.key}
+                      id={`history-opt-${entry.id}`}
                       role="option"
                       data-track="row"
                       aria-selected={active}
@@ -487,10 +518,10 @@ export function HistoryPage() {
             {/* Centred, under a rule that stops short of the edges: the card's corners are round, and anything set in them is squeezed. */}
             {entries.length ? (
               <div className="mx-4 flex h-9 shrink-0 items-center justify-center gap-2 border-t text-[11.5px] text-muted-foreground tabular-nums">
-                {hasMore ? `Newest ${entries.length.toLocaleString()} shown` : `All ${entries.length.toLocaleString()} shown`}
-                {hasMore ? (
-                  <Button variant="link" className="text-[11.5px]" data-track="show-all" onClick={() => setShown({ search, limit: ALL })}>
-                    Show all
+                {history.isFetchingNextPage ? "Loading more…" : hasMore ? `Showing ${entries.length.toLocaleString()} · scroll for more` : `All ${entries.length.toLocaleString()} shown`}
+                {hasMore && !history.isFetchingNextPage ? (
+                  <Button variant="link" className="text-[11.5px]" data-track="load-more" onClick={() => void history.fetchNextPage()}>
+                    Load more
                   </Button>
                 ) : null}
               </div>

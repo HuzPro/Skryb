@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from skryb.recording.audio_segment import AudioSegment
-from skryb.recording.speech_level import boost_quiet_speech
+from skryb.recording.speech_level import boost_quiet_speech, is_silent_or_accidental_tap
 
 
 def _speech(peak: float, seconds: float = 2.0, noise: float = 0.0) -> AudioSegment:
@@ -74,3 +74,15 @@ class TestBoostQuietSpeech:
         audio = AudioSegment(data=data, sample_rate=16000)
 
         assert boost_quiet_speech(audio) is audio
+
+
+class TestSilentOrAccidentalTap:
+    def test_skips_brief_taps_all_zero_buffers_and_short_silent_clips(self) -> None:
+        assert is_silent_or_accidental_tap(_speech(0.2, seconds=0.15))
+        assert is_silent_or_accidental_tap(_speech(0.2, seconds=0.24))
+        assert is_silent_or_accidental_tap(_speech(0.005, seconds=1.5))
+        assert is_silent_or_accidental_tap(AudioSegment(data=np.zeros(16000 * 5, dtype=np.float32), sample_rate=16000))
+
+    def test_keeps_real_quiet_speech_two_seconds_or_longer_and_ordinary_short_speech(self) -> None:
+        assert not is_silent_or_accidental_tap(_speech(0.005, seconds=2.5))
+        assert not is_silent_or_accidental_tap(_speech(0.05, seconds=0.35))

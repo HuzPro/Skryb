@@ -261,16 +261,44 @@ def _usage(history):
 
     def total(entries):
         kept = [entry for entry in entries if not entry["status"]]
+        not_saved = sum(1 for entry in entries if entry["status"] == "Not saved")
         return {"words": sum(words(entry) for entry in kept),
-                "seconds": round(sum(entry["audio_seconds"] for entry in kept), 1), "dictations": len(kept),
-                "lost_seconds": round(sum(entry["audio_seconds"] for entry in entries if entry["status"] in lost), 1)}
+                "seconds": round(sum(entry["audio_seconds"] for entry in kept), 1),
+                "dictations": len(kept) + not_saved,
+                "lost_seconds": round(sum(entry["audio_seconds"] for entry in entries if entry["status"] in lost), 1),
+                "not_saved": not_saved}
 
     monday = today - timedelta(days=today.weekday())
     first = today - timedelta(days=29)
+    first_week = monday - timedelta(weeks=11)
+    month_names = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    total_months = today.year * 12 + (today.month - 1)
+    month_pairs = [(y, m + 1) for y, m in (divmod(total_months - o, 12) for o in range(11, -1, -1))]
+    month_index = {pair: idx for idx, pair in enumerate(month_pairs)}
     by_day = {}
+    secs_by_day = {}
+    weeks_w, weeks_s = [0] * 12, [0.0] * 12
+    months_w, months_s = [0] * 12, [0.0] * 12
+    heatmap = [[0] * 24 for _ in range(7)]
     for day, entry in dated:
+        local_dt = datetime.fromisoformat(entry["at"]).astimezone()
         if not entry["status"]:
-            by_day[day] = by_day.get(day, 0) + words(entry)
+            w = words(entry)
+            s = entry["audio_seconds"]
+            by_day[day] = by_day.get(day, 0) + w
+            secs_by_day[day] = secs_by_day.get(day, 0.0) + s
+            heatmap[day.weekday()][local_dt.hour] += 1
+            if first_week <= day <= today:
+                wi = (day - first_week).days // 7
+                if 0 <= wi < 12:
+                    weeks_w[wi] += w
+                    weeks_s[wi] += s
+            mi = month_index.get((day.year, day.month))
+            if mi is not None:
+                months_w[mi] += w
+                months_s[mi] += s
+        elif entry["status"] == "Not saved":
+            heatmap[day.weekday()][local_dt.hour] += 1
     dictated = {day for day, entry in dated if entry["status"] in ("", "Not saved")}
     day = today if today in dictated else today - timedelta(days=1)
     streak = 0
@@ -301,6 +329,14 @@ def _usage(history):
         "streak": streak,
         "longest_streak": longest,
         "days": [by_day.get(first + timedelta(days=offset), 0) for offset in range(30)],
+        "days_seconds": [round(secs_by_day.get(first + timedelta(days=offset), 0.0), 1) for offset in range(30)],
+        "weeks_words": weeks_w,
+        "weeks_seconds": [round(v, 1) for v in weeks_s],
+        "months_words": months_w,
+        "months_seconds": [round(v, 1) for v in months_s],
+        "month_labels": [month_names[m - 1] for _y, m in month_pairs],
+        "heatmap": heatmap,
+        "today_date": today.isoformat(),
         "usual_day": round(median(earlier)) if len(earlier) >= 5 else None,
         "usual_week": round(median(weeks)) if len(weeks) >= 2 else None,
         "typical_words": round(median(words(entry) for entry in recent_kept)) if recent_kept else None,
@@ -1213,9 +1249,18 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and rest == ["usage"]:
             self._send(200, _usage(core.history))
             return
+        if method == "GET" and len(rest) == 1:
+            entry = next((e for e in core.history if e["id"] == rest[0]), None)
+            if entry is None:
+                self._error(404, "That dictation is gone.")
+                return
+            self._send(200, entry)
+            return
         if method == "GET":
+            offset = int(query.get("offset", ["0"])[0]) if query.get("offset", ["0"])[0].isdigit() else 0
             limit = query.get("limit", [""])[0]
-            self._send(200, found[:int(limit)] if limit.isdigit() else found)
+            sliced = found[offset:]
+            self._send(200, sliced[:int(limit)] if limit.isdigit() else sliced)
             return
         if method == "POST" and rest == ["export"]:
             self._send(200, {"rows": len(found)})

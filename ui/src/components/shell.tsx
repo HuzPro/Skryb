@@ -128,7 +128,7 @@ export function ModeToggle({ mode, onChange, recording }: { mode: Mode; onChange
     <div role="radiogroup" aria-label="Mode" onKeyDown={keys} className="relative grid h-8 grid-cols-2 rounded-[calc(var(--r-button)+3px)] bg-muted p-[3px]">
       <span
         aria-hidden
-        className="absolute inset-y-[3px] left-[3px] w-[calc(50%-3px)] transition-transform duration-[var(--page-dur)] rounded-button border border-edge bg-card shadow-xs"
+        className="absolute inset-y-[3px] left-[3px] w-[calc(50%-3px)] transition-transform duration-[var(--page-dur)] rounded-button border border-edge bg-[var(--thumb-seg)] shadow-xs"
         style={{ transform: `translateX(${at * 100}%)` }}
       />
       {MODES.map(({ value, label, icon: Icon, tip }, index) => {
@@ -160,7 +160,7 @@ export function ModeToggle({ mode, onChange, recording }: { mode: Mode; onChange
               id={`${tipId}-${value}`}
               role="tooltip"
               className={cn(
-                "surface pointer-events-none absolute top-full z-30 mt-2 w-max rounded-md border border-edge bg-popover px-2 py-1 text-[12px] font-normal text-foreground opacity-0 shadow-lg transition-opacity delay-0 group-hover:opacity-100 group-hover:delay-300 group-focus-visible:opacity-100",
+                "surface-float pointer-events-none absolute top-full z-30 mt-2 w-max rounded-md border border-edge bg-popover px-2 py-1 text-[12px] font-normal text-foreground opacity-0 shadow-lg transition-opacity delay-0 group-hover:opacity-100 group-hover:delay-300 group-focus-visible:opacity-100",
                 index === 0 ? "-left-[3px]" : "-right-[3px]",
               )}
             >
@@ -174,8 +174,8 @@ export function ModeToggle({ mode, onChange, recording }: { mode: Mode; onChange
 }
 
 export const SIDEBAR = { standard: 212, least: 180, most: 520 };
-// The page beside the sidebar keeps at least this much of the window.
-const PAGE_ROOM = 420;
+// The page beside the sidebar keeps enough room for History's list and reader without crushing either.
+const PAGE_ROOM = 600;
 const SIDEBAR_WIDTH = "sidebar-width";
 
 type WidthMemory = Pick<Storage, "getItem" | "setItem">;
@@ -371,7 +371,7 @@ export function Sidebar({
   const app = useAppInfo();
   const settingsOpen = pathname === "/updates";
   return (
-    <aside style={{ width }} className="surface relative flex shrink-0 flex-col border-r border-[var(--sidebar-edge)] bg-sidebar">
+    <aside style={{ width }} className="surface-float relative flex shrink-0 flex-col border-r border-[var(--sidebar-edge)] bg-sidebar">
       <ResizeEdge
         label="Sidebar width"
         width={width}
@@ -404,7 +404,7 @@ export function Sidebar({
               aria-current={active ? "page" : undefined}
               className={cn(
                 "flex h-8 items-center gap-2.5 rounded-nav px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-                active && "bg-card font-medium text-foreground shadow-[0_0_0_1px_var(--edge)] hover:bg-card",
+                active && "bg-[var(--nav-active)] font-medium text-foreground shadow-[0_0_0_1px_var(--edge)] hover:bg-[var(--nav-active)]",
               )}
             >
               <Icon className="size-4" />
@@ -440,6 +440,12 @@ export function SaveBar() {
   const dirty = isDirty(settings);
   const open = dirty || savePhase !== "idle" || Boolean(saveError);
   const busy = savePhase !== "idle";
+  useEffect(() => {
+    document.documentElement.style.setProperty("--save-bar-pad", open ? "72px" : "0px");
+    return () => {
+      document.documentElement.style.setProperty("--save-bar-pad", "0px");
+    };
+  }, [open]);
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-6">
       <div
@@ -447,7 +453,7 @@ export function SaveBar() {
         aria-hidden={!open}
         inert={!open}
         className={cn(
-          "surface spring flex w-full max-w-[720px] items-center gap-3 rounded-xl border border-edge bg-popover py-2 pr-2 pl-4 shadow-lg",
+          "surface-float spring flex w-full max-w-[720px] items-center gap-3 rounded-xl border border-edge bg-popover py-2 pr-2 pl-4 shadow-lg",
           open ? "pointer-events-auto" : "translate-y-3 scale-[0.98] opacity-0",
         )}
       >
@@ -474,7 +480,7 @@ export function SaveBar() {
 
 export function ConnectionBanner({ onQuit }: { onQuit: () => void }) {
   return (
-    <div role="alert" className="surface enter-fade relative z-10 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-popover px-4 py-2.5 shadow-md">
+    <div role="alert" className="surface-float enter-fade relative z-10 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-popover px-4 py-2.5 shadow-md">
       <CircleAlert className="size-4 shrink-0 text-destructive" />
       <span className="flex-1 text-[13px] font-medium">Skryb is not running</span>
       <span className="text-[12.5px] text-muted-foreground">Start it from the Start menu, then this window reconnects.</span>

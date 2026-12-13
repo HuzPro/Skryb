@@ -51,7 +51,7 @@ def has_audio(entry: HistoryEntry) -> bool:
     return entry.audio_path is not None and entry.audio_path.is_file()
 
 
-def history_entry_json(entry: HistoryEntry) -> Json:
+def history_entry_json(entry: HistoryEntry, *, check_audio: bool = True) -> Json:
     return {
         "id": entry_id(entry),
         "at": entry.at.astimezone().isoformat(timespec="seconds"),
@@ -59,7 +59,7 @@ def history_entry_json(entry: HistoryEntry) -> Json:
         "audio_seconds": entry.audio_seconds,
         "status": entry.status,
         "error": entry.error,
-        "has_audio": has_audio(entry),
+        "has_audio": has_audio(entry) if check_audio else entry.audio_path is not None,
         "typed": entry.typed,
     }
 
@@ -70,6 +70,7 @@ def usage_json(usage: Usage) -> Json:
         "seconds": round(usage.seconds, 1),
         "dictations": usage.dictations,
         "lost_seconds": round(usage.lost_seconds, 1),
+        "not_saved": usage.not_saved,
     }
 
 
@@ -83,6 +84,14 @@ def usage_report_json(report: UsageReport) -> Json:
         "streak": report.streak,
         "longest_streak": report.longest_streak,
         "days": list(report.days),
+        "days_seconds": list(report.days_seconds),
+        "weeks_words": list(report.weeks_words),
+        "weeks_seconds": list(report.weeks_seconds),
+        "months_words": list(report.months_words),
+        "months_seconds": list(report.months_seconds),
+        "month_labels": list(report.month_labels),
+        "heatmap": [list(row) for row in report.heatmap],
+        "today_date": report.today_date,
         "usual_day": report.usual_day,
         "usual_week": report.usual_week,
         "typical_words": report.typical_words,

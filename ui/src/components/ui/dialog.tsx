@@ -10,7 +10,7 @@ export function DialogContent({ className, children, ...props }: React.Component
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[var(--overlay)] data-[state=closed]:exit-fade data-[state=open]:enter-fade" />
       <DialogPrimitive.Content
         className={cn(
-          "surface fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[min(460px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl border border-edge bg-popover p-5 shadow-2xl outline-none data-[state=closed]:exit-pop data-[state=open]:enter-pop",
+          "surface-float fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[min(460px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl border border-edge bg-popover p-5 shadow-2xl outline-none data-[state=closed]:exit-pop data-[state=open]:enter-pop",
           className,
         )}
         {...props}

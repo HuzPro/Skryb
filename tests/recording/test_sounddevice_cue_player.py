@@ -78,6 +78,20 @@ class TestHandingTheCueToTheDevice:
         first, second = device.opened
         assert first.closed and not second.closed
 
+    def test_async_playback_returns_without_blocking_and_plays_on_the_worker_thread(self, device) -> None:  # noqa: ANN001
+        import time
+
+        player = SoundDeviceCuePlayer(async_playback=True)
+        player.warm_in_background()
+        player.play_ready()
+
+        deadline = time.monotonic() + 2.0
+        while not device.opened and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert len(device.opened) == 1
+        assert device.opened[0].finished
+
 
 class TestFeedingTheDevice:
     def test_a_cue_goes_out_block_by_block_then_silence_and_the_stream_ends_on_its_last_sample(self) -> None:

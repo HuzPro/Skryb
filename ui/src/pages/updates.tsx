@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { AgentAccess } from "../components/agents";
 import { installDescription, installTitle, useInstall } from "../components/install";
-import { PAGE_TITLE, PageBody, ProgressBar, Row, Rows, Section, Segmented } from "../components/parts";
+import { PAGE_TITLE, PageBody, ProgressBar, Row, Rows, Section, Segmented, TwoColumnGrid } from "../components/parts";
 import { useAppInfo } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
@@ -271,14 +271,17 @@ export function SettingsPage() {
     return (
       <PageBody>
         {tabs}
-        <UsageData />
-        <AgentAccess />
+        <TwoColumnGrid>
+          <UsageData />
+          <AgentAccess />
+        </TwoColumnGrid>
       </PageBody>
     );
   }
   return (
     <PageBody>
       {tabs}
+      <TwoColumnGrid>
       <Section title="Appearance">
         <Rows>
           <Row title="Mode">
@@ -305,6 +308,7 @@ export function SettingsPage() {
         </Rows>
       </Section>
 
+      <div>
       <Section title="Updates">
         <Rows>
           <Row
@@ -363,6 +367,8 @@ export function SettingsPage() {
           </Row>
         </Rows>
       </Section>
+      </div>
+      </TwoColumnGrid>
     </PageBody>
   );
 }

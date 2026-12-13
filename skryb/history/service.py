@@ -82,9 +82,12 @@ class HistoryService:
             daemon=True,
         ).start()
 
-    def entries(self, query: str = "", limit: int | None = None) -> list[HistoryEntry]:
-        """The newest *limit* (all by default) whose text holds *query*, ignoring case."""
-        return filter_entries(self._index.load(self._dir), query)[:limit]
+    def entries(self, query: str = "", limit: int | None = None, offset: int = 0) -> list[HistoryEntry]:
+        """Up to *limit* (all by default) entries starting at *offset* whose text holds *query*."""
+        filtered = filter_entries(self._index.load(self._dir), query)
+        if offset > 0:
+            filtered = filtered[offset:]
+        return filtered[:limit]
 
     def usage(self) -> UsageReport:
         """Home's numbers, the days counted in local time."""
@@ -95,7 +98,12 @@ class HistoryService:
                 cached = self._usage_cache
                 if cached is not None and cached[0] == sig and cached[1] == today:
                     return cached[2]
-        computed = report(all_entries, today, lambda entry: entry.at.astimezone().date())
+        computed = report(
+            all_entries,
+            today,
+            lambda entry: entry.at.astimezone().date(),
+            local_time_of=lambda entry: entry.at.astimezone(),
+        )
         if sig is not None:
             with self._usage_lock:
                 self._usage_cache = (sig, today, computed)

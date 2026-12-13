@@ -393,7 +393,7 @@ function Strip({ player, lines, names, selection, className }: { player: Player;
       {off ? null : <div ref={head} className="pointer-events-none absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground shadow-[0_0_0_1px_var(--card)]" />}
       {hover ? (
         <div
-          className="surface pointer-events-none absolute bottom-full z-10 mb-2 -translate-x-1/2 rounded-md border border-edge bg-popover px-2 py-0.5 text-[11.5px] whitespace-nowrap shadow-lg tabular-nums"
+          className="surface-float pointer-events-none absolute bottom-full z-10 mb-2 -translate-x-1/2 rounded-md border border-edge bg-popover px-2 py-0.5 text-[11.5px] whitespace-nowrap shadow-lg tabular-nums"
           style={{ left: `clamp(3rem, ${hover.x}px, calc(100% - 3rem))` }}
         >
           {formatDuration(hover.time)}

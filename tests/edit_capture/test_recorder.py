@@ -7,7 +7,7 @@ from skryb.edit_capture.recorder import (
     IDLE_TIMEOUT,
     EditRecorder,
 )
-from skryb.edit_capture.replay import KeyStroke
+from skryb.edit_capture.replay import EditFlag, KeyStroke
 from skryb.edit_capture.window import ForegroundWindow
 
 pytestmark = pytest.mark.unit
@@ -224,6 +224,27 @@ class TestClosingABlock:
         recording.recorder.dispose()
 
         assert recording.of_kind("sent")[0]["reason"] == "shutdown"
+
+    def test_records_unchanged_until_click_when_mouse_click_ends_an_untouched_paste(self) -> None:
+        recording = _Recording()
+        recording.paste("Is this working.")
+
+        recording.recorder.abandon(EditFlag.MOUSE_CLICK)
+
+        sent = recording.of_kind("sent")[0]
+        assert sent["reliable"] is False
+        assert sent["unchanged_until_click"] is True
+
+    def test_omits_unchanged_until_click_when_keys_were_typed_before_the_click(self) -> None:
+        recording = _Recording()
+        recording.paste("Is this working.")
+        recording.type_text("?")
+
+        recording.recorder.abandon(EditFlag.MOUSE_CLICK)
+
+        sent = recording.of_kind("sent")[0]
+        assert sent["reliable"] is False
+        assert "unchanged_until_click" not in sent
 
     def test_should_write_nothing_on_shutdown_without_a_block(self):
         recording = _Recording()

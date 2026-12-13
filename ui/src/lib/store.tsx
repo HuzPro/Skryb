@@ -32,6 +32,14 @@ const DICTIONARY_SAVE_DELAY_MS = 500;
 
 type Reducer<T> = (state: Draft<T> | null, action: DraftAction<T>) => Draft<T> | null;
 
+interface DictionaryStore {
+  dictionary: Draft<Dictionary> | null;
+  dispatchDictionary: (action: DraftAction<Dictionary>) => void;
+  /** Saves the dictionary now if it has changed; "" when it is saved, else why not. */
+  flushDictionary: () => Promise<string>;
+  dictionarySave: DictionarySave;
+}
+
 interface Store {
   settings: Draft<Settings> | null;
   editSettings: (update: (settings: Settings) => Settings) => void;
@@ -41,11 +49,9 @@ interface Store {
   saveNote: string;
   saveError: string;
   dismissSaveError: () => void;
-  dictionary: Draft<Dictionary> | null;
-  dispatchDictionary: (action: DraftAction<Dictionary>) => void;
   /** Saves the dictionary now if it has changed; "" when it is saved, else why not. */
+  dispatchDictionary: (action: DraftAction<Dictionary>) => void;
   flushDictionary: () => Promise<string>;
-  dictionarySave: DictionarySave;
   anyDirty: () => boolean;
   prompt: Prompt | null;
   closePrompt: () => void;
@@ -56,11 +62,18 @@ interface Store {
 }
 
 const StoreContext = createContext<Store | null>(null);
+const DictionaryStoreContext = createContext<DictionaryStore | null>(null);
 const StoreRefContext = createContext<RefObject<Store> | null>(null);
 
 export function useStore(): Store {
   const store = useContext(StoreContext);
   if (!store) throw new Error("useStore outside StoreProvider");
+  return store;
+}
+
+export function useDictionaryStore(): DictionaryStore {
+  const store = useContext(DictionaryStoreContext);
+  if (!store) throw new Error("useDictionaryStore outside StoreProvider");
   return store;
 }
 
@@ -225,6 +238,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const dictionaryStore = useMemo<DictionaryStore>(
+    () => ({
+      dictionary,
+      dispatchDictionary: changeDictionary,
+      flushDictionary,
+      dictionarySave,
+    }),
+    [dictionary, changeDictionary, flushDictionary, dictionarySave],
+  );
+
   const store = useMemo<Store>(
     () => ({
       settings,
@@ -238,10 +261,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       saveNote,
       saveError,
       dismissSaveError: () => setSaveError(""),
-      dictionary,
       dispatchDictionary: changeDictionary,
       flushDictionary,
-      dictionarySave,
       anyDirty,
       prompt,
       closePrompt: () => setPrompt(null),
@@ -250,7 +271,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       withLicense,
       saveAll,
     }),
-    [settings, saveSettings, savePhase, saveNote, saveError, dictionary, changeDictionary, flushDictionary, dictionarySave, anyDirty, prompt, confirm, askUnsaved, withLicense, saveAll],
+    [settings, saveSettings, savePhase, saveNote, saveError, changeDictionary, flushDictionary, anyDirty, prompt, confirm, askUnsaved, withLicense, saveAll],
   );
 
   const storeRef = useRef(store);
@@ -258,7 +279,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   return (
     <StoreRefContext.Provider value={storeRef}>
-      <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
+      <StoreContext.Provider value={store}>
+        <DictionaryStoreContext.Provider value={dictionaryStore}>{children}</DictionaryStoreContext.Provider>
+      </StoreContext.Provider>
     </StoreRefContext.Provider>
   );
 }

@@ -20,6 +20,9 @@ const SHOW_ANYWAY_AFTER: Duration = Duration::from_secs(4);
 // and the window the old version hands over to the new one.
 const PROGRESS_FILE: &str = "install-progress.json";
 const WINDOW_FILE: &str = "window.json";
+const BOUNDS_FILE: &str = "window-bounds.json";
+const MIN_WINDOW_WIDTH: u32 = 880;
+const MIN_WINDOW_HEIGHT: u32 = 600;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct LaunchArgs {
@@ -87,6 +90,53 @@ fn take_saved_window(updates_dir: &Path) -> Option<SavedWindow> {
         .filter(|saved| saved.width > 0 && saved.height > 0)
 }
 
+/// Persisted window position and size across normal restarts.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct WindowBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+fn load_window_bounds(dir: &Path) -> Option<WindowBounds> {
+    let text = std::fs::read_to_string(dir.join(BOUNDS_FILE)).ok()?;
+    serde_json::from_str::<WindowBounds>(&text)
+        .ok()
+        .filter(|b| b.width >= MIN_WINDOW_WIDTH && b.height >= MIN_WINDOW_HEIGHT && b.width <= 16384 && b.height <= 16384)
+}
+
+fn save_window_bounds(dir: &Path, bounds: &WindowBounds) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let partial = dir.join(format!("{BOUNDS_FILE}.partial"));
+    std::fs::write(&partial, serde_json::to_vec(bounds)?)?;
+    std::fs::rename(&partial, dir.join(BOUNDS_FILE))
+}
+
+fn capture_and_persist_bounds(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Ok(dir) = app.path().app_local_data_dir() else {
+        return;
+    };
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    if size.width < MIN_WINDOW_WIDTH || size.height < MIN_WINDOW_HEIGHT {
+        return;
+    }
+    let bounds = WindowBounds {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        maximized: window.is_maximized().unwrap_or(false),
+    };
+    let _ = save_window_bounds(&dir, &bounds);
+}
+
 /// Written beside and renamed over, so the new version never reads half a file.
 fn save_window(updates_dir: &Path, saved: &SavedWindow) -> std::io::Result<()> {
     let partial = updates_dir.join(format!("{WINDOW_FILE}.partial"));
@@ -111,7 +161,8 @@ fn launch_args(launch: tauri::State<'_, Launch>) -> LaunchArgs {
 
 /// Hides the warm window into low-memory standby instead of tearing down WebView2.
 #[tauri::command]
-fn hide_window(window: tauri::WebviewWindow, hidden: tauri::State<'_, Hidden>) {
+fn hide_window(app: tauri::AppHandle, window: tauri::WebviewWindow, hidden: tauri::State<'_, Hidden>) {
+    capture_and_persist_bounds(&app, &window);
     hidden.0.store(true, Ordering::Relaxed);
     let _ = window.hide();
     set_memory_level(&window, true);
@@ -253,7 +304,8 @@ pub fn run() {
         scroll: saved.scroll,
     });
     // Maximising a hidden window shows it at once, so it waits for the page to load.
-    let maximize_on_show = AtomicBool::new(saved.as_ref().is_some_and(|saved| saved.maximized));
+    let maximize_on_show = std::sync::Arc::new(AtomicBool::new(saved.as_ref().is_some_and(|saved| saved.maximized)));
+    let maximize_in_setup = maximize_on_show.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let args = parse_args(&argv);
@@ -276,12 +328,35 @@ pub fn run() {
                 if cfg!(feature = "native-titlebar") {
                     window.set_decorations(true)?;
                 }
-                if let Some(saved) = saved {
+                let initial = saved.or_else(|| {
+                    let dir = app.path().app_local_data_dir().ok()?;
+                    let b = load_window_bounds(&dir)?;
+                    Some(SavedWindow {
+                        route: String::new(),
+                        scroll: 0.0,
+                        x: b.x,
+                        y: b.y,
+                        width: b.width,
+                        height: b.height,
+                        maximized: b.maximized,
+                    })
+                });
+                if let Some(saved) = initial {
+                    if saved.maximized {
+                        maximize_in_setup.store(true, Ordering::Relaxed);
+                    }
                     // Queued rather than run here: moving the window sends it messages
                     // the event loop can't take while setup runs, and it hung there.
                     let placed = window.clone();
                     window.run_on_main_thread(move || place(&placed, &saved))?;
                 }
+                let close_app = app.handle().clone();
+                let close_window = window.clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                        capture_and_persist_bounds(&close_app, &close_window);
+                    }
+                });
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(SHOW_ANYWAY_AFTER);
@@ -374,5 +449,18 @@ mod tests {
             assert_eq!(take_saved_window(&dir), None, "{text}");
             assert!(!dir.join("window.json").exists());
         }
+    }
+
+    #[test]
+    fn persisted_window_bounds_round_trip_and_reject_undersized_values() {
+        let dir = scratch_dir("bounds");
+        let saved = WindowBounds { x: 120, y: 80, width: 1480, height: 920, maximized: false };
+        save_window_bounds(&dir, &saved).expect("saved bounds");
+        assert_eq!(load_window_bounds(&dir), Some(saved));
+        assert!(!dir.join("window-bounds.json.partial").exists());
+
+        let tiny = WindowBounds { x: 0, y: 0, width: 300, height: 200, maximized: false };
+        save_window_bounds(&dir, &tiny).expect("saved tiny");
+        assert_eq!(load_window_bounds(&dir), None);
     }
 }

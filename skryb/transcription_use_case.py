@@ -77,6 +77,10 @@ def _as_heard(text: str) -> str:
     return text
 
 
+def _no_prefetch() -> None:
+    return None
+
+
 class RecordAndTranscribeUseCase:
 
     def __init__(
@@ -100,6 +104,8 @@ class RecordAndTranscribeUseCase:
         terms: Callable[[], Sequence[Term]] = _no_terms,
         language: Callable[[], str] = _english,
         clean_up: Callable[[str], str] = _as_heard,
+        on_transcription_starting: Callable[[], None] = _no_prefetch,
+        is_silent: Callable[[AudioSegment], bool] | None = None,
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -161,6 +167,8 @@ class RecordAndTranscribeUseCase:
         # output chain on its way to the text box; a history retry is shown,
         # never typed, so it takes them from here.
         self._clean_up = clean_up
+        self._on_transcription_starting = on_transcription_starting
+        self._is_silent = is_silent
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
 
     def on_hotkey_activated(self) -> None:
@@ -664,6 +672,12 @@ class RecordAndTranscribeUseCase:
                 "Recording stopped: too short (%.2fs).", audio.duration_seconds
             )
             return True
+        if self._is_silent is not None and self._is_silent(audio):
+            _logger.info(
+                "Recording stopped: silent or accidental tap (%.2fs).",
+                audio.duration_seconds,
+            )
+            return True
         return False
 
     def _do_transcription(self, audio: AudioSegment, requested_at: datetime) -> None:
@@ -683,6 +697,7 @@ class RecordAndTranscribeUseCase:
             )
 
     def _transcribe_and_publish(self, audio: AudioSegment, requested_at: datetime) -> None:
+        self._on_transcription_starting()
         result = self._transcribe(audio)
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.

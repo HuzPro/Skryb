@@ -211,6 +211,24 @@ class TestSoundDeviceAdapterLiveFrames:
 
         assert received == []
 
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_waits_for_tail_seconds_before_stopping_so_final_syllables_are_captured(self, mock_sd) -> None:
+        slept: list[float] = []
+
+        def sleep_and_feed(seconds: float) -> None:
+            slept.append(seconds)
+            _feed(mock_sd, np.full((512, 1), 0.25, dtype=np.float32))
+
+        adapter = SoundDeviceAdapter(sample_rate=16000, tail_seconds=0.15, sleeper=sleep_and_feed)
+        adapter.start_recording()
+        _feed(mock_sd, np.full((1024, 1), 0.1, dtype=np.float32))
+
+        result = adapter.stop_recording()
+
+        assert slept == [0.15]
+        assert result is not None
+        assert result.sample_count == 1536
+
 
 class TestSoundDeviceAdapterDispose:
     @patch("skryb.recording.sounddevice_adapter.sd")

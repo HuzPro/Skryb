@@ -1,15 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check as CheckIcon, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Card, InlineError, PageBody, PageTitle, Row, Rows, Section } from "../components/parts";
+import { ArrowRight, Check as CheckIcon, LoaderCircle, Pencil, Plus, Trash2, Undo2, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Card, InlineError, PageBody, PageTitle, Row, Rows, Section, TwoColumnGrid } from "../components/parts";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
-import { useStore, useSyncedDraft, type DictionarySave } from "../lib/store";
+import { useDictionaryStore, useSyncedDraft, type DictionarySave } from "../lib/store";
 import type { Dictionary, DictionaryRule, LiteralRule, Suggestion, Term } from "../lib/types";
+import { cn } from "../lib/utils";
 
 const OPTIONS: { key: keyof Dictionary["options"]; title: string; description: string }[] = [
   { key: "remove_fillers", title: "Remove fillers", description: "Drops um, uh, erm and accidental repeats like “the the”." },
@@ -159,7 +160,7 @@ function RuleEditor({ editor, onChange, children }: { editor: Editor; onChange: 
   const literal = editor.kind === "literal";
   return (
     <div className="flex flex-col gap-2">
-      <div className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_172px] items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_108px] items-center gap-2">
         <Input
           aria-label="When I say"
           placeholder={literal ? "When I say, e.g. jason, jayson" : "Pattern, e.g. \\bteh\\b"}
@@ -253,15 +254,23 @@ export function newestFirst<T>(rules: T[]): { rule: T; index: number }[] {
 }
 
 export function DictionaryPage() {
-  const { dictionary, dispatchDictionary, flushDictionary, dictionarySave } = useStore();
+  const { dictionary, dispatchDictionary, flushDictionary, dictionarySave } = useDictionaryStore();
   const client = useQueryClient();
   const failed = useSyncedDraft<Dictionary>("dictionary", "/api/dictionary", dispatchDictionary);
   const [adding, setAdding] = useState<Editor>(EMPTY_EDITOR);
-  const [editing, setEditing] = useState<{ index: number; editor: Editor } | null>(null);
+  const [editing, setEditing] = useState<{ target: DictionaryRule; editor: Editor } | null>(null);
   const [addingTerm, setAddingTerm] = useState<TermEditor>(EMPTY_TERM);
-  const [editingTerm, setEditingTerm] = useState<{ index: number; editor: TermEditor } | null>(null);
+  const [editingTerm, setEditingTerm] = useState<{ target: Term; editor: TermEditor } | null>(null);
+  const [undo, setUndo] = useState<{ label: string; restore: () => void } | null>(null);
   const [error, setError] = useState("");
   const [termError, setTermError] = useState("");
+
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(null), 5000);
+    return () => clearTimeout(timer);
+  }, [undo]);
+
   const draft = dictionary?.draft;
   if (!draft) return <PageBody><PageTitle title="Dictionary" />{failed ? <InlineError>The dictionary could not be loaded.</InlineError> : null}</PageBody>;
 
@@ -296,6 +305,33 @@ export function DictionaryPage() {
     setTermError(problem);
     return !problem;
   };
+  const deleteTerm = (term: Term, index: number) => {
+    if (editingTerm?.target === term) setEditingTerm(null);
+    editTerms((people) => people.filter((other) => other !== term));
+    setUndo({
+      label: `Deleted “${term.written}”`,
+      restore: () =>
+        editTerms((people) => {
+          const next = [...people];
+          next.splice(Math.min(index, next.length), 0, term);
+          return next;
+        }),
+    });
+  };
+  const deleteRule = (rule: DictionaryRule, index: number) => {
+    if (editing?.target === rule) setEditing(null);
+    editRules((rules) => rules.filter((other) => other !== rule));
+    const label = rule.kind === "literal" ? rule.spoken[0] ?? rule.replacement : rule.pattern;
+    setUndo({
+      label: `Deleted “${label}”`,
+      restore: () =>
+        editRules((rules) => {
+          const next = [...rules];
+          next.splice(Math.min(index, next.length), 0, rule);
+          return next;
+        }),
+    });
+  };
   /** Settled by the core itself, after any change still on its way there, so neither undoes the other. */
   const settle = async (request: () => Promise<void>, change: (current: Dictionary) => Dictionary) => {
     try {
@@ -320,22 +356,43 @@ export function DictionaryPage() {
   return (
     <PageBody>
       <PageTitle title="Dictionary">
-        <SaveCue save={dictionarySave} onRetry={() => void flushDictionary()} />
+        <div className="flex items-center gap-3">
+          {undo ? (
+            <span role="status" className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+              <span>{undo.label}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  undo.restore();
+                  setUndo(null);
+                }}
+              >
+                <Undo2 />
+                Undo
+              </Button>
+            </span>
+          ) : null}
+          <SaveCue save={dictionarySave} onRetry={() => void flushDictionary()} />
+        </div>
       </PageTitle>
       <Section title="Cleanup">
-        <Rows>
-          {OPTIONS.map(({ key, title, description }) => (
-            <Row key={key} title={title} description={description}>
-              <Switch
-                aria-label={title}
-                checked={draft.options[key]}
-                onCheckedChange={(on) => dispatchDictionary({ type: "edit", update: (current) => ({ ...current, options: { ...current.options, [key]: on } }) })}
-              />
-            </Row>
+        <Rows className="grid @min-[960px]:grid-cols-2 @min-[960px]:divide-y-0">
+          {OPTIONS.map(({ key, title, description }, idx) => (
+            <div key={key} className={cn(idx >= 2 && "@min-[960px]:border-t", idx % 2 === 1 && "@min-[960px]:border-l")}>
+              <Row title={title} description={description}>
+                <Switch
+                  aria-label={title}
+                  checked={draft.options[key]}
+                  onCheckedChange={(on) => dispatchDictionary({ type: "edit", update: (current) => ({ ...current, options: { ...current.options, [key]: on } }) })}
+                />
+              </Row>
+            </div>
           ))}
         </Rows>
       </Section>
 
+      <TwoColumnGrid>
       <Section
         title="People and terms"
         note="Names and words to spell right in dictation and meetings. Heard-as spellings are swapped for the entry. Dictate over a selected name to switch spellings."
@@ -361,36 +418,46 @@ export function DictionaryPage() {
           </form>
           {draft.people.length ? (
             newestFirst(draft.people).map(({ rule: term, index }) =>
-              editingTerm?.index === index ? (
-                <div key={index} className="bg-muted/40 px-4 py-3">
-                  <TermFields editor={editingTerm.editor} onChange={(editor) => setEditingTerm({ index, editor })}>
+              editingTerm?.target === term ? (
+                <div key={`term-${term.written}-${index}`} className="bg-muted/40 px-4 py-3">
+                  <TermFields editor={editingTerm.editor} onChange={(editor) => setEditingTerm({ target: term, editor })}>
                     <Button size="sm" variant="ghost" onClick={() => (setEditingTerm(null), setTermError(""))}>
                       Cancel
                     </Button>
-                    <Button size="sm" onClick={async () => (await placeTerm(editingTerm.editor, index)) && setEditingTerm(null)}>
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        const liveIndex = draft.people.indexOf(term);
+                        if (liveIndex < 0) return setEditingTerm(null);
+                        if (await placeTerm(editingTerm.editor, liveIndex)) setEditingTerm(null);
+                      }}
+                    >
                       Done
                     </Button>
                   </TermFields>
                 </div>
               ) : (
-                <div key={index} className="flex items-center gap-2 px-4 py-2">
-                  <span className="truncate text-[13px] font-medium">{term.written}</span>
-                  {term.note ? <span className="truncate text-[12.5px] text-muted-foreground">{term.note}</span> : null}
-                  <span className="flex min-w-0 flex-1 flex-wrap justify-end gap-1">
+                <div key={`term-${term.written}-${index}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2">
+                  <div className="min-w-0">
+                    <span className="block truncate text-[13px] font-medium">{term.written}</span>
+                    {term.note ? <span className="block truncate text-[12px] text-muted-foreground">{term.note}</span> : null}
+                  </div>
+                  <span className="flex min-w-0 flex-wrap justify-end gap-1">
                     {term.heard_as.map((spelling) => (
                       <span key={spelling} className="chip max-w-full truncate px-1.5 py-px text-[12.5px]">
                         {spelling}
                       </span>
                     ))}
                   </span>
-                  {term.phonetic ? <Badge>Sounds alike</Badge> : null}
-                  <Button variant="ghost" size="icon" aria-label="Edit entry" onClick={() => setEditingTerm({ index, editor: termEditorFor(term) })}>
-                    <Pencil />
-                  </Button>
-                  {/* 4 px from Edit, as in the word rules below, so both lists' buttons stand in one column. */}
-                  <Button variant="ghost" size="icon" className="-ml-1" aria-label="Delete entry" onClick={() => editTerms((people) => people.filter((_, at) => at !== index))}>
-                    <Trash2 />
-                  </Button>
+                  <span className="flex items-center justify-end gap-1">
+                    {term.phonetic ? <Badge>Sounds alike</Badge> : null}
+                    <Button variant="ghost" size="icon-sm" aria-label="Edit entry" onClick={() => setEditingTerm({ target: term, editor: termEditorFor(term) })}>
+                      <Pencil />
+                    </Button>
+                    <Button variant="ghost" size="icon-sm" aria-label="Delete entry" onClick={() => deleteTerm(term, index)}>
+                      <Trash2 />
+                    </Button>
+                  </span>
                 </div>
               ),
             )
@@ -422,19 +489,26 @@ export function DictionaryPage() {
           </form>
           {draft.rules.length ? (
             newestFirst(draft.rules).map(({ rule, index }) =>
-              editing?.index === index ? (
-                <div key={index} className="bg-muted/40 px-4 py-3">
-                  <RuleEditor editor={editing.editor} onChange={(editor) => setEditing({ index, editor })}>
+              editing?.target === rule ? (
+                <div key={`rule-${rule.kind}-${rule.replacement}-${index}`} className="bg-muted/40 px-4 py-3">
+                  <RuleEditor editor={editing.editor} onChange={(editor) => setEditing({ target: rule, editor })}>
                     <Button size="sm" variant="ghost" onClick={() => (setEditing(null), setError(""))}>
                       Cancel
                     </Button>
-                    <Button size="sm" onClick={async () => (await place(editing.editor, index)) && setEditing(null)}>
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        const liveIndex = draft.rules.indexOf(rule);
+                        if (liveIndex < 0) return setEditing(null);
+                        if (await place(editing.editor, liveIndex)) setEditing(null);
+                      }}
+                    >
                       Done
                     </Button>
                   </RuleEditor>
                 </div>
               ) : (
-                <div key={index} className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_172px] items-center gap-2 px-4 py-2">
+                <div key={`rule-${rule.kind}-${rule.replacement}-${index}`} className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2">
                   <div className="flex min-w-0 flex-wrap gap-1">
                     {rule.kind === "literal" ? (
                       rule.spoken.map((alias, at) => (
@@ -455,14 +529,14 @@ export function DictionaryPage() {
                     {rule.kind === "regex" ? <Badge>Regex</Badge> : null}
                     <Switch
                       aria-label="Rule on"
-                      className="mx-1 scale-90"
+                      className="mx-1"
                       checked={rule.enabled}
-                      onCheckedChange={(enabled) => editRules((rules) => rules.map((other, at) => (at === index ? { ...other, enabled } : other)))}
+                      onCheckedChange={(enabled) => editRules((rules) => rules.map((other) => (other === rule ? { ...other, enabled } : other)))}
                     />
-                    <Button variant="ghost" size="icon" aria-label="Edit rule" onClick={() => setEditing({ index, editor: editorFor(rule) })}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Edit rule" onClick={() => setEditing({ target: rule, editor: editorFor(rule) })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon" aria-label="Delete rule" onClick={() => editRules((rules) => rules.filter((_, at) => at !== index))}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Delete rule" onClick={() => deleteRule(rule, index)}>
                       <Trash2 />
                     </Button>
                   </span>
@@ -475,6 +549,7 @@ export function DictionaryPage() {
         </Card>
         {error ? <InlineError>{error}</InlineError> : null}
       </Section>
+      </TwoColumnGrid>
     </PageBody>
   );
 }

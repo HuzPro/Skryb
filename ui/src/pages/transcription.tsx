@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { ModelCard, useModels } from "../components/models";
-import { ChoiceCards, Disclosure, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET } from "../components/parts";
+import { ChoiceCards, Disclosure, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET, TwoColumnGrid } from "../components/parts";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api } from "../lib/api";
@@ -92,6 +92,8 @@ export function TranscriptionPage() {
   return (
     <PageBody>
       <PageTitle title="Model" />
+      <TwoColumnGrid>
+      <div>
       <Section title="Mode">
         <ChoiceCards
           label="Mode"
@@ -107,19 +109,6 @@ export function TranscriptionPage() {
             },
           ]}
         />
-      </Section>
-      <Section title="Models" note={draft.transcription_mode === "batch" ? "Small, Medium and Large: the larger the model, the fewer mistakes, and the more it needs." : undefined}>
-        <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">
-          {shown.map((model) => (
-            <ModelCard
-              key={model.name}
-              model={model}
-              selected={model.name === draft.model_size}
-              onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }))}
-            />
-          ))}
-          {models.length && !shown.length ? <p className={cn(TEXT_INSET, "text-[12.5px] text-muted-foreground")}>No models for this mode.</p> : null}
-        </div>
       </Section>
       <Section title="Speech">
         <Rows>
@@ -158,6 +147,21 @@ export function TranscriptionPage() {
           </Rows>
         </Disclosure>
       </Section>
+      </div>
+      <Section title="Models" note={draft.transcription_mode === "batch" ? "Small, Medium and Large: the larger the model, the fewer mistakes, and the more it needs." : undefined}>
+        <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">
+          {shown.map((model) => (
+            <ModelCard
+              key={model.name}
+              model={model}
+              selected={model.name === draft.model_size}
+              onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }))}
+            />
+          ))}
+          {models.length && !shown.length ? <p className={cn(TEXT_INSET, "text-[12.5px] text-muted-foreground")}>No models for this mode.</p> : null}
+        </div>
+      </Section>
+      </TwoColumnGrid>
     </PageBody>
   );
 }

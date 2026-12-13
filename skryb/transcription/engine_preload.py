@@ -63,18 +63,26 @@ class EnginePreload:
 
     def _run(self) -> None:
         milestone("engine-preload-started")
-        previous = sys.getswitchinterval()
-        sys.setswitchinterval(_LOADING_SWITCH_INTERVAL)
         try:
             self._load_then_warm()
         except Exception as exc:  # noqa: BLE001 - the waiter classifies it
             self._error = exc
         finally:
-            sys.setswitchinterval(previous)
             self._done.set()
 
     def _load_then_warm(self) -> None:
         engine = self._build()
+        if getattr(engine, "uses_native_host_preload", False):
+            self._finish_load_and_warm(engine)
+            return
+        previous = sys.getswitchinterval()
+        sys.setswitchinterval(_LOADING_SWITCH_INTERVAL)
+        try:
+            self._finish_load_and_warm(engine)
+        finally:
+            sys.setswitchinterval(previous)
+
+    def _finish_load_and_warm(self, engine: TranscriptionEngine) -> None:
         engine.load_model()
         self._engine = engine
         milestone("model-loaded")

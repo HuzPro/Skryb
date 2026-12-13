@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import queue
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -52,16 +53,64 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
         sample_rate: int = SAMPLE_RATE,
         enabled: Callable[[], bool] = _on,
         volume: Callable[[], float] = _unchanged,
+        async_playback: bool = False,
     ) -> None:
         self._sample_rate = sample_rate
         self._enabled = enabled
         self._volume = volume
+        self._async_playback = async_playback
         self._start: np.ndarray | None = None
         self._stop: np.ndarray | None = None
         self._ready: np.ndarray | None = None
         self._warning: np.ndarray | None = None
         self._lock = threading.Lock()
         self._stream = None
+        self._queue: queue.Queue[tuple[str, np.ndarray | None]] | None = None
+        self._worker: threading.Thread | None = None
+
+    def warm_in_background(self) -> None:
+        """Import sounddevice on the cue worker so PortAudio is ready before the ready chime."""
+        if not self._async_playback:
+            return
+        self._enqueue(("warm", None))
+
+    def _enqueue(self, item: tuple[str, np.ndarray | None]) -> None:
+        worker_queue = self._ensure_worker()
+        if item[0] == "play":
+            # Keep only the freshest cue if several arrive before PortAudio finishes warming.
+            while True:
+                try:
+                    existing = worker_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if existing[0] == "warm":
+                    worker_queue.put(existing)
+                    break
+        worker_queue.put(item)
+
+    def _ensure_worker(self) -> queue.Queue[tuple[str, np.ndarray | None]]:
+        with self._lock:
+            if self._queue is None:
+                self._queue = queue.Queue()
+                self._worker = threading.Thread(
+                    target=self._run_worker, args=(self._queue,), daemon=True, name="cue-audio",
+                )
+                self._worker.start()
+            return self._queue
+
+    def _run_worker(self, worker_queue: queue.Queue[tuple[str, np.ndarray | None]]) -> None:
+        while True:
+            kind, samples = worker_queue.get()
+            if kind == "warm":
+                self._warm_sounddevice()
+            elif samples is not None:
+                self._emit_safely(samples)
+
+    def _warm_sounddevice(self) -> None:
+        try:
+            _import_sounddevice()
+        except Exception:  # noqa: BLE001 - warming audio must never crash startup
+            _logger.debug("sounddevice warmup failed", exc_info=True)
 
     def _tone(self, name: str) -> np.ndarray:
         if name == "start":
@@ -104,10 +153,17 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
         gain = min(max(volume, 0.0), 1.0) / _UNCHANGED_VOLUME
         if not math.isfinite(gain) or gain <= 0:
             return
-        try:
-            import numpy as np
+        import numpy as np
 
-            self._emit(samples * np.float32(gain))
+        scaled = samples * np.float32(gain)
+        if self._async_playback:
+            self._enqueue(("play", scaled))
+            return
+        self._emit_safely(scaled)
+
+    def _emit_safely(self, samples: np.ndarray) -> None:
+        try:
+            self._emit(samples)
         except Exception:  # noqa: BLE001 - a cue must never break recording
             _logger.debug("recording cue playback failed", exc_info=True)
 
@@ -128,6 +184,10 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
                 self._stream.close()
             self._stream = stream
             stream.start()
+
+
+def _import_sounddevice() -> None:
+    import sounddevice  # noqa: F401 - initializes PortAudio on the cue worker thread
 
 
 def _feeder(samples: np.ndarray, finished: type[Exception]) -> Callable[..., None]:

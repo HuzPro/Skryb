@@ -1,6 +1,9 @@
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from dataclasses import dataclass
 
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
@@ -192,10 +195,80 @@ class PasteMemory:
         )
 
 
+_PREFETCH_MAX_AGE_SECONDS = 5.0
+_PREFETCH_WAIT_SECONDS = 0.05
+
+
+@dataclass(frozen=True)
+class _PrefetchedContext:
+    hwnd: int
+    started_at: float
+    future: Future[CaretContext]
+
+
+class CaretContextPrefetcher:
+    """Starts reading the focused text box while ASR runs so paste never waits on UI Automation.
+
+    The prefetched reading is used only when the foreground window handle has not changed
+    since ASR started and the reading is still fresh.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], CaretContext],
+        foreground: Callable[[], int],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._read = read
+        self._foreground = foreground
+        self._clock = clock
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="caret-prefetch")
+        self._lock = threading.Lock()
+        self._pending: _PrefetchedContext | None = None
+
+    def start(self) -> None:
+        hwnd = self._foreground()
+        if not hwnd:
+            return
+        with self._lock:
+            self._pending = _PrefetchedContext(
+                hwnd=hwnd,
+                started_at=self._clock(),
+                future=self._pool.submit(self._read_safely),
+            )
+
+    def consume(self, current_hwnd: int | None = None) -> CaretContext | None:
+        with self._lock:
+            pending = self._pending
+            self._pending = None
+        if pending is None:
+            return None
+        hwnd = self._foreground() if current_hwnd is None else current_hwnd
+        if hwnd == 0 or hwnd != pending.hwnd:
+            return None
+        if self._clock() - pending.started_at > _PREFETCH_MAX_AGE_SECONDS:
+            return None
+        return self._await_prefetched(pending)
+
+    def _await_prefetched(self, pending: _PrefetchedContext) -> CaretContext | None:
+        try:
+            return pending.future.result(timeout=_PREFETCH_WAIT_SECONDS)
+        except (FutureTimeoutError, Exception):
+            return None
+
+    def _read_safely(self) -> CaretContext:
+        try:
+            return self._read()
+        except Exception:
+            _logger.debug("Prefetching caret context failed.", exc_info=True)
+            return NO_CONTEXT
+
+
 def read_or_remember(
     read: Callable[[], CaretContext],
     memory: PasteMemory,
     wait: Callable[[], None],
+    prefetcher: CaretContextPrefetcher | None = None,
 ) -> Callable[[], CaretContext]:
     """Read the text box, try once more, and check the reading against the last paste.
 
@@ -210,7 +283,9 @@ def read_or_remember(
     """
 
     def context() -> CaretContext:
-        found = read()
+        found = prefetcher.consume() if prefetcher is not None else None
+        if found is None:
+            found = read()
         if found == NO_CONTEXT and found is not SELECTION_OUTSIDE_FIELD:
             wait()
             found = read()

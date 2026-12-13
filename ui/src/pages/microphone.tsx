@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { InlineError, NumberField, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET } from "../components/parts";
+import { InlineError, NumberField, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET, TwoColumnGrid } from "../components/parts";
 import { Button } from "../components/ui/button";
 import { Select, type Option } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
@@ -210,6 +210,7 @@ export function MicrophonePage() {
   const { settings, editSettings } = useStore();
   const { microphones, rescan } = useMicrophones();
   const [scanError, setScanError] = useState("");
+  const [testing, setTesting] = useState(false);
   const draft = settings?.draft;
   if (!draft) return <PageBody><PageTitle title="Microphone & sounds" /></PageBody>;
 
@@ -232,9 +233,10 @@ export function MicrophonePage() {
   return (
     <PageBody>
       <PageTitle title="Microphone & sounds" />
+      <TwoColumnGrid>
       <Section title="Microphone">
         <Rows>
-          <Row title="Microphone" description={<LevelMeter device={chosen} />} error={scanError}>
+          <Row title="Microphone" error={scanError}>
             {/* The dropdown keeps the right edge every other control on the page ends at; the button sits before it. */}
             <Button
               variant="ghost"
@@ -247,12 +249,17 @@ export function MicrophonePage() {
             </Button>
             <Select
               label="Microphone"
-              className="w-72"
+              className="w-64"
               align="end"
               value={chosen}
               options={microphoneOptions(microphones, chosen)}
               onChange={(name) => editSettings((current) => ({ ...current, input_device: name }))}
             />
+          </Row>
+          <Row title="Input level" description={testing ? <LevelMeter device={chosen} /> : "Test your microphone without leaving it open."}>
+            <Button variant="outline" size="sm" onClick={() => setTesting((on) => !on)}>
+              {testing ? "Stop the test" : "Test the microphone"}
+            </Button>
           </Row>
           <Row title="Preferred microphones" description="When one of these is plugged in, the first in the list is used.">
             <Button variant="outline" disabled={!canAdd} onClick={() => editRecording({ preferred_devices: [...preferred, chosenFullName] })}>
@@ -334,6 +341,7 @@ export function MicrophonePage() {
           </Row>
         </Rows>
       </Section>
+      </TwoColumnGrid>
     </PageBody>
   );
 }

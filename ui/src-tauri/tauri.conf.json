@@ -15,8 +15,8 @@
       {
         "label": "main",
         "title": "Skryb",
-        "width": 1040,
-        "height": 720,
+        "width": 1480,
+        "height": 920,
         "minWidth": 880,
         "minHeight": 600,
         "center": true,
@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src http://127.0.0.1:*"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; media-src http://127.0.0.1:*"
     }
   },
   "bundle": {

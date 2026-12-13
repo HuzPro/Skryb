@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Bars, Card, Detail, dayBars, firstDayLabel, KeyCaps, PAGE_EDGE, PageTitle, Section, Stat, StatusDot, TEXT_INSET } from "../components/parts";
+import { ActivityHeatmap, Bars, Card, Detail, dayBars, firstDayLabel, KeyCaps, PAGE_EDGE, PageTitle, parseIsoDate, Section, Segmented, Stat, StatusDot, TEXT_INSET, type Bar } from "../components/parts";
 import { useEngineStatus } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { queries } from "../lib/queries";
@@ -120,9 +120,49 @@ export function reliability({ typed, empty, failed }: HistoryUsage["reliability"
   return recorded >= 10 ? Math.floor((typed / recorded) * 100) : null;
 }
 
+type ChartMetric = "words" | "saved" | "pace";
+type ChartRange = "30d" | "12w" | "1y";
+
+const METRIC_OPTIONS: { value: ChartMetric; label: string }[] = [
+  { value: "words", label: "Words" },
+  { value: "saved", label: "Time saved" },
+  { value: "pace", label: "Pace" },
+];
+
+const RANGE_OPTIONS: { value: ChartRange; label: string }[] = [
+  { value: "30d", label: "30d" },
+  { value: "12w", label: "12w" },
+  { value: "1y", label: "1y" },
+];
+
+function metricValue(metric: ChartMetric, words: number, seconds: number): number {
+  if (metric === "words") return words;
+  if (metric === "saved") return Math.round(timeSaved({ words, seconds }));
+  return seconds >= 1 ? Math.round(words / (seconds / 60)) : 0;
+}
+
+function weekBars(words: number[], seconds: number[], metric: ChartMetric, anchor: Date): Bar[] {
+  const monday = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - ((anchor.getDay() + 6) % 7));
+  return words.map((w, index) => {
+    const back = words.length - 1 - index;
+    const start = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - back * 7);
+    const label = back === 0 ? "This week" : `Week of ${start.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+    return { value: metricValue(metric, w, seconds[index] ?? 0), label };
+  });
+}
+
+function monthBars(words: number[], seconds: number[], labels: string[], metric: ChartMetric): Bar[] {
+  return words.map((w, index) => ({
+    value: metricValue(metric, w, seconds[index] ?? 0),
+    label: index === words.length - 1 ? `${labels[index] ?? "This month"} (so far)` : (labels[index] ?? ""),
+  }));
+}
+
 function UsageSection() {
   const usage = useQuery(queries.usage).data;
   const { settings } = useStore();
+  const [metric, setMetric] = useState<ChartMetric>("words");
+  const [range, setRange] = useState<ChartRange>("30d");
   const saved = settings?.saved;
   if (!usage) {
     return (
@@ -136,35 +176,97 @@ function UsageSection() {
   const reliable = reliability(usage.reliability);
   const { empty, failed } = usage.reliability;
   const retention = saved?.history_retention_days ?? 0;
+  const anchor = parseIsoDate(usage.today_date);
   const words = (value: number) => count(value, "word", "words");
   const losses = [empty ? `${empty} empty` : "", failed ? `${failed} failed` : ""].filter(Boolean).join(", ");
+
+  const daysSeconds = usage.days_seconds ?? usage.days.map(() => 0);
+  const weeksWords = usage.weeks_words ?? [];
+  const weeksSeconds = usage.weeks_seconds ?? weeksWords.map(() => 0);
+  const monthsWords = usage.months_words ?? [];
+  const monthsSeconds = usage.months_seconds ?? monthsWords.map(() => 0);
+  const monthLabels = usage.month_labels ?? [];
+
+  const formatMetric = (value: number) =>
+    metric === "words" ? words(value) : metric === "saved" ? (value > 0 ? formatSaved(value) : "0s") : value > 0 ? `${value} wpm` : "–";
+
+  let bars: Bar[];
+  let axis: [string, string];
+  let chartTitle: string;
+  let usual: number | null = null;
+  if (range === "12w" && weeksWords.length) {
+    bars = weekBars(weeksWords, weeksSeconds, metric, anchor);
+    axis = [bars[0]?.label.replace(/^Week of /, "") ?? "", "This week"];
+    chartTitle = metric === "words" ? "Words a week, last 12 weeks" : metric === "saved" ? "Time saved a week, last 12 weeks" : "Dictation pace, last 12 weeks";
+  } else if (range === "1y" && monthsWords.length) {
+    bars = monthBars(monthsWords, monthsSeconds, monthLabels, metric);
+    axis = [monthLabels[0] ?? "", monthLabels[monthLabels.length - 1] ?? "This month"];
+    chartTitle = metric === "words" ? "Words a month, last 12 months" : metric === "saved" ? "Time saved a month, last 12 months" : "Dictation pace, last 12 months";
+  } else {
+    const dayValues = usage.days.map((w, i) => metricValue(metric, w, daysSeconds[i] ?? 0));
+    bars = dayBars(dayValues, anchor);
+    axis = [firstDayLabel(usage.days.length, anchor), "Today"];
+    chartTitle = metric === "words" ? "Words a day, last 30 days" : metric === "saved" ? "Time saved a day, last 30 days" : "Dictation pace, last 30 days";
+    usual = metric === "words" ? usage.usual_day : null;
+  }
+
+  const todayDetail = [
+    count(today.dictations, "dictation", "dictations"),
+    today.words === 0 && (today.not_saved ?? 0) > 0 ? "text not kept" : "",
+    usage.usual_day ? `usual day ${count(usage.usual_day, "word", "words")}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <Section title="Your dictation">
-      <div className="grid grid-cols-2 gap-3 min-[1100px]:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 @min-[860px]:grid-cols-4">
+        <Stat label="Today so far" value={words(today.words)} detail={todayDetail} />
         <Stat
-          label="Today so far"
-          value={words(today.words)}
-          detail={[count(today.dictations, "dictation", "dictations"), usage.usual_day ? `usual day ${count(usage.usual_day, "word", "words")}` : ""].filter(Boolean).join(" · ")}
+          label="This week so far"
+          value={words(week.words)}
+          detail={
+            versusUsual(week.words, usage.usual_week) ??
+            [count(week.dictations, "dictation", "dictations"), week.words === 0 && (week.not_saved ?? 0) > 0 ? "text not kept" : ""].filter(Boolean).join(" · ")
+          }
         />
-        <Stat label="This week so far" value={words(week.words)} detail={versusUsual(week.words, usage.usual_week) ?? count(week.dictations, "dictation", "dictations")} />
         <Stat label={retention ? `Last ${retention} days` : "All time"} value={words(all.words)} detail={`≈${formatSaved(timeSaved(all))} saved vs typing`} />
         <Stat label="Streak" value={count(usage.streak, "day", "days")} detail={streakNote(usage.streak, usage.longest_streak)} />
       </div>
       {/* The same four columns as the row above, the chart across three: every card edge here meets one up there. */}
-      <div className="mt-3 grid gap-3 min-[1100px]:grid-cols-4">
-        <Bars className="min-[1100px]:col-span-3" title="Words a day, last 30 days" bars={dayBars(usage.days)} format={words} axis={[firstDayLabel(usage.days.length), "Today"]} usual={usage.usual_day} />
-        <div className="grid gap-3 max-[1099px]:grid-cols-3">
+      <div className="mt-3 grid gap-3 @min-[860px]:grid-cols-4">
+        <Bars
+          className="@min-[860px]:col-span-3"
+          title={chartTitle}
+          bars={bars}
+          format={formatMetric}
+          axis={axis}
+          usual={usual}
+          headerControls={
+            <>
+              <Segmented label="Chart metric" className="w-[216px]" value={metric} options={METRIC_OPTIONS} onChange={setMetric} />
+              {weeksWords.length || monthsWords.length ? (
+                <Segmented label="Chart range" className="w-[126px]" value={range} options={RANGE_OPTIONS} onChange={setRange} />
+              ) : null}
+            </>
+          }
+        />
+        <div className="grid grid-cols-2 gap-3 @min-[860px]:grid-cols-1">
           <Stat label="Dictation pace" value={pace === null ? "–" : `${pace} wpm`} detail={`Pauses included · typing ≈${TYPING_WPM}`} />
           <Stat
             label="Typical dictation"
             value={usage.typical_words === null ? "–" : words(usage.typical_words)}
             detail={usage.typical_seconds === null ? undefined : `about ${Math.round(usage.typical_seconds)} s recorded`}
           />
-          {reliable === null ? null : (
-            <Stat label="Recordings that typed" value={`${reliable}%`} detail={losses ? `Last 30 days · ${losses}` : "None empty or failed"} />
-          )}
+          <Stat
+            className="col-span-2 @min-[860px]:col-span-1"
+            label="Recordings that typed"
+            value={reliable === null ? "–" : `${reliable}%`}
+            detail={reliable === null ? "Needs 10 recordings in 30 days" : losses ? `Last 30 days · ${losses}` : "None empty or failed"}
+          />
         </div>
       </div>
+      {usage.heatmap?.length === 7 ? <ActivityHeatmap matrix={usage.heatmap} className="mt-3" /> : null}
       <p className={cn(TEXT_INSET, "mt-2.5 text-[12.5px] text-muted-foreground")}>
         Time saved is an estimate: the same words typed at {TYPING_WPM} a minute, less all time spent recording. From{" "}
         <Link to="/history" draggable={false} className="font-medium text-primary hover:underline">
@@ -181,7 +283,7 @@ export function DictationHomePage() {
   return (
     <div className={cn(PAGE_EDGE, "w-full max-w-[1880px] pb-10")}>
       <PageTitle title="Dictation" />
-      <div className="mt-4 grid gap-3 min-[900px]:grid-cols-2">
+      <div className="mt-4 grid gap-3 @min-[700px]:grid-cols-2">
         <EngineCard />
         <DictateCard />
       </div>

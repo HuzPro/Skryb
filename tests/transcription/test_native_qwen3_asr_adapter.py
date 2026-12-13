@@ -385,3 +385,49 @@ class TestPerMarkPunctuation:
         result = apply_punctuation_marks(text, marks)
 
         assert result.count("Café ready, and moving on.") == count
+
+    def test_question_starters_and_tags_promote_at_the_lower_cue_threshold_while_statements_do_not(self) -> None:
+        starter = "What happened to the build."
+        tag = "We can ship this today, right."
+        plain = "We shipped the build today."
+
+        assert apply_punctuation_marks(starter, [_mark(starter, "build.", 0.84, 0.16, 0.0, is_final=True)]) == (
+            "What happened to the build?"
+        )
+        assert apply_punctuation_marks(tag, [_mark(tag, "right.", 0.85, 0.15, 0.0, is_final=True)]) == (
+            "We can ship this today, right?"
+        )
+        assert apply_punctuation_marks(plain, [_mark(plain, "today.", 0.84, 0.16, 0.0, is_final=True)]) == plain
+
+    def test_final_question_probability_is_reported_on_the_result(self, tmp_path: Path) -> None:
+        text = "Are we ready."
+        marks = [_mark(text, "ready.", 0.70, 0.30, 0.0, is_final=True)]
+        adapter = NativeQwen3AsrAdapter(tmp_path)
+        adapter._lib, adapter._handle = _FakeMarkedQasr(text, marks), 1
+        audio = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
+
+        result = adapter.transcribe(audio)
+
+        assert result.text == "Are we ready?"
+        assert result.question_probability == pytest.approx(0.30)
+
+    def test_clips_longer_than_forty_five_seconds_split_at_pauses_and_join_piece_text(self, tmp_path: Path) -> None:
+        calls: list[int] = []
+
+        class _CountingQasr(_FakeQasr):
+            def qasr_transcribe(self, handle, samples, count, buffer, size) -> int:  # noqa: ANN001
+                calls.append(int(count))
+                piece = f"Part {len(calls)}."
+                raw = piece.encode()
+                ctypes.memmove(buffer, raw, len(raw))
+                return len(raw)
+
+        samples = np.full(16000 * 50, 0.2, dtype=np.float32)
+        samples[16000 * 28 : 16000 * 29] = 0.0
+        adapter = NativeQwen3AsrAdapter(tmp_path)
+        adapter._lib, adapter._handle = _CountingQasr(""), 1
+
+        result = adapter.transcribe(AudioSegment(data=samples, sample_rate=16000))
+
+        assert len(calls) == 2
+        assert result.text == "Part 1. Part 2."

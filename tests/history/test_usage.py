@@ -196,6 +196,14 @@ def test_dictations_saved_without_text_keep_the_streak_but_add_no_words() -> Non
 
     assert numbers.streak == 3
     assert numbers.today.words == 0
+    assert numbers.today.dictations == 1
+    assert numbers.today.not_saved == 1
+    assert numbers.today_date == today.isoformat()
+    assert len(numbers.days_seconds) == CHART_DAYS
+    assert len(numbers.weeks_words) == 12
+    assert len(numbers.months_words) == 12
+    assert len(numbers.heatmap) == 7
+    assert sum(sum(row) for row in numbers.heatmap) == 3
 
 
 def test_typical_dictation_is_the_median_of_the_last_thirty_days_not_the_mean() -> None:

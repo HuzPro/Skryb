@@ -126,22 +126,62 @@ def test_usage_adds_up_the_words_and_speaking_time_of_every_dictation_that_kept_
         "seconds": round(2.4 * len(kept), 1),
         "dictations": len(kept),
         "lost_seconds": round(sum(entry["audio_seconds"] for entry in _history(seeded) if entry["status"] in ("Cancelled", "Empty", "Failed")), 1),
+        "not_saved": 0,
     }
     assert usage["all"]["words"] > 10_000
-    assert usage["week"] == {"words": 0, "seconds": 0.0, "dictations": 0, "lost_seconds": 0.0}
+    assert usage["week"] == {"words": 0, "seconds": 0.0, "dictations": 0, "lost_seconds": 0.0, "not_saved": 0}
 
 
 def test_usage_of_an_empty_history_is_all_zeros(make_rig: Callable[..., Rig]) -> None:
-    nothing = {"words": 0, "seconds": 0.0, "dictations": 0, "lost_seconds": 0.0}
-    assert make_rig().call("GET", "/api/history/usage") == (
-        200,
-        {
-            "all": nothing, "week": nothing, "today": nothing, "month": nothing,
-            "streak": 0, "longest_streak": 0, "days": [0] * 30,
-            "usual_day": None, "usual_week": None, "typical_words": None, "typical_seconds": None,
-            "reliability": {"typed": 0, "empty": 0, "failed": 0},
-        },
-    )
+    nothing = {"words": 0, "seconds": 0.0, "dictations": 0, "lost_seconds": 0.0, "not_saved": 0}
+    status, body = make_rig().call("GET", "/api/history/usage")
+    assert status == 200
+    assert body["all"] == nothing
+    assert body["week"] == nothing
+    assert body["today"] == nothing
+    assert body["month"] == nothing
+    assert body["streak"] == 0
+    assert body["longest_streak"] == 0
+    assert body["days"] == [0] * 30
+    assert body["days_seconds"] == [0.0] * 30
+    assert body["weeks_words"] == [0] * 12
+    assert body["weeks_seconds"] == [0.0] * 12
+    assert body["months_words"] == [0] * 12
+    assert body["months_seconds"] == [0.0] * 12
+    assert len(body["month_labels"]) == 12
+    assert len(body["heatmap"]) == 7 and all(len(row) == 24 and sum(row) == 0 for row in body["heatmap"])
+    assert len(body["today_date"]) == 10
+    assert body["usual_day"] is None
+    assert body["usual_week"] is None
+    assert body["typical_words"] is None
+    assert body["typical_seconds"] is None
+    assert body["reliability"] == {"typed": 0, "empty": 0, "failed": 0}
+
+
+def test_paginated_history_slices_by_offset_without_disk_checks_and_detail_checks_disk(
+    seeded: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    everything = _history(seeded)
+    checked: list[Path] = []
+    is_file = Path.is_file
+
+    def record_is_file(self: Path) -> bool:
+        if self.suffix == ".wav":
+            checked.append(self)
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", record_is_file)
+    status, page = seeded.call("GET", "/api/history?limit=50&offset=25")
+    assert status == 200
+    assert [row["id"] for row in page] == [row["id"] for row in everything[25:75]]
+    assert checked == []
+
+    first_id = everything[0]["id"]
+    detail_status, detail = seeded.call("GET", f"/api/history/{first_id}")
+    assert detail_status == 200
+    assert detail["id"] == first_id
+    assert detail["has_audio"] is True
+    assert len(checked) == 1
 
 
 def test_a_limit_lists_only_that_many_of_the_newest_dictations(seeded: Rig) -> None:

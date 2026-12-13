@@ -723,14 +723,15 @@ def test_the_sound_takes_the_token_in_its_address_since_an_audio_element_cant_se
 @pytest.mark.parametrize(("method", "path"), [
     ("GET", "/api/meetings"),
     ("GET", f"/api/meetings/{_PLAYED}"),
-    ("GET", f"/api/meetings/{_PLAYED}/thumbnail"),
+    ("POST", f"/api/meetings/{_PLAYED}/thumbnail"),
+    ("GET", f"/api/meetings/{_PLAYED}/thumbnail/x"),
     ("POST", f"/api/meetings/{_PLAYED}/undo"),
     ("DELETE", f"/api/meetings/{_PLAYED}/lines/0"),
     ("POST", f"/api/meetings/{_PLAYED}/audio.wav"),
     ("GET", f"/api/meetings/{_PLAYED}/audio.wave"),
     ("GET", f"/api/meetings/{_PLAYED}/audio.wav/x"),
 ])
-def test_a_token_in_the_address_is_refused_everywhere_but_the_sound(rig: MeetingRig, method: str, path: str) -> None:
+def test_a_token_in_the_address_is_refused_everywhere_but_media(rig: MeetingRig, method: str, path: str) -> None:
     folder = _two_sides(rig)
     request = urllib.request.Request(
         f"http://127.0.0.1:{rig.server.port}{urllib.request.quote(path)}?token={rig.server.token}", method=method,
@@ -742,6 +743,16 @@ def test_a_token_in_the_address_is_refused_everywhere_but_the_sound(rig: Meeting
     with refused.value:
         assert refused.value.code == 401
     assert len(Transcript.load(folder).entries) == 2
+
+
+def test_a_meeting_thumbnail_accepts_the_token_in_the_address_for_img_tags(rig: MeetingRig) -> None:
+    folder = _two_sides(rig)
+    (folder / "thumbnail.jpg").write_bytes(b"\xff\xd8\xff\xe0test-jpeg")
+    url = f"http://127.0.0.1:{rig.server.port}{urllib.request.quote(f'/api/meetings/{_PLAYED}/thumbnail')}?token={rig.server.token}"
+
+    with urllib.request.urlopen(url, timeout=_TIMEOUT_SECONDS) as response:
+        assert response.status == 200
+        assert response.read() == b"\xff\xd8\xff\xe0test-jpeg"
 
 
 def test_a_player_hanging_up_part_way_through_is_not_an_error(rig: MeetingRig, app_caplog: pytest.LogCaptureFixture) -> None:

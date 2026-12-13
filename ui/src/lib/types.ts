@@ -195,6 +195,7 @@ export interface Usage {
   seconds: number;
   dictations: number;
   lost_seconds: number;
+  not_saved?: number;
 }
 
 /** Dictation Home's numbers; each "usual" or "typical" is null until there is enough history to say. */
@@ -209,6 +210,22 @@ export interface HistoryUsage {
   longest_streak: number;
   /** Words a day, the last 30 days, today last. */
   days: number[];
+  /** Recording seconds a day, the last 30 days, today last. */
+  days_seconds?: number[];
+  /** Words per week, last 12 weeks (Mon-Sun), current week last. */
+  weeks_words?: number[];
+  /** Recording seconds per week, last 12 weeks, current week last. */
+  weeks_seconds?: number[];
+  /** Words per month, last 12 months, current month last. */
+  months_words?: number[];
+  /** Recording seconds per month, last 12 months, current month last. */
+  months_seconds?: number[];
+  /** Short month names for the 12 monthly buckets. */
+  month_labels?: string[];
+  /** 7 weekdays (Mon=0..Sun=6) x 24 hours (0..23) dictation counts. */
+  heatmap?: number[][];
+  /** Local ISO date ("YYYY-MM-DD") the server computed this report for. */
+  today_date?: string;
   /** Median words on the days dictated in the four weeks before today. */
   usual_day: number | null;
   /** Median words of earlier weeks from Monday to today's weekday. */

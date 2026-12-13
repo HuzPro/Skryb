@@ -245,7 +245,7 @@ export function TranscriptTools({ box, entries, meetingId, onJump }: { box: RefO
       role="search"
       aria-label="Find in this meeting"
       onKeyDown={keys}
-      className="surface enter-pop absolute top-2 right-4 z-10 flex items-center gap-0.5 rounded-lg border border-edge bg-popover py-1 pr-1 pl-2.5 shadow-lg focus-within:border-ring"
+      className="surface-float enter-pop absolute top-2 right-4 z-10 flex items-center gap-0.5 rounded-lg border border-edge bg-popover py-1 pr-1 pl-2.5 shadow-lg focus-within:border-ring"
     >
       <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <input

@@ -77,6 +77,17 @@ class TestEnginePreload:
         assert seen == [pytest.approx(0.0005)]
         assert sys.getswitchinterval() == pytest.approx(before)
 
+    def test_native_host_preload_leaves_the_process_switch_interval_alone(self) -> None:
+        before = sys.getswitchinterval()
+        seen: list[float] = []
+        engine = _ready_engine()
+        engine.uses_native_host_preload = True
+        engine.load_model = lambda: seen.append(sys.getswitchinterval())
+
+        EnginePreload.start(lambda: engine).wait()
+
+        assert seen == [pytest.approx(before)]
+
     def test_the_switch_interval_is_restored_even_when_loading_fails(self) -> None:
         before = sys.getswitchinterval()
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ModelCard, useModels } from "../components/models";
-import { InlineError, Row, Rows, Section, TEXT_INSET } from "../components/parts";
+import { InlineError, PAGE_EDGE, Row, Rows, Section, TEXT_INSET } from "../components/parts";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
@@ -48,7 +48,7 @@ export function SetupPage() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-[640px] px-8 pt-6 pb-10">
+    <div className={cn(PAGE_EDGE, "w-full max-w-[780px] pb-10")}>
       <h1 className={cn(TEXT_INSET, "page-title")}>Welcome to Skryb</h1>
       <p className={cn(TEXT_INSET, "mt-1 text-[13px] text-muted-foreground")}>
         Three quick choices and you are ready to dictate. Everything runs on this computer; nothing is sent anywhere.

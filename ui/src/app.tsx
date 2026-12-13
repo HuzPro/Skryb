@@ -170,6 +170,21 @@ function Shell() {
     if (lost && pathname === "/idle") windowControls.close();
   }, [lost, pathname]);
 
+  // Invalidate history/usage right after local midnight so "Today so far" and day labels never go stale.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+      timer = setTimeout(() => {
+        void client.invalidateQueries({ queryKey: ["history"] });
+        schedule();
+      }, Math.max(1000, next.getTime() - now.getTime()));
+    };
+    schedule();
+    return () => clearTimeout(timer);
+  }, [client]);
+
   useEffect(() => {
     const owner = modeOf(pathname);
     if (owner) setChosenMode(owner);
@@ -252,7 +267,7 @@ function Shell() {
                 <ConnectionBanner onQuit={windowControls.close} />
               ) : null}
               <ViewTransition key={pathname} name="page" update="none">
-                <main ref={main} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+                <main ref={main} className="@container min-h-0 flex-1 overflow-y-auto pb-[var(--save-bar-pad,0px)] [scrollbar-gutter:stable]">
                   <Suspense fallback={null}>
                     <Outlet />
                   </Suspense>

@@ -95,7 +95,11 @@ from skryb.output.modifier_release_waiting_key_sender import (
 )
 from skryb.output.output_mode import OutputMode
 from skryb.output.paste_and_clipboard_adapter import PasteAndClipboardAdapter
-from skryb.output.paste_memory import PasteMemory, read_or_remember
+from skryb.output.paste_memory import (
+    CaretContextPrefetcher,
+    PasteMemory,
+    read_or_remember,
+)
 from skryb.output.paste_method import PasteMethod, paste_method_for
 from skryb.output.sleeper import TimeSleeper
 from skryb.output.text_filter_decorator import (
@@ -149,7 +153,10 @@ from skryb.recording.recovery_notices import RecoveryNotices
 from skryb.recording.pill import Mode as PillMode
 from skryb.recording.sounddevice_adapter import SoundDeviceAdapter
 from skryb.recording.sounddevice_cue_player import SoundDeviceCuePlayer
-from skryb.recording.speech_level import boost_quiet_speech
+from skryb.recording.speech_level import (
+    boost_quiet_speech,
+    is_silent_or_accidental_tap,
+)
 from skryb.settings.download_coordinator import DownloadCoordinator
 from skryb.settings.engine_hot_swap import (
     EngineHotSwapCoordinator,
@@ -423,6 +430,7 @@ def _build_output(
     hooks: DeliveryHooks | None = None,
     people_path: Path | None = None,
     rule_counts: RuleCounts | None = None,
+    caret_prefetcher: CaretContextPrefetcher | None = None,
 ) -> TextOutputHandler:
     sleeper = TimeSleeper()
     writer = Win32ClipboardWriter(sleeper=sleeper)
@@ -500,6 +508,7 @@ def _build_output(
                 read_caret_context,
                 _paste_memory,
                 functools.partial(time.sleep, _REREAD_CARET_AFTER_SECONDS),
+                prefetcher=caret_prefetcher,
             ),
             target_app=_foreground_process,
             terms=load_terms(people_path) if people_path is not None else (),
@@ -543,16 +552,44 @@ def _foreground_process() -> str:
     return foreground_window().process
 
 
-def _start_once_idle(event_bus: EventBus, *starters: Callable[[], None]) -> None:
+def _start_once_idle(
+    event_bus: EventBus,
+    *starters: Callable[[], None],
+    stagger_seconds: float = 0.0,
+) -> None:
     """Start background work the first time dictation is ready, never before."""
     def start(event: StateChangedEvent) -> None:
         if event.new_state != AppState.IDLE.value:
             return
         event_bus.unsubscribe(StateChangedEvent, start)
-        for starter in starters:
-            starter()
+        if stagger_seconds <= 0.0 or len(starters) <= 1:
+            for starter in starters:
+                starter()
+            return
+        threading.Thread(
+            target=_run_staggered_starters,
+            args=(starters, stagger_seconds),
+            daemon=True,
+            name="idle-starters",
+        ).start()
 
     event_bus.subscribe(StateChangedEvent, start)
+
+
+def _run_staggered_starters(
+    starters: tuple[Callable[[], None], ...],
+    stagger_seconds: float,
+) -> None:
+    for index, starter in enumerate(starters):
+        if index > 0:
+            time.sleep(stagger_seconds)
+        starter()
+
+
+def _warm_engine_after_ready(engine: object) -> None:
+    warm = getattr(engine, "warm_after_ready", None)
+    if callable(warm):
+        warm()
 
 
 def _erase_on_gui(
@@ -1356,6 +1393,7 @@ def build_app(
     second_launches: SecondLaunches | None = None,
     check_for_updates: bool = False,
 ) -> SystemTrayApp:
+    milestone("build-app-started")
     from skryb.transcription.model_info import (
         migrate_engine_field,
         migrate_removed_models,
@@ -1381,9 +1419,12 @@ def build_app(
     cue_player = SoundDeviceCuePlayer(
         enabled=lambda: preferences().cues_enabled,
         volume=lambda: preferences().cue_volume,
+        async_playback=True,
     )
+    cue_player.warm_in_background()
     CueBeeper(event_bus, cue_player)
     EngineReadyBeeper(event_bus, cue_player)
+    milestone("build-app-audio")
 
     state_machine = AppStateMachine(event_bus, initial_state=AppState.LOADING)
     diagnostics = SessionDiagnostics(
@@ -1403,6 +1444,7 @@ def build_app(
             MicrophoneMissingEvent(name=name),
         ),
         preferred_names=lambda: preferences().preferred_devices,
+        tail_seconds=0.15,
     )
     # Re-scanning the hardware restarts PortAudio, which would cut off a
     # recording, so it waits until the app is idle.
@@ -1437,6 +1479,7 @@ def build_app(
         on_failed=functools.partial(_publish_delivery_failure, event_bus),
         on_pasted=lambda: event_bus.publish(TextPastedEvent()),
     )
+    caret_prefetcher = CaretContextPrefetcher(read_caret_context, foreground_hwnd)
     output = _build_output(
         output_mode, gui_dispatcher, paths.dictionary_path,
         pipeline_mode, paths.models_dir,
@@ -1444,7 +1487,9 @@ def build_app(
         hooks=delivery_hooks,
         people_path=paths.people_path,
         rule_counts=rule_counts,
+        caret_prefetcher=caret_prefetcher,
     )
+    milestone("build-app-output")
     action_dispatcher: ActionDispatcher = ThreadedActionDispatcher()
 
     # The real engine load happens on a background thread so the tray
@@ -1475,6 +1520,8 @@ def build_app(
         terms=functools.partial(load_terms, paths.people_path),
         language=functools.partial(_dictation_language, config),
         clean_up=functools.partial(_clean_up_with_current_rules, paths),
+        on_transcription_starting=caret_prefetcher.start,
+        is_silent=is_silent_or_accidental_tap,
     )
 
     def toggle_meeting_from_shortcut() -> None:
@@ -1549,6 +1596,7 @@ def build_app(
             history_pruner=history_pruner,
             people_path=paths.people_path,
             rule_counts=rule_counts,
+            caret_prefetcher=caret_prefetcher,
         )
         if show_english(config):
             action_dispatcher.dispatch(translation.install)
@@ -1756,6 +1804,7 @@ def build_app(
     # until IDLE so startup does zero spinning-HDD or GIL work before the engine is ready.
     _start_once_idle(
         event_bus,
+        lambda: _warm_engine_after_ready(record_and_transcribe_use_case.current_engine()),
         diagnostics.start_background_housekeeping,
         history_service.warm_cache_in_background,
         meeting_api.warm_cache_in_background,
@@ -1769,7 +1818,9 @@ def build_app(
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,
+        stagger_seconds=0.06,
     )
+    milestone("build-app-done")
     _spawn_engine_load_thread(
         config, paths, registry, hardware_detector, license_policy, diagnostics,
         use_case=record_and_transcribe_use_case,
@@ -1851,6 +1902,7 @@ def apply_settings(
     history_pruner: HistoryPruner | None = None,
     people_path: Path | None = None,
     rule_counts: RuleCounts | None = None,
+    caret_prefetcher: CaretContextPrefetcher | None = None,
 ) -> None:
     """Apply settings changes that don't require a model hot-swap.
 
@@ -1861,6 +1913,11 @@ def apply_settings(
     if changes.output_changed:
         output_mode = _resolve_output_mode(config)
         pipeline_mode = _resolve_pipeline_mode(config)
+        extra_kwargs = (
+            {"caret_prefetcher": caret_prefetcher}
+            if caret_prefetcher is not None
+            else {}
+        )
         use_case.set_output(
             _build_output(
                 output_mode, gui_dispatcher, dictionary_path,
@@ -1869,6 +1926,7 @@ def apply_settings(
                 hooks=delivery_hooks,
                 people_path=people_path,
                 rule_counts=rule_counts,
+                **extra_kwargs,
             )
         )
 

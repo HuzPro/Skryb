@@ -49,6 +49,8 @@ _HOP_SAMPLES = 160
 _SHORTEST_SAMPLES = 8_000
 EXPORT_DIRECTORY_NAME = ".openvino"
 CACHE_DIRECTORY_NAME = "compiled-npu"
+CPU_CACHE_DIRECTORY_NAME = "compiled-cpu"
+_TOKEN_CACHE_LIMIT = 64
 # Tokens checked per decoder pass. On a Core 5 320 a pass costs about 55 ms at 1 or 16 tokens; 32 is refused.
 PASS_WIDTH = 16
 # The prompt is prefilled 128 tokens at a time: a 3 s clip's 70-token prompt takes 0.14 s against 0.23 s at
@@ -90,6 +92,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self._decoder: _Decoder | None = None
         self._embedding: np.ndarray | None = None
         self._tokenizer: object = None
+        self._token_cache: dict[str, tuple[int, ...]] = {}
         self._eos: tuple[int, ...] = ()
         self._device: str | None = None
         self._note: str | None = None
@@ -115,15 +118,17 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             _logger.info("Built in %.1fs", time.monotonic() - build_started)
         core = openvino.Core()
         cache = {"CACHE_DIR": str(files / CACHE_DIRECTORY_NAME)}
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(4) as pool:
             encoder = pool.submit(_compile_encoder, core, files / ENCODER_FILENAME, cache, self.name)
             decoder = pool.submit(_compile_decoder, core, files / DECODER_FILENAME, cache, self.name)
+            embedding = pool.submit(_load_embedding, snapshot)
+            tokenizer = pool.submit(_tokenizer, snapshot)
             (self._encoder, encoder_device), (compiled, self._device, self._note) = encoder.result(), decoder.result()
+            self._embedding = embedding.result()
+            self._tokenizer, self._eos = tokenizer.result()
         if encoder_device != self._device:
             self._note = self._note or f"{self.name}'s audio encoder runs on the {encoder_device}."
         self._decoder = _Decoder(compiled, on_npu=self._device == "NPU")
-        self._embedding = open_checkpoint(snapshot).bf16_rows(EMBEDDING)
-        self._tokenizer, self._eos = _tokenizer(snapshot)
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
 
     def is_model_loaded(self) -> bool:
@@ -191,7 +196,14 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         return self._ids(text.strip()) if text.strip() else []
 
     def _ids(self, text: str) -> list[int]:
-        return self._tokenizer.encode(text, add_special_tokens=False).ids
+        cached = self._token_cache.get(text)
+        if cached is not None:
+            return list(cached)
+        ids = self._tokenizer.encode(text, add_special_tokens=False).ids
+        if len(self._token_cache) >= _TOKEN_CACHE_LIMIT:
+            self._token_cache.clear()
+        self._token_cache[text] = tuple(ids)
+        return ids
 
     def _embeds(self, ids: list[int]) -> np.ndarray:
         return widen_bf16(self._embedding[np.asarray(ids, np.int64)]).reshape(len(ids), -1)
@@ -214,6 +226,7 @@ class _Decoder:
         self._compiled = compiled
         self._request = compiled.create_infer_request()
         self._on_npu = on_npu
+        self._cache_len = 0
 
     def decode(
         self, prompt: np.ndarray, draft_ids: list[int], embeds: Callable[[list[int]], np.ndarray], budget: int,
@@ -222,6 +235,7 @@ class _Decoder:
         draft = Draft(draft_ids + [eos[-1]] if draft_ids else [])
         # The draft starts after the prompt: NPUW fails when a rejected draft is cut back out of the prompt's chunk.
         self._request.reset_state()
+        self._cache_len = 0
         rows = self._run(prompt, 0)[-1:]
         kept, proposal, tokens = len(prompt), [], []
         while True:
@@ -243,13 +257,14 @@ class _Decoder:
             kept += 1
 
     def _run(self, embeds: np.ndarray, start: int) -> np.ndarray:
-        if not self._on_npu and start:
+        if not self._on_npu and start < self._cache_len:
             self._cut_cache(start)
         end = start + len(embeds)
         result = self._request.infer({
             "inputs_embeds": embeds[None], "attention_mask": np.ones((1, end), np.int64),
             "position_ids": np.arange(start, end, dtype=np.int64)[None], "beam_idx": np.zeros(1, np.int32),
         })
+        self._cache_len = end
         return result[self._compiled.output("logits")][0]
 
     def _cut_cache(self, length: int) -> None:
@@ -259,12 +274,16 @@ class _Decoder:
                 state.state = type(state.state)(np.ascontiguousarray(cache[:, :, :length]))
 
 
+def _load_embedding(snapshot: Path) -> np.ndarray:
+    return open_checkpoint(snapshot).bf16_rows(EMBEDDING)
+
+
 def _compile_encoder(core: object, path: Path, cache: dict, name: str) -> tuple[object, str]:
     try:
         return core.compile_model(str(path), "NPU", cache), "NPU"
     except RuntimeError:
         _logger.warning("The NPU refused %s's audio encoder; it runs on the CPU", name, exc_info=True)
-        return core.compile_model(str(path), "CPU"), "CPU"
+        return _compile_on_cpu(core, path), "CPU"
 
 
 def _compile_decoder(core: object, path: Path, cache: dict, name: str) -> tuple[object, str, str | None]:
@@ -272,7 +291,11 @@ def _compile_decoder(core: object, path: Path, cache: dict, name: str) -> tuple[
         return core.compile_model(str(path), "NPU", {**cache, **_NPU_DECODER_CONFIG}), "NPU", None
     except RuntimeError as error:
         _logger.warning("The NPU refused %s's decoder; it runs on the CPU", name, exc_info=True)
-        return core.compile_model(str(path), "CPU"), "CPU", f"{name} runs on the CPU: the NPU refused it ({error})."[:300]
+        return _compile_on_cpu(core, path), "CPU", f"{name} runs on the CPU: the NPU refused it ({error})."[:300]
+
+
+def _compile_on_cpu(core: object, path: Path) -> object:
+    return core.compile_model(str(path), "CPU", {"CACHE_DIR": str(path.parent / CPU_CACHE_DIRECTORY_NAME)})
 
 
 def _tokenizer(snapshot: Path) -> tuple[object, tuple[int, ...]]:

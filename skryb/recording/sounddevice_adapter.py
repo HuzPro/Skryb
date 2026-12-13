@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
@@ -65,6 +66,8 @@ class SoundDeviceAdapter(AudioRecorder):
         find_preferred: Callable[
             [Sequence[str]], str | None,
         ] = connected_preferred_microphone,
+        tail_seconds: float = 0.0,
+        sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
         self._sample_rate = sample_rate
         self._device_name = device_name
@@ -73,6 +76,8 @@ class SoundDeviceAdapter(AudioRecorder):
         self._on_device_missing = on_device_missing
         self._device_index = device_index
         self._refresh_devices = refresh_devices
+        self._tail_seconds = max(0.0, tail_seconds)
+        self._sleeper = sleeper
         self._reported_missing: str | None = None
         self._stream: sd.InputStream | None = None
         self._chunks: list[np.ndarray] = []
@@ -162,6 +167,12 @@ class SoundDeviceAdapter(AudioRecorder):
         with self._lock:
             if not self._is_recording:
                 raise AudioRecorderError("not recording")
+            should_tail = self._tail_seconds > 0.0 and not self._paused
+        if should_tail:
+            self._sleeper(self._tail_seconds)
+        with self._lock:
+            if not self._is_recording:
+                return None
             self._stream.stop()
             self._stream.close()
             self._stream = None

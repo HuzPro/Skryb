@@ -17,8 +17,13 @@ export const TEXT_INSET = "px-[17px]";
 /** A page's title: centred on its capitals, so it is level with the buttons and fields on its line; cut short sideways only, so its descenders show. */
 export const PAGE_TITLE = "page-title label-centred min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap";
 
-export function PageBody({ children }: { children: ReactNode }) {
-  return <div className={cn(PAGE_EDGE, "w-full max-w-[710px] pb-28")}>{children}</div>;
+export function PageBody({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn(PAGE_EDGE, "w-full max-w-[1260px] pb-28", className)}>{children}</div>;
+}
+
+/** Responsive two-column layout for widescreen monitors (1440p+), collapsing cleanly to one column below 960 px container width. */
+export function TwoColumnGrid({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn("grid gap-x-6 gap-y-0 @min-[960px]:grid-cols-2 @min-[960px]:items-start", className)}>{children}</div>;
 }
 
 export function PageTitle({ title, children }: { title: ReactNode; children?: ReactNode }) {
@@ -148,7 +153,7 @@ export function Segmented<T extends string>({
     >
       <span
         aria-hidden
-        className="absolute inset-y-[3px] left-[3px] rounded-button border border-edge bg-card shadow-xs transition-transform duration-[var(--page-dur)]"
+        className="absolute inset-y-[3px] left-[3px] rounded-button border border-edge bg-[var(--thumb-seg)] shadow-xs transition-transform duration-[var(--page-dur)]"
         style={{ width: `calc((100% - 6px) / ${options.length})`, transform: `translateX(${at * 100}%)` }}
       />
       {options.map((option, index) => {
@@ -374,7 +379,7 @@ export function ContextMenu({ x, y, label, items, onClose: closed }: { x: number
       onContextMenu={(event) => event.preventDefault()}
       style={place}
       // Its own width whatever room is left of the window where it opens: it is measured, then moved inside.
-      className={cn("surface fixed z-50 w-max min-w-[176px] origin-top-left rounded-lg border border-edge bg-popover p-1 shadow-lg", leaving ? "pointer-events-none exit-pop" : "enter-pop")}
+      className={cn("surface-float fixed z-50 w-max min-w-[176px] origin-top-left rounded-lg border border-edge bg-popover p-1 shadow-lg", leaving ? "pointer-events-none exit-pop" : "enter-pop")}
     >
       {items.map(({ label: name, icon: Icon, swatch, onSelect, shortcut, danger }) => (
         <button
@@ -427,6 +432,7 @@ export function Bars({
   axis,
   usual,
   partial = true,
+  headerControls,
   className,
 }: {
   title: string;
@@ -435,33 +441,75 @@ export function Bars({
   axis: [string, string];
   usual?: number | null;
   partial?: boolean;
+  headerControls?: ReactNode;
   className?: string;
 }) {
   const [hovered, setHovered] = useState<number | null>(null);
+  const [focused, setFocused] = useState<number | null>(null);
+  const active = hovered ?? focused;
   const top = Math.max(...bars.map((bar) => bar.value), usual ?? 0, 0);
-  const shown = bars[hovered ?? bars.length - 1];
+  const shown = bars[active ?? bars.length - 1];
   const usualAt = usual && top > 0 ? (usual / top) * 100 : null;
+  const onKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!bars.length) return;
+    const current = focused ?? bars.length - 1;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setFocused(Math.max(0, current - 1));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setFocused(Math.min(bars.length - 1, current + 1));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setFocused(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setFocused(bars.length - 1);
+    }
+  };
   return (
     <Card className={cn("flex flex-col px-4 py-4", className)}>
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 className="text-[12.5px] text-muted-foreground">{title}</h3>
-        {shown ? (
-          <p className="text-[12.5px] tabular-nums" aria-hidden>
-            <span className="text-muted-foreground">{shown.label} </span>
-            <span className="font-medium">{format(shown.value)}</span>
-          </p>
-        ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-baseline gap-3">
+          <h3 className="text-[12.5px] text-muted-foreground">{title}</h3>
+          {shown ? (
+            <p className="text-[12.5px] tabular-nums" aria-live="polite">
+              <span className="text-muted-foreground">{shown.label} </span>
+              <span className="font-medium">{format(shown.value)}</span>
+            </p>
+          ) : null}
+        </div>
+        {headerControls ? <div className="flex flex-wrap items-center gap-2">{headerControls}</div> : null}
       </div>
-      <div aria-hidden className="relative mt-3 flex min-h-28 flex-1 items-end gap-[2px] border-b border-edge" onPointerLeave={() => setHovered(null)}>
+      <div
+        role="group"
+        aria-label={`${title}. Use left and right arrow keys to inspect bars.`}
+        tabIndex={0}
+        onKeyDown={onKeys}
+        onFocus={() => setFocused((prev) => prev ?? bars.length - 1)}
+        onBlur={() => setFocused(null)}
+        onPointerLeave={() => setHovered(null)}
+        className="relative mt-3 flex min-h-32 flex-1 items-end gap-[2px] border-b border-border outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:rounded-sm"
+      >
+        {top > 0 ? (
+          <>
+            <span aria-hidden className="pointer-events-none absolute top-0 left-0 z-10 rounded bg-popover/90 px-1 text-[10.5px] text-muted-foreground tabular-nums">
+              {format(top)}
+            </span>
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-1/2 border-t border-dashed border-border/70" />
+          </>
+        ) : null}
         {bars.map((bar, index) => {
           const unfinished = partial && index === bars.length - 1;
+          const isCurrent = active === index;
           return (
             <div key={index} className="flex h-full flex-1 items-end" onPointerEnter={() => setHovered(index)}>
               <div
                 className={cn(
                   "w-full rounded-t-[4px] transition-colors",
                   bar.value <= 0 ? "bg-muted" : unfinished ? "bg-primary/45" : "bg-primary",
-                  hovered !== null && hovered !== index && bar.value > 0 && "opacity-50",
+                  active !== null && !isCurrent && bar.value > 0 && "opacity-50",
+                  focused === index && "ring-1 ring-ring",
                 )}
                 style={{ height: bar.value > 0 && top > 0 ? `max(3px, ${(bar.value / top) * 100}%)` : "2px" }}
               />
@@ -470,7 +518,7 @@ export function Bars({
         })}
         {usualAt !== null ? (
           <div className="pointer-events-none absolute inset-x-0 border-t border-dashed border-foreground/40" style={{ bottom: `${usualAt}%` }}>
-            <span className={cn("absolute right-0 bg-card pl-1 text-[11px] text-muted-foreground tabular-nums", usualAt > 80 ? "top-[2px]" : "-top-[17px]")}>
+            <span className={cn("absolute right-0 rounded bg-popover px-1 text-[11px] text-muted-foreground tabular-nums", usualAt > 80 ? "top-[2px]" : "-top-[17px]")}>
               usual {format(usual ?? 0)}
             </span>
           </div>
@@ -501,7 +549,85 @@ export function Bars({
   );
 }
 
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function formatHour(hour: number): string {
+  const period = hour < 12 ? "am" : "pm";
+  const h = hour % 12 || 12;
+  return `${h}${period}`;
+}
+
+/** 7x24 dictation activity heatmap (Monday-Sunday across 0-23h). */
+export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; className?: string }) {
+  const [hovered, setHovered] = useState<{ day: number; hour: number } | null>(null);
+  const peak = Math.max(0, ...matrix.flat());
+  const tone = (value: number) => {
+    if (value <= 0 || peak <= 0) return "bg-muted";
+    const ratio = value / peak;
+    if (ratio >= 0.75) return "bg-primary";
+    if (ratio >= 0.45) return "bg-primary/70";
+    if (ratio >= 0.2) return "bg-primary/45";
+    return "bg-primary/25";
+  };
+  const readout = hovered
+    ? `${WEEKDAYS[hovered.day]} ${formatHour(hovered.hour)} · ${matrix[hovered.day]?.[hovered.hour] ?? 0} ${(matrix[hovered.day]?.[hovered.hour] ?? 0) === 1 ? "dictation" : "dictations"}`
+    : peak > 0
+      ? `Peak ${peak.toLocaleString()} in one hour`
+      : "No activity yet";
+  return (
+    <Card className={cn("flex flex-col px-4 py-4", className)}>
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-[12.5px] text-muted-foreground">When you dictate</h3>
+        <p className="text-[12px] text-muted-foreground tabular-nums">{readout}</p>
+      </div>
+      <div className="mt-3 flex flex-col gap-1" onPointerLeave={() => setHovered(null)}>
+        {WEEKDAYS.map((dayName, day) => (
+          <div key={dayName} className="grid grid-cols-[28px_repeat(24,minmax(0,1fr))] items-center gap-[3px]">
+            <span className="text-[10.5px] text-muted-foreground">{dayName}</span>
+            {Array.from({ length: 24 }, (_, hour) => {
+              const value = matrix[day]?.[hour] ?? 0;
+              return (
+                <button
+                  key={hour}
+                  type="button"
+                  aria-label={`${dayName} ${formatHour(hour)}: ${value} ${value === 1 ? "dictation" : "dictations"}`}
+                  onPointerEnter={() => setHovered({ day, hour })}
+                  onFocus={() => setHovered({ day, hour })}
+                  className={cn(
+                    "h-3.5 w-full rounded-[3px] transition-opacity outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    tone(value),
+                    hovered && (hovered.day !== day || hovered.hour !== hour) && value > 0 && "opacity-75",
+                  )}
+                />
+              );
+            })}
+          </div>
+        ))}
+        <div aria-hidden className="mt-0.5 grid grid-cols-[28px_1fr] items-center gap-[3px] text-[10.5px] text-muted-foreground">
+          <span />
+          <div className="flex justify-between">
+            <span>12am</span>
+            <span>6am</span>
+            <span>12pm</span>
+            <span>6pm</span>
+            <span>11pm</span>
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 const DAY_LABEL: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short" };
+
+/** Parses a server-supplied local "YYYY-MM-DD" date, falling back to the browser's current day. */
+export function parseIsoDate(iso?: string): Date {
+  if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return new Date(y!, m! - 1, d!);
+  }
+  return new Date();
+}
 
 /** Bars for the last `values.length` days, today last and labelled "Today so far". */
 export function dayBars(values: number[], now: Date = new Date()): Bar[] {

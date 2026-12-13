@@ -26,7 +26,7 @@ _logger = logging.getLogger(__name__)
 
 _HOST = "127.0.0.1"
 _EVENTS_PATH = "/api/events"
-_SOUND_PATH = re.compile(r"/api/meetings/[^/]+/audio\.wav")
+_MEDIA_PATH = re.compile(r"/api/meetings/[^/]+/(?:audio\.wav|thumbnail)")
 _MAX_BODY_BYTES = 8 * 1024 * 1024
 _PARAMETER = re.compile(r"\{(\w+)\}")
 # The event stream's and a meeting's sound's request lines carry the token,
@@ -95,9 +95,9 @@ def sse_frame(name: str, data: object) -> bytes:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
 
 
-def _sound_token(method: str, path: str, query: dict[str, str]) -> str:
-    """The ``?token=`` of a request for a meeting's sound, which an ``<audio>`` element makes with no header."""
-    return query.get("token", "") if method == "GET" and _SOUND_PATH.fullmatch(path) else ""
+def _media_token(method: str, path: str, query: dict[str, str]) -> str:
+    """The ``?token=`` of a request for a meeting's sound or thumbnail, which ``<audio>``/``<img>`` make with no header."""
+    return query.get("token", "") if method == "GET" and _MEDIA_PATH.fullmatch(path) else ""
 
 
 class ApiServer:
@@ -216,7 +216,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             self._stream_events()
             return
-        if not api.token_matches(self._bearer_token() or _sound_token(method, url.path, query)):
+        if not api.token_matches(self._bearer_token() or _media_token(method, url.path, query)):
             self._send_json(401, {"error": "This request needs the app's token."})
             return
         headers = {name.lower(): value for name, value in self.headers.items()}

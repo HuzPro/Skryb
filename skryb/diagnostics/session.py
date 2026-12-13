@@ -285,6 +285,11 @@ class SessionDiagnostics:
                 ),
             )
         if self._config.get("diagnostics.enabled", True) is True:
+            question_fields = (
+                {"question_probability": round(outcome.question_probability, 4)}
+                if not isinstance(outcome, Exception) and outcome.question_probability is not None
+                else {}
+            )
             self._write_event(
                 {
                     "event": "transcription",
@@ -300,6 +305,7 @@ class SessionDiagnostics:
                     "audio_seconds": audio.duration_seconds
                     if audio is not None
                     else 0.0,
+                    **question_fields,
                     "sample_rate": audio.sample_rate if audio is not None else 0,
                     "audio_rms": levels.rms,
                     "audio_peak": levels.peak,

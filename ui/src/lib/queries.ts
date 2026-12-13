@@ -1,4 +1,4 @@
-import { QueryClient, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, QueryClient, queryOptions } from "@tanstack/react-query";
 import { api } from "./api";
 import type { AgentSetup, AppInfo, Dictionary, Engines, HistoryEntry, HistoryUsage, LiveMeeting, MeetingOverview, MeetingSearch, Microphone, Model, Settings, TelemetryStatus } from "./types";
 
@@ -6,8 +6,9 @@ export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: Infinity, retry: 1, refetchOnWindowFocus: false } },
 });
 
-/** History opens on this many of the newest dictations, so it is up at once; the rest load as the list is scrolled. */
-export const HISTORY_PAGE = 30;
+/** History fetches 100 entries per page; older pages load lazily as the list is scrolled. */
+export const HISTORY_PAGE = 100;
+export const HISTORY_MAX_PAGES = 10;
 
 /** What the pages read from the core; the shell fetches each once, the events keep them current. */
 export const queries = {
@@ -36,10 +37,20 @@ export const queries = {
       gcTime: 60_000,
     }),
   engines: (model: string) => queryOptions({ queryKey: ["engines", model], queryFn: () => api.get<Engines>(`/api/engines?model=${encodeURIComponent(model)}`) }),
-  history: (search: string, limit: number) =>
+  historyList: (search: string) =>
+    infiniteQueryOptions({
+      queryKey: ["history", "list", search],
+      initialPageParam: 0,
+      maxPages: HISTORY_MAX_PAGES,
+      queryFn: ({ pageParam }) =>
+        api.get<HistoryEntry[]>(`/api/history?query=${encodeURIComponent(search)}&limit=${HISTORY_PAGE}&offset=${pageParam}`),
+      getNextPageParam: (lastPage, _allPages, lastOffset) => (lastPage.length < HISTORY_PAGE ? undefined : lastOffset + lastPage.length),
+    }),
+  historyEntry: (id: string) =>
     queryOptions({
-      queryKey: ["history", search, limit],
-      queryFn: () => api.get<HistoryEntry[]>(`/api/history?query=${encodeURIComponent(search)}&limit=${limit}`),
+      queryKey: ["history", "entry", id],
+      queryFn: () => api.get<HistoryEntry>(`/api/history/${encodeURIComponent(id)}`),
+      staleTime: 30_000,
     }),
 };
 
@@ -50,7 +61,7 @@ export function prefetchPages(client: QueryClient): void {
   void client.prefetchQuery(queries.dictionary);
   void client.prefetchQuery(queries.meetings);
   void client.prefetchQuery(queries.liveMeeting);
-  void client.prefetchQuery(queries.history("", HISTORY_PAGE));
+  void client.prefetchInfiniteQuery(queries.historyList(""));
   void client.prefetchQuery(queries.usage);
   const model = client.getQueryData<Settings>(["settings"])?.model_size;
   if (model) void client.prefetchQuery(queries.engines(model));

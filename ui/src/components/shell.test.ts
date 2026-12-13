@@ -34,8 +34,8 @@ describe("the sidebar's width", () => {
     expect(fitSidebar(5000, 2560)).toBe(SIDEBAR.most);
   });
 
-  it("leaves the page at least 420 pixels on a narrow window, but never goes under 180", () => {
-    expect(fitSidebar(500, 800)).toBe(380);
+  it("leaves the page at least 600 pixels on a narrow window, but never goes under 180", () => {
+    expect(fitSidebar(500, 800)).toBe(200);
     expect(fitSidebar(500, 300)).toBe(SIDEBAR.least);
   });
 

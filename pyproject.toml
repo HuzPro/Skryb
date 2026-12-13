@@ -53,7 +53,7 @@ dependencies = [
     "PyAudioWPatch>=0.2.12.9; sys_platform == 'win32'",
     # Silero speech detection for the meeting microphone (MIT); its model
     # files ship inside the package.
-    "silero-vad>=6.2",
+    "silero-vad>=6.3",
     # Writes each meeting's them.flac and me.flac (BSD-3). nano-parakeet
     # already pulls it in; listed because the app now imports it directly.
     "soundfile>=0.12.0",

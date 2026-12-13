@@ -14,6 +14,26 @@ _MAX_GAIN = 10.0
 # lifting, only the noise floor.
 _SILENCE_PEAK = 0.01
 _SMALLEST_USEFUL_GAIN = 1.05
+_MIN_SPEECH_DURATION_SECONDS = 0.25
+_SHORT_SILENCE_MAX_SECONDS = 2.0
+
+
+def is_silent_or_accidental_tap(audio: AudioSegment) -> bool:
+    """Whether *audio* is a brief tap, all-zero buffer, or short silent clip.
+
+    Clips of 2 s or longer with low amplitude are left alone because real
+    quiet speech still transcribes once boosted or decoded.
+    """
+    if audio.duration_seconds < _MIN_SPEECH_DURATION_SECONDS:
+        return True
+    import numpy as np
+
+    if audio.data.size == 0:
+        return True
+    peak = float(np.max(np.abs(audio.data)))
+    if peak == 0.0:
+        return True
+    return audio.duration_seconds < _SHORT_SILENCE_MAX_SECONDS and peak < _SILENCE_PEAK
 
 
 def boost_quiet_speech(audio: AudioSegment) -> AudioSegment:
