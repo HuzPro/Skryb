@@ -272,13 +272,21 @@ _SEARCH_FIELD_APPS = frozenset({
 _SEARCH_ENTRY_MAX_WORDS = 4
 
 
-def drop_search_entry_stop(text: str, process: str) -> str:
+def drop_search_entry_stop(
+    text: str, process: str, context: CaretContext = NO_CONTEXT,
+) -> str:
     """No full stop or trailing space after a short entry in a browser or Skryb's own window.
 
     One sentence of up to four words ("Open data. ") becomes "Open data".
     A question or exclamation keeps its mark, and anything longer is prose.
+    Also left alone when the caret sits beside existing prose or inside a
+    multi-line / rich-text web editor (newlines or object replacement markers),
+    so short sentences at the beginning or end of a message keep their period
+    and spacing.
     """
     if process.strip().lower() not in _SEARCH_FIELD_APPS:
+        return text
+    if _is_prose_context(context):
         return text
     core = text.rstrip()
     if not core.endswith(".") or core.endswith(".."):
@@ -290,11 +298,15 @@ def drop_search_entry_stop(text: str, process: str) -> str:
     return text[:len(text) - len(text.lstrip())] + entry.strip()
 
 
-def _search_entry_stage(target_app: Callable[[], str]) -> Callable[[str], str]:
-    def drop(text: str) -> str:
-        return drop_search_entry_stop(text, target_app())
-
-    return drop
+def _is_prose_context(context: CaretContext) -> bool:
+    """True when surrounding text or editor markers show a prose composer, not a search bar."""
+    if context == NO_CONTEXT:
+        return False
+    around = context.before + context.after
+    if "\n" in around or "\r" in around or "\ufffc" in around:
+        return True
+    visible = around.replace("\ufeff", "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u2060", "")
+    return bool(visible.strip())
 
 
 def _ignore_repick(_picked: Repick) -> None:
@@ -348,6 +360,7 @@ def _caret_stage(
     numbers: bool = False,
     preserve_case: tuple[str, ...] = (),
     on_correction: Callable[[str, str], None] = _ignore_correction,
+    target_app: Callable[[], str] = _no_target_app,
 ) -> Callable[[str], str]:
     def fit(text: str) -> str:
         context = caret_context()
@@ -359,6 +372,7 @@ def _caret_stage(
             # Only here is the selection known, so the numbers stage before this leaves zero to two as words.
             if numbers and _WRITTEN_NUMBER.fullmatch(context.selected.strip()):
                 fitted = _number_over_a_number(fitted)
+            fitted = drop_search_entry_stop(fitted, target_app(), context)
             if context.selected.strip():
                 pair = correction_pair(context, text, fitted, terms)
                 if pair is not None:
@@ -367,7 +381,8 @@ def _caret_stage(
         # No swaps after a re-pick: "scribe" is a heard-as spelling of "Skryb", so they would undo it.
         on_repick(picked)
         fitted = fit_to_context(picked.text, context)
-        return keep_written_case(fitted, picked.written) if picked.written else fitted
+        fitted = keep_written_case(fitted, picked.written) if picked.written else fitted
+        return drop_search_entry_stop(fitted, target_app(), context)
 
     return fit
 
@@ -413,9 +428,8 @@ class TextPipeline:
             stages.append(format_numbers)
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
-            config.options.numbers, _preserve_case_phrases(config.rules, terms), on_correction,
+            config.options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
         ))
-        stages.append(_search_entry_stage(target_app))
         return cls(tuple(stages))
 
     @classmethod

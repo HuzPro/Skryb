@@ -315,6 +315,16 @@ def _import_libraries_quietly(names: tuple[str, ...]) -> None:
     for name in names:
         with contextlib.suppress(ImportError, OSError):
             importlib.import_module(name)
+    _warm_ui_automation_quietly()
+
+
+def _warm_ui_automation_quietly() -> None:
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        from skryb.output.win32_caret_context import _uia
+
+        _uia()
 
 
 def _ignore_delivery(text: str) -> None:
@@ -1585,6 +1595,16 @@ def build_app(
         cache_path=local_data_dir() / "cache" / "history-index-v1.json",
     )
 
+    meeting_api = MeetingApi(
+        meetings,
+        api_server.hub,
+        folder=lambda: meeting_settings_from(config).folder,
+        model_files=meeting_files,
+        open_path=open_with_shell,
+        english=functools.partial(english_for_meetings, config, translation),
+        cache_path=local_data_dir() / "cache" / "meetings-index-v1.json",
+    )
+
     # The shell's requests arrive on the API server's threads; applying
     # settings rebuilds the output chain and the hotkey hook, which the
     # settings window always did on the GUI thread.
@@ -1610,15 +1630,7 @@ def build_app(
         history=history_service,
         updates=updater,
         preview_sound=cue_player.preview,
-        meetings=MeetingApi(
-            meetings,
-            api_server.hub,
-            folder=lambda: meeting_settings_from(config).folder,
-            model_files=meeting_files,
-            open_path=open_with_shell,
-            english=functools.partial(english_for_meetings, config, translation),
-            cache_path=local_data_dir() / "cache" / "meetings-index-v1.json",
-        ),
+        meetings=meeting_api,
         translation=TranslationApi(translation, api_server.hub, enabled=functools.partial(show_english, config)),
         telemetry=TelemetryStore(
             paths.diagnostics_dir / TELEMETRY_FILE,
@@ -1632,10 +1644,18 @@ def build_app(
     )
     # For `skryb transcribe`, which hands a file to this copy; removed on quit.
     app_address = AppAddress(address_path())
+
+    def present_running_shell(page: str) -> bool:
+        if api_server.hub.client_count() <= 0:
+            return False
+        api_server.hub.publish("show", {"page": page})
+        return True
+
     launcher = ShellLauncher(
         api_server,
         notify=lambda message: app.notify(message),
         updates_dir=updater.updates_dir if updater is not None else None,
+        present_running=present_running_shell,
     )
 
     def show_page(page: str) -> None:
@@ -1738,6 +1758,7 @@ def build_app(
         event_bus,
         diagnostics.start_background_housekeeping,
         history_service.warm_cache_in_background,
+        meeting_api.warm_cache_in_background,
         lambda: action_dispatcher.dispatch(
             functools.partial(
                 import_vocabulary,

@@ -4,17 +4,22 @@
 running app to transcribe the file as a meeting, waits for that meeting, and reads it from its folder.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skryb.core.paths import local_data_dir
 from skryb.meetings.query import Meeting, MeetingLibrary, QueryError, write_atomic
+
+if TYPE_CHECKING:
+    import urllib.error
+    import urllib.request
 
 _logger = logging.getLogger(__name__)
 
@@ -64,6 +69,8 @@ class AppAddress:
 
 class RunningApp:
     def __init__(self, port: int, token: str, timeout: float = _TIMEOUT_SECONDS) -> None:
+        import urllib.request
+
         self._url = f"http://127.0.0.1:{port}"
         self._token = token
         self._timeout = timeout
@@ -82,6 +89,9 @@ class RunningApp:
         return app
 
     def call(self, method: str, path: str, body: object = None) -> object:
+        import urllib.error
+        import urllib.request
+
         request = urllib.request.Request(
             self._url + path,
             data=None if body is None else json.dumps(body).encode("utf-8"),

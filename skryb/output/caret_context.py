@@ -240,7 +240,7 @@ def _fit_to_visible_context(
     at_end = not following or following[0] in _NEWLINES
     unended = _replaces_words_without_an_ending(context.selected) and not _is_standalone_prose(core, at_end=at_end)
     if at_end:
-        if unended:
+        if unended and not _ends_with_expressive_mark(core):
             core = _strip_terminal_punctuation(core)
         return lead + core + (trail or _trailing_whitespace(text))
     if following[0] in _PUNCTUATION_THAT_FOLLOWS:
@@ -368,6 +368,10 @@ def _holds_a_sentence_ending(core: str) -> bool:
 
 def _ends_with_sentence_ending(core: str) -> bool:
     return _unwrapped(core.rstrip())[-1:] in tuple(_SENTENCE_ENDINGS)
+
+
+def _ends_with_expressive_mark(core: str) -> bool:
+    return _unwrapped(core.rstrip())[-1:] in ("?", "!", _ARABIC_QUESTION_MARK)
 
 
 def _word_count(text: str) -> int:

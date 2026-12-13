@@ -109,12 +109,14 @@ class ShellLauncher:
         spawn: Spawn = spawn_shell,
         candidates: Callable[[], list[Path]] = shell_candidates,
         updates_dir: Path | None = None,
+        present_running: Callable[[str], bool] | None = None,
     ) -> None:
         self._address = address
         self._notify = notify
         self._spawn = spawn
         self._candidates = candidates
         self._updates_dir = updates_dir
+        self._present_running = present_running
         self._lock = threading.Lock()
         self._children: list[ShellProcess] = []
         self._closed = False
@@ -129,6 +131,11 @@ class ShellLauncher:
             if self._closed:
                 return False
             self._children = [child for child in self._children if child.poll() is None]
+        if not restore and self._present_running is not None:
+            _let_the_shell_come_to_the_front()
+            if self._present_running(page):
+                _logger.info("Reopened warm UI shell on the %s page.", page)
+                return True
         candidates = self._candidates()
         exe = next((path for path in candidates if path.is_file()), None)
         if exe is None:

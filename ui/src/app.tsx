@@ -1,33 +1,32 @@
-import { QueryClientProvider, useIsFetching, useQueryClient } from "@tanstack/react-query";
+import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, BookA, ClipboardPaste, History, House, Keyboard, Mic } from "lucide-react";
-import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
+import { Suspense, createContext, lazy, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from "react-router";
 import { InstallBanner, InstallContext, useInstallWatch, useRestoredScroll } from "./components/install";
 import { markSvg } from "./components/mark";
 import { ConnectionBanner, LostContext, Prompts, SaveBar, Sidebar, TopBar, useAppInfo, type Mode, type NavItem } from "./components/shell";
-import { appliedAppearance, applyAppearance, applyTheme, guardClose, onRelaunch, runBeforeClose, setWindowIcon, showWindow, windowControls, type LaunchArgs, type Page } from "./lib/platform";
+import { useMeetingEvents } from "./lib/meeting-events";
+import { appliedAppearance, applyAppearance, applyTheme, guardClose, onRelaunch, presentWindow, runBeforeClose, setWindowIcon, showWindow, windowControls, type LaunchArgs, type Page } from "./lib/platform";
 import { prefetchPages, queryClient } from "./lib/queries";
 import { useServerEvent, useServerEvents } from "./lib/sse";
 import { StoreProvider, useStore, useStoreRef } from "./lib/store";
 import { openedPage, setTelemetry, watchUsage } from "./lib/telemetry";
-import { DictionaryPage } from "./pages/dictionary";
-import { HistoryPage } from "./pages/history";
 import { DictationHomePage } from "./pages/home";
-import {
-  MeetingHistoryPage,
-  MeetingHomePage,
-  MeetingMicrophonePage,
-  MeetingModelPage,
-  MeetingOutputPage,
-  SavedMeetingPage,
-  useMeetingEvents,
-} from "./pages/meetings";
 import { MicrophonePage } from "./pages/microphone";
-import { OutputPage } from "./pages/output";
-import { SetupPage } from "./pages/setup";
-import { ShortcutsPage } from "./pages/shortcuts";
-import { TranscriptionPage } from "./pages/transcription";
-import { SettingsPage } from "./pages/updates";
+
+const DictionaryPage = lazy(() => import("./pages/dictionary").then((m) => ({ default: m.DictionaryPage })));
+const HistoryPage = lazy(() => import("./pages/history").then((m) => ({ default: m.HistoryPage })));
+const MeetingHistoryPage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.MeetingHistoryPage })));
+const MeetingHomePage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.MeetingHomePage })));
+const MeetingMicrophonePage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.MeetingMicrophonePage })));
+const MeetingModelPage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.MeetingModelPage })));
+const MeetingOutputPage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.MeetingOutputPage })));
+const SavedMeetingPage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.SavedMeetingPage })));
+const OutputPage = lazy(() => import("./pages/output").then((m) => ({ default: m.OutputPage })));
+const SetupPage = lazy(() => import("./pages/setup").then((m) => ({ default: m.SetupPage })));
+const ShortcutsPage = lazy(() => import("./pages/shortcuts").then((m) => ({ default: m.ShortcutsPage })));
+const TranscriptionPage = lazy(() => import("./pages/transcription").then((m) => ({ default: m.TranscriptionPage })));
+const SettingsPage = lazy(() => import("./pages/updates").then((m) => ({ default: m.SettingsPage })));
 
 /** The same items in the same order in both modes; only the page behind each changes with the mode. */
 export const NAV: NavItem[] = [
@@ -41,7 +40,7 @@ export const NAV: NavItem[] = [
 ];
 
 // Pages both modes share: opening one keeps the mode it was opened from.
-const SHARED = new Set(["/dictionary", "/shortcuts", "/updates", "/setup"]);
+const SHARED = new Set(["/dictionary", "/shortcuts", "/updates", "/setup", "/idle"]);
 // A saved meeting sits under History in meeting mode.
 const MEETING = /^\/meetings\/./;
 
@@ -71,30 +70,23 @@ export function launchPath(page: Page): string {
 
 /** The page the last version's window showed when it handed over, if it is one this version has. */
 export function restoredPath(route: string | null | undefined): string | null {
-  return route && PAGES.some((page) => `/${page.path}` === route) ? route : null;
+  return route && route !== "/idle" && PAGES.some((page) => `/${page.path}` === route) ? route : null;
 }
 
 const LaunchContext = createContext<LaunchArgs | null>(null);
-// Rust shows the window after four seconds whatever happens; this is the shell's own limit.
-const SHOW_ANYWAY_MS = 1500;
+const VALID_PAGES = new Set<Page>(["settings", "history", "setup", "updates", "meetings"]);
 
 /**
- * Shows the window once nothing the first page asked for is still loading, then fetches the other
- * pages' data. Rendered after the page, so its effect runs after the page's queries have started;
- * a hidden window gets no animation frames and throttled timers, so it shows from the effect itself.
+ * Shows the window as soon as the shell has mounted (main.tsx already loaded settings, app info
+ * and the theme before first render), then prefetches the remaining pages' data in the background.
  */
 function ShowWhenReady() {
   const client = useQueryClient();
-  const fetching = useIsFetching();
   useEffect(() => {
-    const timer = setTimeout(showWindow, SHOW_ANYWAY_MS);
-    return () => clearTimeout(timer);
-  }, []);
-  useEffect(() => {
-    if (fetching || client.isFetching()) return;
     showWindow();
-    prefetchPages(client);
-  }, [fetching, client]);
+    const timer = setTimeout(() => prefetchPages(client), 50);
+    return () => clearTimeout(timer);
+  }, [client]);
   return null;
 }
 
@@ -133,7 +125,9 @@ function TelemetrySync() {
   const { pathname } = useLocation();
   useEffect(watchUsage, []);
   useEffect(() => setTelemetry(on), [on]);
-  useEffect(() => openedPage(pathname), [pathname]);
+  useEffect(() => {
+    if (pathname !== "/idle") openedPage(pathname);
+  }, [pathname]);
   return null;
 }
 
@@ -145,6 +139,7 @@ function paintWindowIcon(): void {
 
 function Shell() {
   const launch = useContext(LaunchContext);
+  const client = useQueryClient();
   const lost = useServerEvents();
   const store = useStoreRef();
   const navigate = useNavigate();
@@ -158,9 +153,23 @@ function Shell() {
   const [chosenMode, setChosenMode] = useState<Mode>(() => modeOf(pathname) ?? "dictation");
   const mode = modeOf(pathname) ?? chosenMode;
   useMeetingEvents();
-  useServerEvent((name) => {
-    if (name === "quit") windowControls.close();
+  useServerEvent((name, data) => {
+    if (name === "quit") {
+      windowControls.close();
+      return;
+    }
+    if (name === "show") {
+      const requested = (data as { page?: string } | null)?.page;
+      const target: Page = requested && VALID_PAGES.has(requested as Page) ? (requested as Page) : "settings";
+      void navigateRef.current(launchPath(target));
+      presentWindow();
+      setTimeout(() => prefetchPages(client), 50);
+    }
   });
+  useEffect(() => {
+    if (lost && pathname === "/idle") windowControls.close();
+  }, [lost, pathname]);
+
   useEffect(() => {
     const owner = modeOf(pathname);
     if (owner) setChosenMode(owner);
@@ -184,19 +193,36 @@ function Shell() {
   const close = useCallback(async () => {
     if (!(await mayClose())) return;
     await runBeforeClose();
-    windowControls.close();
-  }, [mayClose]);
+    if (setup || lost) {
+      windowControls.close();
+      return;
+    }
+    // Keep the process warm in low-memory standby while unmounting page DOM and heavy caches.
+    void navigateRef.current("/idle");
+    client.removeQueries({ queryKey: ["history"] });
+    client.removeQueries({ queryKey: ["meetings"] });
+    client.removeQueries({ queryKey: ["meeting"] });
+    client.removeQueries({ queryKey: ["meeting-search"] });
+    client.removeQueries({ queryKey: ["agent-setup"] });
+    windowControls.hide();
+  }, [mayClose, setup, lost, client]);
+
+  const closeRef = useRef(close);
+  closeRef.current = close;
 
   useEffect(() => {
-    guardClose(mayClose);
+    const unguard = guardClose(() => closeRef.current());
     onRelaunch((next) => {
       if (next.port !== launch?.port || next.token !== launch?.token) {
         window.location.reload();
         return;
       }
       void navigateRef.current(launchPath(next.page));
+      presentWindow();
+      setTimeout(() => prefetchPages(client), 50);
     });
-  }, [mayClose, launch]);
+    return unguard;
+  }, [launch, client]);
 
   return (
     <LostContext.Provider value={lost}>
@@ -227,7 +253,9 @@ function Shell() {
               ) : null}
               <ViewTransition key={pathname} name="page" update="none">
                 <main ref={main} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-                  <Outlet />
+                  <Suspense fallback={null}>
+                    <Outlet />
+                  </Suspense>
                 </main>
               </ViewTransition>
             </div>
@@ -242,6 +270,7 @@ function Shell() {
 }
 
 const PAGES = [
+  { path: "idle", element: null },
   { path: "home", element: <DictationHomePage /> },
   { path: "meeting-home", element: <MeetingHomePage /> },
   { path: "history", element: <HistoryPage /> },

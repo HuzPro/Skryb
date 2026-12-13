@@ -1,14 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Bars, Card, dayBars, firstDayLabel, KeyCaps, PAGE_EDGE, PageTitle, Section, Stat, StatusDot, TEXT_INSET } from "../components/parts";
+import { Bars, Card, Detail, dayBars, firstDayLabel, KeyCaps, PAGE_EDGE, PageTitle, Section, Stat, StatusDot, TEXT_INSET } from "../components/parts";
 import { useEngineStatus } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { BindingMode, HistoryUsage, Usage } from "../lib/types";
 import { cn, formatSaved, versusUsual } from "../lib/utils";
-import { Detail } from "./meetings";
 import { LevelMeter, useMicrophones } from "./microphone";
 
 /** The typing speed time saved is measured against, in words a minute. */

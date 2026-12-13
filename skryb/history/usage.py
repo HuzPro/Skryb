@@ -87,33 +87,79 @@ def usage(entries: Iterable[HistoryEntry]) -> Usage:
 
 def report(entries: list[HistoryEntry], today: date, day_of: Callable[[HistoryEntry], date]) -> UsageReport:
     """Home's numbers, with *day_of* giving the local day each dictation was made."""
-    dated = [(day_of(entry), entry) for entry in entries]
     monday = week_start(today)
     first = today - timedelta(days=CHART_DAYS - 1)
     words_by_day: dict[date, int] = {}
-    for day, entry in dated:
-        if not entry.status:
-            words_by_day[day] = words_by_day.get(day, 0) + len(entry.shown_text.split())
-    recent = [entry for day, entry in dated if first <= day <= today]
-    recent_kept = [entry for entry in recent if not entry.status]
-    dictated = {day for day, entry in dated if not entry.status or entry.status == NOT_SAVED}
+    dictated: set[date] = set()
+    recent_words: list[int] = []
+    recent_seconds: list[float] = []
+    all_w, all_s, all_d, all_l = 0, 0.0, 0, 0.0
+    week_w, week_s, week_d, week_l = 0, 0.0, 0, 0.0
+    today_w, today_s, today_d, today_l = 0, 0.0, 0, 0.0
+    month_w, month_s, month_d, month_l = 0, 0.0, 0, 0.0
+    rel_typed, rel_empty, rel_failed = 0, 0, 0
+
+    for entry in entries:
+        day = day_of(entry)
+        status = entry.status
+        secs = entry.audio_seconds
+        in_week = monday <= day <= today
+        is_today = day == today
+        in_month = first <= day <= today
+
+        if not status:
+            w = len(entry.shown_text.split())
+            words_by_day[day] = words_by_day.get(day, 0) + w
+            dictated.add(day)
+            all_w += w
+            all_s += secs
+            all_d += 1
+            if in_week:
+                week_w += w
+                week_s += secs
+                week_d += 1
+            if is_today:
+                today_w += w
+                today_s += secs
+                today_d += 1
+            if in_month:
+                month_w += w
+                month_s += secs
+                month_d += 1
+                recent_words.append(w)
+                recent_seconds.append(secs)
+                rel_typed += 1
+        else:
+            if status == NOT_SAVED:
+                dictated.add(day)
+                if in_month:
+                    rel_typed += 1
+            elif status in _LOST:
+                all_l += secs
+                if in_week:
+                    week_l += secs
+                if is_today:
+                    today_l += secs
+                if in_month:
+                    month_l += secs
+                    if status == EMPTY:
+                        rel_empty += 1
+                    elif status == FAILED:
+                        rel_failed += 1
+
     return UsageReport(
-        all=usage(entry for _, entry in dated),
-        week=usage(entry for day, entry in dated if monday <= day <= today),
-        today=usage(entry for day, entry in dated if day == today),
-        month=usage(recent),
+        all=Usage(all_w, all_s, all_d, all_l),
+        week=Usage(week_w, week_s, week_d, week_l),
+        today=Usage(today_w, today_s, today_d, today_l),
+        month=Usage(month_w, month_s, month_d, month_l),
         streak=streak(dictated, today),
         longest_streak=longest_streak(dictated),
         days=tuple(words_by_day.get(first + timedelta(days=offset), 0) for offset in range(CHART_DAYS)),
         usual_day=usual_day(words_by_day, today),
         usual_week=usual_week(words_by_day, today),
-        typical_words=round(_median(len(entry.shown_text.split()) for entry in recent_kept)) if recent_kept else None,
-        typical_seconds=round(_median(entry.audio_seconds for entry in recent_kept), 1) if recent_kept else None,
-        reliability=Reliability(
-            typed=sum(1 for entry in recent if not entry.status or entry.status == NOT_SAVED),
-            empty=sum(1 for entry in recent if entry.status == EMPTY),
-            failed=sum(1 for entry in recent if entry.status == FAILED),
-        ),
+        typical_words=round(_median(recent_words)) if recent_words else None,
+        typical_seconds=round(_median(recent_seconds), 1) if recent_seconds else None,
+        reliability=Reliability(typed=rel_typed, empty=rel_empty, failed=rel_failed),
     )
 
 

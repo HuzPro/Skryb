@@ -984,3 +984,22 @@ def test_an_engine_that_does_not_say_where_it_runs_leaves_the_device_empty(rig: 
     engine = rig.call("GET", "/api/app")[1]["engine"]
 
     assert engine["device"] is None and engine["device_note"] is None
+
+
+def test_the_api_server_reuses_one_http_11_connection_across_multiple_requests(rig: Rig) -> None:
+    import http.client
+    import json
+
+    conn = http.client.HTTPConnection("127.0.0.1", rig.server.port, timeout=3.0)
+    try:
+        headers = {"Authorization": f"Bearer {rig.server.token}"}
+        for path in ("/api/app", "/api/settings", "/api/microphones"):
+            conn.request("GET", path, headers=headers)
+            response = conn.getresponse()
+            body = response.read()
+            assert response.version == 11
+            assert response.status == 200
+            assert json.loads(body) is not None
+        assert conn.sock is not None
+    finally:
+        conn.close()

@@ -87,6 +87,15 @@ export function InlineError({ children }: { children: ReactNode }) {
   return <p className="selectable mt-2 text-[12.5px] text-destructive">{children}</p>;
 }
 
+export function Detail({ term, children }: { term: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{term}</dt>
+      <dd className="min-w-0 break-words">{children}</dd>
+    </>
+  );
+}
+
 export interface Choice<T extends string> {
   value: T;
   title: ReactNode;

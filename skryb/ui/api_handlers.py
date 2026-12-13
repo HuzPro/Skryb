@@ -629,8 +629,12 @@ class CoreApi:
     # -- microphones and shortcuts -------------------------------------------------
 
     def _list_microphones(self, request: ApiRequest) -> ApiResponse:
-        names = self._microphones.names(rescan=request.query.get("rescan") == "1")
-        labels = self._microphones.labels(names)
+        rescan = request.query.get("rescan") == "1"
+        if hasattr(self._microphones, "names_and_labels"):
+            names, labels = self._microphones.names_and_labels(rescan=rescan)
+        else:
+            names = self._microphones.names(rescan=rescan)
+            labels = self._microphones.labels(names)
         chosen = self._service.current_draft().input_device
         # The shell offers "Windows default" itself; the devices come from here.
         microphones: list[Json] = [

@@ -519,6 +519,13 @@ class TestEndOfFieldSentenceReplacement:
         assert fit_to_context("Update it now.", context) == "update it now"
         assert fit_to_context("I'm not sure about that.", context) == "I'm not sure about that"
 
+    def test_a_short_question_or_exclamation_over_an_unended_fragment_at_end_keeps_its_mark(self) -> None:
+        context = CaretContext("I think we should ", "fix it", "")
+
+        assert fit_to_context("Does that work?", context) == "does that work?"
+        assert fit_to_context("Looks great!", context) == "looks great!"
+        assert fit_to_context("متى نبدأ؟", CaretContext("أرسل التقرير ", "غدا", "")) == "متى نبدأ؟"
+
     def test_a_long_replacement_mid_line_still_drops_its_period_before_following_words(self) -> None:
         context = CaretContext("I think we should ", "fix it", " before lunch.")
 

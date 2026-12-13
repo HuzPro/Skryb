@@ -63,6 +63,10 @@ export async function runBeforeClose(): Promise<void> {
 export const windowControls = {
   minimize: () => void appWindow?.minimize(),
   toggleMaximize: () => void appWindow?.toggleMaximize(),
+  hide: () => {
+    if (inTauri) void invoke("hide_window");
+    else window.close();
+  },
   close: () => (appWindow ? void appWindow.destroy() : window.close()),
 };
 
@@ -73,6 +77,13 @@ export function showWindow(): void {
   if (shown) return;
   shown = true;
   void appWindow?.show();
+}
+
+/** Wakes a warm hidden window back to the front and restores normal memory priority. */
+export function presentWindow(): void {
+  shown = true;
+  if (inTauri) void invoke("present_window");
+  else void appWindow?.show();
 }
 
 /** Themes hang off `data-theme` on <html>, and the theme's colourway off `data-colourway`; anything unknown is the default look. */
@@ -122,15 +133,24 @@ export async function setWindowIcon(svg: string, size = 64): Promise<void> {
   await appWindow.setIcon(await Image.new(context.getImageData(0, 0, size, size).data.buffer, size, size));
 }
 
-/** Alt+F4 and the taskbar close ask first; `ask` returns true when the window may close. */
-export function guardClose(ask: () => Promise<boolean>): void {
-  void appWindow?.onCloseRequested(async (event) => {
-    event.preventDefault();
-    if (await ask()) {
-      await runBeforeClose();
-      windowControls.close();
-    }
-  });
+/** Alt+F4 and the taskbar close delegate to `onClose`; returns the listener unsubscriber. */
+export function guardClose(onClose: () => Promise<void>): () => void {
+  if (!appWindow) return () => undefined;
+  let stop: (() => void) | null = null;
+  let stopped = false;
+  void appWindow
+    .onCloseRequested(async (event) => {
+      event.preventDefault();
+      await onClose();
+    })
+    .then((unlisten) => {
+      if (stopped) unlisten();
+      else stop = unlisten;
+    });
+  return () => {
+    stopped = true;
+    stop?.();
+  };
 }
 
 export async function chooseSavePath(title: string, defaultPath: string, name: string, extension: string): Promise<string | null> {

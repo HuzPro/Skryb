@@ -97,6 +97,9 @@ fn save_window(updates_dir: &Path, saved: &SavedWindow) -> std::io::Result<()> {
 /// The latest launch's arguments; a second launch replaces them so a reload picks up a restarted core.
 struct Launch(Mutex<LaunchArgs>);
 
+/// True once the window was hidden into warm standby so the startup fallback timer never pops it up.
+struct Hidden(AtomicBool);
+
 fn updates_dir(launch: &Launch) -> Option<PathBuf> {
     launch.0.lock().expect("launch arguments lock").updates_dir.clone()
 }
@@ -105,6 +108,66 @@ fn updates_dir(launch: &Launch) -> Option<PathBuf> {
 fn launch_args(launch: tauri::State<'_, Launch>) -> LaunchArgs {
     launch.0.lock().expect("launch arguments lock").clone()
 }
+
+/// Hides the warm window into low-memory standby instead of tearing down WebView2.
+#[tauri::command]
+fn hide_window(window: tauri::WebviewWindow, hidden: tauri::State<'_, Hidden>) {
+    hidden.0.store(true, Ordering::Relaxed);
+    let _ = window.hide();
+    set_memory_level(&window, true);
+    trim_working_set();
+}
+
+/// Brings the warm window back to normal memory priority and raises it to the front.
+#[tauri::command]
+fn present_window(window: tauri::WebviewWindow, hidden: tauri::State<'_, Hidden>) {
+    hidden.0.store(false, Ordering::Relaxed);
+    set_memory_level(&window, false);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+#[cfg(windows)]
+fn set_memory_level(window: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = window.with_webview(move |webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_memory_level(_window: &tauri::WebviewWindow, _low: bool) {}
+
+#[cfg(windows)]
+fn trim_working_set() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    // SAFETY: trims only this process's own working set with the documented (-1, -1) sentinel.
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_working_set() {}
 
 /// The installer's latest step as it wrote it, or nothing when no update is installing.
 #[tauri::command]
@@ -195,7 +258,9 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let args = parse_args(&argv);
             *app.state::<Launch>().0.lock().expect("launch arguments lock") = args.clone();
+            app.state::<Hidden>().0.store(false, Ordering::Relaxed);
             if let Some(window) = app.get_webview_window("main") {
+                set_memory_level(&window, false);
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -204,7 +269,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(Launch(Mutex::new(args)))
-        .invoke_handler(tauri::generate_handler![launch_args, update_progress, hand_over])
+        .manage(Hidden(AtomicBool::new(false)))
+        .invoke_handler(tauri::generate_handler![launch_args, update_progress, hand_over, hide_window, present_window])
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 if cfg!(feature = "native-titlebar") {
@@ -216,9 +282,12 @@ pub fn run() {
                     let placed = window.clone();
                     window.run_on_main_thread(move || place(&placed, &saved))?;
                 }
+                let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(SHOW_ANYWAY_AFTER);
-                    let _ = window.show();
+                    if !handle.state::<Hidden>().0.load(Ordering::Relaxed) {
+                        let _ = window.show();
+                    }
                 });
             }
             Ok(())

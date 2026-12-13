@@ -38,6 +38,32 @@ class MeetingModelFiles:
     def installed(self, name: str) -> bool:
         return self._meeting_only_installed(name) if name in _MEETING_ONLY else self._is_installed(name)
 
+    def overview(self) -> tuple[bool, list[dict[str, object]]]:
+        """Models ready flag and per-model views from a single pass of install checks."""
+        status = {
+            name: self.installed(name)
+            for name in (DIARIZER.name, QWEN3_ASR, ROMAN_URDU.name, JAIS_ASR)
+        }
+        language = self._language()
+        if language == "ar":
+            needed: tuple[str, ...] = (
+                DIARIZER.name,
+                QWEN3_ASR if status[QWEN3_ASR] and not status[JAIS_ASR] else JAIS_ASR,
+            )
+        elif language in URDU_LANGUAGES:
+            needed = (DIARIZER.name, QWEN3_ASR, ROMAN_URDU.name)
+        else:
+            needed = (DIARIZER.name, QWEN3_ASR)
+        ready = all(status[name] for name in needed)
+        views = [
+            {
+                "name": info.name, "label": _DISPLAY_NAMES[info.name], "display_size": info.display_size,
+                "description": info.description, "installed": status[info.name],
+            }
+            for info in (DIARIZER, get_model_info(QWEN3_ASR), ROMAN_URDU, get_model_info(JAIS_ASR))
+        ]
+        return ready, views
+
     def views(self) -> list[dict[str, object]]:
         return [
             {

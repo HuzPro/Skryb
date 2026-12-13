@@ -56,9 +56,7 @@ def refresh_portaudio() -> None:
             _logger.warning("Could not re-scan audio devices.", exc_info=True)
 
 
-def input_device_names(query: DeviceQuery = query_portaudio) -> list[str]:
-    """Every microphone on the default host API, once each, in PortAudio order."""
-    devices, host_api = query()
+def _input_names_from(devices: Sequence[dict[str, Any]], host_api: int) -> list[str]:
     names: list[str] = []
     for device in devices:
         name = str(device.get("name", "")).strip()
@@ -73,14 +71,7 @@ def input_device_names(query: DeviceQuery = query_portaudio) -> list[str]:
     return names
 
 
-def full_names(names: Sequence[str], query: DeviceQuery = query_portaudio) -> dict[str, str]:
-    """Each name as the user would recognise it.
-
-    The default host API on Windows (MME) cuts names at 31 characters;
-    another API usually lists the same microphone in full, and the full
-    name is the longest one that starts with the cut one.
-    """
-    devices, _host_api = query()
+def _full_names_from(names: Sequence[str], devices: Sequence[dict[str, Any]]) -> dict[str, str]:
     inputs = [
         str(device.get("name", "")).strip()
         for device in devices
@@ -90,6 +81,23 @@ def full_names(names: Sequence[str], query: DeviceQuery = query_portaudio) -> di
         name: max((full for full in inputs if full.startswith(name)), key=len, default=name)
         for name in names
     }
+
+
+def input_device_names(query: DeviceQuery = query_portaudio) -> list[str]:
+    """Every microphone on the default host API, once each, in PortAudio order."""
+    devices, host_api = query()
+    return _input_names_from(devices, host_api)
+
+
+def full_names(names: Sequence[str], query: DeviceQuery = query_portaudio) -> dict[str, str]:
+    """Each name as the user would recognise it.
+
+    The default host API on Windows (MME) cuts names at 31 characters;
+    another API usually lists the same microphone in full, and the full
+    name is the longest one that starts with the cut one.
+    """
+    devices, _host_api = query()
+    return _full_names_from(names, devices)
 
 
 def input_device_index(
@@ -186,6 +194,21 @@ class Microphones:
         except Exception:  # an audio stack that will not answer lists nothing
             _logger.warning("Listing microphones failed.", exc_info=True)
             return []
+
+    def names_and_labels(self, rescan: bool = False) -> tuple[list[str], dict[str, str]]:
+        """Input names and their full labels from a single PortAudio query."""
+        if rescan and not self._is_busy() and self._meter is None:
+            self._refresh()
+        try:
+            return self._read_names_and_labels()
+        except Exception:  # an audio stack that will not answer lists nothing
+            _logger.warning("Listing microphones failed.", exc_info=True)
+            return [], {}
+
+    def _read_names_and_labels(self) -> tuple[list[str], dict[str, str]]:
+        devices, host_api = self._query()
+        names = _input_names_from(devices, host_api)
+        return names, _full_names_from(names, devices)
 
     def start_meter(self, name: str, on_level: Callable[[float], None]) -> bool:
         """Report the loudness of ``name`` (0..1) until ``stop_meter``."""

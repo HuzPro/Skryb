@@ -37,7 +37,7 @@ _CORS_HEADERS = (
     ("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS"),
     ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
     ("Access-Control-Allow-Private-Network", "true"),
-    ("Access-Control-Max-Age", "600"),
+    ("Access-Control-Max-Age", "7200"),
 )
 
 
@@ -108,6 +108,7 @@ class ApiServer:
         self.token = token or secrets.token_urlsafe(32)
         # How long ``stop`` can wait for the serving loop to notice.
         self._poll_seconds = poll_seconds
+        self._static_routes: dict[tuple[str, str], Handler] = {}
         self._routes: tuple[_CompiledRoute, ...] = ()
         self._httpd: _Server | None = None
 
@@ -126,10 +127,17 @@ class ApiServer:
 
     def bind(self, routes: Iterable[Route]) -> None:
         """Serve *routes* from now on, in place of whatever was bound before."""
-        self._routes = tuple(
-            (method, re.compile(_PARAMETER.sub(r"(?P<\1>[^/]+)", path) + "$"), handler)
-            for method, path, handler in routes
-        )
+        static: dict[tuple[str, str], Handler] = {}
+        dynamic: list[_CompiledRoute] = []
+        for method, path, handler in routes:
+            if "{" not in path:
+                static.setdefault((method, path), handler)
+            else:
+                dynamic.append(
+                    (method, re.compile(_PARAMETER.sub(r"(?P<\1>[^/]+)", path) + "$"), handler),
+                )
+        self._static_routes = static
+        self._routes = tuple(dynamic)
 
     def stop(self) -> None:
         self.hub.close()
@@ -144,9 +152,14 @@ class ApiServer:
     def handle(
         self, method: str, path: str, query: dict[str, str], body: object, headers: dict[str, str],
     ) -> ApiResponse:
+        static_handler = self._static_routes.get((method, path))
+        if static_handler is not None:
+            return static_handler(ApiRequest({}, query, body, headers))
         for route_method, pattern, handler in self._routes:
+            if route_method != method:
+                continue
             match = pattern.match(path)
-            if match and route_method == method:
+            if match:
                 params = {key: unquote(value) for key, value in match.groupdict().items()}
                 return handler(ApiRequest(params, query, body, headers))
         raise ApiError(404, "There is nothing at that address.")
@@ -169,6 +182,7 @@ class _Server(ThreadingHTTPServer):
 
 class _RequestHandler(BaseHTTPRequestHandler):
     server: _Server
+    protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:
         self._serve("GET")
@@ -231,8 +245,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
         try:
             self._send_chunks(response, chunks)
         except ConnectionError:
+            self.close_connection = True
             _logger.debug("UI API: the client stopped reading part way.")
         except Exception:  # the status has gone out; the log gets the traceback
+            self.close_connection = True
             _logger.exception("UI API: an answer stopped part way")
         finally:
             chunks.close()
@@ -297,10 +313,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def _write_events(
         self, client: "queue.Queue[tuple[str, object] | None]", heartbeat: float,
     ) -> None:
+        self.close_connection = True
         self.send_response(200)
         self._send_cors()
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
         self.end_headers()
         while True:
             try:

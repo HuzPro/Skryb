@@ -243,6 +243,19 @@ class MeetingSummaryCache:
         self._loaded_disk = False
         self._entries: dict[str, tuple[int, int, bool, bool, MeetingSummary]] = {}
 
+    def warm_from_disk(self, root: Path) -> None:
+        """Load the NVMe cache file into memory without touching *root*."""
+        if self._cache_path is None:
+            return
+        with self._lock:
+            root_key = str(root)
+            if self._root == root_key and self._loaded_disk:
+                return
+            self._entries.clear()
+            self._root = root_key
+            self._loaded_disk = True
+            self._load_disk_cache(root_key)
+
     def list_meetings(self, root: Path) -> list[MeetingSummary]:
         with self._lock:
             return self._list_locked(root)

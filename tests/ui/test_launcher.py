@@ -314,3 +314,35 @@ def test_closing_does_nothing_when_no_window_is_open_or_connected(tmp_path: Path
     assert sleeps == []
     assert launcher.open("settings") is False
     assert spawn.commands == []
+
+
+def test_reopening_a_warm_shell_uses_present_running_without_spawning_a_new_process(tmp_path: Path) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    presented: list[str] = []
+    warm = [False]
+
+    def present(page: str) -> bool:
+        if not warm[0]:
+            return False
+        presented.append(page)
+        return True
+
+    launcher = ShellLauncher(
+        _Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe],
+        updates_dir=tmp_path / "updates", present_running=present,
+    )
+
+    assert launcher.open("settings") is True
+    assert len(spawn.commands) == 1
+    assert presented == []
+
+    warm[0] = True
+    assert launcher.open("history") is True
+    assert len(spawn.commands) == 1
+    assert presented == ["history"]
+
+    # An update handover restore always spawns the new version's window.
+    assert launcher.open("settings", restore=True) is True
+    assert len(spawn.commands) == 2
+    assert presented == ["history"]

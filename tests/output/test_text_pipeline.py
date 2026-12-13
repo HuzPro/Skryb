@@ -1265,3 +1265,34 @@ class TestCaretContextStage:
 ])
 def test_an_arabic_dictation_ending_a_sentence_leaves_a_space_for_the_next_one(dictated: str, typed: str) -> None:
     assert _batch(dictated) == typed
+
+
+@pytest.mark.parametrize(
+    ("context", "dictated", "expected"),
+    [
+        (CaretContext("", "", ""), "Open data.", "Open data"),
+        (CaretContext("", "https://example.com", ""), "Open data.", "open data "),
+        (CaretContext("I checked the logs. ", "", ""), "Looks good now.", "Looks good now. "),
+        (CaretContext("", "", "Here is the rest."), "Hey there.", "Hey there. "),
+        (CaretContext("", "", "\ufffc"), "Sounds good.", "Sounds good. "),
+        (CaretContext("", "", "\n"), "Sounds good.", "Sounds good. "),
+    ],
+    ids=[
+        "empty-browser-search-bar",
+        "selected-url-in-address-bar",
+        "short-sentence-at-end-of-browser-prose",
+        "short-sentence-at-start-of-browser-prose",
+        "short-sentence-in-rich-text-web-editor",
+        "short-sentence-in-multiline-web-composer",
+    ],
+)
+def test_browser_search_entry_stop_keeps_period_and_spacing_in_prose_boxes(
+    context: CaretContext, dictated: str, expected: str,
+) -> None:
+    pipeline = TextPipeline.for_batch(
+        DictionaryConfig(),
+        caret_context=lambda: context,
+        target_app=lambda: "zen.exe",
+    )
+
+    assert pipeline.process(dictated) == expected

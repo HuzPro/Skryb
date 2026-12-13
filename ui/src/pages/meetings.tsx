@@ -6,7 +6,7 @@ import { EnglishStatus } from "../components/english";
 import { NotesCard } from "../components/meeting-notes";
 import { MeetingSearchResults, useMeetingSearch } from "../components/meeting-search";
 import { formatGigabytes } from "../components/models";
-import { Bars, Card, ContextMenu, InlineError, PAGE_EDGE, PAGE_TITLE, PageBody, PageTitle, ProgressBar, Row, Rows, Section, Stat, TEXT_INSET, type Bar } from "../components/parts";
+import { Bars, Card, ContextMenu, Detail, InlineError, PAGE_EDGE, PAGE_TITLE, PageBody, PageTitle, ProgressBar, Row, Rows, Section, Stat, TEXT_INSET, type Bar } from "../components/parts";
 import { TranscriptTools } from "../components/transcript-tools";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -14,22 +14,20 @@ import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
-import { withEntry } from "../lib/english";
-import { afterLeavingLivePage, applyMeetingEvent, colourOf, droppedMedia, inOrder, labelOf, MEDIA_EXTENSIONS, meetingName, meetingStats, percent, talkShares } from "../lib/meetings";
+import { useMeetingEvents } from "../lib/meeting-events";
+import { afterLeavingLivePage, colourOf, droppedMedia, inOrder, labelOf, MEDIA_EXTENSIONS, meetingName, meetingStats, percent, talkShares } from "../lib/meetings";
 import { chooseFolder, chooseMediaFile, onFileDrag } from "../lib/platform";
 import { queries } from "../lib/queries";
-import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
-import type { DownloadState, FileLanguage, LiveMeeting, MeetingEvent, MeetingLanguage, MeetingModel, MeetingOverview, MeetingSettings, MeetingSummary, MeetingTranscript } from "../lib/types";
+import type { FileLanguage, LiveMeeting, MeetingLanguage, MeetingModel, MeetingOverview, MeetingSettings, MeetingSummary, MeetingTranscript } from "../lib/types";
 import { cn, formatSaved, versusUsual } from "../lib/utils";
 import { dayLabel, formatDuration, useDebounced } from "./history";
 import { MeetingPlayer } from "./meeting-player";
 import { applyView, SavedTranscript, Turns, useEnglish, type TranscriptView } from "./meeting-transcript";
 
+export { Detail, useMeetingEvents };
 
 const NEAR_BOTTOM_PX = 120;
-// Progress updates the cached list in place; a finished, failed or cancelled download fetches it again.
-const IN_FLIGHT = new Set(["queued", "downloading", "paused"]);
 const LANGUAGES: { value: MeetingLanguage; label: string }[] = [
   { value: "en", label: "English" },
   { value: "ur", label: "Urdu, written in Roman Urdu" },
@@ -49,39 +47,6 @@ export function useMeetingOverview(): MeetingOverview | undefined {
 /** The meeting being recorded, or the last one recorded since Skryb started; `useMeetingEvents` keeps it current. */
 export function useLiveMeeting(): LiveMeeting | null | undefined {
   return useQuery(queries.liveMeeting).data;
-}
-
-/** Folds `meeting` events into the live meeting and the saved meetings; mounted once, by the shell. */
-export function useMeetingEvents(): void {
-  const client = useQueryClient();
-  useServerEvent((name, data) => {
-    if (name === "download") {
-      const download = data as { name: string; state: string; bytes_done: number; bytes_total: number; error: string };
-      const overview = client.getQueryData<MeetingOverview>(["meetings"]);
-      if (!overview?.models.some((model) => model.name === download.name)) return;
-      if (!IN_FLIGHT.has(download.state)) {
-        void client.invalidateQueries({ queryKey: ["meetings"] });
-        return;
-      }
-      const progress = { ...download, state: download.state as DownloadState };
-      client.setQueryData<MeetingOverview>(["meetings"], {
-        ...overview,
-        models: overview.models.map((model) => (model.name === download.name ? { ...model, download: progress } : model)),
-      });
-      return;
-    }
-    if (name !== "meeting") return;
-    const event = data as MeetingEvent;
-    const live = client.getQueryData<LiveMeeting | null>(["meeting-live"]);
-    // A saved meeting's line sent again with its English: that meeting's page shows it.
-    const saved = event.type === "entry" && client.getQueryData<MeetingTranscript>(["meeting", event.id]);
-    if (event.type === "entry" && saved) client.setQueryData<MeetingTranscript>(["meeting", event.id], withEntry(saved, event.entry));
-    // A line or status from a meeting this window has not seen start yet: fetch it whole.
-    else if ((event.type === "status" || event.type === "entry") && live?.id !== event.id) void client.invalidateQueries({ queryKey: ["meeting-live"] });
-    client.setQueryData<LiveMeeting | null>(["meeting-live"], (current) => applyMeetingEvent(current ?? null, event));
-    if (event.type === "started" || event.type === "saved") void client.invalidateQueries({ queryKey: ["meetings"] });
-    if (event.type === "names") client.setQueryData<MeetingTranscript>(["meeting", event.id], (saved) => (saved ? { ...saved, names: event.names } : saved));
-  });
 }
 
 function useElapsed(started: string | undefined, running: boolean): number {
@@ -597,15 +562,6 @@ function SpeakersCard({
           .map(({ key }) => ({ label: `Merge into ${labelOf(key, transcript.names)}`, swatch: colourOf(key), onSelect: () => void merge(menu.key, key) }))}
       />
     ) : null}
-    </>
-  );
-}
-
-export function Detail({ term, children }: { term: string; children: ReactNode }) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{term}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
     </>
   );
 }

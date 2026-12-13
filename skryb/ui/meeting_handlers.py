@@ -103,15 +103,24 @@ class MeetingApi:
     def recording(self) -> bool:
         return self._recorder.is_recording()
 
+    def warm_cache_in_background(self) -> None:
+        """Pre-load the NVMe meetings summary cache after startup reaches IDLE."""
+        threading.Thread(
+            target=self._meetings_cache.warm_from_disk,
+            args=(self._folder(),),
+            name="meetings-index-warm",
+            daemon=True,
+        ).start()
+
     def _overview(self, _request: ApiRequest) -> ApiResponse:
-        missing = self._model_files.missing()
+        models_ready, views = self._model_files.overview()
         return ApiResponse(200, {
             "recording": self._recorder.is_recording(),
             "folder": str(self._folder()),
-            "models_ready": not missing,
+            "models_ready": models_ready,
             "models": [
                 {**view, "download": self._hub.download_of(str(view["name"]))}
-                for view in self._model_files.views()
+                for view in views
             ],
             "meetings": [summary.json() for summary in self._meetings_cache.list_meetings(self._folder())],
         })

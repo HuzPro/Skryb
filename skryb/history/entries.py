@@ -281,7 +281,9 @@ class HistoryIndex:
         self._write_lock = threading.Lock()
         self._loaded_disk = False
         self._root: str | None = None
-        self._sessions: dict[str, tuple[int, int, list[HistoryEntry]]] = {}
+        # Each session keeps its decoded entries alongside their encoded cache rows so
+        # a single new dictation never re-encodes thousands of untouched entries.
+        self._sessions: dict[str, tuple[int, int, list[HistoryEntry], list[list[object]]]] = {}
         self._last_sig: tuple[tuple[str, int, int], ...] | None = None
         self._last_entries: list[HistoryEntry] = []
 
@@ -359,7 +361,8 @@ class HistoryIndex:
                 continue
             entries, cacheable = _session_entries_with_cacheability(session_dir)
             if cacheable:
-                self._sessions[name] = (mtime_ns, size, entries)
+                encoded = [_encode_entry(session_dir, entry) for entry in entries]
+                self._sessions[name] = (mtime_ns, size, entries, encoded)
                 sig_parts.append((name, mtime_ns, size))
                 dirty = True
             else:
@@ -379,7 +382,7 @@ class HistoryIndex:
             return sig, list(self._last_entries)
 
         combined: list[HistoryEntry] = []
-        for _mtime, _size, session_entries in self._sessions.values():
+        for _mtime, _size, session_entries, _encoded in self._sessions.values():
             combined.extend(session_entries)
         for session_entries in parsed_uncacheable.values():
             combined.extend(session_entries)
@@ -388,28 +391,26 @@ class HistoryIndex:
         self._last_entries = combined
 
         if dirty and self._cache_path is not None:
-            payload = self._serialize_cache(diagnostics_dir)
+            snapshot = {
+                name: (mtime_ns, size, encoded)
+                for name, (mtime_ns, size, _entries, encoded) in self._sessions.items()
+            }
             threading.Thread(
                 target=self._write_disk_cache,
-                args=(payload,),
+                args=(root_key, snapshot),
                 name="history-index-save",
                 daemon=True,
             ).start()
         return sig, list(combined)
 
     def _serialize_cache(self, diagnostics_dir: Path) -> dict[str, object]:
-        return {
-            "v": _INDEX_CACHE_VERSION,
-            "root": str(diagnostics_dir),
-            "sessions": {
-                name: {
-                    "m": mtime_ns,
-                    "s": size,
-                    "e": [_encode_entry(diagnostics_dir / name, entry) for entry in entries],
-                }
-                for name, (mtime_ns, size, entries) in self._sessions.items()
+        return _build_cache_payload(
+            str(diagnostics_dir),
+            {
+                name: (mtime_ns, size, encoded)
+                for name, (mtime_ns, size, _entries, encoded) in self._sessions.items()
             },
-        }
+        )
 
     def _load_disk_cache(self, diagnostics_dir: Path) -> None:
         if self._cache_path is None:
@@ -444,11 +445,16 @@ class HistoryIndex:
                     break
                 decoded.append(entry)
             if valid:
-                self._sessions[name] = (mtime_ns, size, decoded)
+                self._sessions[name] = (mtime_ns, size, decoded, rows)
 
-    def _write_disk_cache(self, payload: dict[str, object]) -> None:
+    def _write_disk_cache(
+        self,
+        root_key: str,
+        snapshot: dict[str, tuple[int, int, list[list[object]]]],
+    ) -> None:
         if self._cache_path is None:
             return
+        payload = _build_cache_payload(root_key, snapshot)
         with self._write_lock:
             _write_json_atomic(self._cache_path, payload)
 
@@ -457,6 +463,20 @@ class HistoryIndex:
             return
         with self._write_lock:
             _unlink_quietly(self._cache_path)
+
+
+def _build_cache_payload(
+    root_key: str,
+    snapshot: dict[str, tuple[int, int, list[list[object]]]],
+) -> dict[str, object]:
+    return {
+        "v": _INDEX_CACHE_VERSION,
+        "root": root_key,
+        "sessions": {
+            name: {"m": mtime_ns, "s": size, "e": encoded}
+            for name, (mtime_ns, size, encoded) in snapshot.items()
+        },
+    }
 
 
 def _read_json_file(path: Path) -> object:
@@ -572,9 +592,16 @@ def _text(event: dict, transcript: Path | None) -> str:
 
 
 def _session_file(session_dir: Path, relative: object) -> Path | None:
-    if not isinstance(relative, str) or not relative.strip():
+    if not isinstance(relative, str):
         return None
-    path = Path(relative.strip())
+    cleaned = relative.strip()
+    if not cleaned:
+        return None
+    # Fast path for ordinary relative paths like "audio/0001.wav": avoids allocating
+    # PureWindowsPath and PurePosixPath tens of thousands of times when warming the cache.
+    if not cleaned.startswith(("/", "\\")) and ":" not in cleaned and ".." not in cleaned:
+        return session_dir / cleaned
+    path = Path(cleaned)
     # Judged under both path flavours: "C:/Windows/x.wav" is relative on Linux.
     anchored = PureWindowsPath(path).anchor or PurePosixPath(path).anchor
     if anchored or ".." in path.parts:
