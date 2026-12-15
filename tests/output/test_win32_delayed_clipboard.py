@@ -219,7 +219,7 @@ def _clipboard(windows: _FakeWindows) -> Win32DelayedClipboard:
 
 
 def _keys_go_out(windows: _FakeWindows, receipts: PasteReceipts) -> None:
-    receipts.paste_sent_at = receipts.paste_done_at = windows.now
+    receipts.paste_sent_at = windows.now
 
 
 class TestThePromise:
@@ -299,7 +299,7 @@ class TestGivingTheClipboardBack:
 
     def test_when_the_paste_keys_could_not_be_sent_it_comes_back_within_half_a_second(self, windows: _FakeWindows) -> None:
         receipts = _clipboard(windows).publish(_DICTATED)
-        receipts.paste_sent_at = receipts.paste_done_at = windows.now
+        receipts.paste_sent_at = windows.now
         receipts.paste_failed = True
 
         windows.tick(FAILED_PASTE_TIMEOUT_SECONDS)

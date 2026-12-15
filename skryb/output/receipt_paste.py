@@ -45,9 +45,9 @@ class PasteReceipts:
     """What has happened to one promised paste. Written by the paste's own thread and the caller."""
 
     published_at: float
+    # When the call that sends the paste keys came back; it first waits for the hotkey's own
+    # keys to be let go, so this is the earliest the target can have seen the paste.
     paste_sent_at: float | None = None
-    # When the call that sends the keys came back; it first waits for the hotkey's own keys to be let go.
-    paste_done_at: float | None = None
     paste_failed: bool = False
     read_at: list[float] = field(default_factory=list)
     # Another program put something on the clipboard: that is newer than what was saved.
@@ -56,7 +56,8 @@ class PasteReceipts:
     cancelled: bool = False
 
     def last_read_by_the_target(self) -> float | None:
-        # A read before the paste keys is a clipboard manager reacting to the change itself.
+        # A read before the paste keys is some other program, such as a clipboard manager
+        # reacting to the change itself.
         if self.paste_sent_at is None:
             return None
         return next((at for at in reversed(self.read_at) if at >= self.paste_sent_at), None)
@@ -66,12 +67,10 @@ class PasteReceipts:
         if self.ownership_lost or self.cancelled:
             return True
         last_read = self.last_read_by_the_target()
-        if last_read is not None and self.paste_done_at is not None:
-            # Never before the keys are out: an early read by some other program must not end the wait.
-            if now - max(last_read, self.paste_done_at) >= QUIET_SECONDS:
-                return True
-        if last_read is None and self.read_at and self.paste_done_at is not None:
-            if now - self.paste_done_at >= UNSEEN_READ_WAIT_SECONDS:
+        if last_read is not None and now - last_read >= QUIET_SECONDS:
+            return True
+        if last_read is None and self.read_at and self.paste_sent_at is not None:
+            if now - self.paste_sent_at >= UNSEEN_READ_WAIT_SECONDS:
                 return True
         limit = FAILED_PASTE_TIMEOUT_SECONDS if self.paste_failed else RESTORE_TIMEOUT_SECONDS
         return now - self.published_at >= limit
@@ -152,12 +151,12 @@ class ReceiptPaste(TextOutputHandler):
             _logger.warning("Could not record the delivery (%s).", exc)
 
     def _send_paste(self, method: PasteMethod, text: str, receipts: PasteReceipts) -> None:
-        # Set before the keys go out: a fast target reads while they are still being sent.
-        receipts.paste_sent_at = self._clock()
         try:
             self._key_sender.send_paste(method, text)
         except Exception as exc:  # noqa: BLE001 - the clipboard still has to come back
             receipts.paste_failed = True
             _logger.warning("Auto-paste failed (%s); the clipboard comes back shortly.", exc)
         finally:
-            receipts.paste_done_at = self._clock()
+            # A target quick enough to read before this line is taken for another program,
+            # which costs nothing: the clipboard then comes back after the usual fixed wait.
+            receipts.paste_sent_at = self._clock()

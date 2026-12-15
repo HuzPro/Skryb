@@ -1462,7 +1462,7 @@ class TestAppAwareOutputChain:
 
         delayed_cls.return_value.publish.assert_called_once_with("git status")
         sender_cls.return_value.send_paste.assert_called_once_with(PasteMethod.CTRL_SHIFT_V, "git status")
-        assert receipts.paste_sent_at is not None and receipts.paste_done_at is not None
+        assert receipts.paste_sent_at is not None
         writer_cls.return_value.set_text.assert_not_called()
         preserver_cls.return_value.save.assert_not_called()
         assert hooks.last_dictation.text() == "git status"

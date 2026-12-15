@@ -232,7 +232,7 @@ class _Transaction:
         # The usual paste holds the next one back a quarter of a second. Without the same
         # here, a second paste close behind would take the text away before a slow app had
         # read the first. Dictations seconds apart never wait: the paste has settled by then.
-        sent = self.receipts.paste_done_at
+        sent = self.receipts.paste_sent_at
         if sent is None:
             return
         for _ in range(_POLLS_FOR_THE_TARGET):

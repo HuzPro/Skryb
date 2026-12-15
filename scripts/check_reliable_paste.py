@@ -124,7 +124,7 @@ def part_one() -> None:
     receipts = clipboard.publish("dictation one, ünïcödé and 🙂")
     report("the text is promised, not yet on the clipboard", not receipts.read_at)
     report("history markers on the promise (1, 0, 0)", markers() == MARKERS)
-    receipts.paste_sent_at = receipts.paste_done_at = time.monotonic()
+    receipts.paste_sent_at = time.monotonic()
     before = user32.GetClipboardSequenceNumber()
     report("a read gets the dictation", text() == "dictation one, ünïcödé and 🙂")
     report("the read was seen as a receipt", receipts.last_read_by_the_target() is not None)
@@ -134,7 +134,7 @@ def part_one() -> None:
     report("old clipboard back after the read went quiet", text() == OLD)
 
     receipts = clipboard.publish("dictation two")
-    receipts.paste_sent_at = receipts.paste_done_at = time.monotonic()
+    receipts.paste_sent_at = time.monotonic()
     text()
     writer.set_text("NEWER COPY")
     time.sleep(0.6)
@@ -142,7 +142,7 @@ def part_one() -> None:
 
     writer.set_text(OLD)
     receipts = clipboard.publish("dictation three")
-    receipts.paste_sent_at = receipts.paste_done_at = time.monotonic()
+    receipts.paste_sent_at = time.monotonic()
     time.sleep(RESTORE_TIMEOUT_SECONDS + 0.5)
     report("with no read the old clipboard is back by the timeout", text() == OLD)
 

@@ -19,7 +19,7 @@ _DICTATED = "Tell Zoë the Q3 figures are in the “Año Nuevo” sheet, cell B1
 
 def _pasted(at: float = 10.0) -> PasteReceipts:
     """A paste published at 10.0 s whose keys went out at once."""
-    return PasteReceipts(published_at=at, paste_sent_at=at, paste_done_at=at)
+    return PasteReceipts(published_at=at, paste_sent_at=at)
 
 
 class TestWhenTheClipboardMayComeBack:
@@ -45,20 +45,20 @@ class TestWhenTheClipboardMayComeBack:
         receipts = PasteReceipts(published_at=10.0)
         receipts.read_at.append(10.004)  # a clipboard manager, the moment the clipboard changed
         assert not receipts.is_over(now=13.0)  # the keys are not out yet
-        receipts.paste_sent_at = receipts.paste_done_at = 13.1
+        receipts.paste_sent_at = 13.1
 
         assert receipts.last_read_by_the_target() is None
         assert not receipts.is_over(now=13.1 + UNSEEN_READ_WAIT_SECONDS - 0.001)
         assert receipts.is_over(now=13.1 + UNSEEN_READ_WAIT_SECONDS + 0.001)
 
-    def test_a_read_while_the_keys_are_still_held_up_does_not_end_the_wait_early(self) -> None:
-        receipts = PasteReceipts(published_at=10.0, paste_sent_at=10.0)
+    def test_it_never_comes_back_sooner_after_the_keys_than_the_usual_paste_would_bring_it(self) -> None:
+        receipts = PasteReceipts(published_at=10.0)
         receipts.read_at.append(10.01)
 
         assert not receipts.is_over(now=11.5)  # the hotkey's own keys are still down
-        receipts.paste_done_at = 11.6
-        assert not receipts.is_over(now=11.7)
-        assert receipts.is_over(now=11.6 + QUIET_SECONDS + 0.001)
+        receipts.paste_sent_at = 11.6
+        assert not receipts.is_over(now=11.6 + QUIET_SECONDS + 0.001)
+        assert receipts.is_over(now=11.6 + UNSEEN_READ_WAIT_SECONDS + 0.001)
 
     def test_with_no_read_at_all_it_is_over_at_the_timeout(self) -> None:
         assert _pasted().is_over(now=10.0 + RESTORE_TIMEOUT_SECONDS)
@@ -176,7 +176,7 @@ class TestReceiptPaste:
         rig.paste.output(_DICTATED)
 
         receipts = rig.clipboard.receipts[0]
-        assert receipts.paste_sent_at == 50.0 and receipts.paste_done_at == 50.0
+        assert receipts.paste_sent_at == 50.0
         assert not receipts.paste_failed
 
     def test_when_the_promise_cannot_be_published_the_usual_paste_still_delivers_the_dictation(self) -> None:
@@ -204,7 +204,7 @@ class TestReceiptPaste:
         rig.paste.output(_DICTATED)
 
         receipts = rig.clipboard.receipts[0]
-        assert receipts.paste_failed and receipts.paste_done_at == 50.0
+        assert receipts.paste_failed and receipts.paste_sent_at == 50.0
         assert rig.pasted_reports == 1
 
     def test_a_failing_delivery_record_never_blocks_the_paste(self) -> None:
