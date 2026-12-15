@@ -227,7 +227,6 @@ class _Transaction:
         if not self.finished.wait(_SETTLE_WAIT_SECONDS):
             _logger.warning("reliable paste: the paste before this one did not settle in time")
 
-
     def _let_the_target_finish_reading(self) -> None:
         # The usual paste holds the next one back a quarter of a second. Without the same
         # here, a second paste close behind would take the text away before a slow app had
