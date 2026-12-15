@@ -311,6 +311,10 @@ class SettingsService:
                     ).items(),
                 )
             ),
+            reliable_paste=self._config.get("output.reliable_paste", False) is True,
+            keep_out_of_clipboard_history=(
+                self._config.get("output.keep_out_of_clipboard_history", False) is True
+            ),
             theme=self._theme(),
             appearance=load_appearance(self._config),
             colourways=load_colourways(self._config),
@@ -359,6 +363,8 @@ class SettingsService:
         self._config.set("hotkey.bindings", bindings_to_config(draft.hotkey_bindings))
         self._config.set("hotkey.double_tap_locks_hold", draft.double_tap_locks_hold)
         self._config.set("output.mode", draft.output_mode.value)
+        self._config.set("output.reliable_paste", draft.reliable_paste)
+        self._config.set("output.keep_out_of_clipboard_history", draft.keep_out_of_clipboard_history)
         self._config.set("audio.input_device", draft.input_device)
         self._config.set("audio.boost_quiet_speech", draft.boost_quiet_speech)
         draft.recording.save_to(self._config)

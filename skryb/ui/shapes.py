@@ -130,6 +130,8 @@ def settings_json(draft: SettingsDraft) -> Json:
         },
         "history_retention_days": draft.history_retention_days,
         "paste_method_overrides": [list(pair) for pair in draft.paste_method_overrides],
+        "reliable_paste": draft.reliable_paste,
+        "keep_out_of_clipboard_history": draft.keep_out_of_clipboard_history,
         "check_for_updates": draft.check_for_updates,
         "meetings": {
             "folder": draft.meetings_folder,
@@ -184,6 +186,8 @@ def telemetry_settings_json(draft: SettingsDraft) -> Json:
         },
         "history_retention_days": draft.history_retention_days,
         "paste_method_overrides": len(draft.paste_method_overrides),
+        "reliable_paste": draft.reliable_paste,
+        "keep_out_of_clipboard_history": draft.keep_out_of_clipboard_history,
         "check_for_updates": draft.check_for_updates,
         "meetings": {
             "record_microphone": draft.meetings_record_microphone,
@@ -253,6 +257,8 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
         ),
         history_retention_days=retention,
         paste_method_overrides=_overrides_from_json(settings.items("paste_method_overrides")),
+        reliable_paste=settings.flag("reliable_paste"),
+        keep_out_of_clipboard_history=settings.flag("keep_out_of_clipboard_history"),
         check_for_updates=settings.flag("check_for_updates"),
         meetings_folder=meetings_folder,
         meetings_record_microphone=meetings.flag("record_microphone"),

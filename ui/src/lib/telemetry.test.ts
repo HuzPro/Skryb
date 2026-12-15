@@ -31,6 +31,8 @@ const settings: Settings = {
   },
   history_retention_days: 90,
   paste_method_overrides: [["notepad.exe", "shift_insert"]],
+  reliable_paste: false,
+  keep_out_of_clipboard_history: false,
   check_for_updates: true,
   meetings: { folder: "D:\\Meetings", record_microphone: true, language: "en" },
   agents: { enabled: false, dictation_history: false },

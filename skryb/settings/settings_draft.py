@@ -44,6 +44,9 @@ class SettingsDraft:
     # read at every paste, so neither needs a rebuild.
     history_retention_days: int = 0
     paste_method_overrides: tuple[tuple[str, str], ...] = ()
+    # Both are read at every paste, so neither needs a rebuild.
+    reliable_paste: bool = False
+    keep_out_of_clipboard_history: bool = False
     # The updater reads it before every hourly check.
     check_for_updates: bool = True
     # Read when a meeting starts, so none of them needs a rebuild.

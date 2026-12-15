@@ -4,6 +4,7 @@ import { Card, ChoiceCards, PageBody, PageTitle, Row, Rows, Section, TwoColumnGr
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
+import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { OutputMode, PasteMethod } from "../lib/types";
@@ -111,6 +112,34 @@ export function OutputPage() {
         </Card>
       </Section>
 
+      {/* One grid cell, so both sections stack in the right-hand column beside the taller table. */}
+      <div>
+      <Section title="Clipboard">
+        <Rows>
+          <Row
+            title="Reliable paste"
+            description="With Paste only, gives your clipboard back once the app has read the paste, instead of after a fixed wait. Experimental."
+          >
+            <Switch
+              aria-label="Reliable paste"
+              disabled={draft.output_mode !== "direct_paste"}
+              checked={draft.output_mode === "direct_paste" && draft.reliable_paste}
+              onCheckedChange={(on) => editSettings((current) => ({ ...current, reliable_paste: on }))}
+            />
+          </Row>
+          <Row
+            title="Keep dictations out of clipboard history"
+            description="Windows leaves dictations out of Win+V history and doesn't sync them to your other devices."
+          >
+            <Switch
+              aria-label="Keep dictations out of clipboard history"
+              checked={draft.keep_out_of_clipboard_history}
+              onCheckedChange={(on) => editSettings((current) => ({ ...current, keep_out_of_clipboard_history: on }))}
+            />
+          </Row>
+        </Rows>
+      </Section>
+
       <Section title="Recording pill">
         <Rows>
           <Row title="Pill position" description={pillNote || "Drag the pill to move it; it stays there for the next dictation."} error={pillError}>
@@ -120,6 +149,7 @@ export function OutputPage() {
           </Row>
         </Rows>
       </Section>
+      </div>
       </TwoColumnGrid>
     </PageBody>
   );

@@ -214,6 +214,8 @@ def _default_settings():
         "show_english": True,
         "telemetry": False,
         "capture_edits": False,
+        "reliable_paste": False,
+        "keep_out_of_clipboard_history": False,
         "theme": "default",
         "appearance": "system",
         "colourways": {"default": "ink", "glass": "ink", "material": "ink", "paper": "green"},

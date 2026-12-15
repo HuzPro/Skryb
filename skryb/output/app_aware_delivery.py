@@ -28,6 +28,9 @@ class DeliveryHooks:
     paste_method: Callable[[], PasteMethod]
     on_failed: OnDeliveryFailed
     on_pasted: Callable[[], None] = lambda: None
+    # Both are settings, asked at every paste.
+    reliable_paste: Callable[[], bool] = lambda: False
+    keep_out_of_clipboard_history: Callable[[], bool] = lambda: False
 
 
 class AppAwareDelivery(TextOutputHandler):

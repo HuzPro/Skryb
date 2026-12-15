@@ -25,6 +25,11 @@ DEFAULT_CONFIG = {
     "output": {
         "mode": "direct_paste",
         "paste_method_overrides": {},
+        # Both are off until asked for. Reliable paste gives the clipboard back once the target app has
+        # read the paste rather than after a fixed wait; it only matters for "direct_paste".
+        "reliable_paste": False,
+        # Marks each dictation so Windows keeps it out of Win+V history and cloud clipboard sync.
+        "keep_out_of_clipboard_history": False,
     },
     "overlay": {
         "enabled": True,

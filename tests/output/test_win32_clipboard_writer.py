@@ -35,6 +35,8 @@ class _FakeWin32Clipboard:
         self._next_handle: int = 1
         self._memory: dict[int, bytes] = {}
         self.clipboard: dict[int, bytes] = {}
+        self.registered: dict[str, int] = {}
+        self.unregistrable: set[str] = set()
 
     # --- user32 ---
 
@@ -53,6 +55,15 @@ class _FakeWin32Clipboard:
             return None
         self.clipboard[fmt] = self._memory.get(handle, b"")
         return handle
+
+    def RegisterClipboardFormatW(self, name: str) -> int:  # noqa: N802
+        if name in self.unregistrable:
+            return 0
+        return self.registered.setdefault(name, 0xC000 + len(self.registered))
+
+    def marker(self, name: str) -> int | None:
+        data = self.clipboard.get(self.registered.get(name, -1))
+        return None if data is None else int.from_bytes(data, "little")
 
     # --- kernel32 ---
 
@@ -94,6 +105,7 @@ def fake_clipboard(monkeypatch: pytest.MonkeyPatch) -> _FakeWin32Clipboard:
         CloseClipboard=fake.CloseClipboard,
         EmptyClipboard=fake.EmptyClipboard,
         SetClipboardData=fake.SetClipboardData,
+        RegisterClipboardFormatW=fake.RegisterClipboardFormatW,
     )
     fake_kernel32 = SimpleNamespace(
         GlobalAlloc=fake.GlobalAlloc,
@@ -188,3 +200,59 @@ class TestWin32ClipboardWriterIsAClipboardWriter:
         writer = Win32ClipboardWriter(InstantSleeper())
 
         assert isinstance(writer, ClipboardWriter)
+
+
+_DICTATED = "Send Zoë the Q3 figures — “Año Nuevo” sheet, cell B12, by 5 pm 🙂"
+
+
+class TestKeepingDictationsOutOfClipboardHistory:
+    def test_by_default_the_clipboard_carries_the_text_and_no_history_markers(
+        self, fake_clipboard: _FakeWin32Clipboard
+    ) -> None:
+        Win32ClipboardWriter(InstantSleeper()).set_text(_DICTATED)
+
+        assert list(fake_clipboard.clipboard) == [_CF_UNICODETEXT]
+
+    def test_with_the_setting_on_windows_is_told_not_to_keep_or_sync_the_dictation(
+        self, fake_clipboard: _FakeWin32Clipboard
+    ) -> None:
+        Win32ClipboardWriter(InstantSleeper(), keep_out_of_history=lambda: True).set_text(_DICTATED)
+
+        assert fake_clipboard.marker("ExcludeClipboardContentFromMonitorProcessing") == 1
+        assert fake_clipboard.marker("CanIncludeInClipboardHistory") == 0
+        assert fake_clipboard.marker("CanUploadToCloudClipboard") == 0
+        assert fake_clipboard.clipboard[_CF_UNICODETEXT] == (_DICTATED + "\0").encode("utf-16-le")
+
+    def test_each_marker_is_a_four_byte_number_as_windows_expects(
+        self, fake_clipboard: _FakeWin32Clipboard
+    ) -> None:
+        Win32ClipboardWriter(InstantSleeper(), keep_out_of_history=lambda: True).set_text(_DICTATED)
+
+        markers = [data for fmt, data in fake_clipboard.clipboard.items() if fmt != _CF_UNICODETEXT]
+        assert sorted(markers) == [bytes(4), bytes(4), b"\x01\x00\x00\x00"]
+
+    def test_the_setting_is_read_at_every_write_so_it_needs_no_restart(
+        self, fake_clipboard: _FakeWin32Clipboard
+    ) -> None:
+        setting = {"on": False}
+        writer = Win32ClipboardWriter(InstantSleeper(), keep_out_of_history=lambda: setting["on"])
+
+        writer.set_text("first dictation")
+        assert fake_clipboard.marker("CanIncludeInClipboardHistory") is None
+        setting["on"] = True
+        writer.set_text("second dictation")
+        assert fake_clipboard.marker("CanIncludeInClipboardHistory") == 0
+        setting["on"] = False
+        writer.set_text("third dictation")
+        assert list(fake_clipboard.clipboard) == [_CF_UNICODETEXT]
+
+    def test_a_marker_windows_refuses_never_costs_the_dictation(
+        self, fake_clipboard: _FakeWin32Clipboard
+    ) -> None:
+        fake_clipboard.unregistrable.add("CanUploadToCloudClipboard")
+
+        Win32ClipboardWriter(InstantSleeper(), keep_out_of_history=lambda: True).set_text(_DICTATED)
+
+        assert fake_clipboard.clipboard[_CF_UNICODETEXT] == (_DICTATED + "\0").encode("utf-16-le")
+        assert fake_clipboard.marker("CanIncludeInClipboardHistory") == 0
+        assert fake_clipboard.marker("CanUploadToCloudClipboard") is None

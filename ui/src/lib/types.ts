@@ -72,6 +72,10 @@ export interface Settings {
   recording: RecordingSettings;
   history_retention_days: number;
   paste_method_overrides: [string, PasteMethod][];
+  /** Paste only: the clipboard comes back once the app has read the paste, not after a fixed wait. Off until asked for. */
+  reliable_paste: boolean;
+  /** Dictations are marked so Windows keeps them out of Win+V history and cloud clipboard sync. Off until asked for. */
+  keep_out_of_clipboard_history: boolean;
   check_for_updates: boolean;
   meetings: MeetingSettings;
   agents: AgentSettings;

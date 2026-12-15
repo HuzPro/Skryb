@@ -437,7 +437,11 @@ def _build_output(
     caret_prefetcher: CaretContextPrefetcher | None = None,
 ) -> TextOutputHandler:
     sleeper = TimeSleeper()
-    writer = Win32ClipboardWriter(sleeper=sleeper)
+    writer = (
+        Win32ClipboardWriter(sleeper=sleeper, keep_out_of_history=hooks.keep_out_of_clipboard_history)
+        if hooks is not None
+        else Win32ClipboardWriter(sleeper=sleeper)
+    )
     # Waiting for the hotkey's physical modifiers to come up keeps the
     # injected Ctrl+V from reaching the target as Ctrl+Shift+Alt+V,
     # which most apps silently drop. This wait and the clipboard settle
@@ -1488,6 +1492,10 @@ def build_app(
         paste_method=functools.partial(_foreground_paste_method, config),
         on_failed=functools.partial(_publish_delivery_failure, event_bus),
         on_pasted=lambda: event_bus.publish(TextPastedEvent()),
+        reliable_paste=lambda: config.get("output.reliable_paste", False) is True,
+        keep_out_of_clipboard_history=(
+            lambda: config.get("output.keep_out_of_clipboard_history", False) is True
+        ),
     )
     caret_prefetcher = CaretContextPrefetcher(read_caret_context, foreground_hwnd)
     output = _build_output(
