@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check as CheckIcon, LoaderCircle, Pencil, Plus, Trash2, Undo2, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Card, InlineError, PageBody, PageTitle, Row, Section, TwoColumnGrid } from "../components/parts";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -201,7 +201,7 @@ function TermFields({ editor, onChange, children }: { editor: TermEditor; onChan
 
 function SuggestionRow({ suggestion, onAccept, onDismiss }: { suggestion: Suggestion; onAccept: () => void; onDismiss: () => void }) {
   return (
-    <div className="flex items-center gap-2 bg-primary/5 px-4 py-2">
+    <div className="flex items-center gap-2 border-b bg-primary/5 px-4 py-2">
       <span className="min-w-0 flex-1 truncate text-[13px]">
         Swap “{suggestion.heard}” for <span className="font-medium">{suggestion.written}</span>
       </span>
@@ -255,6 +255,69 @@ export function newestFirst<T>(rules: T[]): { rule: T; index: number }[] {
   return rules.map((rule, index) => ({ rule, index })).reverse();
 }
 
+/** The list as shown: a row that was just deleted keeps its place until it has folded away. */
+export function withLeaving<T>(items: T[], leaving: { item: T; index: number } | null): T[] {
+  if (!leaving) return items;
+  const shown = [...items];
+  shown.splice(Math.min(leaving.index, shown.length), 0, leaving.item);
+  return shown;
+}
+
+/** A longer list changes at once, as every row under a folding one is drawn again on each frame: 60 frames a second with 100 rows in each list, about 20 with 300 (drawn without a graphics card). */
+const FOLD_UP_TO = 100;
+
+/**
+ * A list whose rows fold away when deleted and grow back when Undo restores one (`.fold` in index.css).
+ * The deleted row has already left the dictionary; only the page keeps it, in its place, until it has folded.
+ */
+function useFoldingRows<T extends object>(items: T[]) {
+  const [moving, setMoving] = useState<{ item: T; index: number; out: boolean } | null>(null);
+  const row = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!moving) return;
+    let live = true;
+    // Undo took the focus with it when it went; it lands on the row that came back.
+    if (!moving.out) row.current?.querySelector<HTMLElement>("button[aria-label^='Delete']")?.focus();
+    void Promise.allSettled(row.current?.getAnimations().map((animation) => animation.finished) ?? []).then(() => live && setMoving(null));
+    return () => {
+      live = false;
+    };
+  }, [moving]);
+  return {
+    shown: newestFirst(withLeaving(items, moving?.out ? moving : null)),
+    leave: (item: T, index: number) => setMoving(items.length <= FOLD_UP_TO ? { item, index, out: true } : null),
+    comeBack: (item: T) => setMoving(items.length <= FOLD_UP_TO ? { item, index: 0, out: false } : null),
+    rowProps: (item: T) => (item === moving?.item ? { ref: row, inert: moving.out, "data-removing": moving.out || undefined, "data-restored": !moving.out || undefined } : {}),
+  };
+}
+
+const onVisibility = (changed: () => void) => {
+  document.addEventListener("visibilitychange", changed);
+  return () => document.removeEventListener("visibilitychange", changed);
+};
+
+/** Clears `undo` after `ms` of time it wasn't `paused` for. Each new undo gets the whole `ms`. */
+function useUndoTimeout<T>(undo: T | null, setUndo: (value: null) => void, paused: boolean, ms = 5000) {
+  const left = useRef(ms);
+  const owner = useRef<T | null>(null);
+  useEffect(() => {
+    if (!undo) return;
+    if (owner.current !== undo) {
+      owner.current = undo;
+      left.current = ms;
+    }
+    if (paused) return;
+    const started = Date.now();
+    const timer = setTimeout(() => setUndo(null), left.current);
+    return () => {
+      clearTimeout(timer);
+      left.current -= Date.now() - started;
+    };
+  }, [undo, paused, ms, setUndo]);
+}
+
+const EMPTY: never[] = [];
+
 export function DictionaryPage() {
   const { dictionary, dispatchDictionary, flushDictionary, dictionarySave } = useDictionaryStore();
   const client = useQueryClient();
@@ -267,11 +330,12 @@ export function DictionaryPage() {
   const [error, setError] = useState("");
   const [termError, setTermError] = useState("");
 
-  useEffect(() => {
-    if (!undo) return;
-    const timer = setTimeout(() => setUndo(null), 5000);
-    return () => clearTimeout(timer);
-  }, [undo]);
+  const [undoHeld, setUndoHeld] = useState({ hover: false, focus: false });
+  const hidden = useSyncExternalStore(onVisibility, () => document.hidden);
+  // Undo waits while it is pointed at or focused, and while the page is hidden. Minimising the window does not hide the page, so there it runs out as usual.
+  useUndoTimeout(undo, setUndo, undoHeld.hover || undoHeld.focus || hidden);
+  const termRows = useFoldingRows<Term>(dictionary?.draft.people ?? EMPTY);
+  const ruleRows = useFoldingRows<DictionaryRule>(dictionary?.draft.rules ?? EMPTY);
 
   const draft = dictionary?.draft;
   if (!draft) return <PageBody><PageTitle title="Dictionary" />{failed ? <InlineError>The dictionary could not be loaded.</InlineError> : null}</PageBody>;
@@ -310,31 +374,39 @@ export function DictionaryPage() {
     setTermError(problem);
     return !problem;
   };
-  const deleteTerm = (term: Term, index: number) => {
+  const deleteTerm = (term: Term) => {
+    const index = draft.people.indexOf(term);
     if (editingTerm?.target === term) setEditingTerm(null);
     editTerms((people) => people.filter((other) => other !== term));
+    termRows.leave(term, index);
     setUndo({
       label: `Deleted “${term.written}”`,
-      restore: () =>
+      restore: () => {
         editTerms((people) => {
           const next = [...people];
           next.splice(Math.min(index, next.length), 0, term);
           return next;
-        }),
+        });
+        termRows.comeBack(term);
+      },
     });
   };
-  const deleteRule = (rule: DictionaryRule, index: number) => {
+  const deleteRule = (rule: DictionaryRule) => {
+    const index = draft.rules.indexOf(rule);
     if (editing?.target === rule) setEditing(null);
     editRules((rules) => rules.filter((other) => other !== rule));
+    ruleRows.leave(rule, index);
     const label = rule.kind === "literal" ? rule.spoken[0] ?? rule.replacement : rule.pattern;
     setUndo({
       label: `Deleted “${label}”`,
-      restore: () =>
+      restore: () => {
         editRules((rules) => {
           const next = [...rules];
           next.splice(Math.min(index, next.length), 0, rule);
           return next;
-        }),
+        });
+        ruleRows.comeBack(rule);
+      },
     });
   };
   /** Settled by the core itself, after any change still on its way there, so neither undoes the other. */
@@ -362,22 +434,35 @@ export function DictionaryPage() {
     <PageBody>
       <PageTitle title="Dictionary">
         <div className="flex items-center gap-3">
-          {undo ? (
-            <span role="status" className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-              <span>{undo.label}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  undo.restore();
-                  setUndo(null);
-                }}
-              >
-                <Undo2 />
-                Undo
-              </Button>
-            </span>
-          ) : null}
+          {/* Always on the page, so a screen reader hears the words arrive in it. */}
+          <span
+            role="status"
+            className="flex items-center gap-2 text-[12.5px] text-muted-foreground"
+            onPointerEnter={() => setUndoHeld((held) => ({ ...held, hover: true }))}
+            onPointerLeave={() => setUndoHeld((held) => ({ ...held, hover: false }))}
+            onFocus={() => setUndoHeld((held) => ({ ...held, focus: true }))}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setUndoHeld((held) => ({ ...held, focus: false }));
+            }}
+          >
+            {undo ? (
+              <>
+                <span>{undo.label}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    undo.restore();
+                    setUndo(null);
+                    setUndoHeld({ hover: false, focus: false });
+                  }}
+                >
+                  <Undo2 />
+                  Undo
+                </Button>
+              </>
+            ) : null}
+          </span>
           <SaveCue save={dictionarySave} onRetry={() => void flushDictionary()} />
         </div>
       </PageTitle>
@@ -416,8 +501,8 @@ export function DictionaryPage() {
         title="People and terms"
         note="Names and words to spell right in dictation and meetings. Heard-as spellings are swapped for the entry. Dictate over a selected name to switch spellings."
       >
-        {/* Clipped, so a tinted first or last row keeps the card's round corners. */}
-        <Card className="divide-y overflow-hidden">
+        {/* Clipped, so a tinted first or last row keeps the card's round corners. Each row draws its own line above it, so the line folds away with the row. */}
+        <Card className="overflow-hidden">
           {draft.suggestions.map((suggestion) => (
             <SuggestionRow key={suggestion.heard} suggestion={suggestion} onAccept={() => void accept(suggestion)} onDismiss={() => void dismiss(suggestion)} />
           ))}
@@ -435,10 +520,12 @@ export function DictionaryPage() {
               </Button>
             </TermFields>
           </form>
-          {draft.people.length ? (
-            newestFirst(draft.people).map(({ rule: term, index }) =>
-              editingTerm?.target === term ? (
-                <div key={`term-${term.written}-${index}`} className="bg-muted/40 px-4 py-3">
+          {termRows.shown.length ? (
+            termRows.shown.map(({ rule: term, index }) => (
+              <div key={`term-${term.written}-${index}`} className="fold" {...termRows.rowProps(term)}>
+              <div>
+              {editingTerm?.target === term ? (
+                <div className="border-t bg-muted/40 px-4 py-3">
                   <TermFields editor={editingTerm.editor} onChange={(editor) => setEditingTerm({ target: term, editor })}>
                     <Button size="sm" variant="ghost" onClick={() => (setEditingTerm(null), setTermError(""))}>
                       Cancel
@@ -456,7 +543,7 @@ export function DictionaryPage() {
                   </TermFields>
                 </div>
               ) : (
-                <div key={`term-${term.written}-${index}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2">
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 border-t px-4 py-2">
                   <div className="min-w-0">
                     <span className="block truncate text-[13px] font-medium">{term.written}</span>
                     {term.note ? <span className="block truncate text-[12px] text-muted-foreground">{term.note}</span> : null}
@@ -473,15 +560,17 @@ export function DictionaryPage() {
                     <Button variant="ghost" size="icon-sm" aria-label="Edit entry" onClick={() => setEditingTerm({ target: term, editor: termEditorFor(term) })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label="Delete entry" onClick={() => deleteTerm(term, index)}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Delete entry" onClick={() => deleteTerm(term)}>
                       <Trash2 />
                     </Button>
                   </span>
                 </div>
-              ),
-            )
+              )}
+              </div>
+              </div>
+            ))
           ) : (
-            <p className="px-4 py-6 text-center text-[12.5px] text-muted-foreground">No names yet. Add the people, products and terms you say most.</p>
+            <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">No names yet. Add the people, products and terms you say most.</p>
           )}
         </Card>
         {termError ? <InlineError>{termError}</InlineError> : null}
@@ -491,7 +580,7 @@ export function DictionaryPage() {
         title="Words and replacements"
         note="Swap spoken words for typed text. Separate aliases with commas. A space at an alias's edge stays part of it."
       >
-        <Card className="divide-y overflow-hidden">
+        <Card className="overflow-hidden">
           <form
             className="px-4 py-3"
             onSubmit={async (event) => {
@@ -506,10 +595,12 @@ export function DictionaryPage() {
               </Button>
             </RuleEditor>
           </form>
-          {draft.rules.length ? (
-            newestFirst(draft.rules).map(({ rule, index }) =>
-              editing?.target === rule ? (
-                <div key={`rule-${rule.kind}-${rule.replacement}-${index}`} className="bg-muted/40 px-4 py-3">
+          {ruleRows.shown.length ? (
+            ruleRows.shown.map(({ rule, index }) => (
+              <div key={`rule-${rule.kind}-${rule.replacement}-${index}`} className="fold" {...ruleRows.rowProps(rule)}>
+              <div>
+              {editing?.target === rule ? (
+                <div className="border-t bg-muted/40 px-4 py-3">
                   <RuleEditor editor={editing.editor} onChange={(editor) => setEditing({ target: rule, editor })}>
                     <Button size="sm" variant="ghost" onClick={() => (setEditing(null), setError(""))}>
                       Cancel
@@ -527,7 +618,7 @@ export function DictionaryPage() {
                   </RuleEditor>
                 </div>
               ) : (
-                <div key={`rule-${rule.kind}-${rule.replacement}-${index}`} className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2">
+                <div className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_auto] items-center gap-2 border-t px-4 py-2">
                   <div className="flex min-w-0 flex-wrap gap-1">
                     {rule.kind === "literal" ? (
                       rule.spoken.map((alias, at) => (
@@ -555,15 +646,17 @@ export function DictionaryPage() {
                     <Button variant="ghost" size="icon-sm" aria-label="Edit rule" onClick={() => setEditing({ target: rule, editor: editorFor(rule) })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label="Delete rule" onClick={() => deleteRule(rule, index)}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Delete rule" onClick={() => deleteRule(rule)}>
                       <Trash2 />
                     </Button>
                   </span>
                 </div>
-              ),
-            )
+              )}
+              </div>
+              </div>
+            ))
           ) : (
-            <p className="px-4 py-6 text-center text-[12.5px] text-muted-foreground">No words yet. Add one above.</p>
+            <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">No words yet. Add one above.</p>
           )}
         </Card>
         {error ? <InlineError>{error}</InlineError> : null}

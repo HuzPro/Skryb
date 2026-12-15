@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
 import type { HistoryEntry, Model, Settings, UpdateStatus } from "../lib/types";
-import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem } from "./dictionary";
+import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, versusUsual } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
@@ -410,5 +410,37 @@ describe("how many words a dictation has", () => {
     expect(words("On it")).toBe("2 words");
     expect(words("Duplicate line\nDuplicate line")).toBe("4 words");
     expect(words(Array.from({ length: 1912 }, (_, at) => `word${at}`).join(" "))).toBe(`${(1912).toLocaleString()} words`);
+  });
+});
+
+describe("a deleted dictionary row while it folds away", () => {
+  const names = Array.from({ length: 3000 }, (_, at) => ({ written: at % 500 === 0 ? "Zoë Żółć 名前" : at % 7 === 0 ? "" : `Name ${at}` }));
+
+  it("keeps its old place in the list that is shown, with every other row in order around it", () => {
+    const gone = names[1200]!;
+    const left = names.filter((name) => name !== gone);
+    const shown = withLeaving(left, { item: gone, index: 1200 });
+    expect(shown).toHaveLength(3000);
+    expect(shown).toEqual(names);
+    expect(shown[1200]).toBe(gone);
+  });
+
+  it("is shown first or last when it was the first or the last, and once more beside a duplicate of itself", () => {
+    expect(withLeaving(names.slice(1), { item: names[0]!, index: 0 })[0]).toBe(names[0]);
+    expect(withLeaving(names.slice(0, -1), { item: names.at(-1)!, index: 2999 }).at(-1)).toBe(names.at(-1));
+    const twin = { written: "Name 5" };
+    expect(withLeaving(names, { item: twin, index: 5 }).slice(4, 7)).toEqual([names[4], twin, names[5]]);
+  });
+
+  it("goes at the end when the list has grown shorter than its old place, and never changes the saved list", () => {
+    const few = names.slice(0, 3);
+    const shown = withLeaving(few, { item: names[40]!, index: 40 });
+    expect(shown).toEqual([...few, names[40]]);
+    expect(few).toHaveLength(3);
+    expect(withLeaving([], { item: names[0]!, index: 9 })).toEqual([names[0]]);
+  });
+
+  it("leaves the list as it is when nothing is folding", () => {
+    expect(withLeaving(names, null)).toBe(names);
   });
 });

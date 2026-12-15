@@ -718,6 +718,38 @@
   animation: landed 2.4s var(--ease) both;
 }
 
+/*
+ * A list row that folds away when it is deleted and grows back when Undo restores it (Dictionary). Its one
+ * child is bare and clips what is in it: padding or a line on that child would keep the row from folding to
+ * nothing. Only a row that is leaving or coming back transitions, so a row that takes a deleted neighbour's
+ * place opens at once.
+ */
+.fold {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+.fold[data-removing],
+.fold[data-restored] {
+  transition:
+    grid-template-rows var(--page-dur) var(--ease),
+    opacity var(--dur) var(--ease);
+  /* clip, not hidden: a hidden box scrolls to whatever takes focus inside it, and Undo focuses the row it brings back */
+  & > * {
+    min-height: 0;
+    overflow: clip;
+  }
+}
+.fold[data-removing] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+@starting-style {
+  .fold[data-restored] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;
