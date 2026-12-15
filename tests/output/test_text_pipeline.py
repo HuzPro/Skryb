@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 
 import pytest
@@ -1470,3 +1471,53 @@ def test_browser_search_entry_stop_keeps_period_and_spacing_in_prose_boxes(
     )
 
     assert pipeline.process(dictated) == expected
+
+
+class TestACrashingStageNeverCostsTheDictation:
+    _DICTATED = "so um the Q3 numbers for Zoë are, are in the “Año Nuevo” sheet, cell B12"
+
+    def test_a_stage_that_crashes_leaves_the_text_as_it_was_and_the_later_stages_still_run(self) -> None:
+        def crashes(text: str) -> str:
+            raise KeyError(text)
+
+        pipeline = TextPipeline((str.strip, crashes, str.upper))
+
+        assert pipeline.process(f"  {self._DICTATED}  ") == self._DICTATED.upper()
+
+    def test_every_stage_crashing_still_returns_what_was_said(self) -> None:
+        def crashes(text: str) -> str:
+            raise RuntimeError("rule engine fell over")
+
+        assert TextPipeline((crashes, crashes, crashes)).process(self._DICTATED) == self._DICTATED
+
+    def test_a_crash_is_logged_with_the_stage_name_but_never_the_dictation(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        def broken_rule_stage(text: str) -> str:
+            raise ValueError(f"cannot handle {text!r}")
+
+        with caplog.at_level("ERROR"):
+            TextPipeline((broken_rule_stage,)).process(self._DICTATED)
+
+        assert "broken_rule_stage" in caplog.text
+        assert "ValueError" in caplog.text
+        assert "Zoë" not in caplog.text
+
+    def test_a_ten_thousand_word_dictation_survives_a_crash_in_the_middle_stage(self) -> None:
+        long_dictation = " ".join(f"word{index}" for index in range(10_000))
+
+        def crashes(text: str) -> str:
+            raise MemoryError
+
+        assert TextPipeline((str.title, crashes, str.swapcase)).process(long_dictation) == long_dictation.title().swapcase()
+
+    def test_a_real_batch_pipeline_whose_dictionary_stage_breaks_still_returns_the_dictation(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def crashes(self: object, text: str) -> str:
+            raise re.error("bad rule")
+
+        monkeypatch.setattr("skryb.output.text_pipeline._RuleStage.apply", crashes)
+        pipeline = TextPipeline.for_batch(DictionaryConfig())
+
+        assert pipeline.process("there are twenty five of them") == "there are twenty five of them"

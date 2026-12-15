@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -540,8 +541,27 @@ class TextPipeline:
     def process(self, text: str) -> str:
         result = text
         for stage in self._stages:
-            result = stage(result)
+            result = _run_or_keep(stage, result)
         return result
+
+
+def _run_or_keep(stage: Callable[[str], str], text: str) -> str:
+    """A stage that crashes leaves the text as it was, so the dictation still lands."""
+    try:
+        return stage(text)
+    except Exception as exc:  # noqa: BLE001 - a broken rule must never cost the dictation
+        _log_failed_stage(stage, exc)
+        return text
+
+
+def _log_failed_stage(stage: Callable[[str], str], exc: Exception) -> None:
+    # The exception's message can quote the dictation, so only its type and where it was raised are logged.
+    _logger.error(
+        "Text stage %s failed (%s); the text is kept as it was before that stage.\n%s",
+        getattr(stage, "__qualname__", type(stage).__name__),
+        type(exc).__name__,
+        "".join(traceback.format_tb(exc.__traceback__)),
+    )
 
 
 def build_pipeline(
