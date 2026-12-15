@@ -334,6 +334,46 @@ class TestOnePasteAfterAnother:
 
         assert windows.contents == _what_the_preserver_can_put_back()
 
+    def test_a_dictation_close_behind_waits_for_a_slow_app_to_read_the_one_before(
+        self, windows: _FakeWindows,
+    ) -> None:
+        read_by_the_slow_app: list[str] = []
+
+        class _TimePasses(InstantSleeper):
+            def sleep(self, seconds: float) -> None:
+                windows.tick(seconds)
+                if not read_by_the_slow_app and windows.now >= 100.12:
+                    read_by_the_slow_app.append(windows.an_app_reads_the_text())
+
+        clipboard = Win32DelayedClipboard(_TimePasses(), run=windows.run, clock=lambda: windows.now)
+        first = clipboard.publish("first sentence of the email.")
+        _keys_go_out(windows, first)
+
+        second = clipboard.publish("second sentence of the email.")  # 0 ms later; the app reads at 120 ms
+        _keys_go_out(windows, second)
+
+        assert read_by_the_slow_app == ["first sentence of the email."]
+        assert windows.now <= 100.0 + UNSEEN_READ_WAIT_SECONDS + QUIET_SECONDS
+        assert windows.an_app_reads_the_text() == "second sentence of the email."
+        windows.tick(QUIET_SECONDS + 0.001)
+        assert windows.contents == _what_the_preserver_can_put_back()
+
+    def test_a_dictation_close_behind_an_unread_one_is_held_back_no_longer_than_the_usual_quarter_second(
+        self, windows: _FakeWindows,
+    ) -> None:
+        class _TimePasses(InstantSleeper):
+            def sleep(self, seconds: float) -> None:
+                windows.tick(seconds)
+
+        clipboard = Win32DelayedClipboard(_TimePasses(), run=windows.run, clock=lambda: windows.now)
+        first = clipboard.publish("pasted into a window that ignores Ctrl+V")
+        _keys_go_out(windows, first)
+
+        clipboard.publish("the next dictation")
+
+        assert windows.now - 100.0 == pytest.approx(UNSEEN_READ_WAIT_SECONDS, abs=0.006)
+        assert windows.an_app_reads_the_text() == "the next dictation"
+
     def test_twenty_dictations_in_a_row_each_arrive_and_the_users_clipboard_survives_them_all(
         self, windows: _FakeWindows,
     ) -> None:

@@ -23,7 +23,7 @@ from collections.abc import Callable
 
 from skryb.output.clipboard_preserver import ClipboardPreserver
 from skryb.output.clipboard_write_error import ClipboardWriteError
-from skryb.output.receipt_paste import PasteReceipts
+from skryb.output.receipt_paste import UNSEEN_READ_WAIT_SECONDS, PasteReceipts
 from skryb.output.sleeper import Sleeper
 from skryb.output.win32_clipboard_open import open_clipboard_with_retry
 from skryb.output.win32_clipboard_preserver import Win32ClipboardPreserver
@@ -51,6 +51,8 @@ _HWND_MESSAGE = -3
 _CLASS_NAME = "SkrybPaste"
 _TICK_MILLISECONDS = 25
 _PUBLISH_WAIT_SECONDS = 2.0
+_POLL_FOR_THE_TARGET_SECONDS = 0.005
+_POLLS_FOR_THE_TARGET = 50
 _SETTLE_WAIT_SECONDS = 1.0
 
 _LRESULT = ctypes.c_ssize_t
@@ -217,12 +219,26 @@ class _Transaction:
 
     def settle_now(self) -> None:
         """Called by the next paste: gives the clipboard back before that paste saves it."""
+        self._let_the_target_finish_reading()
         if self.finished.is_set():
             return
         self.receipts.cancelled = True
         _user32.PostMessageW(self._hwnd, _WM_SETTLE_NOW, 0, 0)
         if not self.finished.wait(_SETTLE_WAIT_SECONDS):
             _logger.warning("reliable paste: the paste before this one did not settle in time")
+
+
+    def _let_the_target_finish_reading(self) -> None:
+        # The usual paste holds the next one back a quarter of a second. Without the same
+        # here, a second paste close behind would take the text away before a slow app had
+        # read the first. Dictations seconds apart never wait: the paste has settled by then.
+        sent = self.receipts.paste_done_at
+        if sent is None:
+            return
+        for _ in range(_POLLS_FOR_THE_TARGET):
+            if self.finished.is_set() or self._clock() - sent >= UNSEEN_READ_WAIT_SECONDS:
+                return
+            self._sleeper.sleep(_POLL_FOR_THE_TARGET_SECONDS)
 
 
 # The windows share one procedure, so each message is matched to its paste by window.
