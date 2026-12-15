@@ -60,6 +60,7 @@ if sys.platform != "win32":
         "output/test_win32_clipboard_open.py",
         "output/test_win32_clipboard_preserver.py",
         "output/test_win32_clipboard_writer.py",
+        "output/test_win32_delayed_clipboard.py",
         "output/test_win32_key_sender.py",
         "output/test_win32_modifier_key_state_reader.py",
         "hotkeys/test_win32_keyboard_hook.py",

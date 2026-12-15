@@ -1491,17 +1491,23 @@ class TestACrashingStageNeverCostsTheDictation:
         assert TextPipeline((crashes, crashes, crashes)).process(self._DICTATED) == self._DICTATED
 
     def test_a_crash_is_logged_with_the_stage_name_but_never_the_dictation(
-        self, caplog: pytest.LogCaptureFixture,
+        self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        logged: list[str] = []
+        monkeypatch.setattr(
+            "skryb.output.text_pipeline._logger.error",
+            lambda message, *args: logged.append(message % args),
+        )
+
         def broken_rule_stage(text: str) -> str:
             raise ValueError(f"cannot handle {text!r}")
 
-        with caplog.at_level("ERROR"):
-            TextPipeline((broken_rule_stage,)).process(self._DICTATED)
+        TextPipeline((broken_rule_stage,)).process(self._DICTATED)
 
-        assert "broken_rule_stage" in caplog.text
-        assert "ValueError" in caplog.text
-        assert "Zoë" not in caplog.text
+        assert len(logged) == 1
+        assert "broken_rule_stage" in logged[0]
+        assert "ValueError" in logged[0]
+        assert "Zoë" not in logged[0]
 
     def test_a_ten_thousand_word_dictation_survives_a_crash_in_the_middle_stage(self) -> None:
         long_dictation = " ".join(f"word{index}" for index in range(10_000))

@@ -1412,6 +1412,95 @@ class TestAppAwareOutputChain:
     @patch("skryb.bootstrap.Win32ModifierKeyStateReader")
     @patch("skryb.bootstrap.text_field_focused", return_value=True)
     @patch("skryb.bootstrap.read_caret_context", return_value=NO_CONTEXT)
+    @patch("skryb.bootstrap.Win32DelayedClipboard")
+    @patch("skryb.bootstrap.Win32ClipboardPreserver")
+    @patch("skryb.bootstrap.Win32KeySender")
+    @patch("skryb.bootstrap.Win32ClipboardWriter")
+    def test_with_reliable_paste_off_nothing_is_promised_and_the_usual_paste_runs(
+        self, writer_cls, sender_cls, preserver_cls, delayed_cls, _context, _field,
+        modifier_reader_cls, _caps,
+    ):
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = lambda action: action()
+        modifier_reader_cls.return_value.any_modifier_down.return_value = False
+
+        output = _build_output(OutputMode.DIRECT_PASTE, dispatcher, hooks=self._hooks([]))
+        output.output("git status")
+
+        delayed_cls.return_value.publish.assert_not_called()
+        writer_cls.return_value.set_text.assert_called_once_with("git status")
+        preserver_cls.return_value.restore.assert_called_once_with()
+
+    @patch("skryb.bootstrap.caps_lock_enabled", return_value=False)
+    @patch("skryb.bootstrap.Win32ModifierKeyStateReader")
+    @patch("skryb.bootstrap.text_field_focused", return_value=True)
+    @patch("skryb.bootstrap.read_caret_context", return_value=NO_CONTEXT)
+    @patch("skryb.bootstrap.Win32DelayedClipboard")
+    @patch("skryb.bootstrap.Win32ClipboardPreserver")
+    @patch("skryb.bootstrap.Win32KeySender")
+    @patch("skryb.bootstrap.Win32ClipboardWriter")
+    def test_with_reliable_paste_on_the_text_is_promised_and_pasted_without_the_fixed_wait(
+        self, writer_cls, sender_cls, preserver_cls, delayed_cls, _context, _field,
+        modifier_reader_cls, _caps,
+    ):
+        from dataclasses import replace
+
+        from skryb.output.paste_method import PasteMethod
+        from skryb.output.receipt_paste import PasteReceipts
+
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = lambda action: action()
+        modifier_reader_cls.return_value.any_modifier_down.return_value = False
+        receipts = PasteReceipts(published_at=0.0)
+        delayed_cls.return_value.publish.return_value = receipts
+        hooks = replace(
+            self._hooks([], method=lambda: PasteMethod.CTRL_SHIFT_V), reliable_paste=lambda: True,
+        )
+
+        output = _build_output(OutputMode.DIRECT_PASTE, dispatcher, hooks=hooks)
+        output.output("git status")
+
+        delayed_cls.return_value.publish.assert_called_once_with("git status")
+        sender_cls.return_value.send_paste.assert_called_once_with(PasteMethod.CTRL_SHIFT_V, "git status")
+        assert receipts.paste_sent_at is not None and receipts.paste_done_at is not None
+        writer_cls.return_value.set_text.assert_not_called()
+        preserver_cls.return_value.save.assert_not_called()
+        assert hooks.last_dictation.text() == "git status"
+
+    @patch("skryb.bootstrap.caps_lock_enabled", return_value=False)
+    @patch("skryb.bootstrap.Win32ModifierKeyStateReader")
+    @patch("skryb.bootstrap.text_field_focused", return_value=True)
+    @patch("skryb.bootstrap.read_caret_context", return_value=NO_CONTEXT)
+    @patch("skryb.bootstrap.Win32DelayedClipboard")
+    @patch("skryb.bootstrap.Win32ClipboardPreserver")
+    @patch("skryb.bootstrap.Win32KeySender")
+    @patch("skryb.bootstrap.Win32ClipboardWriter")
+    def test_with_reliable_paste_on_but_unable_to_start_the_usual_paste_still_delivers(
+        self, writer_cls, sender_cls, preserver_cls, delayed_cls, _context, _field,
+        modifier_reader_cls, _caps,
+    ):
+        from dataclasses import replace
+
+        from skryb.output.clipboard_write_error import ClipboardWriteError
+        from skryb.output.paste_method import PasteMethod
+
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = lambda action: action()
+        modifier_reader_cls.return_value.any_modifier_down.return_value = False
+        delayed_cls.return_value.publish.side_effect = ClipboardWriteError("clipboard busy")
+        hooks = replace(self._hooks([]), reliable_paste=lambda: True)
+
+        output = _build_output(OutputMode.DIRECT_PASTE, dispatcher, hooks=hooks)
+        output.output("git status")
+
+        writer_cls.return_value.set_text.assert_called_once_with("git status")
+        sender_cls.return_value.send_paste.assert_called_once_with(PasteMethod.CTRL_V, "git status")
+        preserver_cls.return_value.restore.assert_called_once_with()
+
+    @patch("skryb.bootstrap.caps_lock_enabled", return_value=False)
+    @patch("skryb.bootstrap.Win32ModifierKeyStateReader")
+    @patch("skryb.bootstrap.text_field_focused", return_value=True)
+    @patch("skryb.bootstrap.read_caret_context", return_value=NO_CONTEXT)
     @patch("skryb.bootstrap.Win32ClipboardPreserver")
     @patch("skryb.bootstrap.Win32KeySender")
     @patch("skryb.bootstrap.Win32ClipboardWriter")

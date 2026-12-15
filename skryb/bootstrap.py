@@ -113,8 +113,10 @@ from skryb.output.win32_caret_context import (
     text_field_focused,
 )
 from skryb.output.tk_gui_thread_dispatcher import TkGuiThreadDispatcher
+from skryb.output.receipt_paste import ReceiptPaste
 from skryb.output.win32_clipboard_preserver import Win32ClipboardPreserver
 from skryb.output.win32_clipboard_writer import Win32ClipboardWriter
+from skryb.output.win32_delayed_clipboard import Win32DelayedClipboard
 from skryb.output.win32_key_sender import (
     SKRYB_INPUT_TAG,
     Win32KeySender,
@@ -467,16 +469,33 @@ def _build_output(
             record=functools.partial(_remember_then_report, on_delivered),
         )
 
-    builders: dict[OutputMode, Callable[[], TextOutputHandler]] = {
-        OutputMode.CLIPBOARD_ONLY: lambda: ClipboardAdapter(writer=writer),
-        OutputMode.PASTE_AND_CLIPBOARD: pasting_adapter,
+    def direct_paste() -> TextOutputHandler:
         # The wait for the target to read the paste runs on the GUI thread,
         # which is also the target when the settings window has the focus.
-        OutputMode.DIRECT_PASTE: lambda: ClipboardPreservingDecorator(
+        usual = ClipboardPreservingDecorator(
             inner=pasting_adapter(),
             preserver=Win32ClipboardPreserver(sleeper=sleeper),
             sleeper=gui_dispatcher,
-        ),
+        )
+        if hooks is None:
+            return usual
+        # With the reliable paste setting off, every dictation goes straight to ``usual``.
+        return ReceiptPaste(
+            usual=usual,
+            enabled=hooks.reliable_paste,
+            # Its clipboard work runs on a thread of its own, so it gets the plain sleeper.
+            clipboard=Win32DelayedClipboard(sleeper=sleeper),
+            key_sender=key_sender,
+            sleeper=gui_dispatcher,
+            paste_method=hooks.paste_method,
+            record=functools.partial(_remember_then_report, on_delivered),
+            on_pasted=hooks.on_pasted,
+        )
+
+    builders: dict[OutputMode, Callable[[], TextOutputHandler]] = {
+        OutputMode.CLIPBOARD_ONLY: lambda: ClipboardAdapter(writer=writer),
+        OutputMode.PASTE_AND_CLIPBOARD: pasting_adapter,
+        OutputMode.DIRECT_PASTE: direct_paste,
     }
     # ``GetKeyState`` answers from the calling thread's message queue, so the
     # Caps Lock check sits below the GUI hop where the queue is actually

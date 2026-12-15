@@ -18,15 +18,18 @@ class _User32(Protocol):
     def OpenClipboard(self, hwnd: object) -> int: ...  # noqa: N802 (Win32 name)
 
 
-def open_clipboard_with_retry(user32: _User32, sleeper: Sleeper) -> bool:
+def open_clipboard_with_retry(user32: _User32, sleeper: Sleeper, hwnd: int | None = None) -> bool:
     """Open the clipboard, retrying briefly on contention.
+
+    *hwnd* is the window that will own the clipboard if the caller empties it; without one
+    nobody owns it.
 
     Returns ``True`` once ``OpenClipboard`` succeeds, or ``False`` if every
     attempt failed. Callers decide how to react (the preserver logs and
     degrades; the writer raises).
     """
     for attempt in range(_OPEN_ATTEMPTS):
-        if user32.OpenClipboard(None):
+        if user32.OpenClipboard(hwnd):
             return True
         if attempt + 1 < _OPEN_ATTEMPTS:
             sleeper.sleep(_RETRY_SECONDS)

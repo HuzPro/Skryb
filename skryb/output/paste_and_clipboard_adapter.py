@@ -26,17 +26,28 @@ def _nothing() -> None:
     return None
 
 
-def _open_clipboard_window() -> int:
+def open_clipboard_window() -> int:
     if sys.platform != "win32":
         return 0
     try:
-        return _query_open_clipboard_window()
+        return _queryopen_clipboard_window()
     except Exception:
         return 0
 
 
-def _query_open_clipboard_window() -> int:
+def _queryopen_clipboard_window() -> int:
     return int(ctypes.windll.user32.GetOpenClipboardWindow() or 0)
+
+
+def let_clipboard_observers_settle(
+    sleeper: Sleeper, clipboard_owner: Callable[[], int] = open_clipboard_window,
+) -> None:
+    """Waits out the programs that open the clipboard the moment it changes, so the paste finds it free."""
+    sleeper.sleep(_CLIPBOARD_SETTLE_DELAY_SECONDS)
+    for _ in range(_CLIPBOARD_OWNER_MAX_POLLS):
+        if not clipboard_owner():
+            return
+        sleeper.sleep(_CLIPBOARD_OWNER_POLL_SECONDS)
 
 
 class PasteAndClipboardAdapter(TextOutputHandler):
@@ -48,7 +59,7 @@ class PasteAndClipboardAdapter(TextOutputHandler):
         key_sender: KeySender,
         paste_method: Callable[[], PasteMethod] | None = None,
         on_pasted: Callable[[], None] = _nothing,
-        clipboard_owner: Callable[[], int] = _open_clipboard_window,
+        clipboard_owner: Callable[[], int] = open_clipboard_window,
     ) -> None:
         self._sleeper = sleeper
         self._writer = writer
@@ -61,17 +72,10 @@ class PasteAndClipboardAdapter(TextOutputHandler):
         _logger.debug("paste_and_clipboard: writer.set_text")
         self._writer.set_text(text)
         _logger.debug("paste_and_clipboard: settle sleep")
-        self._sleeper.sleep(_CLIPBOARD_SETTLE_DELAY_SECONDS)
-        self._wait_for_clipboard_release()
+        let_clipboard_observers_settle(self._sleeper, self._clipboard_owner)
         self._paste(text)
         self._on_pasted()
         _logger.debug("paste_and_clipboard: done")
-
-    def _wait_for_clipboard_release(self) -> None:
-        for _ in range(_CLIPBOARD_OWNER_MAX_POLLS):
-            if not self._clipboard_owner():
-                return
-            self._sleeper.sleep(_CLIPBOARD_OWNER_POLL_SECONDS)
 
     def _paste(self, text: str) -> None:
         try:
