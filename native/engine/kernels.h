@@ -19,6 +19,7 @@ struct Epi {
     bf16* out = nullptr;
     int ldo = 0;
     unsigned long long* argmax = nullptr;  // instead of storing: per-row (bf16 value, lowest index) max
+    int silu_gate = 0;  // when set, W has 2*N rows [gate; up] and out stores silu(bf16(gate)) * bf16(up)
 };
 
 struct AttnTile { int q0, q1, k0, k1; };
@@ -41,11 +42,15 @@ struct AttnArgs {
 // 4-bit weights (the speculative draft, and the main weights of a model packed in 4 bits): per row, groups of
 // 32 along K, nibble = q + 8, fp16 scale.
 struct Q4 { const uint4* q; const f16* s; };
-// The longest row gemv_q4 stages: the down projection of a 10240-wide MLP.
+// 8-bit weights: per row, groups of 32 along K, signed int8 in [-127, 127], fp16 scale.
+struct Q8 { const int8_t* q; const f16* s; };
+// The longest row gemv_q4 stages: kept for callers referencing the old constant.
 constexpr int kMaxQ4K = 10240;
 
 // C[M][N] = A[M][K] * W[N][K]^T, K a multiple of 32 (8 when M <= 8).
 void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e);
+// C[M][N] = A[M][K] * dequant(W)[N][K]^T, K a multiple of 32.
+void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e);
 // 3x3 stride-2 pad-1 conv over channels-last [chunk][ih][iw][480] input, as an implicit GEMM.
 void conv3x3_480(hipStream_t s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e);
 // Kernel-3 pad-1 1D conv over channels-last [t_in][C] input as an implicit GEMM: W is [N][K] with
@@ -60,13 +65,19 @@ void layer_norm(hipStream_t s, const bf16* x, const bf16* w, const bf16* b, bf16
 // groups > 1 normalises each d / groups wide slice of a row on its own (a grouped RMSNorm).
 void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int rows, int d, int groups = 1);
 // Rope over q_heads query and kv_heads key heads of 128, after a per-head RMSNorm when qn is set; keys and
-// values go to the caches.
+// values go to the caches. When pos_ptr is set, pos0 is read on device as (*pos_ptr + pos0) for graph replay.
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc,
-                  int rows, int pos0, const float* inv_freq, int q_heads = 16, int kv_heads = 8);
+                  int rows, int pos0, const float* inv_freq, int q_heads = 16, int kv_heads = 8,
+                  const int* pos_ptr = nullptr);
 void attention(hipStream_t s, const AttnArgs& a, int head_dim);
+// Split-key causal decode attention (16 splits, shared KV across rows) for M <= 8, head_dim = 128.
+// Uses a.part_o ([16][heads][M][128]) and a.part_ml ([16][heads][M][2]); reads pos from (*pos_ptr + pos_off).
+constexpr int kDecSplits = 16;
+void decode_attention(hipStream_t s, const AttnArgs& a, int rows, const int* pos_ptr = nullptr);
 // Merges split-key partials for rows [0, rows) into a.o.
 void attention_combine(hipStream_t s, const AttnArgs& a, int rows, int splits, int head_dim = 128);
 void quantize_q4(hipStream_t s, const bf16* w, int N, int K, uint4* q, f16* scale);
+void quantize_q4_from_q8(hipStream_t s, const Q8& w, int N, int K, uint4* q, f16* scale);
 // One activation row times 4-bit weights, same epilogue rules as gemm.
 void gemv_q4(hipStream_t s, const bf16* x, const Q4& w, int N, int K, const Epi& e);
 // The 4-bit weights as bf16 [N][K], for a GEMM over many rows.
@@ -75,9 +86,11 @@ void silu_mul(hipStream_t s, const bf16* gu, bf16* out, int rows, int d);
 // Decoder input rows: ids[r] >= 0 takes that embedding row, -1 takes the next audio row.
 void embed(hipStream_t s, const int* ids, const bf16* table, const bf16* audio, int audio_start, bf16* out, int rows, int d);
 void embed_q4(hipStream_t s, const int* ids, const Q4& table, const bf16* audio, int audio_start, bf16* out, int rows, int d);
-void argmax_ids(hipStream_t s, const unsigned long long* keys, int* ids, int rows);
+void embed_q8(hipStream_t s, const int* ids, const Q8& table, const bf16* audio, int audio_start, bf16* out, int rows, int d);
+void argmax_ids(hipStream_t s, unsigned long long* keys, int* ids, int rows);
 // fp32 logits of two tokens for each of M normalised rows: out[2 m + j] = x[m] . W[id_j].
 void pair_logits(hipStream_t s, const bf16* x, int M, const bf16* W, int id0, int id1, float* out, int d = 2048);
+void pair_logits_q8(hipStream_t s, const bf16* x, int M, const Q8& W, int id0, int id1, float* out, int d = 2048);
 // Runs the GEMM paths and attention on small random inputs against a CPU reference; empty when they agree,
 // else what was off. Engines call it at load, so a GPU these kernels misbehave on refuses to load instead of
 // transcribing nonsense.

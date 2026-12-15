@@ -57,6 +57,7 @@ struct Cfg {
     int norm_groups = 1;  // the decoder's RMSNorms normalise this many slices of a row on their own
     int adapter = 0;      // LayerNorm, Linear, GELU, Linear from enc_out to dec_d after the audio tower
     int q4 = 0;           // decoder matrices, token embeddings and head packed in 4 bits; no draft
+    int q8 = 0;           // decoder matrices and embed packed in 8 bits (group-32 int8 + fp16 scale)
     float rope_theta = 1000000.f;
     int qkv_w() const { return (q_heads + 2 * kv_heads) * 128; }
     int q_w() const { return q_heads * 128; }
@@ -230,26 +231,51 @@ struct QasrEngine {
     void* fixed_mem = nullptr;
     std::string stats;
     int rounds = 0, accepted = 0;
-    // QASR_PROFILE=1: sync after each op and total host time per op, reported in stats.
+    // QASR_PROFILE=1: record GPU hardware timestamps per op (zero mid-stream sync bubbles).
     bool profile = std::getenv("QASR_PROFILE") != nullptr;
-    std::vector<std::pair<std::string, double>> prof;
-    Clock::time_point prof_t = Clock::now();
+    bool no_graph = std::getenv("QASR_NO_GRAPH") != nullptr;
+    struct ProfMark { const char* tag; hipEvent_t ev; };
+    std::vector<ProfMark> prof_marks;
+    std::vector<hipEvent_t> prof_pool;
+    size_t prof_used = 0;
+    hipEvent_t next_prof_ev() {
+        if (prof_used == prof_pool.size()) {
+            hipEvent_t ev = nullptr;
+            HIP_OK(hipEventCreate(&ev));
+            prof_pool.push_back(ev);
+        }
+        return prof_pool[prof_used++];
+    }
     void tick(const char* tag) {
         if (!profile) return;
-        HIP_OK(hipStreamSynchronize(s));
-        const double ms = ms_since(prof_t);
-        prof_t = Clock::now();
-        for (auto& p : prof) if (p.first == tag) { p.second += ms; return; }
-        prof.push_back({tag, ms});
+        hipEvent_t ev = next_prof_ev();
+        HIP_OK(hipEventRecord(ev, s));
+        prof_marks.push_back({tag, ev});
     }  // last call's speculative rounds and drafts kept
     size_t kv_pos = 0;  // positions the KV cache holds per layer
-    // Speculative tokens per round, 0 = plain greedy steps. 7 measured fastest: each 4-bit draft
-    // step costs ~3.7 ms, so longer rounds lose more to rejected tails than one verify pass saves.
-    int draft_len = 7;
-    AttnTile* dec_tiles = nullptr;  // [rows - 1][split]
+    // Speculative tokens per round, 0 = plain greedy steps.
+    int draft_len = 6;
     float *part_o = nullptr, *part_ml = nullptr;
+    int* dec_pos_d = nullptr;  // [pos, seed_id] device slot immediately preceding ids_round[0]
     int* ids_round = nullptr;  // [last token, drafts...]
     int* ids_ver = nullptr;
+    // Host staging for decode rounds (kept pageable: hipHostMalloc costs ~200 ms on first load under ROCm).
+    struct RoundIO {
+        int pos;
+        int seed_id;
+        int ids_round[kMaxRows];
+        int ids_ver[kMaxRows];
+        float pairs[2 * kMaxRows];
+        float comma_pairs[2 * kMaxRows];
+    };
+    RoundIO round_io{};
+    hipGraphExec_t round_graph = nullptr;
+    struct GraphKey {
+        void *kv = nullptr, *dx = nullptr, *dh = nullptr, *dqkv = nullptr, *dattn = nullptr, *dgu = nullptr, *dact = nullptr;
+        size_t kv_pos = 0;
+        int k = -1;
+        bool operator==(const GraphKey& o) const = default;
+    } graph_key;
     // The model's own odds across ".", "?" and "," on every row that picks a token: kept per mark
     // for qasr_punctuation_marks, and for the final token as qasr_question_probability.
     int dot_id = -1, question_id = -1, comma_id = -1;
@@ -259,9 +285,14 @@ struct QasrEngine {
     struct RawMark { size_t token_idx; char ch; float p_dot, p_question, p_comma; };
     std::vector<RawMark> raw_marks;
     std::string punctuation_marks = "[]";
-    struct Layer { bf16 *ln1, *qkv, *qn, *kn, *o, *ln2, *gu, *down; Q4 q_qkv, q_o, q_gu, q_down; };
+    struct Layer {
+        bf16 *ln1, *qkv, *qn, *kn, *o, *ln2, *gu, *down;
+        Q4 q_qkv, q_o, q_gu, q_down;
+        Q8 q8_qkv, q8_o, q8_gu, q8_down;
+    };
     std::vector<Layer> layers;
     Q4 q_head{}, q_embed{};
+    Q8 q8_embed{};
     void* q4_mem = nullptr;
 
     bf16* w(const std::string& name) {
@@ -292,11 +323,20 @@ struct QasrEngine {
     void read_host(HANDLE f, const Entry& e, void* dst);
     void read_config(HANDLE f);
     Q4 packed_q4(const std::string& name);
+    Q8 packed_q8(const std::string& name, int N, int K);
+    bool has_tensor(const std::string& name) const {
+        auto it = table.find(name);
+        return it != table.end() && !it->second.host;
+    }
+    void linear_enc(const bf16* a, int lda, const std::string& name, int M, int N, int K, const Epi& e);
     void embed_rows(const int* ids, const bf16* audio, int audio_start, bf16* out, int rows);
     void encoder(int T, const AttnTile* tiles, int n_tiles);
     void prepare_decoder();
-    void decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft = false);
+    void decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft = false,
+                        const int* pos_ptr = nullptr);
     void logits_argmax(const bf16* x, int M, int* ids, bool draft = false);
+    void emit_decode_round(bf16* dx, int k, const int* pos_ptr, int pos_val);
+    void ensure_round_graph(bf16* dx, int k);
     std::vector<int> generate(const bf16* last_row, int L, int max_new);
     std::string detokenize(const std::vector<int>& ids);
     void build_punctuation_marks(const std::vector<int>& out, const std::string& text);
@@ -327,8 +367,25 @@ Q4 QasrEngine::packed_q4(const std::string& name) {
     return Q4{(const uint4*)w(name + ".q"), (const f16*)w(name + ".s")};
 }
 
+Q8 QasrEngine::packed_q8(const std::string& name, int N, int K) {
+    auto it = table.find(name + ".q8");
+    if (it == table.end() || it->second.host) throw std::runtime_error("missing tensor " + name + ".q8");
+    const size_t q_bytes = (size_t)N * K;
+    const size_t s_off = (q_bytes + 255) & ~size_t(255);
+    const size_t s_bytes = (size_t)N * (K / 32) * 2;
+    if (s_off + s_bytes > it->second.bytes) throw std::runtime_error("truncated Q8 tensor " + name + ".q8");
+    char* base = dev + (it->second.off - kHeader);
+    return Q8{(const int8_t*)base, (const f16*)(base + s_off)};
+}
+
+void QasrEngine::linear_enc(const bf16* a, int lda, const std::string& name, int M, int N, int K, const Epi& e) {
+    if (has_tensor(name + ".q8")) gemm_q8(s, a, lda, packed_q8(name, N, K), M, N, K, e);
+    else gemm(s, a, lda, w(name), M, N, K, e);
+}
+
 void QasrEngine::embed_rows(const int* ids, const bf16* audio, int audio_start, bf16* out, int rows) {
     if (cfg.q4) embed_q4(s, ids, q_embed, audio, audio_start, out, rows, cfg.dec_d);
+    else if (cfg.q8) embed_q8(s, ids, q8_embed, audio, audio_start, out, rows, cfg.dec_d);
     else embed(s, ids, w("dec.embed"), audio, audio_start, out, rows, cfg.dec_d);
 }
 
@@ -391,7 +448,8 @@ void QasrEngine::load(const char* path) {
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
     std::vector<char> head(kHeader);
     DWORD got = 0;
-    if (!ReadFile(f, head.data(), (DWORD)kHeader, &got, nullptr) || got != kHeader || std::memcmp(head.data(), "QASR0001", 8)) {
+    if (!ReadFile(f, head.data(), (DWORD)kHeader, &got, nullptr) || got != kHeader ||
+        (std::memcmp(head.data(), "QASR0001", 8) && std::memcmp(head.data(), "QASR0002", 8))) {
         CloseHandle(f);
         throw std::runtime_error("not a qasr.bin");
     }
@@ -439,6 +497,7 @@ void QasrEngine::load(const char* path) {
         if (c == ',' && comma_id < 0) comma_id = id;
     }
     if (cfg.q4) dot_id = question_id = comma_id = -1;
+    cfg.q8 = (!cfg.q4 && has_tensor("dec.0.qkv.q8")) ? 1 : 0;
 
     // Constants computed on the host while reader threads are already filling the ring buffer.
     const auto tab = dft_tables();
@@ -458,10 +517,6 @@ void QasrEngine::load(const char* path) {
     for (int c = 0; c < kChunkBatch; c++)
         for (int oy = 0; oy < 16; oy++)
             for (int ox = 0; ox < 13; ox++) map3[c * 208 + oy * 13 + ox] = c * 208 + ox * 16 + oy;
-    std::vector<AttnTile> tiles((size_t)kMaxRows * kMaxSplits);
-    for (int m = 1; m <= kMaxRows; m++)
-        for (int sp = 0; sp < kMaxSplits; sp++)
-            tiles[(size_t)(m - 1) * kMaxSplits + sp] = {0, m, sp * kSplitKeys, (sp + 1) * kSplitKeys};
 
     const auto t_hip = Clock::now();
     HIP_OK(hipSetDevice(0));
@@ -482,13 +537,14 @@ void QasrEngine::load(const char* path) {
     const size_t o_inv = align256(o_fil + fil.size() * 4);
     const size_t o_pos = align256(o_inv + 64 * 4);
     const size_t o_map = align256(o_pos + pos.size() * 2);
-    const size_t o_tiles = align256(o_map + map3.size() * 4);
-    const size_t upload_bytes = align256(o_tiles + tiles.size() * sizeof(AttnTile));
+    const size_t upload_bytes = align256(o_map + map3.size() * 4);
     const size_t o_gmax = upload_bytes;
     const size_t o_argkeys = align256(o_gmax + 4);
     const size_t o_part_o = align256(o_argkeys + kMaxRows * 8);
-    const size_t o_part_ml = align256(o_part_o + (size_t)kMaxSplits * cfg.q_heads * 16 * 128 * 4);
-    const size_t o_ids_round = align256(o_part_ml + (size_t)kMaxSplits * cfg.q_heads * 16 * 2 * 4);
+    const size_t o_part_ml = align256(o_part_o + (size_t)kDecSplits * cfg.q_heads * kMaxRows * 128 * 4);
+    // dec_pos_d sits directly before ids_round[0] so one 8-byte H2D copy updates (pos, seed_id) in the graph.
+    const size_t o_dec_pos = align256(o_part_ml + (size_t)kDecSplits * cfg.q_heads * kMaxRows * 2 * 4);
+    const size_t o_ids_round = o_dec_pos + 4;
     const size_t o_ids_ver = align256(o_ids_round + kMaxRows * 4);
     const size_t o_pair = align256(o_ids_ver + kMaxRows * 4);
     const size_t o_comma = align256(o_pair + kMaxRows * 2 * 4);
@@ -505,11 +561,11 @@ void QasrEngine::load(const char* path) {
     inv_freq = (float*)(fm + o_inv);
     pos13 = (bf16*)(fm + o_pos);
     conv3_map = (int*)(fm + o_map);
-    dec_tiles = (AttnTile*)(fm + o_tiles);
     gmax = (unsigned*)(fm + o_gmax);
     argkeys = (unsigned long long*)(fm + o_argkeys);
     part_o = (float*)(fm + o_part_o);
     part_ml = (float*)(fm + o_part_ml);
+    dec_pos_d = (int*)(fm + o_dec_pos);
     ids_round = (int*)(fm + o_ids_round);
     ids_ver = (int*)(fm + o_ids_ver);
     pair = (float*)(fm + o_pair);
@@ -521,10 +577,10 @@ void QasrEngine::load(const char* path) {
     std::memcpy(host_consts.data() + o_inv, inv.data(), 64 * 4);
     std::memcpy(host_consts.data() + o_pos, pos.data(), pos.size() * 2);
     std::memcpy(host_consts.data() + o_map, map3.data(), map3.size() * 4);
-    std::memcpy(host_consts.data() + o_tiles, tiles.data(), tiles.size() * sizeof(AttnTile));
 
     const auto t_read = Clock::now();
     HIP_OK(hipMemcpyAsync(fixed_mem, host_consts.data(), upload_bytes, hipMemcpyHostToDevice, s));
+    HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
     prefetcher.upload(dev, s);  // synchronizes stream s before returning, so host_consts is also done
     const double weights_ms = ms_since(t_read);
 
@@ -553,43 +609,44 @@ void QasrEngine::encoder(int T, const AttnTile* tiles, int n_tiles) {
         layer_norm(s, x, w(p + "ln1.w"), w(p + "ln1.b"), h, T, D);
         Epi e;
         e.bias = w(p + "qkv.b"); e.out = qkv; e.ldo = 3 * D;
-        gemm(s, h, D, w(p + "qkv.w"), T, 3 * D, D, e);
+        linear_enc(h, D, p + "qkv.w", T, 3 * D, D, e);
         AttnArgs a{qkv, 3 * D, 64, qkv + D, 3 * D, 64, qkv + 2 * D, 3 * D, 64, at, D, 64, 1, tiles, n_tiles, cfg.enc_heads, 0, 0,
                    0.125f};
         attention(s, a, 64);
         e = Epi{}; e.bias = w(p + "out.b"); e.res = x; e.res_ld = D; e.out = x; e.ldo = D;
-        gemm(s, at, D, w(p + "out.w"), T, D, D, e);
+        linear_enc(at, D, p + "out.w", T, D, D, e);
         layer_norm(s, x, w(p + "ln2.w"), w(p + "ln2.b"), h, T, D);
         e = Epi{}; e.bias = w(p + "fc1.b"); e.act = ACT_GELU; e.out = ff; e.ldo = F;
-        gemm(s, h, D, w(p + "fc1.w"), T, F, D, e);
+        linear_enc(h, D, p + "fc1.w", T, F, D, e);
         e = Epi{}; e.bias = w(p + "fc2.b"); e.res = x; e.res_ld = D; e.out = x; e.ldo = D;
-        gemm(s, ff, F, w(p + "fc2.w"), T, D, F, e);
+        linear_enc(ff, F, p + "fc2.w", T, D, F, e);
     }
     layer_norm(s, x, w("enc.ln_post.w"), w("enc.ln_post.b"), h, T, D);
     Epi e;
     e.bias = w("proj.1.b"); e.act = ACT_GELU; e.out = at; e.ldo = D;
-    gemm(s, h, D, w("proj.1.w"), T, D, D, e);
+    linear_enc(h, D, "proj.1.w", T, D, D, e);
     bf16* aemb = buf<bf16>("aemb", (size_t)T * DD);
     if (!cfg.adapter) {
         e = Epi{}; e.bias = w("proj.2.b"); e.out = aemb; e.ldo = AO;
-        gemm(s, at, D, w("proj.2.w"), T, AO, D, e);
+        linear_enc(at, D, "proj.2.w", T, AO, D, e);
         return;
     }
     bf16* aout = buf<bf16>("aout", (size_t)T * AO);
     bf16* ah = buf<bf16>("ah", (size_t)T * AO);
     bf16* a1 = buf<bf16>("a1", (size_t)T * DD);
     e = Epi{}; e.bias = w("proj.2.b"); e.out = aout; e.ldo = AO;
-    gemm(s, at, D, w("proj.2.w"), T, AO, D, e);
+    linear_enc(at, D, "proj.2.w", T, AO, D, e);
     layer_norm(s, aout, w("adapter.norm.w"), w("adapter.norm.b"), ah, T, AO);
     e = Epi{}; e.bias = w("adapter.1.b"); e.act = ACT_GELU; e.out = a1; e.ldo = DD;
-    gemm(s, ah, AO, w("adapter.1.w"), T, DD, AO, e);
+    linear_enc(ah, AO, "adapter.1.w", T, DD, AO, e);
     e = Epi{}; e.bias = w("adapter.2.b"); e.out = aemb; e.ldo = DD;
-    gemm(s, a1, DD, w("adapter.2.w"), T, DD, DD, e);
+    linear_enc(a1, DD, "adapter.2.w", T, DD, DD, e);
 }
 
-// Per-layer pointers, the static decode tile table and the 4-bit draft copy of the decoder.
+// Per-layer pointers and the 4-bit draft copy of the decoder.
 void QasrEngine::prepare_decoder() {
     layers.resize(cfg.dec_layers);
+    const int D = cfg.dec_d;
     for (int l = 0; l < cfg.dec_layers; l++) {
         const std::string p = "dec." + std::to_string(l) + ".";
         Layer& L = layers[l];
@@ -600,6 +657,11 @@ void QasrEngine::prepare_decoder() {
         if (cfg.q4) {
             L.q_qkv = packed_q4(p + "qkv"); L.q_o = packed_q4(p + "o");
             L.q_gu = packed_q4(p + "gateup"); L.q_down = packed_q4(p + "down");
+        } else if (cfg.q8) {
+            L.q8_qkv = packed_q8(p + "qkv", cfg.qkv_w(), D);
+            L.q8_o = packed_q8(p + "o", D, cfg.q_w());
+            L.q8_gu = packed_q8(p + "gateup", 2 * cfg.dec_ffn, D);
+            L.q8_down = packed_q8(p + "down", D, cfg.dec_ffn);
         } else {
             L.qkv = w(p + "qkv"); L.o = w(p + "o"); L.gu = w(p + "gateup"); L.down = w(p + "down");
         }
@@ -608,35 +670,41 @@ void QasrEngine::prepare_decoder() {
         q_head = packed_q4("dec.head");
         q_embed = packed_q4("dec.embed");
         draft_len = 0;
+    } else if (cfg.q8) {
+        q8_embed = packed_q8("dec.embed", cfg.vocab, D);
     }
     if (const char* v = std::getenv("QASR_DRAFT"); v && !cfg.q4) draft_len = std::max(0, std::min(kMaxRows - 1, std::atoi(v)));
     if (!draft_len) return;
 
-    struct Mat { Q4* dst; const bf16* src; int N, K; };
+    struct Mat { Q4* dst; const bf16* src; Q8 src8; int N, K; };
     std::vector<Mat> mats;
-    const int D = cfg.dec_d;
     for (auto& L : layers) {
-        mats.push_back({&L.q_qkv, L.qkv, cfg.qkv_w(), D});
-        mats.push_back({&L.q_o, L.o, D, cfg.q_w()});
-        mats.push_back({&L.q_gu, L.gu, 2 * cfg.dec_ffn, D});
-        mats.push_back({&L.q_down, L.down, D, cfg.dec_ffn});
+        mats.push_back({&L.q_qkv, L.qkv, L.q8_qkv, cfg.qkv_w(), D});
+        mats.push_back({&L.q_o, L.o, L.q8_o, D, cfg.q_w()});
+        mats.push_back({&L.q_gu, L.gu, L.q8_gu, 2 * cfg.dec_ffn, D});
+        mats.push_back({&L.q_down, L.down, L.q8_down, D, cfg.dec_ffn});
     }
-    mats.push_back({&q_head, w("dec.embed"), cfg.vocab, D});
+    mats.push_back({&q_head, cfg.q8 ? nullptr : w("dec.embed"), q8_embed, cfg.vocab, D});
     size_t bytes = 0;
     for (auto& m : mats) bytes += (size_t)m.N * m.K / 2 + ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256;
-    HIP_OK(hipMalloc(&q4_mem, bytes));
+    if (hipMalloc(&q4_mem, bytes) != hipSuccess) {
+        q4_mem = nullptr;
+        draft_len = 0;
+        return;
+    }
     char* at = (char*)q4_mem;
     for (auto& m : mats) {
         uint4* q = (uint4*)at;
         at += (size_t)m.N * m.K / 2;
         f16* sc = (f16*)at;
         at += ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256;
-        quantize_q4(s, m.src, m.N, m.K, q, sc);
+        if (cfg.q8) quantize_q4_from_q8(s, m.src8, m.N, m.K, q, sc);
+        else quantize_q4(s, m.src, m.N, m.K, q, sc);
         *m.dst = Q4{q, sc};
     }
 }
 
-void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft) {
+void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft, const int* pos_ptr) {
     const int D = cfg.dec_d, QKV = cfg.qkv_w(), QW = cfg.q_w(), KVW = cfg.kv_w(), FF = cfg.dec_ffn;
     bf16* x = buf<bf16>("dx", (size_t)M * D);
     bf16* h = buf<bf16>("dh", (size_t)M * D);
@@ -646,97 +714,139 @@ void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_ti
     bf16* act = buf<bf16>("dact", (size_t)M * FF);
     bf16* kv = (bf16*)scratch.at("kv").first;
     const size_t layer_kv = kv_pos * KVW;  // elements per K (or V) plane
-    const bool split = M <= kMaxRows;
-    const int splits = cdiv(pos0 + M, kSplitKeys);
-    // One row multiplies the 4-bit weights directly; more rows multiply them unpacked to bf16, a matrix at a time.
-    auto mm = [&](const bf16* a, int lda, const bf16* wt, const Q4& wq, int N, int K, const Epi& e) {
+    const bool dec = M <= kMaxRows;
+    auto ptag = [&](const char* op_p, const char* op_d, const char* op_v) {
+        if (!profile) return;
+        tick(!dec ? op_p : (draft ? op_d : op_v));
+    };
+    auto mm = [&](const bf16* a, int lda, const bf16* wt, const Q4& wq, const Q8& w8, int N, int K, const Epi& e) {
         if (draft || (cfg.q4 && M == 1)) gemv_q4(s, a, wq, N, K, e);
         else if (cfg.q4) {
             bf16* unpacked = buf<bf16>("wdq", (size_t)N * K);
             dequant_q4(s, wq, N, K, unpacked);
             gemm(s, a, lda, unpacked, M, N, K, e);
+        } else if (cfg.q8) {
+            gemm_q8(s, a, lda, w8, M, N, K, e);
         } else gemm(s, a, lda, wt, M, N, K, e);
     };
     for (int l = 0; l < cfg.dec_layers; l++) {
         const Layer& Ly = layers[l];
         bf16* kc = kv + (size_t)l * 2 * layer_kv;
         bf16* vc = kc + layer_kv;
-        const bool pf = M > kMaxRows;
-        if (pf) tick("p.other");
+        ptag("p.other", "d.other", "v.other");
         rms_norm(s, x, D, Ly.ln1, h, M, D, cfg.norm_groups);
-        if (pf) tick("p.norm");
+        ptag("p.norm", "d.norm", "v.norm");
         Epi e;
         e.out = qkv; e.ldo = QKV;
-        mm(h, D, Ly.qkv, Ly.q_qkv, QKV, D, e);
-        if (pf) tick("p.qkv");
-        qk_norm_rope(s, qkv, Ly.qn, Ly.kn, kc, vc, M, pos0, inv_freq, cfg.q_heads, cfg.kv_heads);
-        if (pf) tick("p.rope");
+        mm(h, D, Ly.qkv, Ly.q_qkv, Ly.q8_qkv, QKV, D, e);
+        ptag("p.qkv", "d.qkv", "v.qkv");
+        qk_norm_rope(s, qkv, Ly.qn, Ly.kn, kc, vc, M, pos0, inv_freq, cfg.q_heads, cfg.kv_heads, pos_ptr);
+        ptag("p.rope", "d.rope", "v.rope");
         AttnArgs a{qkv, QKV, 128, kc, KVW, 128, vc, KVW, 128, at, QW, 128, cfg.q_heads / cfg.kv_heads, tiles, n_tiles,
                    cfg.q_heads, 1, pos0, 0.08838834764831845f};
-        if (split) {
-            a.tiles = dec_tiles + (size_t)(M - 1) * kMaxSplits;
-            a.n_tiles = splits;
+        if (dec) {
             a.part_o = part_o;
             a.part_ml = part_ml;
-            attention(s, a, 128);
-            attention_combine(s, a, M, splits);
+            decode_attention(s, a, M, pos_ptr);
         } else {
             attention(s, a, 128);
         }
-        if (pf) tick("p.attn");
+        ptag("p.attn", "d.attn", "v.attn");
         e = Epi{}; e.res = x; e.res_ld = D; e.out = x; e.ldo = D;
-        mm(at, QW, Ly.o, Ly.q_o, D, QW, e);
-        if (pf) tick("p.o");
+        mm(at, QW, Ly.o, Ly.q_o, Ly.q8_o, D, QW, e);
+        ptag("p.o", "d.o", "v.o");
         rms_norm(s, x, D, Ly.ln2, h, M, D, cfg.norm_groups);
-        if (pf) tick("p.norm");
-        e = Epi{}; e.out = gu; e.ldo = 2 * FF;
-        mm(h, D, Ly.gu, Ly.q_gu, 2 * FF, D, e);
-        if (pf) tick("p.gateup");
-        silu_mul(s, gu, act, M, FF);
-        if (pf) tick("p.silu");
+        ptag("p.norm", "d.norm", "v.norm");
+        const bool fused_silu = dec && (draft || cfg.q8 || (cfg.q4 && M == 1));
+        if (fused_silu) {
+            e = Epi{}; e.out = act; e.ldo = FF; e.silu_gate = 1;
+            mm(h, D, Ly.gu, Ly.q_gu, Ly.q8_gu, FF, D, e);
+            ptag("p.gateup", "d.gateup", "v.gateup");
+        } else {
+            e = Epi{}; e.out = gu; e.ldo = 2 * FF;
+            mm(h, D, Ly.gu, Ly.q_gu, Ly.q8_gu, 2 * FF, D, e);
+            ptag("p.gateup", "d.gateup", "v.gateup");
+            silu_mul(s, gu, act, M, FF);
+            ptag("p.silu", "d.silu", "v.silu");
+        }
         e = Epi{}; e.res = x; e.res_ld = D; e.out = x; e.ldo = D;
-        mm(act, FF, Ly.down, Ly.q_down, D, FF, e);
-        if (pf) tick("p.down");
+        mm(act, FF, Ly.down, Ly.q_down, Ly.q8_down, D, FF, e);
+        ptag("p.down", "d.down", "v.down");
     }
 }
 
-// Final norm and lm_head over M rows of x; the argmax ids land in ids (device).
+// Final norm and lm_head over M rows of x; the argmax ids land in ids (device), and argmax_ids resets argkeys.
 // A 4-bit head takes one row at a time, which is all a model without a draft asks of it.
 void QasrEngine::logits_argmax(const bf16* x, int M, int* ids, bool draft) {
     const int D = cfg.dec_d;
     bf16* dh = buf<bf16>("dh", (size_t)M * D);
+    if (profile) tick(draft ? "d.other" : "v.other");
     rms_norm(s, x, D, w("dec.norm"), dh, M, D, cfg.norm_groups);
-    HIP_OK(hipMemsetAsync(argkeys, 0, (size_t)M * 8, s));
+    if (profile) tick(draft ? "d.norm" : "v.norm");
     Epi e;
     e.argmax = argkeys;
     if (draft || cfg.q4) gemv_q4(s, dh, q_head, cfg.vocab, D, e);
+    else if (cfg.q8) gemm_q8(s, dh, D, q8_embed, M, cfg.vocab, D, e);
     else gemm(s, dh, D, w("dec.embed"), M, cfg.vocab, D, e);
     argmax_ids(s, argkeys, ids, M);
+    if (profile) tick(draft ? "d.head" : "v.head");
     if (!draft && dot_id >= 0 && question_id >= 0) {
-        pair_logits(s, dh, M, w("dec.embed"), dot_id, question_id, pair, D);
-        if (comma_id >= 0) pair_logits(s, dh, M, w("dec.embed"), comma_id, dot_id, comma_pair, D);
+        if (cfg.q8) {
+            pair_logits_q8(s, dh, M, q8_embed, dot_id, question_id, pair, D);
+            if (comma_id >= 0) pair_logits_q8(s, dh, M, q8_embed, comma_id, dot_id, comma_pair, D);
+        } else {
+            pair_logits(s, dh, M, w("dec.embed"), dot_id, question_id, pair, D);
+            if (comma_id >= 0) pair_logits(s, dh, M, w("dec.embed"), comma_id, dot_id, comma_pair, D);
+        }
+        if (profile) tick("v.pair");
     }
 }
 
+void QasrEngine::emit_decode_round(bf16* dx, int k, const int* pos_ptr, int pos_val) {
+    for (int i = 0; i < k; i++) {
+        embed_rows(ids_round + i, nullptr, 0, dx, 1);
+        decoder_layers(1, pos_ptr ? i : pos_val + i, nullptr, 0, true, pos_ptr);
+        logits_argmax(dx, 1, ids_round + i + 1, true);
+    }
+    embed_rows(ids_round, nullptr, 0, dx, k + 1);
+    decoder_layers(k + 1, pos_ptr ? 0 : pos_val, nullptr, 0, false, pos_ptr);
+    logits_argmax(dx, k + 1, ids_ver, false);
+}
+
+void QasrEngine::ensure_round_graph(bf16* dx, int k) {
+    GraphKey want{
+        scratch.at("kv").first, dx, scratch.at("dh").first, scratch.at("dqkv").first,
+        scratch.at("dattn").first, scratch.at("dgu").first, scratch.at("dact").first, kv_pos, k,
+    };
+    if (round_graph && want == graph_key) return;
+    if (round_graph) {
+        HIP_OK(hipGraphExecDestroy(round_graph));
+        round_graph = nullptr;
+    }
+    hipGraph_t graph = nullptr;
+    HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
+    emit_decode_round(dx, k, dec_pos_d, 0);
+    HIP_OK(hipStreamEndCapture(s, &graph));
+    HIP_OK(hipGraphInstantiate(&round_graph, graph, nullptr, nullptr, 0));
+    (void)hipGraphDestroy(graph);
+    graph_key = want;
+}
+
 // Greedy decoding after the prefill. With a draft, each round guesses draft_len tokens with the
-// 4-bit copy, then one bf16 pass over [last, drafts...] checks them all. Verify rows are computed
-// exactly like single steps (same GEMV order, masked keys add nothing), so the output is the
-// bf16 model's own greedy output either way; the draft only changes how fast it arrives.
+// 4-bit copy, then one verify pass over [last, drafts...] checks them all.
 std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) {
     bf16* dx = buf<bf16>("dx", (size_t)kMaxRows * cfg.dec_d);
     std::vector<int> out;
     rounds = accepted = 0;
     question_probability = -1.f;
     raw_marks.clear();
+    HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
     logits_argmax(last_row, 1, ids_round);
     int pos = L;
-    int host[2 * kMaxRows];
-    float pairs[2 * kMaxRows];
-    float comma_pairs[2 * kMaxRows];
-    HIP_OK(hipMemcpyAsync(host, ids_round, 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(round_io.ids_round, ids_round, 4, hipMemcpyDeviceToHost, s));
     if (dot_id >= 0 && question_id >= 0) {
-        HIP_OK(hipMemcpyAsync(pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
-        if (comma_id >= 0) HIP_OK(hipMemcpyAsync(comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipMemcpyAsync(round_io.pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
+        if (comma_id >= 0) HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
     }
     HIP_OK(hipStreamSynchronize(s));
     auto finished = [&](int t) { return t == cfg.eos1 || t == cfg.eos2 || (int)out.size() >= max_new; };
@@ -760,38 +870,41 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
             question_probability = -1.f;
         }
     };
-    if (finished(host[0])) return out;
-    keep(host[0], pairs, comma_id >= 0 ? comma_pairs : nullptr);
+    int next_seed = round_io.ids_round[0];
+    if (finished(next_seed)) return out;
+    keep(next_seed, round_io.pairs, comma_id >= 0 ? round_io.comma_pairs : nullptr);
     while ((int)out.size() < max_new) {
         const int k = std::min(draft_len, max_new - (int)out.size());
-        for (int i = 0; i < k; i++) {
-            embed_rows(ids_round + i, nullptr, 0, dx, 1);
-            decoder_layers(1, pos + i, nullptr, 0, true);
-            logits_argmax(dx, 1, ids_round + i + 1, true);
+        const bool use_graph = !profile && !no_graph && k == draft_len;
+        round_io.pos = pos;
+        round_io.seed_id = next_seed;
+        HIP_OK(hipMemcpyAsync(dec_pos_d, &round_io.pos, 8, hipMemcpyHostToDevice, s));
+        if (use_graph) {
+            ensure_round_graph(dx, k);
+            HIP_OK(hipGraphLaunch(round_graph, s));
+        } else {
+            emit_decode_round(dx, k, nullptr, pos);
         }
-        embed_rows(ids_round, nullptr, 0, dx, k + 1);
-        decoder_layers(k + 1, pos, nullptr, 0);
-        logits_argmax(dx, k + 1, ids_ver);
-        HIP_OK(hipMemcpyAsync(host, ids_round, (k + 1) * 4, hipMemcpyDeviceToHost, s));
-        HIP_OK(hipMemcpyAsync(host + kMaxRows, ids_ver, (k + 1) * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipMemcpyAsync(round_io.ids_round, ids_round, (k + 1) * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids_ver, (k + 1) * 4, hipMemcpyDeviceToHost, s));
         if (dot_id >= 0 && question_id >= 0) {
-            HIP_OK(hipMemcpyAsync(pairs, pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+            HIP_OK(hipMemcpyAsync(round_io.pairs, pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
             if (comma_id >= 0)
-                HIP_OK(hipMemcpyAsync(comma_pairs, comma_pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+                HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
         }
         HIP_OK(hipStreamSynchronize(s));
         int a = 0;
-        while (a < k && host[1 + a] == host[kMaxRows + a]) a++;
+        while (a < k && round_io.ids_round[1 + a] == round_io.ids_ver[a]) a++;
         rounds++;
         accepted += a;
         // Drafts 1..a equal the verified tokens; the verified token after them comes free.
         for (int i = 0; i <= a; i++) {
-            const int t = host[kMaxRows + i];
+            const int t = round_io.ids_ver[i];
             if (finished(t)) return out;
-            keep(t, pairs + 2 * i, comma_id >= 0 ? comma_pairs + 2 * i : nullptr);
+            keep(t, round_io.pairs + 2 * i, comma_id >= 0 ? round_io.comma_pairs + 2 * i : nullptr);
         }
         pos += a + 1;
-        HIP_OK(hipMemcpyAsync(ids_round, ids_ver + a, 4, hipMemcpyDeviceToDevice, s));
+        next_seed = round_io.ids_ver[a];
     }
     return out;
 }
@@ -887,6 +1000,8 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     const auto t0 = Clock::now();
     punctuation_marks = "[]";
     raw_marks.clear();
+    prof_marks.clear();
+    prof_used = 0;
     const int n_eff = std::max(n, 8000);
     const int frames = n_eff / 160, fpad = cdiv(frames, 100) * 100, chunks = fpad / 100;
     // Devanagari takes ~2-3x more BPE tokens per word than English, so leave safe headroom per second.
@@ -979,7 +1094,7 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
         e = Epi{}; e.bias = w("enc.conv3.b"); e.act = ACT_GELU; e.row_map = conv3_map; e.out = c3; e.ldo = 480;
         conv3x3_480(s, c2, nb, 32, 25, w("enc.conv3.w"), 480, e);
         e = Epi{}; e.res = pos13; e.res_ld = ED; e.res_mod = 13; e.row_map = map_d + c0 * 13; e.out = x; e.ldo = ED;
-        gemm(s, c3, 7680, w("enc.conv_out.w"), nb * 13, ED, 7680, e);
+        linear_enc(c3, 7680, "enc.conv_out.w", nb * 13, ED, 7680, e);
     }
     phase(1);
     encoder(T, tiles_d, n_enc_tiles);
@@ -1000,6 +1115,10 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     for (int i = 0; i < 4; i++) part[i] = std::chrono::duration<double, std::milli>(mark[i + 1] - mark[i]).count();
 
     if (scratch.at("kv").second > kKvKeepBytes) {
+        if (round_graph) {
+            (void)hipGraphExecDestroy(round_graph);
+            round_graph = nullptr;
+        }
         HIP_OK(hipFree(scratch.at("kv").first));
         scratch.erase("kv");
         kv_pos = 0;
@@ -1012,11 +1131,21 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
                   "\"audio_tokens\":%d,\"tokens\":%zu,\"rounds\":%d,\"accepted\":%d}",
                   part[0], part[1], part[2], part[3], ms_since(t0), T, out.size(), rounds, accepted);
     stats = msg;
-    if (profile) {
+    if (profile && prof_marks.size() > 1) {
+        std::vector<std::pair<std::string, double>> totals;
+        for (size_t i = 1; i < prof_marks.size(); i++) {
+            float dt = 0.f;
+            if (hipEventElapsedTime(&dt, prof_marks[i - 1].ev, prof_marks[i].ev) != hipSuccess) continue;
+            const char* tag = prof_marks[i].tag;
+            bool found = false;
+            for (auto& p : totals) {
+                if (p.first == tag) { p.second += dt; found = true; break; }
+            }
+            if (!found) totals.push_back({tag, dt});
+        }
         stats.pop_back();
-        for (auto& p : prof) stats += ",\"" + p.first + "\":" + std::to_string(p.second);
+        for (auto& p : totals) stats += ",\"" + p.first + "\":" + std::to_string(p.second);
         stats += "}";
-        prof.clear();
     }
     return text;
 }
@@ -1070,6 +1199,8 @@ QASR_API const char* qasr_punctuation_marks(QasrEngine* e) { return e ? e->punct
 QASR_API void qasr_free(QasrEngine* e) {
     if (!e) return;
     (void)hipDeviceSynchronize();
+    if (e->round_graph) (void)hipGraphExecDestroy(e->round_graph);
+    for (hipEvent_t ev : e->prof_pool) if (ev) (void)hipEventDestroy(ev);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     void* devs[] = {e->dev, e->fixed_mem, e->q4_mem};
     for (void* p : devs) if (p) (void)hipFree(p);

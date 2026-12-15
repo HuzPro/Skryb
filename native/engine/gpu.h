@@ -48,11 +48,13 @@ typedef __half f16;
 // CUDA 12 dropped the error-node and log arguments.
 #define hipGraphInstantiate(exec, graph, node, log, size) cudaGraphInstantiate(exec, graph, 0)
 #define hipEvent_t cudaEvent_t
+#define hipEventCreate cudaEventCreate
 #define hipEventCreateWithFlags cudaEventCreateWithFlags
 #define hipEventDisableTiming cudaEventDisableTiming
 #define hipEventRecord cudaEventRecord
 #define hipEventQuery cudaEventQuery
 #define hipEventSynchronize cudaEventSynchronize
+#define hipEventElapsedTime cudaEventElapsedTime
 #define hipEventDestroy cudaEventDestroy
 // Every shuffle here runs on a full warp.
 #define __shfl_xor(v, m, w) __shfl_xor_sync(0xffffffffu, v, m, w)

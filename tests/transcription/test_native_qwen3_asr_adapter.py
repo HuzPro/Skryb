@@ -431,3 +431,72 @@ class TestPerMarkPunctuation:
 
         assert len(calls) == 2
         assert result.text == "Part 1. Part 2."
+
+
+class TestQ8PackingAndHostPreload:
+    def test_quantize_q8_packs_aligned_int8_and_scales_matching_bf16_values(self) -> None:
+        rng = np.random.default_rng(7)
+        values = rng.uniform(-0.5, 0.5, size=(12, 64)).astype(np.float32)
+        values[3, :32] = 0.0  # all-zero group stays finite with scale 1
+        bf16_bits = (values.view(np.uint32) >> 16).astype(np.uint16)
+
+        blob = qwen3_asr_pack.quantize_q8(bf16_bits)
+
+        q_bytes = 12 * 64
+        s_off = -(-q_bytes // 256) * 256
+        q = blob[:q_bytes].view(np.int8).reshape(12, 64)
+        scales = blob[s_off:].view(np.float16).reshape(12, 2)
+        reconstructed = q.astype(np.float32) * np.repeat(scales.astype(np.float32), 32, axis=1)
+        bf16_ref = (bf16_bits.astype(np.uint32) << 16).view(np.float32)
+
+        assert blob.nbytes == s_off + 12 * 2 * 2
+        assert np.all(scales[3, 0] == np.float16(1.0))
+        assert np.all(q[3, :32] == 0)
+        assert np.max(np.abs(reconstructed - bf16_ref)) < 0.006
+
+    def test_quantize_q8_rejects_width_not_divisible_by_thirty_two(self) -> None:
+        with pytest.raises(ValueError, match="divisible by 32"):
+            qwen3_asr_pack.quantize_q8(np.zeros((4, 48), dtype=np.uint16))
+
+    def test_old_bf16_pack_is_upgraded_only_when_checkpoint_safetensors_are_present(self, tmp_path: Path) -> None:
+        packed = packed_model_path(tmp_path)
+        packed.parent.mkdir()
+        packed.write_bytes(qwen3_asr_pack.PACK_MAGIC_BF16 + b"\x00" * 16)
+        adapter = NativeQwen3AsrAdapter(tmp_path)
+
+        assert adapter._needs_pack(packed) is False
+
+        (tmp_path / "model.safetensors").write_bytes(b"")
+        assert adapter._needs_pack(packed) is True
+
+        packed.write_bytes(qwen3_asr_pack.PACK_MAGIC_Q8 + b"\x00" * 16)
+        assert adapter._needs_pack(packed) is False
+
+    def test_cuda_adapter_uses_and_claims_native_host_preload(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from skryb.core import host_bridge
+        from skryb.core.host_bridge import PreloadedQasr
+
+        packed = packed_model_path(tmp_path)
+        packed.parent.mkdir()
+        packed.write_bytes(qwen3_asr_pack.PACK_MAGIC_Q8)
+
+        monkeypatch.setattr(host_bridge, "host_owns_mutex", lambda: True)
+        monkeypatch.setattr(
+            host_bridge,
+            "take_preloaded_qasr",
+            lambda path: PreloadedQasr(dll_handle=111, engine_handle=222, load_ms=420.0) if path == packed else None,
+        )
+        fake_lib = _FakeQasr("")
+        monkeypatch.setattr(
+            "skryb.transcription.native_qwen3_asr_adapter._configure_library",
+            lambda _lib: fake_lib,
+        )
+        monkeypatch.setattr(ctypes, "CDLL", lambda *_args, **_kwargs: fake_lib)
+
+        adapter = NativeQwen3AsrAdapter(tmp_path, cuda=True)
+        assert adapter.uses_native_host_preload is True
+        adapter.load_model()
+        assert adapter.is_model_loaded() is True
+        assert adapter._handle == 222

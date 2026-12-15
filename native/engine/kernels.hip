@@ -100,12 +100,34 @@ struct Conv1dA {
     }
 };
 
+struct DenseW {
+    const bf16* w;
+    __device__ uint4 load(int n, int k, int N, int K) const {
+        return n < N ? *(const uint4*)(w + (size_t)n * K + k) : uint4{0, 0, 0, 0};
+    }
+};
+
+struct Q8W {
+    Q8 w;
+    __device__ uint4 load(int n, int k, int N, int K) const {
+        if (n >= N) return uint4{0, 0, 0, 0};
+        const uint2 qv = *(const uint2*)(w.q + (size_t)n * K + k);
+        const float sc = (float)w.s[(size_t)n * (K >> 5) + (k >> 5)];
+        auto pack2 = [sc](unsigned word, int shift) {
+            const float v0 = (float)(int)(signed char)((word >> shift) & 0xffu) * sc;
+            const float v1 = (float)(int)(signed char)((word >> (shift + 8)) & 0xffu) * sc;
+            return (unsigned)bf16_bits(b(v0)) | ((unsigned)bf16_bits(b(v1)) << 16);
+        };
+        return uint4{pack2(qv.x, 0), pack2(qv.x, 16), pack2(qv.y, 0), pack2(qv.y, 16)};
+    }
+};
+
 // Block tile BM x BN, K step BK; 8 waves as 2 (M) x 4 (N), each wave (BM/2) x (BN/4).
 // grid.z splits K: each split stores its fp32 partials in ws[split], and gemm_finish sums them and applies
 // the epilogue (plain stores: fp32 atomics to VRAM are several times slower here).
 // swap_mn puts M on grid.x so neighbouring blocks share one weight tile (long inputs read W once).
-template <int BM, int BN, int BK, class AL>
-__global__ __launch_bounds__(256) void gemm_kernel(AL A, const bf16* __restrict__ W, int M, int N, int K, int k_split,
+template <int BM, int BN, int BK, class AL, class WL>
+__global__ __launch_bounds__(256) void gemm_kernel(AL A, WL W, int M, int N, int K, int k_split,
                                                    int swap_mn, Epi e, float* ws) {
     constexpr int PAD = BK + 8, WM = BM / 2, WN = BN / 4, TM = WM / 16, TN = WN / 16;
     constexpr int KV = BK / 8, AV = BM * KV / 256, BV = BN * KV / 256;
@@ -124,7 +146,7 @@ __global__ __launch_bounds__(256) void gemm_kernel(AL A, const bf16* __restrict_
         }
         for (int j = 0; j < BV; j++) {
             int idx = tid + j * 256, r = idx / KV, kv = (idx % KV) * 8, n = n0 + r;
-            rb[j] = n < N ? *(const uint4*)(W + (size_t)n * K + k0 + kv) : uint4{0, 0, 0, 0};
+            rb[j] = W.load(n, k0 + kv, N, K);
         }
     };
     auto sstore = [&](int buf) {
@@ -244,6 +266,183 @@ __global__ __launch_bounds__(256) void gemv_kernel(const bf16* __restrict__ X, i
     }
 }
 
+// 8-bit GEMV for M == 1: L1-direct zero-LDS, 2 cols/wave (or fused gate+up silu_mul when e.silu_gate is set).
+__global__ __launch_bounds__(256) void gemv_q8_m1_kernel(const bf16* __restrict__ X, Q8 W, int N, int K, Epi e) {
+    __shared__ unsigned long long best[8];
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int groups = K >> 5, hgroups = K >> 4;
+    const int n0 = e.silu_gate ? (blockIdx.x * 8 + wave) : (blockIdx.x * 16 + wave * 2);
+    if (e.silu_gate && n0 >= N) return;
+    const int n_a = min(n0, N - 1);
+    const int n_b = e.silu_gate ? (n0 + N) : min(n0 + 1, N - 1);
+    const uint4* wq0 = (const uint4*)(W.q + (size_t)n_a * K);
+    const f16* ws0 = W.s + (size_t)n_a * groups;
+    const uint4* wq1 = (const uint4*)(W.q + (size_t)n_b * K);
+    const f16* ws1 = W.s + (size_t)n_b * groups;
+    float acc0 = 0.f, acc1 = 0.f;
+    for (int hg = lane; hg < hgroups; hg += 32) {
+        const uint4 q0 = wq0[hg], q1 = wq1[hg];
+        const float sc0 = (float)ws0[hg >> 1], sc1 = (float)ws1[hg >> 1];
+        const uint4 x0 = *(const uint4*)(X + (hg << 4));
+        const uint4 x1 = *(const uint4*)(X + (hg << 4) + 8);
+        const unsigned xw[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+        const unsigned w0[4] = {q0.x, q0.y, q0.z, q0.w};
+        const unsigned w1[4] = {q1.x, q1.y, q1.z, q1.w};
+        float d0 = 0.f, d1 = 0.f;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            const float xv0 = lo(xw[j * 2]), xv1 = hi(xw[j * 2]);
+            const float xv2 = lo(xw[j * 2 + 1]), xv3 = hi(xw[j * 2 + 1]);
+            d0 = fmaf((float)(int)(signed char)(w0[j] & 0xffu), xv0, d0);
+            d0 = fmaf((float)(int)(signed char)((w0[j] >> 8) & 0xffu), xv1, d0);
+            d0 = fmaf((float)(int)(signed char)((w0[j] >> 16) & 0xffu), xv2, d0);
+            d0 = fmaf((float)(int)(signed char)(w0[j] >> 24), xv3, d0);
+            d1 = fmaf((float)(int)(signed char)(w1[j] & 0xffu), xv0, d1);
+            d1 = fmaf((float)(int)(signed char)((w1[j] >> 8) & 0xffu), xv1, d1);
+            d1 = fmaf((float)(int)(signed char)((w1[j] >> 16) & 0xffu), xv2, d1);
+            d1 = fmaf((float)(int)(signed char)(w1[j] >> 24), xv3, d1);
+        }
+        acc0 = fmaf(sc0, d0, acc0);
+        acc1 = fmaf(sc1, d1, acc1);
+    }
+    acc0 = wave_sum(acc0);
+    acc1 = wave_sum(acc1);
+    if (e.silu_gate) {
+        if (lane == 0) {
+            const float g = f(b(acc0));
+            e.out[n0] = b(f(b(g / (1.f + expf(-g)))) * f(b(acc1)));
+        }
+        return;
+    }
+    const float acc[2] = {acc0, acc1};
+    if (!e.argmax) {
+        if (lane == 0)
+            for (int c = 0; c < 2; c++)
+                if (n0 + c < N) e.out[n0 + c] = epi_value(e, 0, n0 + c, acc[c]);
+        return;
+    }
+    if (lane == 0) {
+        unsigned long long k = 0;
+        for (int c = 0; c < 2; c++) {
+            if (n0 + c >= N) continue;
+            unsigned long long key = ((unsigned long long)fkey(f(b(acc[c]))) << 32) | (0xffffffffu - (unsigned)(n0 + c));
+            k = key > k ? key : k;
+        }
+        best[wave] = k;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        unsigned long long k = 0;
+        for (int i = 0; i < 8; i++) k = best[i] > k ? best[i] : k;
+        atomicMax(e.argmax, k);
+    }
+}
+
+// 8-bit GEMV for 2 <= M <= 8 rows: L1-direct zero-LDS, 1 col/wave, scale folded into unpacked weights.
+template <int MR>
+__global__ __launch_bounds__(256) void gemv_q8_kernel(const bf16* __restrict__ X, int ldx, int M, Q8 W, int N, int K,
+                                                      Epi e) {
+    __shared__ unsigned long long best[8][MR];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
+    const int n = blockIdx.x * 8 + wave;
+    const int groups = K >> 5, hgroups = K >> 4;
+    float acc[MR];
+    #pragma unroll
+    for (int m = 0; m < MR; m++) acc[m] = 0.f;
+    if (n < N) {
+        const uint4* wq = (const uint4*)(W.q + (size_t)n * K);
+        const f16* ws = W.s + (size_t)n * groups;
+        for (int hg = lane; hg < hgroups; hg += 32) {
+            const uint4 qv = wq[hg];
+            const float sc = (float)ws[hg >> 1];
+            const unsigned qw[4] = {qv.x, qv.y, qv.z, qv.w};
+            const int kbase = hg << 4;
+            #pragma unroll
+            for (int j = 0; j < 4; j++) {
+                const float a0 = (float)(int)(signed char)(qw[j] & 0xffu) * sc;
+                const float a1 = (float)(int)(signed char)((qw[j] >> 8) & 0xffu) * sc;
+                const float a2 = (float)(int)(signed char)((qw[j] >> 16) & 0xffu) * sc;
+                const float a3 = (float)(int)(signed char)(qw[j] >> 24) * sc;
+                const int kj = kbase + j * 4;
+                #pragma unroll
+                for (int m = 0; m < MR; m++) {
+                    const uint2 xv = *(const uint2*)(X + (size_t)(m < M ? m : 0) * ldx + kj);
+                    acc[m] = fmaf(a3, hi(xv.y), fmaf(a2, lo(xv.y), fmaf(a1, hi(xv.x), fmaf(a0, lo(xv.x), acc[m]))));
+                }
+            }
+        }
+        #pragma unroll
+        for (int m = 0; m < MR; m++) acc[m] = wave_sum(acc[m]);
+    }
+    if (!e.argmax) {
+        if (lane == 0 && n < N)
+            for (int m = 0; m < M && m < MR; m++) e.out[(size_t)m * e.ldo + n] = epi_value(e, m, n, acc[m]);
+        return;
+    }
+    if (lane == 0)
+        for (int m = 0; m < MR; m++) {
+            best[wave][m] = (n < N)
+                                ? (((unsigned long long)fkey(f(b(acc[m]))) << 32) | (0xffffffffu - (unsigned)n))
+                                : 0ull;
+        }
+    __syncthreads();
+    if (tid < MR && tid < M) {
+        unsigned long long k = 0;
+        for (int w = 0; w < 8; w++) k = best[w][tid] > k ? best[w][tid] : k;
+        atomicMax(&e.argmax[tid], k);
+    }
+}
+
+// Fused gate+up + silu_mul for 2 <= M <= 8 rows on Q8 weights: one wave computes gate[n] and up[n].
+template <int MR>
+__global__ __launch_bounds__(256) void gemv_q8_silu_kernel(const bf16* __restrict__ X, int ldx, int M, Q8 W, int N,
+                                                           int K, bf16* out, int ldo) {
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int n = blockIdx.x * 8 + wave;
+    if (n >= N) return;
+    const int groups = K >> 5, hgroups = K >> 4;
+    const uint4* wqg = (const uint4*)(W.q + (size_t)n * K);
+    const f16* wsg = W.s + (size_t)n * groups;
+    const uint4* wqu = (const uint4*)(W.q + (size_t)(n + N) * K);
+    const f16* wsu = W.s + (size_t)(n + N) * groups;
+    float ag[MR], au[MR];
+    #pragma unroll
+    for (int m = 0; m < MR; m++) ag[m] = au[m] = 0.f;
+    for (int hg = lane; hg < hgroups; hg += 32) {
+        const uint4 qg = wqg[hg], qu = wqu[hg];
+        const float scg = (float)wsg[hg >> 1], scu = (float)wsu[hg >> 1];
+        const unsigned wg[4] = {qg.x, qg.y, qg.z, qg.w};
+        const unsigned wu[4] = {qu.x, qu.y, qu.z, qu.w};
+        const int kbase = hg << 4;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            const float g0 = (float)(int)(signed char)(wg[j] & 0xffu) * scg;
+            const float g1 = (float)(int)(signed char)((wg[j] >> 8) & 0xffu) * scg;
+            const float g2 = (float)(int)(signed char)((wg[j] >> 16) & 0xffu) * scg;
+            const float g3 = (float)(int)(signed char)(wg[j] >> 24) * scg;
+            const float u0 = (float)(int)(signed char)(wu[j] & 0xffu) * scu;
+            const float u1 = (float)(int)(signed char)((wu[j] >> 8) & 0xffu) * scu;
+            const float u2 = (float)(int)(signed char)((wu[j] >> 16) & 0xffu) * scu;
+            const float u3 = (float)(int)(signed char)(wu[j] >> 24) * scu;
+            const int kj = kbase + j * 4;
+            #pragma unroll
+            for (int m = 0; m < MR; m++) {
+                const uint2 xv = *(const uint2*)(X + (size_t)(m < M ? m : 0) * ldx + kj);
+                const float x0 = lo(xv.x), x1 = hi(xv.x), x2 = lo(xv.y), x3 = hi(xv.y);
+                ag[m] = fmaf(g3, x3, fmaf(g2, x2, fmaf(g1, x1, fmaf(g0, x0, ag[m]))));
+                au[m] = fmaf(u3, x3, fmaf(u2, x2, fmaf(u1, x1, fmaf(u0, x0, au[m]))));
+            }
+        }
+    }
+    #pragma unroll
+    for (int m = 0; m < MR; m++) { ag[m] = wave_sum(ag[m]); au[m] = wave_sum(au[m]); }
+    if (lane == 0)
+        for (int m = 0; m < M && m < MR; m++) {
+            const float g = f(b(ag[m]));
+            out[(size_t)m * ldo + n] = b(f(b(g / (1.f + expf(-g)))) * f(b(au[m])));
+        }
+}
+
 // ---- audio front end ----
 
 // One frame per block: Hann-windowed 400-sample DFT (center, reflect padded), power, mel, log10.
@@ -345,11 +544,34 @@ __global__ __launch_bounds__(256) void rms_norm_kernel(const bf16* __restrict__ 
     const bf16* xr = x + (size_t)row * ldx + g * D;
     const bf16* wg = w + g * D;
     float v[PER], s = 0.f;
-    for (int i = 0; i < PER; i++) { v[i] = f(xr[threadIdx.x * PER + i]); s += v[i] * v[i]; }
-    const float r = rsqrtf(block_sum(s, red) / D + 1e-6f);
-    for (int i = 0; i < PER; i++) {
-        int c = threadIdx.x * PER + i;
-        y[(size_t)blockIdx.x * D + c] = b(f(wg[c]) * f(b(v[i] * r)));
+    if constexpr (PER == 8) {
+        const uint4 xv = ((const uint4*)xr)[threadIdx.x];
+        const unsigned xw[4] = {xv.x, xv.y, xv.z, xv.w};
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            v[2 * i] = lo(xw[i]);
+            v[2 * i + 1] = hi(xw[i]);
+            s = fmaf(v[2 * i], v[2 * i], s);
+            s = fmaf(v[2 * i + 1], v[2 * i + 1], s);
+        }
+        const float r = rsqrtf(block_sum(s, red) / D + 1e-6f);
+        const uint4 wv = ((const uint4*)wg)[threadIdx.x];
+        const unsigned ww[4] = {wv.x, wv.y, wv.z, wv.w};
+        unsigned ow[4];
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            const bf16 r0 = b(lo(ww[i]) * f(b(v[2 * i] * r)));
+            const bf16 r1 = b(hi(ww[i]) * f(b(v[2 * i + 1] * r)));
+            ow[i] = (unsigned)bf16_bits(r0) | ((unsigned)bf16_bits(r1) << 16);
+        }
+        ((uint4*)(y + (size_t)blockIdx.x * D))[threadIdx.x] = uint4{ow[0], ow[1], ow[2], ow[3]};
+    } else {
+        for (int i = 0; i < PER; i++) { v[i] = f(xr[threadIdx.x * PER + i]); s += v[i] * v[i]; }
+        const float r = rsqrtf(block_sum(s, red) / D + 1e-6f);
+        for (int i = 0; i < PER; i++) {
+            int c = threadIdx.x * PER + i;
+            y[(size_t)blockIdx.x * D + c] = b(f(wg[c]) * f(b(v[i] * r)));
+        }
     }
 }
 
@@ -359,10 +581,11 @@ __global__ __launch_bounds__(256) void rms_norm_kernel(const bf16* __restrict__ 
 // 24 clips transcribed differently.
 template <bool NORM>
 __global__ __launch_bounds__(128) void qk_norm_rope_kernel(bf16* qkv, const bf16* __restrict__ qn, const bf16* __restrict__ kn,
-                                                           bf16* kc, bf16* vc, int pos0, const float* __restrict__ inv_freq,
-                                                           int qh, int kvh) {
+                                                           bf16* kc, bf16* vc, int pos0, const int* __restrict__ pos_ptr,
+                                                           const float* __restrict__ inv_freq, int qh, int kvh) {
     __shared__ float red[4], ys[128];
-    const int r = blockIdx.x, slot = blockIdx.y, d = threadIdx.x, pos = pos0 + r, kvw = kvh * 128;
+    const int base_pos = pos_ptr ? (*pos_ptr + pos0) : pos0;
+    const int r = blockIdx.x, slot = blockIdx.y, d = threadIdx.x, pos = base_pos + r, kvw = kvh * 128;
     bf16* row = qkv + (size_t)r * (qh + 2 * kvh) * 128;
     if (slot >= qh + kvh) {
         const int h = slot - qh - kvh;
@@ -481,6 +704,81 @@ __global__ __launch_bounds__(D) void attn_combine_kernel(AttnArgs a, int splits)
     a.o[(size_t)r * a.o_rs + h * a.o_hs + d] = b(osum * inv);
 }
 
+// Split-key causal decode attention for head_dim = 128: grid (kDecSplits, q_heads), 1 wave (32 lanes)/block.
+// All M <= 8 query rows share every K and V load, giving 256 blocks across all CUs for any sequence length
+// and working inside one static HIP/CUDA graph via device-resident *pos_ptr.
+template <int MR>
+__global__ __launch_bounds__(32) void decode_attn_split_kernel(AttnArgs a, int rows, const int* __restrict__ pos_ptr) {
+    const int lane = threadIdx.x, sp = blockIdx.x, h = blockIdx.y, kvh = h / a.group;
+    const int pos0 = pos_ptr ? (*pos_ptr + a.pos_off) : a.pos_off;
+    const int kv_len = pos0 + rows;
+    const int d0 = lane * 4;
+    float q0[MR], q1[MR], q2[MR], q3[MR];
+    float o0[MR], o1[MR], o2[MR], o3[MR];
+    float m[MR], l[MR];
+    #pragma unroll
+    for (int r = 0; r < MR; r++) {
+        const int rr = r < rows ? r : 0;
+        const uint2 qv = *(const uint2*)(a.q + (size_t)rr * a.q_rs + h * a.q_hs + d0);
+        q0[r] = lo(qv.x) * a.scale; q1[r] = hi(qv.x) * a.scale;
+        q2[r] = lo(qv.y) * a.scale; q3[r] = hi(qv.y) * a.scale;
+        o0[r] = o1[r] = o2[r] = o3[r] = 0.f;
+        m[r] = NEG_INF; l[r] = 0.f;
+    }
+    const bf16* Kp = a.k + kvh * a.k_hs;
+    const bf16* Vp = a.v + kvh * a.v_hs;
+    for (int k = sp; k < kv_len; k += kDecSplits) {
+        const uint2 kv = *(const uint2*)(Kp + (size_t)k * a.k_rs + d0);
+        const uint2 vv = *(const uint2*)(Vp + (size_t)k * a.v_rs + d0);
+        const float k0 = lo(kv.x), k1 = hi(kv.x), k2 = lo(kv.y), k3 = hi(kv.y);
+        const float v0 = lo(vv.x), v1 = hi(vv.x), v2 = lo(vv.y), v3 = hi(vv.y);
+        #pragma unroll
+        for (int r = 0; r < MR; r++) {
+            if (r >= rows || k > pos0 + r) continue;
+            float dot = fmaf(q0[r], k0, fmaf(q1[r], k1, fmaf(q2[r], k2, q3[r] * k3)));
+            dot = wave_sum(dot);
+            const float mn = fmaxf(m[r], dot);
+            const float alpha = (m[r] == NEG_INF) ? 0.f : expf(m[r] - mn);
+            const float p = expf(dot - mn);
+            l[r] = l[r] * alpha + p;
+            m[r] = mn;
+            o0[r] = fmaf(p, v0, o0[r] * alpha);
+            o1[r] = fmaf(p, v1, o1[r] * alpha);
+            o2[r] = fmaf(p, v2, o2[r] * alpha);
+            o3[r] = fmaf(p, v3, o3[r] * alpha);
+        }
+    }
+    for (int r = 0; r < MR && r < rows; r++) {
+        const size_t slot = ((size_t)sp * a.n_heads + h) * rows + r;
+        float* po = a.part_o + slot * 128 + d0;
+        po[0] = o0[r]; po[1] = o1[r]; po[2] = o2[r]; po[3] = o3[r];
+        if (lane == 0) {
+            a.part_ml[slot * 2] = m[r];
+            a.part_ml[slot * 2 + 1] = l[r];
+        }
+    }
+}
+
+__global__ __launch_bounds__(128) void decode_attn_combine_kernel(AttnArgs a, int rows) {
+    const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
+    float mx = NEG_INF;
+    #pragma unroll
+    for (int sp = 0; sp < kDecSplits; sp++)
+        mx = fmaxf(mx, a.part_ml[(((size_t)sp * a.n_heads + h) * rows + r) * 2]);
+    float lsum = 0.f, osum = 0.f;
+    #pragma unroll
+    for (int sp = 0; sp < kDecSplits; sp++) {
+        const size_t slot = ((size_t)sp * a.n_heads + h) * rows + r;
+        const float ms = a.part_ml[slot * 2];
+        if (ms == NEG_INF) continue;
+        const float wt = expf(ms - mx);
+        lsum += wt * a.part_ml[slot * 2 + 1];
+        osum = fmaf(wt, a.part_o[slot * 128 + d], osum);
+    }
+    const float inv = lsum > 0.f ? 1.f / lsum : 0.f;
+    a.o[(size_t)r * a.o_rs + h * a.o_hs + d] = b(osum * inv);
+}
+
 // One thread per (row, group of 32).
 __global__ void quantize_q4_kernel(const bf16* __restrict__ w, int N, int K, uint4* q, f16* scale) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x, groups = K / 32;
@@ -500,35 +798,84 @@ __global__ void quantize_q4_kernel(const bf16* __restrict__ w, int N, int K, uin
     scale[i] = sh;
 }
 
-__device__ __forceinline__ float dot32_q4(uint4 qv, const uint4* x) {
-    const unsigned qw[4] = {qv.x, qv.y, qv.z, qv.w};
-    float acc = 0.f;
-    for (int j = 0; j < 4; j++) {
-        const uint4 xv = x[j];
-        const unsigned xs[4] = {xv.x, xv.y, xv.z, xv.w};
-        for (int p = 0; p < 4; p++) {
-            acc = fmaf((float)((int)((qw[j] >> (p * 8)) & 15) - 8), lo(xs[p]), acc);
-            acc = fmaf((float)((int)((qw[j] >> (p * 8 + 4)) & 15) - 8), hi(xs[p]), acc);
-        }
+__global__ void quantize_q4_from_q8_kernel(Q8 w, int N, int K, uint4* q, f16* scale) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x, groups = K / 32;
+    if (i >= N * groups) return;
+    const int8_t* src = w.q + (size_t)i * 32;
+    const float sc8 = (float)w.s[i];
+    int amax = 0;
+    for (int j = 0; j < 32; j++) {
+        const int a = src[j] < 0 ? -(int)src[j] : (int)src[j];
+        if (a > amax) amax = a;
     }
-    return acc;
+    const f16 sh = (f16)(amax > 0 ? ((float)amax * sc8) / 7.f : 1.f);
+    const float inv = sc8 / (float)sh;
+    unsigned words[4] = {0, 0, 0, 0};
+    for (int j = 0; j < 32; j++) {
+        int v = (int)rintf((float)src[j] * inv);
+        v = max(-8, min(7, v)) + 8;
+        words[j >> 3] |= (unsigned)v << ((j & 7) * 4);
+    }
+    q[i] = uint4{words[0], words[1], words[2], words[3]};
+    scale[i] = sh;
 }
 
-// 256 threads, 2 output columns per wave, the activation row staged in LDS.
+// 256 threads, 2 output columns per wave (or fused gate+up silu_mul when e.silu_gate is set); L1-direct X.
 __global__ __launch_bounds__(256) void gemv_q4_kernel(const bf16* __restrict__ X, Q4 w, int N, int K, Epi e) {
-    __shared__ uint4 xs[kMaxQ4K / 8];
     __shared__ unsigned long long best[8];
-    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, n0 = blockIdx.x * 16 + wave * 2, groups = K / 32;
-    for (int i = threadIdx.x; i < K / 8; i += 256) xs[i] = ((const uint4*)X)[i];
-    __syncthreads();
-    float acc[2] = {0.f, 0.f};
-    for (int c = 0; c < 2; c++) {
-        const int n = min(n0 + c, N - 1);
-        const uint4* qr = w.q + (size_t)n * groups;
-        const f16* sr = w.s + (size_t)n * groups;
-        for (int g = lane; g < groups; g += 32) acc[c] = fmaf((float)sr[g], dot32_q4(qr[g], xs + g * 4), acc[c]);
-        acc[c] = wave_sum(acc[c]);
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, groups = K >> 5;
+    const int n0 = e.silu_gate ? (blockIdx.x * 8 + wave) : (blockIdx.x * 16 + wave * 2);
+    if (e.silu_gate && n0 >= N) return;
+    const int n_a = min(n0, N - 1);
+    const int n_b = e.silu_gate ? (n0 + N) : min(n0 + 1, N - 1);
+    const uint4* qr0 = w.q + (size_t)n_a * groups;
+    const f16* sr0 = w.s + (size_t)n_a * groups;
+    const uint4* qr1 = w.q + (size_t)n_b * groups;
+    const f16* sr1 = w.s + (size_t)n_b * groups;
+    float acc0 = 0.f, acc1 = 0.f;
+    for (int g = lane; g < groups; g += 32) {
+        const uint4 q0 = qr0[g], q1 = qr1[g];
+        const float sc0 = (float)sr0[g], sc1 = (float)sr1[g];
+        const uint4* xp = (const uint4*)(X + (g << 5));
+        const unsigned w0[4] = {q0.x, q0.y, q0.z, q0.w};
+        const unsigned w1[4] = {q1.x, q1.y, q1.z, q1.w};
+        float d0 = 0.f, d1 = 0.f;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            const uint4 xv = xp[j];
+            const unsigned u0 = w0[j], u1 = w1[j];
+            const float x0 = lo(xv.x), x1 = hi(xv.x), x2 = lo(xv.y), x3 = hi(xv.y);
+            const float x4 = lo(xv.z), x5 = hi(xv.z), x6 = lo(xv.w), x7 = hi(xv.w);
+            d0 = fmaf((float)((int)(u0 & 15u) - 8), x0, d0);
+            d1 = fmaf((float)((int)(u1 & 15u) - 8), x0, d1);
+            d0 = fmaf((float)((int)((u0 >> 4) & 15u) - 8), x1, d0);
+            d1 = fmaf((float)((int)((u1 >> 4) & 15u) - 8), x1, d1);
+            d0 = fmaf((float)((int)((u0 >> 8) & 15u) - 8), x2, d0);
+            d1 = fmaf((float)((int)((u1 >> 8) & 15u) - 8), x2, d1);
+            d0 = fmaf((float)((int)((u0 >> 12) & 15u) - 8), x3, d0);
+            d1 = fmaf((float)((int)((u1 >> 12) & 15u) - 8), x3, d1);
+            d0 = fmaf((float)((int)((u0 >> 16) & 15u) - 8), x4, d0);
+            d1 = fmaf((float)((int)((u1 >> 16) & 15u) - 8), x4, d1);
+            d0 = fmaf((float)((int)((u0 >> 20) & 15u) - 8), x5, d0);
+            d1 = fmaf((float)((int)((u1 >> 20) & 15u) - 8), x5, d1);
+            d0 = fmaf((float)((int)((u0 >> 24) & 15u) - 8), x6, d0);
+            d1 = fmaf((float)((int)((u1 >> 24) & 15u) - 8), x6, d1);
+            d0 = fmaf((float)((int)((u0 >> 28) & 15u) - 8), x7, d0);
+            d1 = fmaf((float)((int)((u1 >> 28) & 15u) - 8), x7, d1);
+        }
+        acc0 = fmaf(sc0, d0, acc0);
+        acc1 = fmaf(sc1, d1, acc1);
     }
+    acc0 = wave_sum(acc0);
+    acc1 = wave_sum(acc1);
+    if (e.silu_gate) {
+        if (lane == 0) {
+            const float g = f(b(acc0));
+            e.out[n0] = b(f(b(g / (1.f + expf(-g)))) * f(b(acc1)));
+        }
+        return;
+    }
+    const float acc[2] = {acc0, acc1};
     if (!e.argmax) {
         if (lane == 0)
             for (int c = 0; c < 2; c++)
@@ -582,6 +929,21 @@ __global__ void embed_q4_kernel(const int* __restrict__ ids, Q4 table, const bf1
     }
 }
 
+__global__ void embed_q8_kernel(const int* __restrict__ ids, Q8 table, const bf16* __restrict__ audio, int audio_start,
+                                bf16* out, int d) {
+    const int r = blockIdx.x, id = ids[r];
+    bf16* dst = out + (size_t)r * d;
+    if (id < 0) {
+        const bf16* src = audio + (size_t)(r - audio_start) * d;
+        for (int i = threadIdx.x; i < d; i += blockDim.x) dst[i] = src[i];
+        return;
+    }
+    const int groups = d >> 5;
+    const int8_t* qrow = table.q + (size_t)id * d;
+    const f16* srow = table.s + (size_t)id * groups;
+    for (int i = threadIdx.x; i < d; i += blockDim.x) dst[i] = b((float)srow[i >> 5] * (float)qrow[i]);
+}
+
 __global__ void silu_mul_kernel(const bf16* __restrict__ gu, bf16* out, int rows, int d) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= rows * d) return;
@@ -598,9 +960,12 @@ __global__ void embed_kernel(const int* __restrict__ ids, const bf16* __restrict
     for (int i = threadIdx.x; i < d / 8; i += blockDim.x) dst[i] = src[i];
 }
 
-__global__ void argmax_ids_kernel(const unsigned long long* keys, int* ids, int rows) {
+__global__ void argmax_ids_kernel(unsigned long long* keys, int* ids, int rows) {
     int i = threadIdx.x;
-    if (i < rows) ids[i] = (int)(0xffffffffu - (unsigned)(keys[i] & 0xffffffffu));
+    if (i < rows) {
+        ids[i] = (int)(0xffffffffu - (unsigned)(keys[i] & 0xffffffffu));
+        keys[i] = 0;
+    }
 }
 
 __global__ __launch_bounds__(256) void pair_logits_kernel(const bf16* __restrict__ x, const bf16* __restrict__ W,
@@ -611,6 +976,19 @@ __global__ __launch_bounds__(256) void pair_logits_kernel(const bf16* __restrict
     const bf16* wr = W + (size_t)(j ? id1 : id0) * d;
     float acc = 0.f;
     for (int i = threadIdx.x; i < d; i += 256) acc = fmaf(f(xr[i]), f(wr[i]), acc);
+    acc = block_sum(acc, red);
+    if (threadIdx.x == 0) out[m * 2 + j] = acc;
+}
+
+__global__ __launch_bounds__(256) void pair_logits_q8_kernel(const bf16* __restrict__ x, Q8 W, int id0, int id1,
+                                                             float* out, int d) {
+    __shared__ float red[8];
+    const int m = blockIdx.x, j = blockIdx.y, id = j ? id1 : id0;
+    const bf16* xr = x + (size_t)m * d;
+    const int8_t* qr = W.q + (size_t)id * d;
+    const f16* sr = W.s + (size_t)id * (d >> 5);
+    float acc = 0.f;
+    for (int i = threadIdx.x; i < d; i += 256) acc = fmaf(f(xr[i]), (float)sr[i >> 5] * (float)qr[i], acc);
     acc = block_sum(acc, red);
     if (threadIdx.x == 0) out[m * 2 + j] = acc;
 }
@@ -644,8 +1022,8 @@ int busy_blocks() {
 
 // Long inputs: 128x128 tiles with M on grid.x. Short ones (dictation prefill): 64-wide column tiles so
 // each weight is read once, and K split until enough blocks keep every compute unit busy.
-template <class AL>
-void launch_gemm(hipStream_t s, const AL& a, const bf16* W, int M, int N, int K, const Epi& e) {
+template <class AL, class WL>
+void launch_gemm(hipStream_t s, const AL& a, const WL& W, int M, int N, int K, const Epi& e) {
     if (M >= 512 || K % 64) {
         gemm_kernel<128, 128, 32><<<dim3(cdiv(M, 128), cdiv(N, 128), 1), 256, 0, s>>>(a, W, M, N, K, K, 1, e, nullptr);
         return;
@@ -677,16 +1055,38 @@ void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, in
         else gemv_kernel<8><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
         return;
     }
-    launch_gemm(s, DenseA{A, lda}, W, M, N, K, e);
+    launch_gemm(s, DenseA{A, lda}, DenseW{W}, M, N, K, e);
+}
+
+void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e) {
+    if (M == 1) {
+        dim3 g(e.silu_gate ? cdiv(N, 8) : cdiv(N, 16));
+        gemv_q8_m1_kernel<<<g, 256, 0, s>>>(A, W, N, K, e);
+        return;
+    }
+    if (M <= 8) {
+        dim3 g(cdiv(N, 8));
+        if (e.silu_gate) {
+            if (M == 2) gemv_q8_silu_kernel<2><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e.out, e.ldo);
+            else if (M <= 4) gemv_q8_silu_kernel<4><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e.out, e.ldo);
+            else gemv_q8_silu_kernel<8><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e.out, e.ldo);
+            return;
+        }
+        if (M == 2) gemv_q8_kernel<2><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
+        else if (M <= 4) gemv_q8_kernel<4><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
+        else gemv_q8_kernel<8><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
+        return;
+    }
+    launch_gemm(s, DenseA{A, lda}, Q8W{W}, M, N, K, e);
 }
 
 void conv3x3_480(hipStream_t s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e) {
     const int oh = (ih + 1) / 2, ow = (iw + 1) / 2;
-    launch_gemm(s, ConvA{in, ih, iw, oh, ow}, W, chunks * oh * ow, N, 4320, e);
+    launch_gemm(s, ConvA{in, ih, iw, oh, ow}, DenseW{W}, chunks * oh * ow, N, 4320, e);
 }
 
 void conv1d_k3(hipStream_t s, const bf16* in, int t_in, int C, int stride, const bf16* W, int M, int N, int K, const Epi& e) {
-    launch_gemm(s, Conv1dA{in, t_in, C, stride}, W, M, N, K, e);
+    launch_gemm(s, Conv1dA{in, t_in, C, stride}, DenseW{W}, M, N, K, e);
 }
 
 void conv1(hipStream_t s, const bf16* melT, int fpad, int chunk0, int chunks, const bf16* w, const bf16* bias, bf16* out) {
@@ -717,16 +1117,25 @@ void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int
 }
 
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc, int rows, int pos0,
-                  const float* inv_freq, int q_heads, int kv_heads) {
+                  const float* inv_freq, int q_heads, int kv_heads, const int* pos_ptr) {
     const dim3 grid(rows, q_heads + 2 * kv_heads);
-    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, kc, vc, pos0, inv_freq, q_heads, kv_heads);
-    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, kc, vc, pos0, inv_freq, q_heads, kv_heads);
+    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, kc, vc, pos0, pos_ptr, inv_freq, q_heads, kv_heads);
+    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, kc, vc, pos0, pos_ptr, inv_freq, q_heads, kv_heads);
 }
 
 void attention(hipStream_t s, const AttnArgs& a, int head_dim) {
     dim3 g(a.n_tiles, a.n_heads);
     if (head_dim == 64) attn_kernel<64><<<g, 32, 0, s>>>(a);
     else attn_kernel<128><<<g, 32, 0, s>>>(a);
+}
+
+void decode_attention(hipStream_t s, const AttnArgs& a, int rows, const int* pos_ptr) {
+    dim3 g(kDecSplits, a.n_heads);
+    if (rows == 1) decode_attn_split_kernel<1><<<g, 32, 0, s>>>(a, rows, pos_ptr);
+    else if (rows == 2) decode_attn_split_kernel<2><<<g, 32, 0, s>>>(a, rows, pos_ptr);
+    else if (rows <= 4) decode_attn_split_kernel<4><<<g, 32, 0, s>>>(a, rows, pos_ptr);
+    else decode_attn_split_kernel<8><<<g, 32, 0, s>>>(a, rows, pos_ptr);
+    decode_attn_combine_kernel<<<dim3(rows, a.n_heads), 128, 0, s>>>(a, rows);
 }
 
 void attention_combine(hipStream_t s, const AttnArgs& a, int rows, int splits, int head_dim) {
@@ -738,9 +1147,12 @@ void quantize_q4(hipStream_t s, const bf16* w, int N, int K, uint4* q, f16* scal
     quantize_q4_kernel<<<cdiv(N * (K / 32), 256), 256, 0, s>>>(w, N, K, q, scale);
 }
 
+void quantize_q4_from_q8(hipStream_t s, const Q8& w, int N, int K, uint4* q, f16* scale) {
+    quantize_q4_from_q8_kernel<<<cdiv(N * (K / 32), 256), 256, 0, s>>>(w, N, K, q, scale);
+}
+
 void gemv_q4(hipStream_t s, const bf16* x, const Q4& w, int N, int K, const Epi& e) {
-    if (K > kMaxQ4K) throw std::runtime_error("gemv_q4: K " + std::to_string(K) + " is past " + std::to_string(kMaxQ4K));
-    gemv_q4_kernel<<<cdiv(N, 16), 256, 0, s>>>(x, w, N, K, e);
+    gemv_q4_kernel<<<e.silu_gate ? cdiv(N, 8) : cdiv(N, 16), 256, 0, s>>>(x, w, N, K, e);
 }
 
 void dequant_q4(hipStream_t s, const Q4& w, int N, int K, bf16* out) {
@@ -749,6 +1161,10 @@ void dequant_q4(hipStream_t s, const Q4& w, int N, int K, bf16* out) {
 
 void embed_q4(hipStream_t s, const int* ids, const Q4& table, const bf16* audio, int audio_start, bf16* out, int rows, int d) {
     embed_q4_kernel<<<rows, 256, 0, s>>>(ids, table, audio, audio_start, out, d);
+}
+
+void embed_q8(hipStream_t s, const int* ids, const Q8& table, const bf16* audio, int audio_start, bf16* out, int rows, int d) {
+    embed_q8_kernel<<<rows, 256, 0, s>>>(ids, table, audio, audio_start, out, d);
 }
 
 void silu_mul(hipStream_t s, const bf16* gu, bf16* out, int rows, int d) {
@@ -763,7 +1179,11 @@ void pair_logits(hipStream_t s, const bf16* x, int M, const bf16* W, int id0, in
     pair_logits_kernel<<<dim3(M, 2), 256, 0, s>>>(x, W, id0, id1, out, d);
 }
 
-void argmax_ids(hipStream_t s, const unsigned long long* keys, int* ids, int rows) {
+void pair_logits_q8(hipStream_t s, const bf16* x, int M, const Q8& W, int id0, int id1, float* out, int d) {
+    pair_logits_q8_kernel<<<dim3(M, 2), 256, 0, s>>>(x, W, id0, id1, out, d);
+}
+
+void argmax_ids(hipStream_t s, unsigned long long* keys, int* ids, int rows) {
     argmax_ids_kernel<<<1, 32, 0, s>>>(keys, ids, rows);
 }
 
@@ -926,6 +1346,128 @@ float q4_error(DeviceScratch& dev, int N, int K) {
     return std::max(relative_error(dev.download(e.out, N), ref), relative_error(dev.download(unpacked, ref_w.size()), ref_w));
 }
 
+float q8_error(DeviceScratch& dev, int M, int N, int K) {
+    const Bf16Data a = random_bf16((size_t)M * K, 31 + M), w = random_bf16((size_t)N * K, 32 + N);
+    const int groups = K / 32;
+    std::vector<int8_t> qh((size_t)N * K);
+    std::vector<f16> sh((size_t)N * groups);
+    std::vector<double> ref_w((size_t)N * K);
+    for (int n = 0; n < N; n++)
+        for (int g = 0; g < groups; g++) {
+            float amax = 0.f;
+            for (int j = 0; j < 32; j++) amax = std::max(amax, std::fabs(w.values[(size_t)n * K + g * 32 + j]));
+            const f16 s16 = (f16)(amax > 0.f ? amax / 127.f : 1.f);
+            sh[(size_t)n * groups + g] = s16;
+            const float sf = (float)s16, inv = 1.f / sf;
+            for (int j = 0; j < 32; j++) {
+                const int qi = std::max(-127, std::min(127, (int)std::lrint(w.values[(size_t)n * K + g * 32 + j] * inv)));
+                qh[(size_t)n * K + g * 32 + j] = (int8_t)qi;
+                ref_w[(size_t)n * K + g * 32 + j] = (double)sf * qi;
+            }
+        }
+    Q8 q8{dev.upload(qh), dev.upload(sh)};
+    Epi e;
+    e.out = dev.zeros<bf16>((size_t)M * N);
+    e.ldo = N;
+    gemm_q8(dev.s, (const bf16*)dev.upload(a.bits), K, q8, M, N, K, e);
+    std::vector<double> ref((size_t)M * N);
+    for (int m = 0; m < M; m++)
+        for (int n = 0; n < N; n++) {
+            double acc = 0;
+            for (int k = 0; k < K; k++) acc += (double)a.values[(size_t)m * K + k] * ref_w[(size_t)n * K + k];
+            ref[(size_t)m * N + n] = acc;
+        }
+    float err = relative_error(dev.download(e.out, (size_t)M * N), ref);
+    if (M == 1 && N >= 2) {
+        // Also check quantize_q4_from_q8, embed_q8, pair_logits_q8, and fused silu_gate on Q8/Q4.
+        uint4* q4 = dev.zeros<uint4>((size_t)N * groups);
+        f16* sc4 = dev.zeros<f16>((size_t)N * groups);
+        quantize_q4_from_q8(dev.s, q8, N, K, q4, sc4);
+        bf16* emb_out = dev.zeros<bf16>(K);
+        embed_q8(dev.s, dev.upload(std::vector<int>{1}), q8, nullptr, 0, emb_out, 1, K);
+        std::vector<double> emb_ref(ref_w.begin() + K, ref_w.begin() + 2 * K);
+        err = std::max(err, relative_error(dev.download(emb_out, K), emb_ref));
+        const bf16* a_dev = (const bf16*)dev.upload(a.bits);
+        float* pl_d = dev.zeros<float>(2);
+        pair_logits_q8(dev.s, a_dev, 1, q8, 0, 1, pl_d, K);
+        float pl_h[2] = {};
+        gpu_ok(hipMemcpyAsync(pl_h, pl_d, 8, hipMemcpyDeviceToHost, dev.s), "pair_logits_q8");
+        gpu_ok(hipStreamSynchronize(dev.s), "pair_logits_q8");
+        const double pl_scale = std::max({1e-30, std::fabs(ref[0]), std::fabs(ref[1])});
+        const float pl_err = (float)(std::max(std::fabs(pl_h[0] - ref[0]), std::fabs(pl_h[1] - ref[1])) / pl_scale);
+        err = std::max(err, pl_err);
+        if (N % 2 == 0) {
+            const int half = N / 2;
+            Epi es{};
+            es.out = dev.zeros<bf16>(half);
+            es.ldo = half;
+            es.silu_gate = 1;
+            gemm_q8(dev.s, a_dev, K, q8, 1, half, K, es);
+            std::vector<double> sref(half);
+            for (int c = 0; c < half; c++) {
+                const double g = ref[c];
+                sref[c] = (g / (1.0 + std::exp(-g))) * ref[c + half];
+            }
+            err = std::max(err, relative_error(dev.download(es.out, half), sref));
+        }
+    }
+    if (M == 8 && N % 2 == 0) {
+        const int half = N / 2;
+        Epi es{};
+        es.out = dev.zeros<bf16>((size_t)M * half);
+        es.ldo = half;
+        es.silu_gate = 1;
+        gemm_q8(dev.s, (const bf16*)dev.upload(a.bits), K, q8, M, half, K, es);
+        std::vector<double> sref((size_t)M * half);
+        for (int m = 0; m < M; m++)
+            for (int c = 0; c < half; c++) {
+                const double g = ref[(size_t)m * N + c];
+                sref[(size_t)m * half + c] = (g / (1.0 + std::exp(-g))) * ref[(size_t)m * N + c + half];
+            }
+        err = std::max(err, relative_error(dev.download(es.out, (size_t)M * half), sref));
+    }
+    return err;
+}
+
+float decode_attention_error(DeviceScratch& dev, int rows, int keys = 73) {
+    const int D = 128, heads = 4, group = 2, pos0 = keys - rows;
+    const Bf16Data q = random_bf16((size_t)rows * heads * D, 41 + rows + keys),
+                   k = random_bf16((size_t)keys * (heads / group) * D, 42 + rows + keys),
+                   v = random_bf16((size_t)keys * (heads / group) * D, 43 + rows + keys);
+    AttnArgs a{};
+    a.q = (const bf16*)dev.upload(q.bits); a.q_rs = heads * D; a.q_hs = D;
+    a.k = (const bf16*)dev.upload(k.bits); a.k_rs = (heads / group) * D; a.k_hs = D;
+    a.v = (const bf16*)dev.upload(v.bits); a.v_rs = (heads / group) * D; a.v_hs = D;
+    a.o = dev.zeros<bf16>((size_t)rows * heads * D); a.o_rs = heads * D; a.o_hs = D;
+    a.part_o = dev.zeros<float>((size_t)kDecSplits * heads * rows * D);
+    a.part_ml = dev.zeros<float>((size_t)kDecSplits * heads * rows * 2);
+    a.group = group; a.n_heads = heads; a.causal = 1; a.pos_off = 2;
+    a.scale = 1.f / std::sqrt((float)D);
+    const int* pos_d = dev.upload(std::vector<int>{pos0 - 2});
+    decode_attention(dev.s, a, rows, pos_d);
+    std::vector<double> ref((size_t)rows * heads * D);
+    for (int h = 0; h < heads; h++)
+        for (int r = 0; r < rows; r++) {
+            const int kvh = h / group, last = pos0 + r;
+            std::vector<double> p(last + 1);
+            double mx = -1e300, sum = 0;
+            for (int j = 0; j <= last; j++) {
+                double dot = 0;
+                for (int d = 0; d < D; d++)
+                    dot += (double)q.values[(size_t)r * a.q_rs + h * D + d] * k.values[(size_t)j * a.k_rs + kvh * D + d];
+                p[j] = dot * a.scale;
+                mx = std::max(mx, p[j]);
+            }
+            for (double& x : p) sum += (x = std::exp(x - mx));
+            for (int d = 0; d < D; d++) {
+                double o = 0;
+                for (int j = 0; j <= last; j++) o += p[j] * v.values[(size_t)j * a.v_rs + kvh * D + d];
+                ref[(size_t)r * a.o_rs + h * D + d] = o / sum;
+            }
+        }
+    return relative_error(dev.download(a.o, ref.size()), ref);
+}
+
 // A grouped RMSNorm of two 1280-wide halves, the second half far louder than the first.
 float grouped_rms_error(DeviceScratch& dev) {
     const int rows = 3, D = 1280, G = 2;
@@ -955,9 +1497,16 @@ std::string run_self_checks(hipStream_t s) {
     expect("gemm 600x64x64", gemm_error(dev, 600, 64, 64), 1e-2f);
     expect("gemm 100x80x192", gemm_error(dev, 100, 80, 192), 1e-2f);
     expect("gemv 3x50x256", gemm_error(dev, 3, 50, 256), 1e-2f);
+    expect("gemm_q8 40x96x2048", q8_error(dev, 40, 96, 2048), 1e-2f);
+    expect("gemv_q8 1x50x1024", q8_error(dev, 1, 50, 1024), 1e-2f);
+    expect("gemv_q8 8x50x1024", q8_error(dev, 8, 50, 1024), 1e-2f);
     expect("attention 128 causal", attention_error(dev, 128, true), 2e-2f);
     expect("attention 64", attention_error(dev, 64, false), 2e-2f);
+    expect("decode_attention 1", decode_attention_error(dev, 1, 73), 2e-2f);
+    expect("decode_attention 1 short", decode_attention_error(dev, 1, 7), 2e-2f);
+    expect("decode_attention 8", decode_attention_error(dev, 8, 73), 2e-2f);
     expect("q4 50x256", q4_error(dev, 50, 256), 1e-2f);
+    expect("q4 50x2048", q4_error(dev, 50, 2048), 1e-2f);
     expect("grouped rms_norm", grouped_rms_error(dev), 1e-2f);
     return failed;
 }

@@ -265,6 +265,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
     encoder_device = "GPU"
     # Precompiled HIP/CUDA kernels and async draft quantization already warm the GPU during load.
     needs_startup_warmup = False
+    _expected_pack_magic: bytes | None = b"QASR0002"
 
     def __init__(
         self, snapshot: Path, dll_path: Path | None = None, question_threshold: float | None = QUESTION_THRESHOLD,
@@ -285,8 +286,6 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 
     @property
     def uses_native_host_preload(self) -> bool:
-        if self._cuda:
-            return False
         from skryb.core.host_bridge import host_owns_mutex
 
         return host_owns_mutex()
@@ -294,12 +293,12 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
     def load_model(self) -> None:
         started_at = time.perf_counter()
         packed = self._packed_path()
-        if not packed.exists():
+        if self._needs_pack(packed):
             self._pack_snapshot(packed)
-        if not self._cuda and self._claim_host_preload(packed, started_at):
-            return
         if self._cuda:
             _logger.warning("Running the experimental NVIDIA build of the native engine: %s", self._dll_path.name)
+        if self._claim_host_preload(packed, started_at):
+            return
         self._lib = _open_library(self._dll_path)
         error = ctypes.create_string_buffer(_ERROR_BUFFER_BYTES)
         handle = self._lib.qasr_load(str(packed).encode(), error, _ERROR_BUFFER_BYTES)
@@ -310,6 +309,26 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
             "[load_model native qwen3-asr] complete in %.2fs | %s",
             time.perf_counter() - started_at, self._stats(),
         )
+
+    def _needs_pack(self, packed: Path) -> bool:
+        if not packed.exists():
+            return True
+        if self._expected_pack_magic is None or not self._has_checkpoint_safetensors():
+            return False
+        try:
+            return self._read_pack_magic(packed) != self._expected_pack_magic
+        except OSError:
+            return True
+
+    def _read_pack_magic(self, packed: Path) -> bytes:
+        assert self._expected_pack_magic is not None
+        with packed.open("rb") as handle:
+            return handle.read(len(self._expected_pack_magic))
+
+    def _has_checkpoint_safetensors(self) -> bool:
+        return (self._snapshot / "model.safetensors").is_file() or (
+            self._snapshot / "model.safetensors.index.json"
+        ).is_file()
 
     def _claim_host_preload(self, packed: Path, started_at: float) -> bool:
         from skryb.core.host_bridge import take_preloaded_qasr

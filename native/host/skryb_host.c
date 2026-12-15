@@ -48,8 +48,10 @@
 /* Where the app's wheel puts it; release/installer.py and skryb/ui/launcher.py name the same place. */
 #define SETTINGS_WINDOW_DLL L"Lib\\site-packages\\skryb\\ui-bin\\skryb_ui.dll"
 #define QASR_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr.dll"
+#define QASR_CUDA_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr_cuda.dll"
 #define ROCM_CORE_BIN L"Lib\\site-packages\\_rocm_sdk_core\\bin"
 #define QWEN3_PACKED_REL L"models--Qwen--Qwen3-ASR-1.7B-hf\\snapshots\\bcd2b5b7f32b480ab5790554cfa8347f246a14f3\\.qasr\\qwen3-asr.bin"
+#define QASR_PACK_MAGIC "QASR0002"
 #endif
 
 #define LONGEST_PATH 32768
@@ -161,6 +163,35 @@ static int file_exists_w(const wchar_t *path)
 {
     DWORD attr = GetFileAttributesW(path);
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int file_has_magic_w(const wchar_t *path, const char *magic, DWORD len)
+{
+    HANDLE h;
+    char buf[16];
+    DWORD got = 0;
+    BOOL ok;
+    if (len > sizeof(buf))
+        return 0;
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    ok = ReadFile(h, buf, len, &got, NULL);
+    CloseHandle(h);
+    return ok && got == len && memcmp(buf, magic, len) == 0;
+}
+
+static int arch_matches(const char *gfx, const char *expected)
+{
+    size_t n = strlen(expected);
+    return _strnicmp(gfx, expected, n) == 0 && (gfx[n] == '\0' || gfx[n] == ':');
+}
+
+static int is_supported_cuda_arch(const char *gfx)
+{
+    return arch_matches(gfx, "sm_86") || arch_matches(gfx, "sm_87") || arch_matches(gfx, "sm_89") ||
+           arch_matches(gfx, "sm_120") || arch_matches(gfx, "sm_121");
 }
 
 static int beside_exe_copy(const wchar_t *name, wchar_t *out, size_t out_cap)
@@ -754,6 +785,7 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     wchar_t packed_w[MAX_PATH] = {0};
     wchar_t dll_w[MAX_PATH] = {0};
     wchar_t rocm_w[MAX_PATH] = {0};
+    int is_cuda = 0;
     QasrPreloadArgs *args;
 
     if (env_is_one(L"SKRYB_NO_HOST_PRELOAD"))
@@ -776,10 +808,20 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
 
     if (!json_find_object(cfg_json, "hardware", &hw_s, &hw_e))
         return;
-    if (!json_find_str_in_range(hw_s, hw_e, "kind", hw_kind, sizeof(hw_kind)) || strcmp(hw_kind, "amd_rocm") != 0)
+    if (!json_find_str_in_range(hw_s, hw_e, "kind", hw_kind, sizeof(hw_kind)))
         return;
-    if (!json_find_str_in_range(hw_s, hw_e, "gfx_arch", gfx, sizeof(gfx)) || strcmp(gfx, "gfx1200") != 0)
+    if (!json_find_str_in_range(hw_s, hw_e, "gfx_arch", gfx, sizeof(gfx)))
         return;
+    if (strcmp(hw_kind, "amd_rocm") == 0) {
+        if (!arch_matches(gfx, "gfx1200"))
+            return;
+    } else if (strcmp(hw_kind, "nvidia_cuda") == 0) {
+        if (!is_supported_cuda_arch(gfx))
+            return;
+        is_cuda = 1;
+    } else {
+        return;
+    }
 
     if (GetEnvironmentVariableW(L"HF_HUB_CACHE", models_root, MAX_PATH) == 0) {
         if (_snwprintf(models_root, MAX_PATH, L"%s\\Skryb\\models", appdata) < 0)
@@ -787,17 +829,17 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     }
     if (_snwprintf(packed_w, MAX_PATH, L"%s\\%s", models_root, QWEN3_PACKED_REL) < 0)
         return;
-    if (!file_exists_w(packed_w))
+    if (!file_has_magic_w(packed_w, QASR_PACK_MAGIC, 8))
         return;
 
-    if (GetEnvironmentVariableW(L"QASR_DLL", dll_w, MAX_PATH) == 0) {
-        if (!beside_exe_copy(QASR_SHIPPED_DLL, dll_w, MAX_PATH))
+    if (GetEnvironmentVariableW(is_cuda ? L"QASR_CUDA_DLL" : L"QASR_DLL", dll_w, MAX_PATH) == 0) {
+        if (!beside_exe_copy(is_cuda ? QASR_CUDA_SHIPPED_DLL : QASR_SHIPPED_DLL, dll_w, MAX_PATH))
             return;
     }
     if (!file_exists_w(dll_w))
         return;
 
-    if (beside_exe_copy(ROCM_CORE_BIN, rocm_w, MAX_PATH)) {
+    if (!is_cuda && beside_exe_copy(ROCM_CORE_BIN, rocm_w, MAX_PATH)) {
         DWORD attr = GetFileAttributesW(rocm_w);
         if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
             rocm_w[0] = L'\0';

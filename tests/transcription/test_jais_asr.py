@@ -169,6 +169,11 @@ def test_the_native_jais_engine_types_the_transcript_without_its_tag_and_ignores
     assert lib.prefix == [ord(c) for c in prompt_text(code_switch=True)[0]]
     assert isinstance(adapter, PromptedTranscriber)
     assert adapter._packed_path() == tmp_path / ".qasr" / "jais-asr.bin"
+    packed = adapter._packed_path()
+    packed.parent.mkdir()
+    packed.write_bytes(b"QASR0001")
+    (tmp_path / "model.safetensors").write_bytes(b"")
+    assert adapter._needs_pack(packed) is False
 
 
 @pytest.mark.parametrize(("raw", "typed"), [
