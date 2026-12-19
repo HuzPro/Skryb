@@ -14,6 +14,7 @@ import logging
 import queue
 import re
 import secrets
+import socket
 import threading
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
@@ -60,6 +61,33 @@ class ApiResponse:
     content_type: str = "application/octet-stream"
     headers: tuple[tuple[str, str], ...] = ()
     length: int = 0
+
+
+# The HTTP client's own names for "could not connect", matched by name so this module does not import it.
+_UNREACHABLE = ("ConnectError", "ConnectTimeout")
+
+
+def could_not_connect(exc: BaseException | None) -> bool:
+    """Whether *exc*, or what caused it, is a failure to reach the network at all."""
+    for _ in range(10):
+        if exc is None:
+            return False
+        if isinstance(exc, ConnectionError | TimeoutError | socket.gaierror) or type(exc).__name__ in _UNREACHABLE:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def download_refusal(what: str, exc: Exception) -> "ApiError":
+    """Why the download of *what* did not start, in words a person can act on."""
+    if could_not_connect(exc):
+        return ApiError(
+            400,
+            f"Skryb could not reach the internet, so the download of {what} did not start. "
+            "Check the connection, then try again.",
+            str(exc),
+        )
+    return ApiError(400, f"Could not start the download of {what}: {exc}")
 
 
 class ApiError(Exception):

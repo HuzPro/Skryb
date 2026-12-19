@@ -56,7 +56,7 @@ from skryb.settings.signal import Signal
 from skryb.settings.transcription_mode import TranscriptionMode
 from skryb.telemetry.events import TelemetryStore
 from skryb.transcription.model_info import ALL_MODELS
-from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, ApiServer, Route
+from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, ApiServer, Route, download_refusal
 from skryb.ui.coach_handlers import CoachApi
 from skryb.ui.event_hub import EventHub, Json
 from skryb.ui.intelligence_handlers import IntelligenceApi
@@ -678,7 +678,7 @@ class CoreApi:
             self._service.start_download(name)
         except Exception as exc:
             _logger.exception("Download of '%s' did not start", name)
-            raise ApiError(400, f"Could not start the download of '{name}': {exc}") from exc
+            raise download_refusal(f"'{name}'", exc) from exc
         return _ACCEPTED
 
     def _pause_download(self, request: ApiRequest) -> ApiResponse:

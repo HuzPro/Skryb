@@ -20,7 +20,7 @@ from skryb.meetings.model_files import MeetingModelFiles
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import MeetingSummaryCache, meeting_folder, rename_meeting
 from skryb.meetings.transcript import EditRefused, English, Transcript, is_speaker_key
-from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route
+from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route, download_refusal
 from skryb.ui.event_hub import EventHub
 from skryb.ui.shapes import Fields
 
@@ -152,7 +152,7 @@ class MeetingApi:
             self._model_files.download_missing()
         except Exception as exc:
             _logger.exception("The meeting models' download did not start")
-            raise ApiError(400, f"Could not start the download: {exc}") from exc
+            raise download_refusal("the meeting models", exc) from exc
         return _ACCEPTED
 
     def _open_meetings_folder(self, _request: ApiRequest) -> ApiResponse:

@@ -1,5 +1,6 @@
 """First-run setup's system check, model fit and try-it step, through the API a shell would call."""
 
+import socket
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import ALL_MODELS
 from skryb.transcription.result import TranscriptionResult
+from skryb.ui.api_server import could_not_connect
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.recording import FakeAudioRecorder
 from tests.fakes.transcription import FakeTranscriptionEngine
@@ -151,6 +153,66 @@ def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tm
         "reason": f"Downloads 4.1 GB and Skryb keeps 2 GB free afterwards, but only 3.2 GB is free at {tmp_path}.",
         "fix": "Free up space on that drive, or pick a smaller model.",
     }
+
+
+class ConnectError(Exception):
+    """Named as the HTTP client names its own failure to connect."""
+
+
+def _no_internet(_name: str) -> None:
+    try:
+        raise socket.gaierror(11001, "getaddrinfo failed")
+    except OSError as cause:
+        raise ConnectError("[Errno 11001] getaddrinfo failed") from cause
+
+
+def test_a_download_with_no_internet_says_so_in_plain_words_and_what_to_do(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=())
+    rig.manager.download = _no_internet
+
+    assert rig.call("POST", f"/api/models/{SMALL}/download") == (400, {
+        "error": f"Skryb could not reach the internet, so the download of '{SMALL}' did not start. Check the connection, then try again.",
+        "detail": "[Errno 11001] getaddrinfo failed",
+    })
+
+
+def test_a_download_that_fails_for_another_reason_still_gives_that_reason(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=())
+
+    def refused(_name: str) -> None:
+        raise PermissionError(13, "Access is denied", "D:\\Skryb\\models")
+
+    rig.manager.download = refused
+    status, answer = rig.call("POST", f"/api/models/{SMALL}/download")
+
+    assert status == 400
+    assert answer["error"].startswith(f"Could not start the download of '{SMALL}': ") and "Access is denied" in answer["error"]
+
+
+@pytest.mark.parametrize(
+    ("error", "unreachable"),
+    [
+        (ConnectError("All connection attempts failed"), True),
+        (TimeoutError("timed out"), True),
+        (ConnectionResetError(10054, "An existing connection was forcibly closed"), True),
+        (socket.gaierror(11001, "getaddrinfo failed"), True),
+        (RuntimeError("wrapped"), False),
+        (ValueError("404 Client Error: Not Found for url"), False),
+        (None, False),
+    ],
+)
+def test_only_a_failure_to_reach_the_network_counts_as_no_connection(error: BaseException | None, unreachable: bool) -> None:
+    assert could_not_connect(error) is unreachable
+
+
+def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:
+    try:
+        try:
+            _no_internet("any")
+        except ConnectError as inner:
+            raise RuntimeError("Could not resolve the repository") from inner
+    except RuntimeError as wrapped:
+        assert could_not_connect(wrapped)
 
 
 def test_the_settings_window_lists_models_without_setups_extras(rig) -> None:
