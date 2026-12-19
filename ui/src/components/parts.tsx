@@ -117,7 +117,8 @@ export function RadioDot({ selected }: { selected: boolean }) {
 }
 
 /**
- * A few mutually exclusive options on one line, equal in width, the chosen one on a card that slides to it.
+ * A few mutually exclusive options on one line, equal in width, the chosen one on a card that slides to it
+ * for a click and jumps to it for the arrow keys: a key held down would otherwise leave the card trailing behind.
  * Give it a width that is a whole number of segments, so two of them stacked share their dividing lines.
  */
 export function Segmented<T extends string>({
@@ -134,12 +135,14 @@ export function Segmented<T extends string>({
   className?: string;
 }) {
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const [byKeys, setByKeys] = useState(false);
   const at = Math.max(options.findIndex((option) => option.value === value), 0);
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
     if (!step) return;
     event.preventDefault();
     const next = (at + step + options.length) % options.length;
+    setByKeys(true);
     onChange(options[next]!.value);
     buttons.current[next]?.focus();
   };
@@ -148,12 +151,13 @@ export function Segmented<T extends string>({
       role="radiogroup"
       aria-label={label}
       onKeyDown={keys}
+      onPointerDown={() => setByKeys(false)}
       className={cn("relative grid h-8 rounded-[calc(var(--r-button)+3px)] bg-muted p-[3px]", className)}
       style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
     >
       <span
         aria-hidden
-        className="absolute inset-y-[3px] left-[3px] rounded-button border border-edge bg-[var(--thumb-seg)] shadow-xs transition-transform duration-[var(--page-dur)]"
+        className={cn("absolute inset-y-[3px] left-[3px] rounded-button border border-edge bg-[var(--thumb-seg)] shadow-xs transition-transform duration-[var(--page-dur)]", byKeys && "transition-none")}
         style={{ width: `calc((100% - 6px) / ${options.length})`, transform: `translateX(${at * 100}%)` }}
       />
       {options.map((option, index) => {
