@@ -621,6 +621,21 @@ class TestWhenTheNpuWillNotRunIt:
         assert engine.encoder_device == "CPU"
         assert "The NPU stopped working (ZE_RESULT_ERROR_DEVICE_LOST)" in engine.device_note
 
+    def test_a_background_npu_finish_never_reverts_a_mid_session_cpu_fallback(self, engine_on) -> None:
+        gate = threading.Event()
+        core = _FakeCore({"NPU": "ok", "CPU": "ok"}, rest_gate=gate)
+        engine, _, _ = engine_on(core)
+        engine.load_model()
+        for compiled in engine._model._encoder._compiled_by_frames.values():
+            compiled.broken = "ZE_RESULT_ERROR_DEVICE_LOST"
+
+        result = engine.transcribe(_speech(3))
+        gate.set()
+        _eventually(lambda: engine._npu_settled)
+
+        assert result.text == "from openvino"
+        assert engine.encoder_device == "CPU"
+
 
 class TestDictatingWhileItComesUp:
     def test_a_long_dictation_while_only_the_first_length_is_up_is_cut_to_fit_it(self, engine_on) -> None:

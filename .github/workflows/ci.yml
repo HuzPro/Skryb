@@ -129,7 +129,7 @@ jobs:
           { sudo apt-get install -y --no-install-recommends $packages || {
               sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages; }; } > apt.log 2>&1 &
           apt=$!
-          uv pip install --system --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
           uv pip install --system -e ".[dev,npu]"
           wait $apt || { cat apt.log; exit 1; }
 

@@ -13,8 +13,9 @@ license-files = ["LICENSE.txt", "NOTICE"]
 authors = [{ name = "Huzaifa Tatari", email = "huzaifa.tatari@gmail.com" }]
 requires-python = ">=3.11"
 dependencies = [
-    # 2.5 is the PyTorch floor transformers 5.16 documents.
-    "torch>=2.5",
+    # 2.5 is the PyTorch floor transformers 5.16 documents; 2.16 removed
+    # torch.jit.load, which silero-vad 6.3 still requires.
+    "torch>=2.5,<2.16",
     "sounddevice>=0.4.6",
     "numpy>=1.24.0",
     # Tkinter (stdlib) drives the GUI; Pillow only renders the tray icon

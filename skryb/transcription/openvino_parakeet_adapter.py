@@ -111,6 +111,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         # Held for a whole transcription, so the NPU never takes over, or is disposed, halfway through one.
         self._turn = threading.RLock()
         self._disposed = False
+        self._npu_failed = False
         self._cpu_parts: tuple[object, object, Path] | None = None
         self._blas_threads_before: int | None = None
 
@@ -285,6 +286,8 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         with self._turn:
             if self._disposed or (self._stand_in is not None and not every_length):
                 return
+            if self._npu_failed and npu.encoder_device == _NPU:
+                return
             self._model, stand_in, self._stand_in = npu, self._stand_in, None
             if self._blas_threads_before is None:
                 self._blas_threads_before = set_numpy_blas_threads(1)
@@ -364,6 +367,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         if self._model.encoder_device != _NPU or self._cpu_parts is None:
             raise failure
         _logger.warning("The NPU stopped working, moving to the CPU: %s", failure)
+        self._npu_failed = True
         self._note = f"The NPU stopped working ({failure}), so the CPU took over."
         core, model, cache_dir = self._cpu_parts
         self._model = self._model.with_encoder(self._cpu_encoder(core, model, cache_dir))

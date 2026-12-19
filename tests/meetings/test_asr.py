@@ -328,8 +328,9 @@ def test_loading_the_speech_detector_leaves_torch_on_every_thread_it_had() -> No
         "from skryb.meetings.models import Vad; Vad();"
         "print(torch.get_num_threads())"
     )
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
 
+    assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == "4"
 
 
