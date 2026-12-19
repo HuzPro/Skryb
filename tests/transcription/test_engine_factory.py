@@ -657,3 +657,13 @@ class TestQwen3StartupStaysTorchFreeOnTheRx9060Xt:
 
     def test_before_any_probe_has_been_saved_it_plans_for_torch(self, tmp_path: Path) -> None:
         assert startup_requires_torch(self._config(), build_engine_registry(), tmp_path) is True
+
+
+def test_a_named_model_is_built_instead_of_the_configured_one(tmp_path: Path) -> None:
+    no_gpu = FakeHardwareDetector(HardwareProfile(kind="cpu", device_name="", gfx_arch=None))
+
+    with pytest.raises(ConfigurationError, match="Phonon-2.5-English is not installed"):
+        create_engine_for_active_model(
+            _config(model_size="parakeet-ultra"), _paths(tmp_path), build_engine_registry(), no_gpu,
+            license_policy=AllowAllLicensePolicy(), model_name="phonon-2.5-english",
+        )

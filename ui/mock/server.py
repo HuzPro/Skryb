@@ -69,6 +69,16 @@ GB = 1_000_000_000
 # What setup keeps free on the models drive after a download.
 RESERVE_BYTES = 2 * GB
 MODELS_FOLDER = "C:\\Users\\Sam\\AppData\\Roaming\\Skryb\\models"
+SAID = "Move the review to Thursday at ten, and send the notes to Ngozi afterwards."
+# What setup's try-it step answers for each --try: text, seconds spoken, seconds to write, loudest level, problem.
+TRIES = {
+    "ok": (SAID, 4.2, 0.4, 0.71, None),
+    "silent": (None, 4.2, None, 0.04, "silent"),
+    "no_words": ("", 4.2, 0.3, 0.55, "no_words"),
+    "slow": (SAID, 4.2, 9.5, 0.71, "slow"),
+    # As the core answers while no model is downloaded: it listened, and wrote nothing.
+    "untested": (None, 4.2, None, 0.71, None),
+}
 USB_MICROPHONE = {"name": "USB Microphone (Røde NT-USB Mi", "label": "USB Microphone (Røde NT-USB Mini)",
                   "connected": True, "is_default": False}
 HOT_PLUG_AFTER_SECONDS = 45.0
@@ -633,6 +643,7 @@ class Core:
         self.gpu = gpu
         self.first_run = first_run
         self.free_bytes = int(86.4 * GB)
+        self.try_as = "ok"
         self.hardware = {"probe_pending": True, "streaming_supported": False, "kind": "", "device_name": ""}
         self.microphones = [
             {"name": "Microphone (Blue Yeti)", "label": "Microphone (Blue Yeti)", "connected": True, "is_default": True},
@@ -1550,6 +1561,19 @@ class Handler(BaseHTTPRequestHandler):
                 core.probe_hardware()
             self._send(200, {"checks": core.system_checks(body["bindings"], body["input_device"])})
             return
+        if rest == ["try"]:
+            body = self._body()
+            if body["on"] and body["device"] == BROKEN_MICROPHONE:
+                self._error(400, "This microphone could not be opened.")
+                return
+            core.meter_on = bool(body["on"])
+            if body["on"]:
+                self._send(204)
+                return
+            installed = any(model["installed"] and model["name"] == body["model"] for model in core.models)
+            text, spoken, wrote, peak, problem = TRIES[core.try_as if installed or core.try_as == "silent" else "untested"]
+            self._send(200, {"text": text, "audio_seconds": spoken, "transcribe_seconds": wrote, "peak_level": peak, "problem": problem})
+            return
         core.app["first_run"] = False
         self._send(204)
 
@@ -1981,13 +2005,14 @@ def main() -> None:
     parser.add_argument("--first-run", action="store_true", help="no model installed, as on a fresh install")
     parser.add_argument("--gpu", action="store_true", help="the hardware probe finds a GPU, so Live is available")
     parser.add_argument("--free-gb", type=float, default=86.4, help="free space on the models drive, as setup's system check finds it")
+    parser.add_argument("--try", dest="try_as", choices=sorted(TRIES), default="ok", help="what setup's try-it step finds")
     parser.add_argument("--cycle-states", action="store_true", help="loop through recording, transcribing and loading")
     parser.add_argument("--updates-dir", type=Path, help="rehearse a whole in-app update through this folder")
     parser.add_argument("--shell-exe", default="", help="the skryb-ui.exe to reopen after the rehearsed update")
     args = parser.parse_args()
     core = Core(first_run=args.first_run, gpu=args.gpu)
     core.updates_dir, core.shell_exe, core.port, core.token = args.updates_dir, args.shell_exe, args.port, args.token
-    core.free_bytes = int(args.free_gb * GB)
+    core.free_bytes, core.try_as = int(args.free_gb * GB), args.try_as
     if core.updates_dir is not None:
         core.updates_dir.mkdir(parents=True, exist_ok=True)
     for work in (core.tick, core.meter, core.heartbeat, core.hot_plug):
@@ -1997,7 +2022,8 @@ def main() -> None:
     Handler.core, Handler.token = core, args.token
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
-    print(f"mock core on http://127.0.0.1:{args.port} token={args.token}", flush=True)
+    core.port = server.server_port  # the real one when asked for --port 0, any free port
+    print(f"mock core on http://127.0.0.1:{core.port} token={args.token}", flush=True)
     server.serve_forever()
 
 

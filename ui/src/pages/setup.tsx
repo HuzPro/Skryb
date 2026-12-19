@@ -9,11 +9,11 @@ import { SIDEBAR } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
-import { runBeforeClose, windowControls } from "../lib/platform";
+import { onBeforeClose, runBeforeClose, windowControls } from "../lib/platform";
 import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
 import { USAGE_DATA_PROMISE } from "../lib/telemetry";
-import type { CheckStatus, Microphone, Model, SystemCheck } from "../lib/types";
+import type { CheckStatus, Microphone, Model, SystemCheck, TrialResult } from "../lib/types";
 import { cn } from "../lib/utils";
 import { MicrophonePicker, useMicrophones } from "./microphone";
 import { setBindingKeys, ShortcutField, useCapture } from "./shortcuts";
@@ -22,12 +22,15 @@ import { byTier } from "./transcription";
 export const STEPS = [
   { id: "check", label: "System check", note: "What Skryb found on this PC. Everything runs on this computer, and nothing is downloaded until you pick a model." },
   { id: "model", label: "Speech model", note: "Download one to start. You can change it later in Settings." },
-  { id: "input", label: "Microphone", note: "Pick the microphone Skryb listens to and the shortcut that starts a dictation." },
+  { id: "try", label: "Try it", note: "Pick your microphone and shortcut, then say a sentence to check that Skryb hears you." },
   { id: "privacy", label: "Privacy", note: "Nothing you say or type leaves this computer. This last choice is optional." },
 ] as const;
 export type StepId = (typeof STEPS)[number]["id"];
 export type StepState = "todo" | "done" | "problem";
 
+/** A take left running ends by itself, so a forgotten microphone is not held open. */
+const LONGEST_TRY_MS = 20_000;
+const TRY_KEY = ["setup-try"];
 /** The step's two columns: its choices, and beside them what they mean. One column in a narrow window. */
 const COLUMNS = "grid gap-x-3 @min-[960px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @min-[960px]:items-start";
 
@@ -48,13 +51,46 @@ export function checkVerdict(checks: SystemCheck[]): { tone: Tone; headline: str
   return { tone: "success", headline: "This PC is ready for Skryb", problems: [] };
 }
 
+const seconds = (value: number) => `${value.toFixed(1)} s`;
+
+/** What a try-it dictation showed, in plain words with its numbers, and what to do next. */
+export function trialVerdict(result: TrialResult): { tone: Tone; headline: string; detail: string } {
+  const spoken = `${seconds(result.audio_seconds)} of speech`;
+  if (result.problem === "silent") {
+    return {
+      tone: "destructive",
+      headline: "Skryb heard nothing from this microphone.",
+      detail: "Check that it is not muted and is the one you are speaking into, or pick another microphone, then try again.",
+    };
+  }
+  if (result.problem === "no_words") {
+    return { tone: "warning", headline: "The microphone heard sound, but no words came out.", detail: "Say a full sentence, a little closer to the microphone, then try again." };
+  }
+  if (result.problem === "slow") {
+    return {
+      tone: "warning",
+      headline: `${spoken} took ${seconds(result.transcribe_seconds ?? 0)} to write. This model is too slow for this PC.`,
+      detail: "Pick a smaller model, then try again.",
+    };
+  }
+  if (result.text === null || result.transcribe_seconds === null) {
+    return {
+      tone: "success",
+      headline: "Your microphone works.",
+      detail: "Download a model on step 2, then try again here to check the words and the speed.",
+    };
+  }
+  return { tone: "success", headline: `That worked: ${spoken} came back in ${seconds(result.transcribe_seconds)}.`, detail: "From now on, dictations are typed where your cursor is." };
+}
+
 /** How each step stands, for the rail: done, something in the way, or still to do. */
-export function stepStates(checks: SystemCheck[], chosenInstalled: boolean): Record<StepId, StepState> {
+export function stepStates(checks: SystemCheck[], chosenInstalled: boolean, tried: TrialResult | null): Record<StepId, StepState> {
   const verdict = checkVerdict(checks);
   return {
     check: verdict.tone === "destructive" ? "problem" : verdict.tone === "muted" ? "todo" : "done",
     model: chosenInstalled ? "done" : "todo",
-    input: "todo",
+    // Done once a model has written a take; a microphone that passed on its own is only half of it.
+    try: tried?.problem ? "problem" : tried?.text != null ? "done" : "todo",
     privacy: "todo",
   };
 }
@@ -84,6 +120,10 @@ function useSystemCheck() {
   });
 }
 
+function useTried(): TrialResult | null {
+  return useQuery<TrialResult | null>({ queryKey: TRY_KEY, queryFn: () => null }).data ?? null;
+}
+
 function useChosenModel(): { models: Model[]; chosen: Model | undefined } {
   const { settings } = useStore();
   const models = (useModels() ?? []).filter((model) => model.supports_batch);
@@ -94,7 +134,7 @@ function useChosenModel(): { models: Model[]; chosen: Model | undefined } {
 export function SetupRail() {
   const [search] = useSearchParams();
   const current = stepOf(search);
-  const states = stepStates(useSystemCheck().data ?? [], Boolean(useChosenModel().chosen?.installed));
+  const states = stepStates(useSystemCheck().data ?? [], Boolean(useChosenModel().chosen?.installed), useTried());
   return (
     <aside style={{ width: SIDEBAR.standard }} className="surface-float relative flex shrink-0 flex-col border-r border-[var(--sidebar-edge)] bg-sidebar">
       <div data-tauri-drag-region className="flex h-10 shrink-0 items-center gap-2 px-4">
@@ -228,7 +268,121 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
   );
 }
 
-/** First run: check the PC, pick a model, a microphone and a shortcut, then hand back to the core. */
+/** Say a sentence into the box: the core listens on `device`, then says what `model` wrote and how long it took. No model yet: the microphone alone is checked. */
+function TryCard({ device, model, onSmallerModel, onTake }: { device: string; model: string; onSmallerModel: () => void; onTake: () => void }) {
+  const client = useQueryClient();
+  const result = useTried();
+  const [state, setState] = useState<"idle" | "listening" | "working">("idle");
+  const [error, setError] = useState("");
+  const level = useRef<HTMLDivElement>(null);
+  const listening = useRef(false);
+  const off = () => api.post<TrialResult>("/api/setup/try", { device, model, on: false });
+  const latestOff = useRef(off);
+  latestOff.current = off;
+
+  useServerEvent((name, data) => {
+    if (name !== "meter" || !listening.current || !level.current) return;
+    level.current.style.transform = `scaleX(${Math.min(Math.max((data as { level: number }).level, 0), 1)})`;
+  });
+
+  const start = async () => {
+    setError("");
+    client.setQueryData(TRY_KEY, null);
+    try {
+      await api.post("/api/setup/try", { device, model, on: true });
+      listening.current = true;
+      setState("listening");
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+  const stop = async () => {
+    if (!listening.current) return;
+    listening.current = false;
+    setState("working");
+    try {
+      client.setQueryData(TRY_KEY, await latestOff.current());
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setState("idle");
+      onTake();
+    }
+  };
+  const latestStop = useRef(stop);
+  latestStop.current = stop;
+
+  useEffect(() => {
+    if (state !== "listening") return;
+    const timer = setTimeout(() => void latestStop.current(), LONGEST_TRY_MS);
+    return () => clearTimeout(timer);
+  }, [state]);
+  useEffect(() => {
+    const release = async () => {
+      if (listening.current) await latestOff.current();
+    };
+    const forget = onBeforeClose(release);
+    return () => {
+      forget();
+      void release().catch(() => undefined);
+      listening.current = false;
+    };
+  }, []);
+
+  const verdict = result ? trialVerdict(result) : null;
+  return (
+    <Card className="px-4 py-3.5">
+      <div
+        role="group"
+        aria-label="What Skryb heard"
+        className={cn("selectable min-h-[112px] rounded-md border border-input bg-background px-2.5 py-2 text-[13.5px] whitespace-pre-wrap", !result?.text && "text-muted-foreground")}
+      >
+        {state === "listening"
+          ? "Listening. Say a sentence, then press Stop."
+          : state === "working"
+            ? model && !result
+              ? "Loading the model and writing it out. The first time takes a little longer."
+              : "Writing it out..."
+            : result?.text || "Press Start and say a sentence, for example: Move the review to Thursday at ten."}
+      </div>
+      <div aria-hidden className={cn("mt-2 h-1 overflow-hidden rounded-full bg-muted transition-opacity", state !== "listening" && "opacity-0")}>
+        <div ref={level} className="h-full origin-left rounded-full bg-primary" style={{ transform: "scaleX(0)" }} />
+      </div>
+      <div className="mt-2.5 flex items-center gap-3">
+        {state === "listening" ? (
+          <Button variant="outline" onClick={() => void stop()}>
+            Stop
+          </Button>
+        ) : (
+          <Button disabled={state === "working"} onClick={() => void start()}>
+            {result ? "Try again" : "Start"}
+          </Button>
+        )}
+        {result?.problem === "slow" ? (
+          <Button variant="outline" onClick={onSmallerModel}>
+            Pick a smaller model
+          </Button>
+        ) : null}
+      </div>
+      <div aria-live="polite">
+        {verdict ? (
+          <div className="enter-fade mt-3 border-t pt-3">
+            <p className="flex items-start gap-2 text-[13.5px] font-medium">
+              <span className="flex h-5 items-center">
+                <StatusDot tone={verdict.tone} />
+              </span>
+              {verdict.headline}
+            </p>
+            <p className="mt-0.5 pl-3.5 text-[12.5px] text-muted-foreground">{verdict.detail}</p>
+          </div>
+        ) : null}
+      </div>
+      {error ? <InlineError>{error}</InlineError> : null}
+    </Card>
+  );
+}
+
+/** First run: check the PC, pick a model, try a dictation, then hand back to the core. */
 export function SetupPage() {
   const { settings, editSettings, saveSettings, saveError } = useStore();
   const { models, chosen } = useChosenModel();
@@ -237,6 +391,8 @@ export function SetupPage() {
   const capture = useCapture();
   const [search, setSearch] = useSearchParams();
   const [finishing, setFinishing] = useState(false);
+  // A take ends the microphone picker's own level meter with it; a new key has the picker listen again.
+  const [takes, setTakes] = useState(0);
   const [error, setError] = useState("");
   const page = useRef<HTMLDivElement>(null);
   const draft = settings?.draft;
@@ -285,14 +441,12 @@ export function SetupPage() {
         onChoose={(name) => editSettings((settings) => ({ ...settings, model_size: name, transcription_mode: "batch", engine: "auto" }))}
       />
     ),
-    input: (
+    try: (
       <div className={COLUMNS}>
         <div>
           <Section title="Microphone">
-            <MicrophonePicker settings={draft} onChoose={(name) => editSettings((settings) => ({ ...settings, input_device: name }))} />
+            <MicrophonePicker key={takes} settings={draft} onChoose={(name) => editSettings((settings) => ({ ...settings, input_device: name }))} />
           </Section>
-        </div>
-        <div>
           <Section title="Dictation shortcut" note="Press it once to start dictating and again to stop.">
             <ShortcutField
               keys={dictate?.keys ?? ""}
@@ -315,6 +469,9 @@ export function SetupPage() {
             ) : null}
           </Section>
         </div>
+        <Section title="Say a sentence">
+          <TryCard device={draft.input_device} model={chosen?.installed ? chosen.name : ""} onSmallerModel={() => go("model")} onTake={() => setTakes((count) => count + 1)} />
+        </Section>
       </div>
     ),
     privacy: (

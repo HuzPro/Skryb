@@ -1,14 +1,23 @@
-"""First-run setup's system check and model fit, through the API a shell would call."""
+"""First-run setup's system check, model fit and try-it step, through the API a shell would call."""
 
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
 from skryb.diagnostics import doctor
 from skryb.diagnostics.doctor import GB, run_doctor
+from skryb.diagnostics.dictation_trial import DictationTrial, TrialTake, trial_problem
 from skryb.diagnostics.system_check import model_fit
+from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import ALL_MODELS
+from skryb.transcription.result import TranscriptionResult
 from tests.fakes.hardware import FakeHardwareDetector
+from tests.fakes.recording import FakeAudioRecorder
+from tests.fakes.transcription import FakeTranscriptionEngine
 from tests.ui.rig import PARAKEET
 
 SMALL, LARGE = "phonon-2.5-english", "qwen3-asr-1.7b"
@@ -146,6 +155,203 @@ def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tm
 
 def test_the_settings_window_lists_models_without_setups_extras(rig) -> None:
     assert not {"recommended", "blocked"} & set(_models(rig)[PARAKEET])
+
+
+class _Take:
+    """A try-it step on a fake microphone and a fake model, as setup wires the real ones."""
+
+    def __init__(self, wrote: str = "", seconds_to_write: float = 0.4) -> None:
+        self.recorder = FakeAudioRecorder()
+        self.engines: list[FakeTranscriptionEngine] = []
+        self.asked: list[str] = []
+        self.opened: list[str] = []
+        self._wrote = wrote
+        ticks = count()
+        self.trial = DictationTrial(self._recorder_for, self._engine_for, clock=lambda: next(ticks) * seconds_to_write)
+
+    def _recorder_for(self, device: str) -> FakeAudioRecorder:
+        self.opened.append(device)
+        return self.recorder
+
+    def _engine_for(self, model: str) -> FakeTranscriptionEngine:
+        engine = FakeTranscriptionEngine()
+        engine.will_return(TranscriptionResult(self._wrote, "en", 1.0, 0.0))
+        self.asked.append(model)
+        self.engines.append(engine)
+        return engine
+
+    def hear(self, seconds: float, loudness: float) -> None:
+        """The microphone delivers *seconds* of noise at *loudness* (its RMS), a block at a time."""
+        samples = np.random.default_rng(7).normal(0.0, loudness, int(seconds * 16000)).astype(np.float32)
+        for start in range(0, len(samples), 1024):
+            self.recorder.captured_on_frame(samples[start:start + 1024])
+        self.recorder.will_return(AudioSegment(samples, 16000))
+
+
+VOICE, ROOM_HUM = 0.1, 0.003
+SAID = "Zürich first, then São Paulo and 東京."
+
+
+def _try(rig, **body) -> tuple[int, dict]:
+    return rig.call("POST", "/api/setup/try", {"device": "", "on": False, "model": PARAKEET, **body})
+
+
+def test_a_take_is_written_by_the_chosen_model_and_timed(make_rig) -> None:
+    take = _Take(wrote=SAID, seconds_to_write=0.4)
+    rig = make_rig(first_run=True, trial=take.trial)
+    events = rig.events()
+
+    assert _try(rig, device="Microphone (Maono PD300X)", on=True)[0] == 204
+    take.hear(seconds=4.0, loudness=VOICE)
+    assert 0.6 < events.until("meter")["level"] < 0.75
+    status, heard = _try(rig)
+
+    assert status == 200
+    assert heard == {"text": SAID, "audio_seconds": 4.0, "transcribe_seconds": 0.4, "peak_level": heard["peak_level"], "problem": None}
+    assert (take.opened, take.asked) == (["Microphone (Maono PD300X)"], [PARAKEET])
+    assert rig.microphones.metered == ""
+    events.close()
+
+
+def test_a_microphone_that_heard_nothing_is_reported_without_loading_the_model(make_rig) -> None:
+    take = _Take(wrote=SAID)
+    rig = make_rig(first_run=True, trial=take.trial)
+
+    _try(rig, on=True)
+    take.hear(seconds=6.0, loudness=ROOM_HUM)
+    heard = _try(rig)[1]
+
+    assert (heard["problem"], heard["text"], heard["transcribe_seconds"]) == ("silent", None, None)
+    assert heard["peak_level"] < 0.2
+    assert take.asked == []
+
+
+def test_sound_the_model_finds_no_words_in_is_not_called_a_microphone_fault(make_rig) -> None:
+    take = _Take(wrote="  \n ")
+    rig = make_rig(first_run=True, trial=take.trial)
+
+    _try(rig, on=True)
+    take.hear(seconds=3.0, loudness=VOICE)
+
+    assert _try(rig)[1]["problem"] == "no_words"
+
+
+def test_a_model_that_takes_longer_to_write_than_the_speech_lasted_is_too_slow(make_rig) -> None:
+    take = _Take(wrote=SAID, seconds_to_write=9.5)
+    rig = make_rig(first_run=True, trial=take.trial)
+
+    _try(rig, on=True)
+    take.hear(seconds=4.0, loudness=VOICE)
+    heard = _try(rig)[1]
+
+    assert (heard["problem"], heard["audio_seconds"], heard["transcribe_seconds"]) == ("slow", 4.0, 9.5)
+
+
+@pytest.mark.parametrize("model", ["", SMALL, "no-such-model"])
+def test_without_a_downloaded_model_only_the_microphone_is_judged(make_rig, model: str) -> None:
+    take = _Take(wrote=SAID)
+    rig = make_rig(first_run=True, trial=take.trial)
+
+    _try(rig, on=True, model=model)
+    take.hear(seconds=4.0, loudness=VOICE)
+    heard = _try(rig, model=model)[1]
+
+    assert (heard["problem"], heard["text"], heard["transcribe_seconds"]) == (None, None, None)
+    assert take.asked == []
+
+
+def test_a_microphone_that_will_not_open_fails_the_try_at_once(make_rig) -> None:
+    take = _Take()
+    take.recorder.will_fail_start(OSError("Error opening InputStream: Invalid device [PaErrorCode -9996]"))
+    rig = make_rig(first_run=True, trial=take.trial)
+
+    assert _try(rig, on=True) == (400, {"error": "This microphone could not be opened."})
+    assert take.recorder.dispose_called
+
+
+def test_a_model_that_cannot_run_on_this_pc_is_named_with_what_to_do_next(make_rig) -> None:
+    take = _Take(wrote=SAID)
+    rig = make_rig(first_run=True, trial=take.trial)
+    real_engine_for = take.trial._engine_for
+
+    def out_of_memory(model: str) -> FakeTranscriptionEngine:
+        engine = real_engine_for(model)
+        engine.will_fail(RuntimeError("CUDA out of memory. Tried to allocate 2.30 GiB"))
+        return engine
+
+    take.trial._engine_for = out_of_memory
+    _try(rig, on=True)
+    take.hear(seconds=4.0, loudness=VOICE)
+    status, answer = _try(rig)
+
+    assert status == 500
+    assert answer["error"] == f"{PARAKEET} could not be run on this PC. Pick another model on step 2, then try again."
+    assert take.engines[0].dispose_called
+
+
+def test_a_request_that_does_not_say_which_model_is_refused(make_rig) -> None:
+    rig = make_rig(first_run=True, trial=_Take().trial)
+
+    assert rig.call("POST", "/api/setup/try", {"device": "", "on": True})[0] == 400
+
+
+def test_the_settings_window_has_no_try_it_step(rig) -> None:
+    assert _try(rig, on=True)[0] == 404
+
+
+def test_trying_again_keeps_the_model_loaded_and_another_choice_replaces_it() -> None:
+    take = _Take(wrote=SAID)
+
+    for model in (PARAKEET, PARAKEET, SMALL):
+        assert take.trial.start("", lambda _level: None)
+        take.hear(seconds=2.0, loudness=VOICE)
+        assert take.trial.stop(model).text == SAID
+
+    assert take.asked == [PARAKEET, SMALL]
+    assert [engine.load_model_calls for engine in take.engines] == [1, 1]
+    assert (take.engines[0].dispose_called, take.engines[1].dispose_called) == (True, False)
+    take.trial.dispose()
+    assert take.engines[1].dispose_called
+
+
+def test_the_loudest_moment_of_a_ten_minute_take_is_what_counts() -> None:
+    take = _Take(wrote="word " * 1500)
+    levels: list[float] = []
+
+    take.trial.start("", levels.append)
+    take.hear(seconds=600.0, loudness=VOICE)
+    measured = take.trial.stop(PARAKEET)
+
+    assert len(levels) == 9375
+    assert measured.peak_level == max(levels) and measured.audio_seconds == 600.0
+    assert trial_problem(measured) is None
+
+
+def test_leaving_setup_in_the_middle_of_a_take_lets_go_of_the_microphone() -> None:
+    take = _Take()
+
+    take.trial.start("", lambda _level: None)
+    take.trial.abandon()
+
+    assert (take.recorder.stop_calls, take.recorder.dispose_called) == (1, True)
+    assert take.trial.stop(PARAKEET) == TrialTake(audio_seconds=0.0, peak_level=0.0)
+
+
+@pytest.mark.parametrize(
+    ("take", "problem"),
+    [
+        (TrialTake(4.0, 0.7, "Schedule the review for Thursday at ten.", 0.4), None),
+        (TrialTake(4.0, 0.7, "Zürich, 東京 and São Paulo.", 4.0), None),
+        (TrialTake(4.0, 0.05, "", 0.3), "silent"),
+        (TrialTake(4.0, 0.7, "  \n ", 0.3), "no_words"),
+        (TrialTake(4.0, 0.7, "It came back eventually.", 9.5), "slow"),
+        (TrialTake(0.6, 0.7, "Okay.", 1.9), None),
+        (TrialTake(0.6, 0.7, "Okay.", 2.1), "slow"),
+        (TrialTake(3600.0, 0.9, "word " * 9000, 3599.0), None),
+    ],
+)
+def test_a_try_is_judged_silent_then_wordless_then_slow(take: TrialTake, problem: str | None) -> None:
+    assert trial_problem(take) == problem
 
 
 def test_free_space_is_read_from_the_drive_of_a_folder_not_made_yet(tmp_path: Path, monkeypatch) -> None:

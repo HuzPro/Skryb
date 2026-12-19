@@ -568,8 +568,10 @@ def create_engine_for_active_model(
     *,
     license_policy: LicensePolicy,
     device_override: str | None = None,
+    model_name: str | None = None,
 ) -> TranscriptionEngine:
-    model_name = config.get(
+    """The engine for the configured model, or for *model_name* before it is saved as the choice."""
+    model_name = model_name or config.get(
         "transcription.model_size", DEFAULT_MODEL,
     )
     model_info = get_model_info(model_name)

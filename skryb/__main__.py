@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from skryb.core.json_config_adapter import JsonConfigAdapter
     from skryb.core.paths import AppPaths
     from skryb.core.single_instance import SingleInstanceMutex
+    from skryb.diagnostics.dictation_trial import DictationTrial
     from skryb.transcription.engine_preload import EnginePreload
     from skryb.transcription.engine_registry import EngineRegistry
     from skryb.transcription.engine_types import HardwareProfile
@@ -485,7 +486,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
             api_server=api_server,
             launcher=ShellLauncher(api_server, notify=_show_setup_problem),
             diagnostics_dir=paths.diagnostics_dir,
-            models_dir=paths.models_dir,
+            paths=paths,
         )
 
     if needs_setup and not _configured_model_installed(config, model_manager):
@@ -585,7 +586,7 @@ def _run_first_time_setup(
     api_server: ApiServer,
     launcher: ShellLauncher,
     diagnostics_dir: Path,
-    models_dir: Path | None = None,
+    paths: AppPaths | None = None,
 ) -> None:
     """Serve setup to the shell and wait, pumping Tk, until it is done or closed.
 
@@ -615,6 +616,7 @@ def _run_first_time_setup(
         license_policy=license_policy,
     )
     setup_done = threading.Event()
+    trial = _dictation_trial(config, paths, registry, hardware_detector, license_policy) if paths else None
     CoreApi(
         service,
         api_server.hub,
@@ -626,13 +628,40 @@ def _run_first_time_setup(
         diagnostics_dir=diagnostics_dir,
         first_run=True,
         on_setup_done=setup_done.set,
-        models_dir=models_dir,
+        models_dir=paths.models_dir if paths else None,
+        trial=trial,
     ).serve_on(api_server)
     if launcher.open("setup"):
         wait_for_setup(root, lambda: setup_done.is_set() or not launcher.is_running())
+        if trial is not None:
+            # The model a try-it take loaded must be gone before the app loads its own.
+            trial.dispose()
         if not _configured_model_installed(config, model_manager):
             _show_setup_problem(SETUP_NOT_FINISHED)
     config.save()
+
+
+def _dictation_trial(
+    config: JsonConfigAdapter,
+    paths: AppPaths,
+    registry: EngineRegistry,
+    hardware_detector: HardwareDetector,
+    license_policy: LicensePolicy,
+) -> DictationTrial:
+    """Setup's try-it step on the real microphone and the model the user picked."""
+    from skryb.diagnostics.dictation_trial import DictationTrial
+    from skryb.recording.sounddevice_adapter import SoundDeviceAdapter
+    from skryb.transcription.engine_factory import create_engine_for_active_model
+
+    return DictationTrial(
+        recorder_for=lambda device: SoundDeviceAdapter(
+            sample_rate=config.get("audio.sample_rate", 16000), device_name=lambda: device,
+        ),
+        engine_for=lambda model: create_engine_for_active_model(
+            config, paths, registry, hardware_detector,
+            license_policy=license_policy, model_name=model,
+        ),
+    )
 
 
 def _show_setup_problem(message: str) -> None:

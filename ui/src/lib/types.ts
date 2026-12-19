@@ -137,6 +137,15 @@ export interface SystemCheck {
   detail: string;
 }
 
+/** Setup's try-it dictation as the core measured it; text is null when no model was there to write it, or the microphone heard nothing. */
+export interface TrialResult {
+  text: string | null;
+  audio_seconds: number;
+  transcribe_seconds: number | null;
+  peak_level: number;
+  problem: "silent" | "no_words" | "slow" | null;
+}
+
 export interface EngineCandidate {
   id: string;
   label: string;

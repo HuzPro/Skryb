@@ -121,6 +121,7 @@ class Rig:
         models_dir: Path | None = None,
         free_bytes: int = 500_000_000_000,
         memory_bytes: int | None = 32_000_000_000,
+        trial: Any = None,
     ) -> None:
         self.config = FakeConfig({
             "transcription.model_size": PARAKEET,
@@ -198,6 +199,7 @@ class Rig:
             models_dir=models_dir,
             free_bytes=lambda _folder: free_bytes,
             memory_bytes=lambda: memory_bytes,
+            trial=trial,
             telemetry=TelemetryStore(
                 self.telemetry_path,
                 enabled=lambda: self.config.get("telemetry.enabled", False) is True,

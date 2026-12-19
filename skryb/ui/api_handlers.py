@@ -24,6 +24,7 @@ from skryb.core.events import (
 )
 from skryb.core.release_update import ReleaseUpdater
 from skryb.core.state_machine import AppState
+from skryb.diagnostics.dictation_trial import DictationTrial, trial_problem
 from skryb.diagnostics.doctor import free_bytes_at, total_memory_bytes
 from skryb.diagnostics.system_check import (
     disk_check,
@@ -281,12 +282,14 @@ class CoreApi:
         intelligence: IntelligenceApi | None = None,
         coach: CoachApi | None = None,
         models_dir: Path | None = None,
+        trial: DictationTrial | None = None,
         memory_bytes: Callable[[], int | None] = total_memory_bytes,
         free_bytes: Callable[[Path], int] = free_bytes_at,
     ) -> None:
         self._coach = coach
         self._intelligence = intelligence
         self._models_dir = models_dir
+        self._trial = trial
         self._memory_bytes = memory_bytes
         self._free_bytes = free_bytes
         self._translation = translation
@@ -366,11 +369,12 @@ class CoreApi:
         ]
         # Meetings and translation keep their own order: stopping a meeting waits for its last lines, and a
         # translation for the model, neither of which may hold up settings. Telemetry arrives all the time
-        # and must never wait behind a save.
+        # and must never wait behind a save. Setup's try-it take waits for its model in the same way.
+        trying: list[Route] = [("POST", "/api/setup/try", self._try_dictation)] if self._trial is not None else []
         return [
             (method, path, handler if method == "GET" else self._one_at_a_time(handler))
             for method, path, handler in table
-        ] + (self._meetings.routes() if self._meetings is not None else []) + (
+        ] + trying + (self._meetings.routes() if self._meetings is not None else []) + (
             self._translation.routes() if self._translation is not None else []
         ) + (self._telemetry.routes() if self._telemetry is not None else []) + (
             self._intelligence.routes() if self._intelligence is not None else []
@@ -422,6 +426,8 @@ class CoreApi:
 
     def release_devices(self) -> None:
         self._microphones.stop_meter()
+        if self._trial is not None:
+            self._trial.abandon()
         self._capture.stop()
 
     # -- settings --------------------------------------------------------------
@@ -581,6 +587,35 @@ class CoreApi:
         except OSError:
             _logger.warning("Could not read the free space at %s.", self._models_dir, exc_info=True)
             return None
+
+    def _try_dictation(self, request: ApiRequest) -> ApiResponse:
+        """Setup's try-it step: listen while ``on``, then say what the chosen model made of the take."""
+        device, on, model = _read(
+            _try_request, request.body, "Say which microphone, whether to listen, and which model.",
+        )
+        trial = self._trial
+        assert trial is not None  # the route exists only with one
+        if on:
+            # One stream per microphone: the picker's level meter gives way to the take.
+            self._microphones.stop_meter()
+            level = _LevelThrottle(lambda peak: self._hub.publish("meter", {"level": peak}))
+            if not trial.start(device, level):
+                raise ApiError(400, "This microphone could not be opened.")
+            return _NO_CONTENT
+        try:
+            take = trial.stop(model if model in ALL_MODELS and self._service.is_installed(model) else "")
+        except Exception as exc:  # whatever a model that cannot run here raises
+            _logger.exception("Setup's try-it take failed with %s.", model)
+            raise ApiError(
+                500, f"{model} could not be run on this PC. Pick another model on step 2, then try again.", str(exc),
+            ) from exc
+        return ApiResponse(200, {
+            "text": take.text,
+            "audio_seconds": round(take.audio_seconds, 2),
+            "transcribe_seconds": None if take.transcribe_seconds is None else round(take.transcribe_seconds, 2),
+            "peak_level": round(take.peak_level, 3),
+            "problem": trial_problem(take),
+        })
 
     # -- models, engines, hardware --------------------------------------------------
 
@@ -984,6 +1019,11 @@ def _cue_request(body: object) -> tuple[str, float]:
     if not 0.0 <= volume <= 1.0:
         raise ValueError("body.volume must be between 0 and 1.")
     return cue, volume
+
+
+def _try_request(body: object) -> tuple[str, bool, str]:
+    fields = Fields(body, "body")
+    return fields.text("device"), fields.flag("on"), fields.text("model")
 
 
 def _meter_request(body: object) -> tuple[str, bool]:

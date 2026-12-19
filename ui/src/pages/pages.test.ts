@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
-import type { HistoryEntry, Model, Settings, SystemCheck, UpdateStatus } from "../lib/types";
+import type { HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, rolled, versusUsual } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
 import { microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
-import { checkVerdict, microphoneName, stepOf, stepStates } from "./setup";
+import { checkVerdict, microphoneName, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys } from "./shortcuts";
 import { byTier, fitLanguageToModel, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
@@ -486,10 +486,13 @@ describe("a number rolling to a new value", () => {
 describe("first-run setup", () => {
   const row = (id: string, status: SystemCheck["status"], detail = ""): SystemCheck => ({ id, title: id, value: "", status, detail });
   const fine = ["graphics", "npu", "memory", "disk", "microphone", "shortcut"].map((id) => row(id, id === "npu" ? "absent" : "ok"));
+  const take = (extra: Partial<TrialResult> = {}): TrialResult => ({
+    text: "Zürich first, then São Paulo and 東京.", audio_seconds: 4.2, transcribe_seconds: 0.4, peak_level: 0.71, problem: null, ...extra,
+  });
 
   it("opens on the system check, and on it again for a step that does not exist", () => {
     expect(stepOf(new URLSearchParams(""))).toBe("check");
-    expect(stepOf(new URLSearchParams("step=input"))).toBe("input");
+    expect(stepOf(new URLSearchParams("step=try"))).toBe("try");
     expect(stepOf(new URLSearchParams("step=billing"))).toBe("check");
     expect(stepOf(new URLSearchParams("step="))).toBe("check");
   });
@@ -521,11 +524,42 @@ describe("first-run setup", () => {
     expect(checkVerdict(many).headline).toBe("5 things to fix before you go on");
   });
 
+  it("says a silent microphone heard nothing, with or without a model", () => {
+    expect(trialVerdict(take({ problem: "silent", text: null, transcribe_seconds: null, peak_level: 0.04 })).tone).toBe("destructive");
+    expect(trialVerdict(take({ problem: "silent", text: "", peak_level: 0.04 }))).toMatchObject({ tone: "destructive", headline: "Skryb heard nothing from this microphone." });
+  });
+
+  it("says sound without words is not a microphone fault", () => {
+    expect(trialVerdict(take({ problem: "no_words", text: "" })).headline).toBe("The microphone heard sound, but no words came out.");
+  });
+
+  it("gives a slow model's real numbers and sends the user to a smaller one", () => {
+    const verdict = trialVerdict(take({ problem: "slow", transcribe_seconds: 9.52 }));
+    expect(verdict.headline).toBe("4.2 s of speech took 9.5 s to write. This model is too slow for this PC.");
+    expect(verdict.detail).toBe("Pick a smaller model, then try again.");
+  });
+
+  it("says how fast a good take came back", () => {
+    expect(trialVerdict(take())).toMatchObject({ tone: "success", headline: "That worked: 4.2 s of speech came back in 0.4 s." });
+    expect(trialVerdict(take({ audio_seconds: 0, transcribe_seconds: 0 })).headline).toBe("That worked: 0.0 s of speech came back in 0.0 s.");
+  });
+
+  it("passes the microphone alone when no model is downloaded yet, and says where to get one", () => {
+    const verdict = trialVerdict(take({ text: null, transcribe_seconds: null }));
+    expect(verdict.headline).toBe("Your microphone works.");
+    expect(verdict.detail).toBe("Download a model on step 2, then try again here to check the words and the speed.");
+  });
+
   it("marks each step on the rail done, in the way, or still to do", () => {
-    expect(stepStates([], false)).toEqual({ check: "todo", model: "todo", input: "todo", privacy: "todo" });
-    expect(stepStates(fine, true)).toEqual({ check: "done", model: "done", input: "todo", privacy: "todo" });
-    expect(stepStates([row("disk", "blocker")], false).check).toBe("problem");
-    expect(stepStates([row("graphics", "warning")], false).check).toBe("done");
+    expect(stepStates([], false, null)).toEqual({ check: "todo", model: "todo", try: "todo", privacy: "todo" });
+    expect(stepStates(fine, true, take())).toEqual({ check: "done", model: "done", try: "done", privacy: "todo" });
+    expect(stepStates([row("disk", "blocker")], false, take({ problem: "silent" }))).toMatchObject({ check: "problem", try: "problem" });
+    expect(stepStates([row("graphics", "warning")], false, null).check).toBe("done");
+  });
+
+  it("leaves the try step still to do when only the microphone was checked, with no model to write the words", () => {
+    expect(stepStates(fine, false, take({ text: null, transcribe_seconds: null })).try).toBe("todo");
+    expect(stepStates(fine, false, take({ text: null, transcribe_seconds: null, problem: "silent" })).try).toBe("problem");
   });
 
   it("names the chosen microphone by its full label, and one Windows no longer lists by its name", () => {
