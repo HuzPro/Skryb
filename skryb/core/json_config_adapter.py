@@ -79,9 +79,9 @@ DEFAULT_CONFIG = {
     # Optional live meeting coach and post-meeting summaries; off until enabled and an API key is saved.
     "coach": {
         "enabled": False,
-        "model": "claude-sonnet-5-5",
+        "model": "claude-opus-5-5",
         "interval_seconds": 25,
-        "max_cost_usd": 1.0,
+        "max_cost_usd": 2.5,
         "auto_summarize": False,
     },
     # Arabic lines in meetings and History shown with their English and a word-by-word gloss.

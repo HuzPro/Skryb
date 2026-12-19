@@ -210,7 +210,7 @@ def _default_settings():
         "check_for_updates": True,
         "meetings": {"folder": MEETINGS_FOLDER, "record_microphone": True, "language": "en"},
         "agents": {"enabled": False, "dictation_history": False},
-        "coach": {"enabled": True, "model": "claude-sonnet-5-5", "interval_seconds": 25, "max_cost_usd": 1.0, "auto_summarize": False},
+        "coach": {"enabled": True, "model": "claude-opus-5-5", "interval_seconds": 25, "max_cost_usd": 2.5, "auto_summarize": False},
         "show_english": True,
         "telemetry": False,
         "capture_edits": False,
@@ -979,9 +979,9 @@ class Core:
             "configured": configured,
             "ready": enabled and configured,
             "hint": hint,
-            "model": cfg.get("model", "claude-sonnet-5-5"),
+            "model": cfg.get("model", "claude-opus-5-5"),
             "interval_seconds": cfg.get("interval_seconds", 25),
-            "max_cost_usd": cfg.get("max_cost_usd", 1.0),
+            "max_cost_usd": cfg.get("max_cost_usd", 2.5),
             "auto_summarize": bool(cfg.get("auto_summarize", False)),
         }
 

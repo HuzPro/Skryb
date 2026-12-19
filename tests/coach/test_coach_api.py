@@ -94,9 +94,9 @@ def test_api_key_routes_work_and_the_raw_key_never_leaks_into_settings_or_export
         stream.until("app")
         settings["coach"] = {
             "enabled": True,
-            "model": "claude-haiku-5-5",
+            "model": "claude-fable-5-2",
             "interval_seconds": 15,
-            "max_cost_usd": 2.5,
+            "max_cost_usd": 5.0,
             "auto_summarize": True,
         }
         status, _ = rig.call("PUT", "/api/settings", settings)
@@ -105,8 +105,14 @@ def test_api_key_routes_work_and_the_raw_key_never_leaks_into_settings_or_export
         stream.close()
         assert coach_event["type"] == "status"
         assert coach_event["status"]["ready"] is True
-        assert coach_event["status"]["model"] == "claude-haiku-5-5"
+        assert coach_event["status"]["model"] == "claude-fable-5-2"
+        assert coach_event["status"]["max_cost_usd"] == 5.0
         assert coach_event["status"]["auto_summarize"] is True
+
+        # Dropped Haiku model is rejected by settings validation.
+        bad_settings = {**settings, "coach": {**settings["coach"], "model": "claude-haiku-5-5"}}
+        status, _ = rig.call("PUT", "/api/settings", bad_settings)
+        assert status == 400
 
         exported = tmp_path / "exported-settings.json"
         status, _ = rig.call("POST", "/api/settings/export", {"path": str(exported)})

@@ -14,15 +14,16 @@ import { Switch } from "./ui/switch";
 
 const DEFAULT_COACH: CoachSettings = {
   enabled: false,
-  model: "claude-sonnet-5-5",
+  model: "claude-opus-5-5",
   interval_seconds: 25,
-  max_cost_usd: 1.0,
+  max_cost_usd: 2.5,
   auto_summarize: false,
 };
 
 const MODELS: { value: CoachModel; label: string }[] = [
-  { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-  { value: "claude-haiku-5-5", label: "Claude Haiku 5.5 (faster, cheaper)" },
+  { value: "claude-sonnet-5-5", label: "Sonnet 5.5 (Cheapest)" },
+  { value: "claude-opus-5-5", label: "Opus 5.5 (Balanced)" },
+  { value: "claude-fable-5-2", label: "Fable 5.2 (Best)" },
 ];
 
 const INTERVALS: { value: string; label: string }[] = [
@@ -36,6 +37,7 @@ const CAPS: { value: string; label: string }[] = [
   { value: "0.5", label: "$0.50 per meeting" },
   { value: "1", label: "$1.00 per meeting" },
   { value: "2.5", label: "$2.50 per meeting" },
+  { value: "5", label: "$5.00 per meeting" },
   { value: "0", label: "Unlimited" },
 ];
 
@@ -43,7 +45,8 @@ function capOptionValue(cap: number): string {
   if (cap <= 0) return "0";
   if (cap <= 0.5) return "0.5";
   if (cap <= 1.0) return "1";
-  return "2.5";
+  if (cap <= 2.5) return "2.5";
+  return "5";
 }
 
 function intervalOptionValue(seconds: number): string {
@@ -137,7 +140,7 @@ export function MeetingCoachSettings() {
   return (
     <Section
       title="Meeting coach"
-      note="Optional Claude assistance during live meetings and post-meeting summaries. Nothing leaves this PC unless enabled and given a brief."
+      note="Optional Claude assistance during live meetings and post-meeting summaries. Transcript text is sent to Anthropic when live coaching runs with a brief, or when you generate or auto-summarize a meeting."
     >
       <Rows>
         <Row
@@ -226,7 +229,10 @@ export function MeetingCoachSettings() {
           )}
         </Row>
 
-        <Row title="Model" description="Sonnet is sharper for client steering; Haiku is faster and cheaper.">
+        <Row
+          title="Model"
+          description="Sonnet (~$0.60/hr) is cheapest, Opus (~$1.20/hr) is balanced, Fable (~$1.65/hr) gives the sharpest nudges."
+        >
           <Select
             label="Coach model"
             className="w-[224px]"

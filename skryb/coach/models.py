@@ -8,12 +8,12 @@ from dataclasses import dataclass, field
 
 from skryb.core.config import ConfigurationStore
 
-COACH_MODELS = ("claude-sonnet-5-5", "claude-haiku-5-5")
-DEFAULT_COACH_MODEL = "claude-sonnet-5-5"
+COACH_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")
+DEFAULT_COACH_MODEL = "claude-opus-5-5"
 DEFAULT_INTERVAL_SECONDS = 25
 MIN_INTERVAL_SECONDS = 10
 MAX_INTERVAL_SECONDS = 120
-DEFAULT_MAX_COST_USD = 1.0
+DEFAULT_MAX_COST_USD = 2.5
 MAX_SUGGESTIONS = 3
 MAX_DISMISSED = 50
 MAX_CONTEXT_CHARS = 8_000
@@ -25,14 +25,27 @@ COACH_JSON = "coach.json"
 COACH_DRAFT_JSON = "coach_draft.json"
 
 # USD per million tokens (5-minute ephemeral prompt caching).
-# Haiku 5.5 jumps 5x above 100K input tokens; live coach compacts before that ceiling.
+# Cache reads are 0.025x input on Fable 5.2 and 0.05x on Opus 5.5 and Sonnet 5.5.
+# Haiku 5.5 stays in the table to price older records; it jumps 5x above 100K input tokens.
 _MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
     # (input, cache_write_5m, cache_read, output)
+    "claude-fable-5-2": (8.00, 10.00, 0.20, 40.00),
+    "claude-opus-5-5": (4.00, 5.00, 0.20, 20.00),
     "claude-sonnet-5-5": (2.00, 2.50, 0.10, 10.00),
     "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
 }
+_MODEL_EFFORT: dict[str, str] = {
+    "claude-sonnet-5-5": "low",
+    "claude-opus-5-5": "low",
+    "claude-fable-5-2": "medium",
+}
 _SPACE = re.compile(r"\s+")
 _PUNCT = re.compile(r"[^\w\s]")
+
+
+def effort_for_model(model: str) -> str:
+    """Reasoning effort paired with *model* for live coaching and summaries."""
+    return _MODEL_EFFORT.get(model, "low")
 
 
 @dataclass(frozen=True)

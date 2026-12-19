@@ -223,7 +223,119 @@ def test_manual_point_overrides_and_dismissed_suggestions_survive_ai_updates(tmp
     )
     assert session.run_once() is True
     snap2 = session.snapshot()
-    assert [s["text"] for s in snap2["suggestions"]] == ["Wrap up and confirm next owner."]
+    assert snap2["suggestions"] == [{"id": "s2", "kind": "steer", "text": "Wrap up and confirm next owner.", "point_id": None, "created_at": snap2["suggestions"][0]["created_at"]}]
+
+
+def test_repeat_nudges_for_same_open_point_are_suppressed_during_cooldown_unless_status_changes_or_manual(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "2026-12-19 10-15"
+    folder.mkdir()
+    provider = _FakeProvider()
+    clock = _Clock()
+    brief = CoachBrief(
+        context="Quarterly review.",
+        points=(
+            CoachPoint(id="p1", text="Confirm release scope"),
+            CoachPoint(id="p2", text="Confirm owner"),
+        ),
+    )
+    session = LiveCoachSession(
+        folder.name,
+        folder,
+        brief,
+        settings=lambda: CoachSettings(enabled=True, interval_seconds=15),
+        provider_factory=lambda: provider,
+        publish=lambda _e: None,
+        monotonic=clock,
+        start_worker=False,
+    )
+
+    # Check 1: nudges p1 and a general watch item.
+    session.on_entry({"id": 0, "key": "them:0", "start": 5.0, "text": _twenty_words("Marta")})
+    provider.next_replies.append(
+        CoachReply(
+            raw_text='{"point_updates":[],"suggestions":[]}',
+            point_updates=(),
+            suggestions=(
+                SuggestionDraft(kind="ask", text="Ask whether phase one includes mobile.", point_id="p1"),
+                SuggestionDraft(kind="watch", text="Watch the Friday deadline risk.", point_id=None),
+            ),
+            usage=TokenUsage(input_tokens=100, output_tokens=20),
+            model="claude-opus-5-5",
+        ),
+    )
+    assert session.run_once() is True
+    assert len(session.snapshot()["suggestions"]) == 2
+
+    # Check 2 (30s later): rephrased nudge for same open point p1 and same general watch -> both suppressed.
+    clock.advance(30)
+    session.on_entry({"id": 1, "key": "me:0", "start": 35.0, "text": _twenty_words("We")})
+    provider.next_replies.append(
+        CoachReply(
+            raw_text='{"point_updates":[],"suggestions":[]}',
+            point_updates=(),
+            suggestions=(
+                SuggestionDraft(kind="ask", text="Clarify if mobile is inside phase one.", point_id="p1"),
+                SuggestionDraft(kind="watch", text="Watch the Friday deadline risk!", point_id=None),
+            ),
+            usage=TokenUsage(input_tokens=100, output_tokens=20),
+            model="claude-opus-5-5",
+        ),
+    )
+    assert session.run_once() is True
+    assert session.snapshot()["suggestions"] == []
+
+    # Check 3 (30s later): p1 changes status open -> partial, so a new nudge for p1 is allowed.
+    clock.advance(30)
+    session.on_entry({"id": 2, "key": "them:0", "start": 65.0, "text": _twenty_words("Marta")})
+    provider.next_replies.append(
+        CoachReply(
+            raw_text='{"point_updates":[],"suggestions":[]}',
+            point_updates=(PointUpdate(id="p1", status="partial", note="Desktop agreed", entry_id=2),),
+            suggestions=(
+                SuggestionDraft(kind="ask", text="Confirm whether tablet is out of scope.", point_id="p1"),
+            ),
+            usage=TokenUsage(input_tokens=100, output_tokens=20),
+            model="claude-opus-5-5",
+        ),
+    )
+    assert session.run_once() is True
+    assert [s["text"] for s in session.snapshot()["suggestions"]] == ["Confirm whether tablet is out of scope."]
+
+    # Manual "Nudge now" bypasses cooldown immediately.
+    clock.advance(10)
+    session.request_nudge()
+    provider.next_replies.append(
+        CoachReply(
+            raw_text='{"point_updates":[],"suggestions":[]}',
+            point_updates=(),
+            suggestions=(
+                SuggestionDraft(kind="steer", text="Lock down phase one scope now.", point_id="p1"),
+            ),
+            usage=TokenUsage(input_tokens=100, output_tokens=20),
+            model="claude-opus-5-5",
+        ),
+    )
+    assert session.run_once() is True
+    assert [s["text"] for s in session.snapshot()["suggestions"]] == ["Lock down phase one scope now."]
+
+    # After cooldown expires (200s later), automatic nudge for p1 is allowed again.
+    clock.advance(200)
+    session.on_entry({"id": 3, "key": "them:0", "start": 275.0, "text": _twenty_words("Marta")})
+    provider.next_replies.append(
+        CoachReply(
+            raw_text='{"point_updates":[],"suggestions":[]}',
+            point_updates=(),
+            suggestions=(
+                SuggestionDraft(kind="ask", text="Final check on phase one sign-off.", point_id="p1"),
+            ),
+            usage=TokenUsage(input_tokens=100, output_tokens=20),
+            model="claude-opus-5-5",
+        ),
+    )
+    assert session.run_once() is True
+    assert [s["text"] for s in session.snapshot()["suggestions"]] == ["Final check on phase one sign-off."]
 
 
 def test_rate_limits_back_off_and_spend_cap_auto_pauses_the_coach(tmp_path: Path) -> None:

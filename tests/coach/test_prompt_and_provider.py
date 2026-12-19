@@ -8,7 +8,16 @@ from typing import Any
 import pytest
 import requests
 
-from skryb.coach.models import CoachPoint, CoachState, TranscriptLine, estimate_cost_usd
+from skryb.coach.models import (
+    DEFAULT_COACH_MODEL,
+    DEFAULT_MAX_COST_USD,
+    CoachPoint,
+    CoachState,
+    TranscriptLine,
+    coach_settings_from,
+    effort_for_model,
+    estimate_cost_usd,
+)
 from skryb.coach.prompt import (
     COACH_RESPONSE_SCHEMA,
     COACH_SYSTEM_PROMPT,
@@ -97,7 +106,11 @@ def test_anthropic_provider_sends_ga_structured_output_and_keeps_cache_breakpoin
     assert "anthropic-beta" not in sent_headers
     assert sent_headers["anthropic-version"] == "2023-06-01"
     payload = captured[0]["json"]
-    assert payload["output_config"] == {"format": {"type": "json_schema", "schema": COACH_RESPONSE_SCHEMA}}
+    assert payload["max_tokens"] == 2048
+    assert payload["output_config"] == {
+        "effort": "low",
+        "format": {"type": "json_schema", "schema": COACH_RESPONSE_SCHEMA},
+    }
 
     # Count cache_control occurrences across the entire payload: must be exactly 2 (system + last user message).
     serialized = json.dumps(payload)
@@ -149,10 +162,80 @@ def test_anthropic_provider_treats_timeouts_and_network_errors_as_retryable() ->
     provider = AnthropicApiProvider("sk-ant-test-key", post=raise_timeout)
 
     with pytest.raises(CoachProviderError) as exc_info:
-        provider.test_connection(model="claude-haiku-5-5")
+        provider.test_connection(model="claude-opus-5-5")
 
     assert exc_info.value.retryable is True
     assert exc_info.value.auth_failed is False
+
+
+def test_anthropic_provider_sends_model_effort_higher_summary_limit_and_handles_refusals() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, object], timeout: float) -> _FakeResponse:
+        captured.append(json)
+        return _FakeResponse(
+            200,
+            {
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "## Overview\n\nSummary text."}],
+                "usage": {"input_tokens": 500, "output_tokens": 2500},
+            },
+        )
+
+    provider = AnthropicApiProvider("sk-ant-test-key", post=fake_post)
+    reply = provider.summarize(
+        system_prompt="Summarize.",
+        user_prompt="Transcript.",
+        model="claude-fable-5-2",
+    )
+
+    assert reply.markdown == "## Overview\n\nSummary text."
+    assert captured[0]["max_tokens"] == 8192
+    assert captured[0]["output_config"] == {"effort": "medium"}
+    assert effort_for_model("claude-sonnet-5-5") == "low"
+    assert effort_for_model("claude-opus-5-5") == "low"
+    assert effort_for_model("claude-fable-5-2") == "medium"
+
+    refusing_provider = AnthropicApiProvider(
+        "sk-ant-test-key",
+        post=lambda *_a, **_kw: _FakeResponse(
+            200,
+            {"stop_reason": "refusal", "content": [{"type": "text", "text": "Cannot comply."}]},
+        ),
+    )
+    with pytest.raises(CoachProviderError) as check_refusal:
+        refusing_provider.check(
+            system_prompt=COACH_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": "check"}],
+            schema=COACH_RESPONSE_SCHEMA,
+            model="claude-opus-5-5",
+        )
+    assert check_refusal.value.retryable is False
+
+    with pytest.raises(CoachProviderError) as summary_refusal:
+        refusing_provider.summarize(
+            system_prompt="Summarize.",
+            user_prompt="Transcript.",
+            model="claude-opus-5-5",
+        )
+    assert summary_refusal.value.retryable is False
+
+    truncated_provider = AnthropicApiProvider(
+        "sk-ant-test-key",
+        post=lambda *_a, **_kw: _FakeResponse(
+            200,
+            {"stop_reason": "max_tokens", "content": [{"type": "text", "text": '{"point_updates":['}]},
+        ),
+    )
+    with pytest.raises(CoachProviderError) as truncated_err:
+        truncated_provider.check(
+            system_prompt=COACH_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": "check"}],
+            schema=COACH_RESPONSE_SCHEMA,
+            model="claude-fable-5-2",
+        )
+    assert truncated_err.value.retryable is True
+    assert "cut off" in str(truncated_err.value).lower()
 
 
 def test_reply_parser_clamps_suggestions_handles_fences_unicode_and_ignores_bad_rows() -> None:
@@ -240,7 +323,7 @@ def test_summary_prompt_combines_brief_notes_and_transcript() -> None:
     assert "[id=1 00:09 Marta] May 1 works for our team." in prompt
 
 
-def test_cost_estimation_applies_prompt_cache_discounts_and_haiku_long_prompt_tier() -> None:
+def test_cost_estimation_covers_sonnet_opus_fable_and_legacy_haiku_falls_back_to_default() -> None:
     sonnet_cached = estimate_cost_usd(
         "claude-sonnet-5-5",
         input_tokens=0,
@@ -250,19 +333,31 @@ def test_cost_estimation_applies_prompt_cache_discounts_and_haiku_long_prompt_ti
     )
     assert sonnet_cached == pytest.approx(0.10)
 
-    haiku_short = estimate_cost_usd(
-        "claude-haiku-5-5",
-        input_tokens=50_000,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        output_tokens=1_000,
+    opus_cost = estimate_cost_usd(
+        "claude-opus-5-5",
+        input_tokens=100_000,
+        cache_write_tokens=100_000,
+        cache_read_tokens=1_000_000,
+        output_tokens=10_000,
     )
-    haiku_long = estimate_cost_usd(
-        "claude-haiku-5-5",
-        input_tokens=120_000,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        output_tokens=1_000,
+    assert opus_cost == pytest.approx(0.40 + 0.50 + 0.20 + 0.20)
+
+    fable_cost = estimate_cost_usd(
+        "claude-fable-5-2",
+        input_tokens=100_000,
+        cache_write_tokens=100_000,
+        cache_read_tokens=1_000_000,
+        output_tokens=10_000,
     )
-    assert haiku_short == pytest.approx(0.0055)
-    assert haiku_long > haiku_short * 10
+    assert fable_cost == pytest.approx(0.80 + 1.00 + 0.20 + 0.40)
+
+    class _FakeConfig:
+        def __init__(self, values: dict[str, object]) -> None:
+            self._values = values
+
+        def get(self, key: str, default: object = None) -> object:
+            return self._values.get(key, default)
+
+    migrated = coach_settings_from(_FakeConfig({"coach.model": "claude-haiku-5-5"}))  # type: ignore[arg-type]
+    assert migrated.model == DEFAULT_COACH_MODEL == "claude-opus-5-5"
+    assert migrated.max_cost_usd == DEFAULT_MAX_COST_USD == 2.5

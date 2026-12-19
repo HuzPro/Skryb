@@ -121,9 +121,9 @@ def test_the_app_and_its_settings_answer_in_the_contracts_shapes(rig: Rig) -> No
     assert settings["agents"] == {"enabled": False, "dictation_history": False}
     assert settings["coach"] == {
         "enabled": False,
-        "model": "claude-sonnet-5-5",
+        "model": "claude-opus-5-5",
         "interval_seconds": 25,
-        "max_cost_usd": 1.0,
+        "max_cost_usd": 2.5,
         "auto_summarize": False,
     }
     assert settings["model_size"] == PARAKEET

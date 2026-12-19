@@ -37,6 +37,7 @@ from skryb.coach.storage import save_coach_state
 _logger = logging.getLogger(__name__)
 _MIN_NEW_WORDS = 20
 _QUIET_TURN_SECONDS = 45.0
+_NUDGE_COOLDOWN_SECONDS = 180.0
 _BACKOFF_SCHEDULE = (30.0, 60.0, 120.0)
 _FINISH_JOIN_SECONDS = 3.0
 _POLL_SLICE_SECONDS = 1.0
@@ -82,6 +83,8 @@ class LiveCoachSession:
         self._pending_dismissals: list[str] = []
         self._manual_requested = False
         self._suggestion_counter = 0
+        self._point_nudge_cooldown_until: dict[str, float] = {}
+        self._recent_suggestion_until: dict[str, float] = {}
 
         cfg = settings()
         can_auto_start = cfg.enabled and not brief.is_empty and provider_factory() is not None
@@ -188,6 +191,7 @@ class LiveCoachSession:
             self.state.context = brief.context
             self.state.points = merged
             self._brief_dirty = True
+            self._point_nudge_cooldown_until.clear()
             if not self.state.active and self.state.status == "idle" and self.state.has_brief:
                 cfg = self._settings()
                 if cfg.enabled and self._provider_factory() is not None:
@@ -291,7 +295,7 @@ class LiveCoachSession:
         plan = self._plan_next_check()
         if plan is None:
             return False
-        provider, model, system_prompt, request_messages, highest_id, is_first, delta_turn = plan
+        provider, model, system_prompt, request_messages, highest_id, is_first, delta_turn, manual = plan
         try:
             reply = self._invoke_provider(provider, system_prompt, request_messages, model)
         except CoachProviderError as exc:
@@ -301,7 +305,7 @@ class LiveCoachSession:
             _logger.exception("Unexpected error during meeting coach check")
             self._record_provider_error(CoachProviderError(f"Coach error: {exc}", retryable=True))
             return False
-        self._apply_reply(reply, highest_id=highest_id, is_first=is_first, user_turn=delta_turn)
+        self._apply_reply(reply, highest_id=highest_id, is_first=is_first, user_turn=delta_turn, manual=manual)
         return True
 
     def finish(self) -> None:
@@ -336,7 +340,7 @@ class LiveCoachSession:
 
     def _plan_next_check(
         self,
-    ) -> tuple[CoachProvider, str, str, list[dict[str, str]], int, bool, str] | None:
+    ) -> tuple[CoachProvider, str, str, list[dict[str, str]], int, bool, str, bool] | None:
         with self._lock:
             if self._stopping.is_set() or not self.state.active:
                 return None
@@ -425,7 +429,7 @@ class LiveCoachSession:
             highest_id = ordered[-1].id if ordered else self._last_sent_entry_id
             thinking_payload = self.state.json()
         self._publish_state(thinking_payload)
-        return provider, cfg.model, COACH_SYSTEM_PROMPT, request_messages, highest_id, is_first, turn_text
+        return provider, cfg.model, COACH_SYSTEM_PROMPT, request_messages, highest_id, is_first, turn_text, manual
 
     def _invoke_provider(
         self,
@@ -448,6 +452,7 @@ class LiveCoachSession:
         highest_id: int,
         is_first: bool,
         user_turn: str,
+        manual: bool,
     ) -> None:
         from skryb.coach.models import CoachReply
 
@@ -472,8 +477,13 @@ class LiveCoachSession:
                 self._conversation.append({"role": "user", "content": user_turn})
                 self._conversation.append({"role": "assistant", "content": reply.raw_text})
 
-            self._apply_point_updates_locked(reply.point_updates)
-            self._apply_suggestions_locked(reply.suggestions)
+            changed_points = self._apply_point_updates_locked(reply.point_updates)
+            self._apply_suggestions_locked(
+                reply.suggestions,
+                now=now,
+                manual=manual,
+                changed_points=changed_points,
+            )
             self.state.usage.add(
                 reply.model,
                 input_tokens=reply.usage.input_tokens,
@@ -496,12 +506,15 @@ class LiveCoachSession:
             payload = self.state.json()
         self._publish_state(payload)
 
-    def _apply_point_updates_locked(self, updates: tuple[PointUpdate, ...]) -> None:
+    def _apply_point_updates_locked(self, updates: tuple[PointUpdate, ...]) -> set[str]:
         by_id = {point.id: point for point in self.state.points}
+        changed: set[str] = set()
         for update in updates:
             point = by_id.get(update.id)
             if point is None or point.manual:
                 continue
+            if point.status != update.status:
+                changed.add(point.id)
             point.status = update.status
             point.note = update.note
             if update.entry_id is not None and update.entry_id in self._entries:
@@ -510,8 +523,21 @@ class LiveCoachSession:
             elif update.status == "open":
                 point.entry_id = None
                 point.entry_time = None
+        return changed
 
-    def _apply_suggestions_locked(self, drafts: tuple[SuggestionDraft, ...]) -> None:
+    def _apply_suggestions_locked(
+        self,
+        drafts: tuple[SuggestionDraft, ...],
+        *,
+        now: float,
+        manual: bool,
+        changed_points: set[str],
+    ) -> None:
+        for point_id in changed_points:
+            self._point_nudge_cooldown_until.pop(point_id, None)
+        self._recent_suggestion_until = {
+            key: until for key, until in self._recent_suggestion_until.items() if until > now
+        }
         dismissed_keys = set(self.state.dismissed)
         existing_by_key = {
             normalize_suggestion_key(item.text): item
@@ -525,9 +551,17 @@ class LiveCoachSession:
             key = normalize_suggestion_key(draft.text)
             if not key or key in dismissed_keys or key in seen_keys:
                 continue
-            seen_keys.add(key)
-            prior = existing_by_key.get(key)
             point_id = draft.point_id if draft.point_id in valid_points else None
+            if not manual:
+                if point_id is not None and now < self._point_nudge_cooldown_until.get(point_id, 0.0):
+                    continue
+                if now < self._recent_suggestion_until.get(key, 0.0):
+                    continue
+            seen_keys.add(key)
+            self._recent_suggestion_until[key] = now + _NUDGE_COOLDOWN_SECONDS
+            if point_id is not None:
+                self._point_nudge_cooldown_until[point_id] = now + _NUDGE_COOLDOWN_SECONDS
+            prior = existing_by_key.get(key)
             if prior is not None:
                 fresh.append(
                     CoachSuggestion(

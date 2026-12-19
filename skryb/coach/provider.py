@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 import requests
 
-from skryb.coach.models import CoachReply, SummaryReply, TokenUsage
+from skryb.coach.models import CoachReply, SummaryReply, TokenUsage, effort_for_model
 from skryb.coach.prompt import parse_coach_reply
 
 _logger = logging.getLogger(__name__)
@@ -17,8 +17,8 @@ ANTHROPIC_VERSION = "2023-06-01"
 _CHECK_TIMEOUT_SECONDS = 25.0
 _SUMMARY_TIMEOUT_SECONDS = 75.0
 _TEST_TIMEOUT_SECONDS = 15.0
-_CHECK_MAX_TOKENS = 768
-_SUMMARY_MAX_TOKENS = 2048
+_CHECK_MAX_TOKENS = 2048
+_SUMMARY_MAX_TOKENS = 8192
 
 
 class CoachProviderError(Exception):
@@ -97,6 +97,7 @@ class AnthropicApiProvider:
             ],
             "messages": _with_cache_breakpoint(messages),
             "output_config": {
+                "effort": effort_for_model(model),
                 "format": {
                     "type": "json_schema",
                     "schema": schema,
@@ -104,11 +105,21 @@ class AnthropicApiProvider:
             },
         }
         data = self._send(payload, timeout=_CHECK_TIMEOUT_SECONDS)
+        if data.get("stop_reason") == "refusal":
+            raise CoachProviderError(
+                "Claude declined to respond to this check.",
+                retryable=False,
+            )
         raw_text = _extract_text(data)
         usage = _extract_usage(data)
         try:
             updates, suggestions = parse_coach_reply(raw_text)
         except (ValueError, KeyError) as exc:
+            if data.get("stop_reason") == "max_tokens":
+                raise CoachProviderError(
+                    "Claude's coach response was cut off. Will retry on the next check.",
+                    retryable=True,
+                ) from exc
             raise CoachProviderError(
                 "Claude returned an unexpected coach response. Will retry on the next check.",
                 retryable=True,
@@ -133,8 +144,11 @@ class AnthropicApiProvider:
             "max_tokens": _SUMMARY_MAX_TOKENS,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
+            "output_config": {"effort": effort_for_model(model)},
         }
         data = self._send(payload, timeout=_SUMMARY_TIMEOUT_SECONDS)
+        if data.get("stop_reason") == "refusal":
+            raise CoachProviderError("Claude declined to summarize this meeting.", retryable=False)
         markdown = _extract_text(data).strip()
         if not markdown:
             raise CoachProviderError("Claude returned an empty summary.", retryable=True)
@@ -147,8 +161,9 @@ class AnthropicApiProvider:
     def test_connection(self, *, model: str) -> str:
         payload: dict[str, object] = {
             "model": model,
-            "max_tokens": 8,
+            "max_tokens": 16,
             "messages": [{"role": "user", "content": "Reply with OK."}],
+            "output_config": {"effort": "low"},
         }
         self._send(payload, timeout=_TEST_TIMEOUT_SECONDS)
         return f"Connected to Claude ({model})."

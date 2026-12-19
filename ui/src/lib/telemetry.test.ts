@@ -34,7 +34,7 @@ const settings: Settings = {
   check_for_updates: true,
   meetings: { folder: "D:\\Meetings", record_microphone: true, language: "en" },
   agents: { enabled: false, dictation_history: false },
-  coach: { enabled: false, model: "claude-sonnet-5-5", interval_seconds: 25, max_cost_usd: 1.0, auto_summarize: false },
+  coach: { enabled: false, model: "claude-opus-5-5", interval_seconds: 25, max_cost_usd: 2.5, auto_summarize: false },
   show_english: false,
   telemetry: true,
   theme: "material",

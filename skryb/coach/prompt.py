@@ -71,6 +71,9 @@ COACH_SYSTEM_PROMPT = (
     "or bring conversation back on track), 'watch' (risk, contradiction or commitment just made).\n"
     "- Set point_id to the related point id (like 'p2') or '' if general.\n"
     "- Silence beats filler: if the conversation is flowing well and nothing urgent needs saying, return an empty suggestions array.\n"
+    "- Never repeat or rephrase a nudge you already gave in an earlier turn unless the conversation genuinely changed.\n"
+    "- Do not keep nagging about the same open brief point on consecutive checks. Mention it once when there is a natural opening or near wrap-up, then stay quiet on it.\n"
+    "- Only surface things the user should say or catch right now. Skip post-call follow-ups (like things someone already promised to send later); those belong in the summary.\n"
     "- Never repeat a suggestion the user already dismissed."
 )
 
@@ -167,7 +170,10 @@ def build_delta_turn(
     if manual_request:
         sections.append("The user clicked 'Nudge now'. Give the most helpful immediate point updates and 1 to 3 concise nudges.")
     else:
-        sections.append("Update any changed point statuses and return 0 to 3 short nudges (or [] if nothing urgent).")
+        sections.append(
+            "Update any changed point statuses and return ONLY genuinely new, urgent nudges triggered by the latest lines "
+            "(or [] if nothing new needs saying).",
+        )
     return "\n\n".join(sections)
 
 
