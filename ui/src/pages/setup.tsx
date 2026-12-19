@@ -276,7 +276,8 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
   const [error, setError] = useState("");
   const level = useRef<HTMLDivElement>(null);
   const listening = useRef(false);
-  const off = () => api.post<TrialResult>("/api/setup/try", { device, model, on: false });
+  // Leaving mid-take only lets go of the microphone: with no model named, nothing is loaded or written.
+  const off = (write = true) => api.post<TrialResult>("/api/setup/try", { device, model: write ? model : "", on: false });
   const latestOff = useRef(off);
   latestOff.current = off;
 
@@ -319,7 +320,7 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
   }, [state]);
   useEffect(() => {
     const release = async () => {
-      if (listening.current) await latestOff.current();
+      if (listening.current) await latestOff.current(false);
     };
     const forget = onBeforeClose(release);
     return () => {
