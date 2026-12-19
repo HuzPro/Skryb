@@ -11,6 +11,11 @@ from collections.abc import Callable
 from dataclasses import asdict, replace
 from typing import TypeVar, cast
 
+from skryb.coach.models import (
+    COACH_MODELS,
+    MAX_INTERVAL_SECONDS,
+    MIN_INTERVAL_SECONDS,
+)
 from skryb.history.entries import HistoryEntry
 from skryb.history.usage import Usage, UsageReport
 from skryb.hotkeys.bindings import Binding, BindingAction, BindingMode, binding_for
@@ -132,6 +137,13 @@ def settings_json(draft: SettingsDraft) -> Json:
             "language": draft.meetings_language,
         },
         "agents": {"enabled": draft.agents_enabled, "dictation_history": draft.agents_dictation_history},
+        "coach": {
+            "enabled": draft.coach_enabled,
+            "model": draft.coach_model,
+            "interval_seconds": draft.coach_interval_seconds,
+            "max_cost_usd": draft.coach_max_cost_usd,
+            "auto_summarize": draft.coach_auto_summarize,
+        },
         "show_english": draft.show_english,
         "telemetry": draft.telemetry,
         "theme": draft.theme,
@@ -178,6 +190,11 @@ def telemetry_settings_json(draft: SettingsDraft) -> Json:
             "language": draft.meetings_language,
         },
         "agents": {"enabled": draft.agents_enabled, "dictation_history": draft.agents_dictation_history},
+        "coach": {
+            "enabled": draft.coach_enabled,
+            "model": draft.coach_model,
+            "auto_summarize": draft.coach_auto_summarize,
+        },
         "show_english": draft.show_english,
         "theme": draft.theme,
         "appearance": draft.appearance,
@@ -195,6 +212,8 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
     recording = settings.section("recording")
     meetings = settings.section("meetings")
     agents = settings.section("agents")
+    coach_present = isinstance(document, dict) and "coach" in document
+    coach = settings.section("coach") if coach_present else None
     colourways = settings.section("colourways")
     meetings_folder = meetings.text("folder").strip()
     if not meetings_folder:
@@ -240,6 +259,21 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
         meetings_language=meetings.one_of("language", MEETING_LANGUAGES),
         agents_enabled=agents.flag("enabled"),
         agents_dictation_history=agents.flag("dictation_history"),
+        coach_enabled=coach.flag("enabled") if coach is not None else saved.coach_enabled,
+        coach_model=coach.one_of("model", COACH_MODELS) if coach is not None else saved.coach_model,
+        coach_interval_seconds=(
+            max(MIN_INTERVAL_SECONDS, min(MAX_INTERVAL_SECONDS, coach.whole("interval_seconds")))
+            if coach is not None
+            else saved.coach_interval_seconds
+        ),
+        coach_max_cost_usd=(
+            round(max(0.0, coach.number("max_cost_usd")), 4)
+            if coach is not None
+            else saved.coach_max_cost_usd
+        ),
+        coach_auto_summarize=(
+            coach.flag("auto_summarize") if coach is not None else saved.coach_auto_summarize
+        ),
         show_english=settings.flag("show_english"),
         telemetry=settings.flag("telemetry"),
         theme=settings.one_of("theme", UI_THEMES),

@@ -23,7 +23,7 @@ export const USAGE_DATA_PROMISE =
 const FLUSH_MS = 5000;
 const FLUSH_AT = 50;
 /** Settings whose value is one of a fixed set of words, so it may be recorded; any other text is not. */
-const CHOICES = new Set(["model_size", "language", "device", "engine", "output_mode", "transcription_mode", "theme", "appearance", "colourway", "meetings.language", "recording.duck_other_audio"]);
+const CHOICES = new Set(["model_size", "language", "device", "engine", "output_mode", "transcription_mode", "theme", "appearance", "colourway", "meetings.language", "recording.duck_other_audio", "coach.model"]);
 const CONTROLS = "[data-track],button,a,[role=option],[role=radio],[role=switch],[role=tab],[role=menuitem]";
 
 let enabled = false;
@@ -46,9 +46,18 @@ export function controlName(tracked: string | null, iconClasses: string[], role:
 }
 
 function flat(settings: Settings): Record<string, unknown> {
-  const { colourways, recording, meetings, agents, ...rest } = settings;
+  const { colourways, recording, meetings, agents, coach, ...rest } = settings;
   const nested = (prefix: string, group: object) => Object.entries(group).map(([key, value]) => [`${prefix}.${key}`, value] as const);
-  return { ...rest, colourway: colourways[settings.theme], ...Object.fromEntries([...nested("recording", recording), ...nested("meetings", meetings), ...nested("agents", agents ?? {})]) };
+  return {
+    ...rest,
+    colourway: colourways[settings.theme],
+    ...Object.fromEntries([
+      ...nested("recording", recording),
+      ...nested("meetings", meetings),
+      ...nested("agents", agents ?? {}),
+      ...nested("coach", coach ?? {}),
+    ]),
+  };
 }
 
 /** One event for each setting that differs between what was saved and what is being saved now. */

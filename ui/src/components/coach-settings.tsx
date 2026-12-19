@@ -1,0 +1,272 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, KeyRound, LoaderCircle, Trash2 } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
+import { api, errorText } from "../lib/api";
+import { queries } from "../lib/queries";
+import { useStore } from "../lib/store";
+import type { CoachModel, CoachSettings, CoachStatus } from "../lib/types";
+import { Row, Rows, Section } from "./parts";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Select } from "./ui/select";
+import { Switch } from "./ui/switch";
+
+const DEFAULT_COACH: CoachSettings = {
+  enabled: false,
+  model: "claude-sonnet-5-5",
+  interval_seconds: 25,
+  max_cost_usd: 1.0,
+  auto_summarize: false,
+};
+
+const MODELS: { value: CoachModel; label: string }[] = [
+  { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { value: "claude-haiku-5-5", label: "Claude Haiku 5.5 (faster, cheaper)" },
+];
+
+const INTERVALS: { value: string; label: string }[] = [
+  { value: "15", label: "Every 15 seconds" },
+  { value: "25", label: "Every 25 seconds" },
+  { value: "45", label: "Every 45 seconds" },
+  { value: "60", label: "Every 60 seconds" },
+];
+
+const CAPS: { value: string; label: string }[] = [
+  { value: "0.5", label: "$0.50 per meeting" },
+  { value: "1", label: "$1.00 per meeting" },
+  { value: "2.5", label: "$2.50 per meeting" },
+  { value: "0", label: "Unlimited" },
+];
+
+function capOptionValue(cap: number): string {
+  if (cap <= 0) return "0";
+  if (cap <= 0.5) return "0.5";
+  if (cap <= 1.0) return "1";
+  return "2.5";
+}
+
+function intervalOptionValue(seconds: number): string {
+  if (seconds <= 15) return "15";
+  if (seconds <= 25) return "25";
+  if (seconds <= 45) return "45";
+  return "60";
+}
+
+/** Claude API key, model, cadence and summary toggle for the live meeting coach, under Settings -> General. */
+export function MeetingCoachSettings() {
+  const { settings, editSettings } = useStore();
+  const client = useQueryClient();
+  const statusQuery = useQuery(queries.coachStatus);
+  const status = statusQuery.data;
+
+  const [keyInput, setKeyInput] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [busy, setBusy] = useState<"save" | "test" | "clear" | null>(null);
+  const [note, setNote] = useState<{ text: string; error: boolean }>({ text: "", error: false });
+
+  if (!settings) return null;
+  const draft = settings.draft.coach ?? DEFAULT_COACH;
+  const edit = (change: Partial<CoachSettings>) =>
+    editSettings((current) => ({ ...current, coach: { ...(current.coach ?? DEFAULT_COACH), ...change } }));
+
+  const saveKey = async () => {
+    const trimmed = keyInput.trim();
+    if (!trimmed) {
+      setNote({ text: "Paste your Claude API key first.", error: true });
+      return;
+    }
+    setBusy("save");
+    setNote({ text: "", error: false });
+    try {
+      const updated = await api.put<CoachStatus>("/api/coach/api-key", { key: trimmed });
+      client.setQueryData(["coach-status"], updated);
+      setKeyInput("");
+      setReplacing(false);
+      setNote({ text: "API key saved.", error: false });
+    } catch (error) {
+      setNote({ text: errorText(error), error: true });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeKey = async () => {
+    setBusy("clear");
+    setNote({ text: "", error: false });
+    try {
+      const updated = await api.del<CoachStatus>("/api/coach/api-key");
+      client.setQueryData(["coach-status"], updated);
+      setReplacing(false);
+      setKeyInput("");
+      setNote({ text: "API key removed.", error: false });
+    } catch (error) {
+      setNote({ text: errorText(error), error: true });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const testKey = async () => {
+    setBusy("test");
+    setNote({ text: "", error: false });
+    try {
+      const reply = await api.post<{ message: string }>("/api/coach/test");
+      setNote({ text: reply.message, error: false });
+    } catch (error) {
+      setNote({ text: errorText(error), error: true });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void saveKey();
+    } else if (event.key === "Escape" && replacing) {
+      setReplacing(false);
+      setKeyInput("");
+      setNote({ text: "", error: false });
+    }
+  };
+
+  const configured = status?.configured ?? false;
+  const showInput = !configured || replacing;
+
+  return (
+    <Section
+      title="Meeting coach"
+      note="Optional Claude assistance during live meetings and post-meeting summaries. Nothing leaves this PC unless enabled and given a brief."
+    >
+      <Rows>
+        <Row
+          title="Enable meeting coach"
+          description="Tracks your pre-meeting points and surfaces short steering nudges while recording."
+        >
+          <Switch
+            aria-label="Enable meeting coach"
+            checked={draft.enabled}
+            onCheckedChange={(enabled) => edit({ enabled })}
+          />
+        </Row>
+
+        <Row
+          title="Claude API key"
+          description={
+            <>
+              Encrypted to your Windows account only. Never included in settings exports.
+              {!note.error && note.text ? (
+                <span role="status" className="mt-1 block text-[12px] text-success">
+                  {note.text}
+                </span>
+              ) : null}
+            </>
+          }
+          stacked={showInput}
+          error={note.error ? note.text : undefined}
+        >
+          {showInput ? (
+            <div className="flex w-full flex-wrap items-center gap-2">
+              <Input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="Claude API key"
+                placeholder="sk-ant-..."
+                value={keyInput}
+                onChange={(event) => setKeyInput(event.target.value)}
+                onKeyDown={onKeyDown}
+                className="min-w-[200px] flex-1 font-mono text-[12.5px]"
+              />
+              <Button size="sm" disabled={busy !== null} onClick={() => void saveKey()}>
+                {busy === "save" ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
+                Save key
+              </Button>
+              {replacing ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setReplacing(false);
+                    setKeyInput("");
+                    setNote({ text: "", error: false });
+                  }}
+                >
+                  Cancel
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="success" className="font-mono">
+                <Check className="size-3" />
+                {status?.hint || "Saved"}
+              </Badge>
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void testKey()}>
+                {busy === "test" ? <LoaderCircle className="animate-spin" /> : null}
+                Test
+              </Button>
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setReplacing(true)}>
+                Change
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Remove Claude API key"
+                title="Remove Claude API key"
+                disabled={busy !== null}
+                onClick={() => void removeKey()}
+                className="text-muted-foreground hover:text-destructive"
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          )}
+        </Row>
+
+        <Row title="Model" description="Sonnet is sharper for client steering; Haiku is faster and cheaper.">
+          <Select
+            label="Coach model"
+            className="w-[224px]"
+            value={draft.model}
+            options={MODELS}
+            onChange={(value) => edit({ model: value as CoachModel })}
+          />
+        </Row>
+
+        <Row title="Check cadence" description="How often the coach checks new speech while recording.">
+          <Select
+            label="Check cadence"
+            className="w-[224px]"
+            value={intervalOptionValue(draft.interval_seconds)}
+            options={INTERVALS}
+            onChange={(value) => edit({ interval_seconds: Number(value) })}
+          />
+        </Row>
+
+        <Row title="Spend cap" description="Pauses live coaching automatically if a meeting reaches this estimate.">
+          <Select
+            label="Spend cap per meeting"
+            className="w-[224px]"
+            value={capOptionValue(draft.max_cost_usd)}
+            options={CAPS}
+            onChange={(value) => edit({ max_cost_usd: Number(value) })}
+          />
+        </Row>
+
+        <Row
+          title="Summarize meetings automatically"
+          description="Generates a summary when a live recording ends. Off means summaries run only when you click Generate."
+        >
+          <Switch
+            aria-label="Summarize meetings automatically"
+            checked={draft.auto_summarize}
+            onCheckedChange={(auto_summarize) => edit({ auto_summarize })}
+          />
+        </Row>
+      </Rows>
+    </Section>
+  );
+}

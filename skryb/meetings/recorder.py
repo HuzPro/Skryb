@@ -35,6 +35,18 @@ def _no_english() -> English | None:
     return None
 
 
+def _ignore_started(_meeting_id: str, _folder: Path, _is_file: bool) -> None:
+    return None
+
+
+def _ignore_stopping(_meeting_id: str) -> None:
+    return None
+
+
+def _ignore_saved(_old_id: str, _final_id: str, _final_folder: Path, _is_file: bool) -> None:
+    return None
+
+
 class MeetingRecorder:
     def __init__(
         self,
@@ -51,8 +63,14 @@ class MeetingRecorder:
         decode_file: Decode | None = None,
         grab_thumbnail: Grab | None = None,
         english: Callable[[], English | None] = _no_english,
+        on_session_started: Callable[[str, Path, bool], None] = _ignore_started,
+        on_session_stopping: Callable[[str], None] = _ignore_stopping,
+        on_session_saved: Callable[[str, str, Path, bool], None] = _ignore_saved,
     ) -> None:
         self._english = english
+        self._on_session_started = on_session_started
+        self._on_session_stopping = on_session_stopping
+        self._on_session_saved = on_session_saved
         self._settings = settings
         self._missing_models = missing_models
         self._make_models = make_models
@@ -72,6 +90,10 @@ class MeetingRecorder:
 
     def is_recording(self) -> bool:
         return self._current is not None
+
+    def is_recording_meeting(self, meeting_id: str) -> bool:
+        current = self._current
+        return current is not None and current.folder.name == meeting_id
 
     def recording_started(self) -> datetime | None:
         current = self._current
@@ -137,6 +159,7 @@ class MeetingRecorder:
                 raise MeetingError(f"Could not start recording: {exc}") from exc
             self._current = session
             _logger.info("Meeting recording started in %s", session.folder)
+        self._on_session_started(session.folder.name, session.folder, False)
         self._publish({"type": "started", **session.state()})
         self._on_change(True)
 
@@ -181,6 +204,7 @@ class MeetingRecorder:
                 raise MeetingError(f"Could not create the meeting folder: {exc}") from exc
             self._current = session
             _logger.info("Transcribing %s into %s", path, session.folder)
+        self._on_session_started(session.folder.name, session.folder, True)
         self._publish({"type": "started", **session.state()})
         session.begin()
 
@@ -191,7 +215,10 @@ class MeetingRecorder:
                 return
             self._current, self._last = None, session
         _logger.info("Transcribed %s into %s", session.source, session.folder)
-        self._publish(self._saved(session))
+        self._on_session_stopping(session.folder.name)
+        saved = self._saved(session)
+        self._publish(saved)
+        self._notify_saved(session, saved, is_file=True)
 
     def stop(self) -> None:
         with self._turn:
@@ -199,13 +226,22 @@ class MeetingRecorder:
                 session, self._current = self._current, None
             if session is None:
                 return
+            is_file = _is_file_session(session)
             self._last = session
-            if not _is_file_session(session):
+            if not is_file:
                 self._on_change(False)
             session.stop()
             _logger.info("Meeting saved in %s", session.folder)
+            self._on_session_stopping(session.folder.name)
             saved = self._saved(session)
         self._publish(saved)
+        self._notify_saved(session, saved, is_file=is_file)
+
+    def _notify_saved(self, session: Session | FileSession, saved: Event, *, is_file: bool) -> None:
+        old_id = str(saved.get("id", session.folder.name))
+        final_id = str(saved.get("saved_as") or old_id)
+        final_folder = Path(str(saved["folder"])) if isinstance(saved.get("folder"), str) else session.folder
+        self._on_session_saved(old_id, final_id, final_folder, is_file)
 
     def _saved(self, session: Session | FileSession) -> Event:
         """The ``saved`` event, once the folder has the name given while recording; ``saved_as`` is its new id."""

@@ -5,6 +5,7 @@ import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } 
 import { InstallBanner, InstallContext, useInstallWatch, useRestoredScroll } from "./components/install";
 import { markSvg } from "./components/mark";
 import { ConnectionBanner, LostContext, Prompts, SaveBar, Sidebar, TopBar, useAppInfo, type Mode, type NavItem } from "./components/shell";
+import { useCoachEvents } from "./lib/coach-events";
 import { useMeetingEvents } from "./lib/meeting-events";
 import { appliedAppearance, applyAppearance, applyTheme, guardClose, onRelaunch, presentWindow, runBeforeClose, setWindowIcon, showWindow, windowControls, type LaunchArgs, type Page } from "./lib/platform";
 import { prefetchPages, queryClient } from "./lib/queries";
@@ -153,6 +154,7 @@ function Shell() {
   const [chosenMode, setChosenMode] = useState<Mode>(() => modeOf(pathname) ?? "dictation");
   const mode = modeOf(pathname) ?? chosenMode;
   useMeetingEvents();
+  useCoachEvents();
   useServerEvent((name, data) => {
     if (name === "quit") {
       windowControls.close();

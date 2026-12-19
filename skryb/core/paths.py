@@ -65,6 +65,14 @@ class AppPaths:
         return self.base / "rule_counts.json"
 
     @property
+    def secrets_path(self) -> Path:
+        return self.base / "secrets.bin"
+
+    @property
+    def coach_draft_path(self) -> Path:
+        return self.base / "coach_draft.json"
+
+    @property
     def default_diagnostics_dir(self) -> Path:
         return self.base / "diagnostics"
 

@@ -210,6 +210,7 @@ def _default_settings():
         "check_for_updates": True,
         "meetings": {"folder": MEETINGS_FOLDER, "record_microphone": True, "language": "en"},
         "agents": {"enabled": False, "dictation_history": False},
+        "coach": {"enabled": True, "model": "claude-sonnet-5-5", "interval_seconds": 25, "max_cost_usd": 1.0, "auto_summarize": False},
         "show_english": True,
         "telemetry": False,
         "capture_edits": False,
@@ -657,6 +658,17 @@ class Core:
         # Each meeting's notes.md and summary.md, by meeting id; the meeting being recorded has notes here too.
         self.notes = {meeting_id: text for meeting_id in self.meetings for name, text in NOTES.items() if meeting_id.endswith(name)}
         self.summaries = {meeting_id: text for meeting_id in self.meetings for name, text in SUMMARIES.items() if meeting_id.endswith(name)}
+        self.coach_api_key = "sk-ant-mock-0000-4f2a"
+        self.coach_draft = {
+            "context": "Kickoff with the Bake Board and seed-swap group. Keep scope to the first two beds and confirm who owns the rota.",
+            "points": [
+                {"id": "p1", "text": "Confirm rota handoff into LedgerLine", "status": "open", "note": "", "entry_id": None, "entry_time": None, "manual": False},
+                {"id": "p2", "text": "Verify FormDeck sign-up names match", "status": "open", "note": "", "entry_id": None, "entry_time": None, "manual": False},
+                {"id": "p3", "text": "Clarify policy on late sign-ups this season", "status": "open", "note": "", "entry_id": None, "entry_time": None, "manual": False},
+                {"id": "p4", "text": "Lock down delivery date for the sheet", "status": "open", "note": "", "entry_id": None, "entry_time": None, "manual": False},
+            ],
+        }
+        self.coaches = self._initial_coaches()
         # Show English's model, as GET /api/translation reports it; downloaded already unless --first-run.
         self.translation = {"name": "translation", "label": "Jais-3 3.7B", "description": "Inception's Arabic model, run on the graphics card",
                             "display_size": "3.4 GB", "size": TRANSLATION_BYTES, "installed": not first_run,
@@ -816,6 +828,7 @@ class Core:
         self.live_meeting = {"id": meeting_id, "recording": True, "status": "Loading models", "device": "Headset Earphone (Jabra Evolve2 65)",
                              "warning": None, "folder": f"{self.settings['meetings']['folder']}\\{meeting_id}",
                              "started": started.isoformat(), "names": {}, "entries": [], "undoable": 0}
+        self.start_coach_for_live(meeting_id)
         self.app["meeting_recording"] = True
         self.emit("meeting", {"type": "started", **{k: v for k, v in self.live_meeting.items() if k != "recording"}})
         self.emit("app", self.app)
@@ -860,6 +873,7 @@ class Core:
                 live["names"] = {k: live["names"].get(k) or ("Me" if k.startswith("me:") else f"Speaker {int(k[5:]) + 1}") for k in keys}
                 self.emit("meeting", {"type": "entry", "id": meeting_id, "entry": entry})
                 self.english_later(meeting_id, entry)
+                self.advance_live_coach(meeting_id, index, entry)
                 at += length + rng.random()
                 index += 1
 
@@ -923,10 +937,160 @@ class Core:
             self.emit("meeting", {"type": "saved", "id": live["id"]})
 
     def move_papers(self, was: str, now: str) -> None:
-        """A renamed meeting keeps its notes and summary."""
-        for papers in (self.notes, self.summaries):
+        """A renamed meeting keeps its notes, summary and coach record."""
+        for papers in (self.notes, self.summaries, self.coaches):
             if was in papers and was != now:
-                papers[now] = papers.pop(was)
+                moved = papers.pop(was)
+                if papers is self.coaches and isinstance(moved, dict):
+                    moved["meeting_id"] = now
+                papers[now] = moved
+
+    def _initial_coaches(self) -> dict[str, dict]:
+        records: dict[str, dict] = {}
+        first_id = next(iter(self.meetings), None)
+        if first_id is not None:
+            records[first_id] = {
+                "meeting_id": first_id,
+                "status": "saved",
+                "active": False,
+                "context": "Weekly check-in with the allotment organisers. Align on plot rota and FormDeck sign-ups.",
+                "points": [
+                    {"id": "p1", "text": "Confirm rota handoff into LedgerLine", "status": "covered", "note": "Agreed Northwind sorts plots first", "entry_id": 2, "entry_time": 12.4, "manual": False},
+                    {"id": "p2", "text": "Verify FormDeck sign-up names match", "status": "partial", "note": "Marta checking tonight", "entry_id": 5, "entry_time": 34.0, "manual": False},
+                    {"id": "p3", "text": "Set final cut-off date for budget review", "status": "open", "note": "", "entry_id": None, "entry_time": None, "manual": False},
+                ],
+                "suggestions": [],
+                "dismissed": [],
+                "usage": {"checks": 4, "input_tokens": 1820, "cache_read_tokens": 3100, "cache_write_tokens": 1100, "output_tokens": 410, "estimated_cost_usd": 0.014},
+                "error": "",
+                "last_checked_at": datetime.now().isoformat(timespec="seconds"),
+                "summarizing": False,
+                "summary_error": "",
+            }
+        return records
+
+    def coach_status(self) -> dict:
+        cfg = self.settings.get("coach", {})
+        configured = bool(self.coach_api_key)
+        hint = f"{self.coach_api_key[:7]}…{self.coach_api_key[-4:]}" if configured else ""
+        enabled = bool(cfg.get("enabled", False))
+        return {
+            "enabled": enabled,
+            "configured": configured,
+            "ready": enabled and configured,
+            "hint": hint,
+            "model": cfg.get("model", "claude-sonnet-5-5"),
+            "interval_seconds": cfg.get("interval_seconds", 25),
+            "max_cost_usd": cfg.get("max_cost_usd", 1.0),
+            "auto_summarize": bool(cfg.get("auto_summarize", False)),
+        }
+
+    def empty_coach(self, meeting_id: str) -> dict:
+        return {
+            "meeting_id": meeting_id,
+            "status": "idle",
+            "active": False,
+            "context": "",
+            "points": [],
+            "suggestions": [],
+            "dismissed": [],
+            "usage": {"checks": 0, "input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0},
+            "error": "",
+            "last_checked_at": "",
+            "summarizing": False,
+            "summary_error": "",
+        }
+
+    def start_coach_for_live(self, meeting_id: str) -> None:
+        draft = copy.deepcopy(self.coach_draft)
+        has_brief = bool(draft["context"].strip() or draft["points"])
+        ready = self.coach_status()["ready"]
+        active = bool(ready and has_brief)
+        state = {
+            **self.empty_coach(meeting_id),
+            "status": "watching" if active else "idle",
+            "active": active,
+            "context": draft["context"],
+            "points": draft["points"],
+        }
+        if has_brief:
+            self.coach_draft = {"context": "", "points": []}
+            self.emit("coach", {"type": "draft", "draft": self.coach_draft})
+        self.coaches[meeting_id] = state
+        self.emit("coach", {"type": "state", "id": meeting_id, "coach": state})
+
+    def advance_live_coach(self, meeting_id: str, index: int, entry: dict) -> None:
+        state = self.coaches.get(meeting_id)
+        if state is None or not state["active"]:
+            return
+        if index == 3:
+            self._mock_coach_tick(
+                state,
+                updates=[("p1", "covered", "Northwind sorts plots into LedgerLine", entry["id"], entry["start"])],
+                suggestions=[
+                    {"id": "s1", "kind": "ask", "text": "Ask Marta if the FormDeck names line up yet.", "point_id": "p2", "created_at": datetime.now().isoformat(timespec="seconds")},
+                    {"id": "s2", "kind": "steer", "text": "Confirm who owns the final delivery date.", "point_id": "p4", "created_at": datetime.now().isoformat(timespec="seconds")},
+                ],
+                cost=0.008,
+            )
+        elif index == 6:
+            self._mock_coach_tick(
+                state,
+                updates=[("p2", "partial", "Marta checking FormDeck tonight", entry["id"], entry["start"])],
+                suggestions=[
+                    {"id": "s2", "kind": "steer", "text": "Confirm who owns the final delivery date.", "point_id": "p4", "created_at": datetime.now().isoformat(timespec="seconds")},
+                    {"id": "s3", "kind": "watch", "text": "Late sign-up rules have not been settled yet.", "point_id": "p3", "created_at": datetime.now().isoformat(timespec="seconds")},
+                ],
+                cost=0.006,
+            )
+        elif index == 9:
+            self._mock_coach_tick(
+                state,
+                updates=[("p3", "covered", "Kept to the first two beds this season", entry["id"], entry["start"])],
+                suggestions=[
+                    {"id": "s4", "kind": "ask", "text": "Pin down an exact time for tomorrow's sheet.", "point_id": "p4", "created_at": datetime.now().isoformat(timespec="seconds")},
+                ],
+                cost=0.006,
+            )
+
+    def _mock_coach_tick(self, state: dict, updates: list, suggestions: list, cost: float) -> None:
+        by_id = {point["id"]: point for point in state["points"]}
+        for point_id, status, note, entry_id, entry_time in updates:
+            point = by_id.get(point_id)
+            if point and not point["manual"]:
+                point["status"] = status
+                point["note"] = note
+                point["entry_id"] = entry_id
+                point["entry_time"] = entry_time
+        dismissed = set(state["dismissed"])
+        state["suggestions"] = [item for item in suggestions if item["text"].casefold() not in dismissed]
+        state["usage"]["checks"] += 1
+        state["usage"]["estimated_cost_usd"] = round(state["usage"]["estimated_cost_usd"] + cost, 4)
+        state["last_checked_at"] = datetime.now().isoformat(timespec="seconds")
+        self.emit("coach", {"type": "state", "id": state["meeting_id"], "coach": state})
+
+    def mock_generate_summary(self, meeting_id: str) -> None:
+        state = self.coaches.setdefault(meeting_id, self.empty_coach(meeting_id))
+        state["summarizing"] = True
+        state["summary_error"] = ""
+        self.emit("coach", {"type": "summary", "id": meeting_id, "status": "generating", "error": ""})
+
+        def finish() -> None:
+            with self.lock:
+                self.summaries[meeting_id] = (
+                    "## Overview\n\n"
+                    "The team aligned on Bake Board plot allocation, the LedgerLine rota handoff, and season sign-up rules.\n\n"
+                    "## Decisions\n\n"
+                    "- Northwind handles plot sorting first; BRIGHTLINE receives the finished rota.\n"
+                    "- Late sign-ups remain paused for this season, keeping scope to the first two beds.\n\n"
+                    "## Action items\n\n"
+                    "- **Marta:** Verify FormDeck sign-up names tonight.\n"
+                    "- **Speaker 2:** Share the updated sign-up sheet by tomorrow.\n"
+                )
+                state["summarizing"] = False
+                self.emit("coach", {"type": "summary", "id": meeting_id, "status": "ready", "error": ""})
+
+        self.later(1.0, finish)
 
     def search_meetings(self, text: str, limit: int) -> dict:
         """Every saved meeting's hits, taken a meeting at a time so the best few come from several meetings."""
@@ -969,7 +1133,16 @@ class Core:
             with self.lock:
                 self.meeting_status("Saved")
                 self.meetings[live["id"]] = {key: live[key] for key in ("folder", "started", "names", "entries")}
-                self.emit("meeting", self.saved_event(live))
+                event = self.saved_event(live)
+                final_id = event.get("saved_as", live["id"])
+                coach = self.coaches.get(final_id)
+                if coach is not None:
+                    coach["active"] = False
+                    coach["status"] = "saved"
+                    self.emit("coach", {"type": "state", "id": final_id, "coach": coach})
+                self.emit("meeting", event)
+                if self.coach_status()["ready"] and self.coach_status()["auto_summarize"]:
+                    self.mock_generate_summary(final_id)
 
         self.later(1.5, saved)
 
@@ -1124,6 +1297,7 @@ class Handler(BaseHTTPRequestHandler):
             core.translation["download"] = {"state": "downloading", "bytes_done": 0, "bytes_total": TRANSLATION_BYTES, "error": ""}
         self._send(200, {"changes": changes, "engine_reload_started": reload})
         core.emit("settings", draft)
+        core.emit("coach", {"type": "status", "status": core.coach_status()})
         if reload:
             core.load_engine(draft["model_size"])
 
@@ -1436,6 +1610,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(204)
             else:
                 self._send(200, {"text": core.notes.get(rest[0], "")})
+        elif len(rest) >= 2 and rest[1] == "coach":
+            self._meeting_coach(method, rest[0], rest[2:])
         elif len(rest) == 2 and rest[1] == "english":
             meeting = live if live and live["id"] == rest[0] else core.meetings.get(rest[0])
             if meeting is None:
@@ -1461,6 +1637,107 @@ class Handler(BaseHTTPRequestHandler):
         command = "C:\\Users\\dana\\AppData\\Local\\Programs\\Skryb\\python\\skryb-cli.exe"
         config = json.dumps({"mcpServers": {"skryb": {"command": command, "args": ["mcp"]}}}, indent=2)
         self._send(200, {"command": command, "args": ["mcp"], "config_json": config, "command_line": f'"{command}" mcp'})
+
+    def _coach(self, method, rest, query) -> None:
+        core = self.core
+        if rest == ["status"] and method == "GET":
+            self._send(200, core.coach_status())
+        elif rest == ["api-key"] and method == "PUT":
+            key = str((self._body() or {}).get("key", "")).strip()
+            if not key:
+                self._error(400, "Paste your Claude API key first.")
+                return
+            core.coach_api_key = key
+            status = core.coach_status()
+            core.emit("coach", {"type": "status", "status": status})
+            self._send(200, status)
+        elif rest == ["api-key"] and method == "DELETE":
+            core.coach_api_key = ""
+            status = core.coach_status()
+            core.emit("coach", {"type": "status", "status": status})
+            self._send(200, status)
+        elif rest == ["test"] and method == "POST":
+            if not core.coach_api_key:
+                self._error(400, "Save your Claude API key first.")
+                return
+            self._send(200, {"message": f"Connected to Claude ({core.coach_status()['model']})."})
+        elif rest == ["draft"] and method == "GET":
+            self._send(200, core.coach_draft)
+        elif rest == ["draft"] and method == "PUT":
+            body = self._body() or {}
+            core.coach_draft = {"context": str(body.get("context", "")), "points": list(body.get("points", []))}
+            core.emit("coach", {"type": "draft", "draft": core.coach_draft})
+            self._send(200, core.coach_draft)
+        else:
+            self._error(404, "Not found.")
+
+    def _meeting_coach(self, method: str, meeting_id: str, sub: list[str]) -> None:
+        core = self.core
+        live = core.live_meeting
+        exists = meeting_id in core.meetings or (live and live["id"] == meeting_id)
+        if not exists:
+            self._error(404, "That meeting is no longer in the meetings folder.")
+            return
+        state = core.coaches.setdefault(meeting_id, core.empty_coach(meeting_id))
+        if not sub and method == "GET":
+            self._send(200, state)
+        elif sub == ["brief"] and method == "PUT":
+            body = self._body() or {}
+            state["context"] = str(body.get("context", ""))
+            state["points"] = list(body.get("points", []))
+            core.emit("coach", {"type": "state", "id": meeting_id, "coach": state})
+            self._send(200, state)
+        elif len(sub) == 3 and sub[0] == "points" and sub[2] == "status" and method == "POST":
+            status = str((self._body() or {}).get("status", "open"))
+            for point in state["points"]:
+                if point["id"] == sub[1]:
+                    point["status"] = status
+                    point["manual"] = True
+            core.emit("coach", {"type": "state", "id": meeting_id, "coach": state})
+            self._send(200, state)
+        elif len(sub) == 3 and sub[0] == "suggestions" and sub[2] == "dismiss" and method == "POST":
+            kept = []
+            for item in state["suggestions"]:
+                if item["id"] == sub[1]:
+                    state["dismissed"].append(item["text"].casefold())
+                else:
+                    kept.append(item)
+            state["suggestions"] = kept
+            core.emit("coach", {"type": "state", "id": meeting_id, "coach": state})
+            self._send(200, state)
+        elif sub == ["nudge"] and method == "POST":
+            state["active"] = True
+            state["status"] = "watching"
+            core._mock_coach_tick(
+                state,
+                updates=[],
+                suggestions=[
+                    {"id": f"s{len(state['suggestions']) + 10}", "kind": "ask", "text": "Ask when the final rota sheet lands in LedgerLine.", "point_id": "p4", "created_at": datetime.now().isoformat(timespec="seconds")},
+                ],
+                cost=0.005,
+            )
+            self._send(200, state)
+        elif sub == ["pause"] and method == "POST":
+            state["active"] = False
+            state["status"] = "paused"
+            core.emit("coach", {"type": "state", "id": meeting_id, "coach": state})
+            self._send(200, state)
+        elif sub == ["resume"] and method == "POST":
+            state["active"] = True
+            state["status"] = "watching"
+            core.emit("coach", {"type": "state", "id": meeting_id, "coach": state})
+            self._send(200, state)
+        elif sub == ["summary"] and method == "POST":
+            if self._busy(meeting_id):
+                self._error(400, "Stop the meeting before generating its summary.")
+                return
+            if not core.coach_status()["configured"]:
+                self._error(400, "Add your Claude API key in Settings -> General first.")
+                return
+            core.mock_generate_summary(meeting_id)
+            self._send(202, {"started": True})
+        else:
+            self._error(404, "Not found.")
 
     def _busy(self, meeting_id: str) -> bool:
         live = self.core.live_meeting

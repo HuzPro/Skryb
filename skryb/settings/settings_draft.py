@@ -53,6 +53,12 @@ class SettingsDraft:
     # The MCP server reads both at every call, so neither needs a rebuild.
     agents_enabled: bool = False
     agents_dictation_history: bool = False
+    # Read dynamically by the meeting coach, so none of them needs a rebuild.
+    coach_enabled: bool = False
+    coach_model: str = "claude-sonnet-5-5"
+    coach_interval_seconds: int = 25
+    coach_max_cost_usd: float = 1.0
+    coach_auto_summarize: bool = False
     # Read where lines are shown or a meeting starts; switching it on downloads the model.
     show_english: bool = False
     # Read as each event arrives, so switching it off stops recording at once.

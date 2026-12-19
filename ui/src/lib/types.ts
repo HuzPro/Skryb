@@ -44,6 +44,16 @@ export interface AgentSettings {
   dictation_history: boolean;
 }
 
+export type CoachModel = "claude-sonnet-5-5" | "claude-haiku-5-5";
+
+export interface CoachSettings {
+  enabled: boolean;
+  model: CoachModel;
+  interval_seconds: number;
+  max_cost_usd: number;
+  auto_summarize: boolean;
+}
+
 export interface Settings {
   model_size: string;
   language: string;
@@ -65,6 +75,7 @@ export interface Settings {
   check_for_updates: boolean;
   meetings: MeetingSettings;
   agents: AgentSettings;
+  coach: CoachSettings;
   /** Arabic lines in meetings and History show their English and a gloss under each word; on downloads the model. */
   show_english: boolean;
   /** Off until asked for: which pages, controls and settings are used, kept on this computer. */
@@ -420,3 +431,71 @@ export interface SaveResult {
   changes: ChangeSet;
   engine_reload_started: boolean;
 }
+
+export type CoachPointStatus = "open" | "partial" | "covered";
+export type CoachSuggestionKind = "ask" | "steer" | "watch";
+export type CoachRunStatus = "idle" | "watching" | "thinking" | "paused" | "cap_reached" | "error" | "saved";
+
+export interface CoachPoint {
+  id: string;
+  text: string;
+  status: CoachPointStatus;
+  note: string;
+  entry_id: number | null;
+  entry_time: number | null;
+  manual: boolean;
+}
+
+export interface CoachSuggestion {
+  id: string;
+  kind: CoachSuggestionKind;
+  text: string;
+  point_id: string | null;
+  created_at: string;
+}
+
+export interface CoachUsage {
+  checks: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface CoachBrief {
+  context: string;
+  points: CoachPoint[];
+}
+
+export interface CoachStatus {
+  enabled: boolean;
+  configured: boolean;
+  ready: boolean;
+  hint: string;
+  model: CoachModel;
+  interval_seconds: number;
+  max_cost_usd: number;
+  auto_summarize: boolean;
+}
+
+export interface CoachState {
+  meeting_id: string;
+  status: CoachRunStatus;
+  active: boolean;
+  context: string;
+  points: CoachPoint[];
+  suggestions: CoachSuggestion[];
+  dismissed: string[];
+  usage: CoachUsage;
+  error: string;
+  last_checked_at: string;
+  summarizing: boolean;
+  summary_error: string;
+}
+
+export type CoachEvent =
+  | { type: "status"; status: CoachStatus }
+  | { type: "draft"; draft: CoachBrief }
+  | { type: "state"; id: string; coach: CoachState }
+  | { type: "summary"; id: string; status: "generating" | "ready" | "error"; error: string };

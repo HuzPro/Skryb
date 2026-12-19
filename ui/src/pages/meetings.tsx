@@ -3,6 +3,7 @@ import { ArrowDown, ArrowLeft, Circle, CircleAlert, Download, Ellipsis, FileAudi
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { EnglishStatus } from "../components/english";
+import { BriefEditorCard, LiveCoachCard, SavedCoachCard } from "../components/meeting-coach";
 import { NotesCard } from "../components/meeting-notes";
 import { MeetingSearchResults, useMeetingSearch } from "../components/meeting-search";
 import { formatGigabytes } from "../components/models";
@@ -615,7 +616,7 @@ function MeetingLayout({
             {warning}
           </div>
         ) : null}
-        <div className="meeting-columns flex min-h-0 flex-1 flex-col gap-3 @min-[960px]:grid @min-[960px]:grid-cols-[minmax(0,1fr)_380px] @min-[960px]:grid-rows-[minmax(0,1fr)]">
+        <div className="meeting-columns flex min-h-0 flex-1 flex-col gap-3 @min-[960px]:grid @min-[960px]:grid-cols-[minmax(0,1fr)_380px] @min-[1280px]:grid-cols-[minmax(0,1fr)_420px] @min-[960px]:grid-rows-[minmax(0,1fr)]">
           <div className="order-2 flex min-h-0 flex-1 flex-col @min-[960px]:order-1">{transcript}</div>
           <aside className="meeting-aside order-1 flex flex-col gap-3 overflow-y-auto @min-[960px]:order-2">{aside}</aside>
         </div>
@@ -829,7 +830,15 @@ export function MeetingHomePage() {
       }
       aside={
         <>
-          {live ? <NotesCard key={live.started} meetingId={live.id} recordingSince={running && !file ? live.started : null} /> : null}
+          {!live ? <BriefEditorCard /> : null}
+          {live && !file ? (
+            live.status === "Saved" ? (
+              <SavedCoachCard key={`coach-${live.id}`} meetingId={live.id} />
+            ) : (
+              <LiveCoachCard key={`coach-${live.started}`} meetingId={live.id} />
+            )
+          ) : null}
+          {live ? <NotesCard key={`notes-${live.started}`} meetingId={live.id} recordingSince={running && !file ? live.started : null} withSummary={live.status === "Saved"} /> : null}
           {live ? <SpeakersCard transcript={transcript} meetingId={live.id} focusKey={focusKey} editable={live.status === "Saved"} /> : null}
           {/* Narrow windows leave the transcript the room: the header already says what is recording. */}
           <Card className={cn("px-4 py-4", live && "max-[1199px]:hidden")}>
@@ -947,7 +956,8 @@ export function SavedMeetingPage() {
       transcript={<SavedTranscript transcript={transcript} meetingId={id} onNameClick={(key) => setFocusKey({ key, at: Date.now() })} empty="Nothing was said in this meeting." />}
       aside={
         <>
-          <NotesCard key={id} meetingId={id} recordingSince={null} withSummary />
+          <SavedCoachCard key={`coach-${id}`} meetingId={id} />
+          <NotesCard key={`notes-${id}`} meetingId={id} recordingSince={null} withSummary />
           <SpeakersCard transcript={transcript} meetingId={id} focusKey={focusKey} editable />
           <Card className="px-4 py-4 max-[1199px]:hidden">
             <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Meeting</h2>

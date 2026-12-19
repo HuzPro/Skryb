@@ -206,8 +206,12 @@ from skryb.translation.service import TranslationService
 from skryb.tray.app import SystemTrayApp
 from skryb.tray.shown_in_tray import keep_tray_icon_shown_in_background
 from skryb.tray.win32_tray_adapter import build_win32_tray_adapter
+from skryb.coach.coordinator import CoachCoordinator
+from skryb.coach.models import coach_settings_from
+from skryb.coach.secrets import SecretStore
 from skryb.ui.api_handlers import CoreApi, ShortcutCapture, app_version, open_with_shell
 from skryb.ui.api_server import ApiServer
+from skryb.ui.coach_handlers import CoachApi
 from skryb.ui.intelligence_handlers import IntelligenceApi, live_meeting_folder
 from skryb.ui.launcher import ShellLauncher
 from skryb.ui.meeting_handlers import MeetingApi
@@ -1203,6 +1207,9 @@ def _build_meetings(
     publish: Callable[[dict[str, object]], None],
     on_change: Callable[[bool], None],
     english: Callable[[], English | None],
+    on_session_started: Callable[[str, Path, bool], None] = lambda _id, _folder, _is_file: None,
+    on_session_stopping: Callable[[str], None] = lambda _id: None,
+    on_session_saved: Callable[[str, str, Path, bool], None] = lambda _old, _new, _folder, _is_file: None,
 ) -> tuple[MeetingRecorder, MeetingModelFiles]:
     """Meeting recording, sharing dictation's Qwen3-ASR when dictation has it loaded."""
     meeting_only = build_hf_model_manager(
@@ -1253,6 +1260,9 @@ def _build_meetings(
         people=paths.people_path,
         on_change=on_change,
         english=english,
+        on_session_started=on_session_started,
+        on_session_stopping=on_session_stopping,
+        on_session_saved=on_session_saved,
     )
     return recorder, files
 
@@ -1625,12 +1635,27 @@ def build_app(
         app.meeting_recording_changed(recording)
         api.publish_app_info()
 
+    coach = CoachCoordinator(
+        secrets=SecretStore(paths.secrets_path),
+        draft_path=paths.coach_draft_path,
+        settings=functools.partial(coach_settings_from, config),
+        meetings_folder=lambda: meeting_settings_from(config).folder,
+        publish=functools.partial(api_server.hub.publish, "coach"),
+    )
+
+    def publish_meeting_event(event: dict[str, object]) -> None:
+        api_server.hub.publish("meeting", event)
+        coach.on_meeting_event(event)
+
     meetings, meeting_files = _build_meetings(
         config, paths, registry, hardware_detector, license_policy, download_manager,
         settings_service, record_and_transcribe_use_case,
-        publish=functools.partial(api_server.hub.publish, "meeting"),
+        publish=publish_meeting_event,
         on_change=meeting_changed,
         english=functools.partial(english_for_meetings, config, translation),
+        on_session_started=coach.on_meeting_started,
+        on_session_stopping=coach.on_meeting_stopping,
+        on_session_saved=coach.on_meeting_saved,
     )
 
     def explain_meeting_problem(message: str) -> None:
@@ -1688,6 +1713,12 @@ def build_app(
             MeetingLibrary(lambda: meeting_settings_from(config).folder),
             folder=lambda: meeting_settings_from(config).folder,
             live_folder=functools.partial(live_meeting_folder, meetings),
+        ),
+        coach=CoachApi(
+            coach,
+            folder=lambda: meeting_settings_from(config).folder,
+            live_folder=functools.partial(live_meeting_folder, meetings),
+            is_recording=meetings.is_recording_meeting,
         ),
     )
     # For `skryb transcribe`, which hands a file to this copy; removed on quit.
@@ -1769,7 +1800,7 @@ def build_app(
         ),
         download_manager=download_manager,
         owned_disposables=tuple(
-            item for item in (meetings, overlay, notice, ducking, history_pruner, updater, translation, app_address)
+            item for item in (meetings, coach, overlay, notice, ducking, history_pruner, updater, translation, app_address)
             if item is not None
         ),
     )

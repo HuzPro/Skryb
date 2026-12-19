@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import { api, errorText } from "../lib/api";
@@ -6,6 +7,7 @@ import { inTurn } from "../lib/draft";
 import { markdownBlocks, type Block, type Span } from "../lib/markdown";
 import { joinLines, noteForHit, parseNotes, pasteLines, serializeNotes, splitLine, withText, type Caret, type NoteLine, type Notes } from "../lib/notes";
 import { onBeforeClose } from "../lib/platform";
+import { queries } from "../lib/queries";
 import type { DictionarySave } from "../lib/store";
 import { cn } from "../lib/utils";
 import { SaveCue } from "../pages/dictionary";
@@ -13,6 +15,7 @@ import { formatDuration } from "../pages/history";
 import { useMeetingPlayer } from "../pages/meeting-player";
 import { Card, InlineError } from "./parts";
 import { useOpenTranscript, type Landing } from "./transcript-tools";
+import { Button } from "./ui/button";
 
 /** Notes go to the core this long after the last change, so a burst of typing is one save. */
 const SAVE_DELAY_MS = 600;
@@ -160,14 +163,36 @@ const TABS: { value: Tab; label: string }[] = [
  * time once something has been played, or not at all. A saved summary sits behind a second tab.
  */
 export function NotesCard({ meetingId, recordingSince, withSummary = false, className }: { meetingId: string; recordingSince: string | null; withSummary?: boolean; className?: string }) {
+  const client = useQueryClient();
   const { notes, edit, save, retry, problem } = useNotes(meetingId);
   const summary = useSummary(meetingId, withSummary);
+  const coachStatus = useQuery({ ...queries.coachStatus, enabled: withSummary }).data;
+  const coachState = useQuery({ ...queries.meetingCoach(meetingId), enabled: withSummary }).data;
+  const [summaryRequestError, setSummaryRequestError] = useState("");
+  const [startingSummary, setStartingSummary] = useState(false);
   const transcript = useOpenTranscript();
   const player = useMeetingPlayer();
   const location = useLocation();
   const landing = (location.state as Landing | null)?.note;
   const [picked, setPicked] = useState<Tab | null>(null);
   const tab: Tab = summary ? (picked ?? (landing ? "notes" : "summary")) : "notes";
+  const summarizing = startingSummary || (coachState?.summarizing ?? false);
+  const summaryError = summaryRequestError || coachState?.summary_error || "";
+  const canSummarize = withSummary && (coachStatus?.configured ?? false);
+
+  const generateSummary = async () => {
+    setSummaryRequestError("");
+    setStartingSummary(true);
+    try {
+      await api.post(`/api/meetings/${encodeURIComponent(meetingId)}/coach/summary`);
+      setPicked("summary");
+      void client.invalidateQueries({ queryKey: ["meeting-coach", meetingId] });
+    } catch (error) {
+      setSummaryRequestError(errorText(error));
+    } finally {
+      setStartingSummary(false);
+    }
+  };
   const body = useRef<HTMLDivElement>(null);
   const caret = useRef<Caret | null>(null);
   const lines = notes?.lines ?? [];
@@ -266,12 +291,27 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
         ) : (
           <h2 className="text-[13px] font-semibold text-muted-foreground">Notes</h2>
         )}
-        {tab === "notes" ? (
-          <span className="ml-auto flex min-w-0 items-center">
-            <SaveCue save={save} onRetry={retry} />
-          </span>
-        ) : null}
+        <div className="ml-auto flex min-w-0 items-center gap-2">
+          {tab === "notes" ? <SaveCue save={save} onRetry={retry} /> : null}
+          {canSummarize && (!summary || tab === "summary") ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={summarizing}
+              onClick={() => void generateSummary()}
+              className="h-6 px-2 text-[11.5px]"
+            >
+              {summarizing ? <LoaderCircle className="animate-spin" /> : summary ? <RefreshCw /> : <Sparkles />}
+              {summarizing ? "Summarizing…" : summary ? "Regenerate" : "Generate summary"}
+            </Button>
+          ) : null}
+        </div>
       </div>
+      {summaryError ? (
+        <div className="px-4 pb-2">
+          <InlineError>{summaryError}</InlineError>
+        </div>
+      ) : null}
       {tab === "summary" ? (
         <div role="tabpanel" id="meeting-tab-panel" aria-labelledby="meeting-tab-summary" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto px-4 pt-1 pb-4 outline-none">
           <Markdown text={summary} />

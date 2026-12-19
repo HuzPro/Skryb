@@ -117,6 +117,7 @@ class Rig:
         on_save: Callable[[ChangeSet], None] | None = None,
         updates: Any = None,
         engine_device: Callable[[], tuple[str | None, str | None]] = lambda: (None, None),
+        coach: Callable[[Any, EventHub], Any] | None = None,
     ) -> None:
         self.config = FakeConfig({
             "transcription.model_size": PARAKEET,
@@ -195,6 +196,7 @@ class Rig:
                 self.telemetry_path,
                 enabled=lambda: self.config.get("telemetry.enabled", False) is True,
             ),
+            coach=coach(self.config, self.hub) if coach is not None else None,
         ).serve_on(self.server)
 
     def _count_stop(self) -> None:

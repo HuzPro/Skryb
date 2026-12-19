@@ -24,6 +24,7 @@ from skryb.core.json_config_adapter import (
     load_json_object,
 )
 from skryb.core.state_machine import AppState, AppStateMachine
+from skryb.coach.models import coach_settings_from
 from skryb.meetings.storage import meeting_settings_from
 from skryb.hotkeys.bindings import (
     bindings_to_config,
@@ -319,6 +320,7 @@ class SettingsService:
             agents_enabled=self._config.get("agents.enabled", False) is True,
             agents_dictation_history=self._config.get("agents.dictation_history", False) is True,
             **self._meeting_fields(),
+            **self._coach_fields(),
         )
 
     def _theme(self) -> str:
@@ -331,6 +333,16 @@ class SettingsService:
             "meetings_folder": str(meetings.folder),
             "meetings_record_microphone": meetings.record_microphone,
             "meetings_language": meetings.language,
+        }
+
+    def _coach_fields(self) -> dict[str, str | bool | int | float]:
+        coach = coach_settings_from(self._config)
+        return {
+            "coach_enabled": coach.enabled,
+            "coach_model": coach.model,
+            "coach_interval_seconds": coach.interval_seconds,
+            "coach_max_cost_usd": coach.max_cost_usd,
+            "coach_auto_summarize": coach.auto_summarize,
         }
 
     def apply_draft(self, draft: SettingsDraft) -> ChangeSet:
@@ -359,6 +371,11 @@ class SettingsService:
         self._config.set("meetings.language", draft.meetings_language)
         self._config.set("agents.enabled", draft.agents_enabled)
         self._config.set("agents.dictation_history", draft.agents_dictation_history)
+        self._config.set("coach.enabled", draft.coach_enabled)
+        self._config.set("coach.model", draft.coach_model)
+        self._config.set("coach.interval_seconds", draft.coach_interval_seconds)
+        self._config.set("coach.max_cost_usd", draft.coach_max_cost_usd)
+        self._config.set("coach.auto_summarize", draft.coach_auto_summarize)
         self._config.set("translation.show_english", draft.show_english)
         self._config.set("telemetry.enabled", draft.telemetry)
         self._config.set("ui.theme", draft.theme)

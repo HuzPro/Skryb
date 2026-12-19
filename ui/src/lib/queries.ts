@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, QueryClient, queryOptions } from "@tanstack/react-query";
 import { api } from "./api";
-import type { AgentSetup, AppInfo, Dictionary, Engines, HistoryEntry, HistoryUsage, LiveMeeting, MeetingOverview, MeetingSearch, Microphone, Model, Settings, TelemetryStatus } from "./types";
+import type { AgentSetup, AppInfo, CoachBrief, CoachState, CoachStatus, Dictionary, Engines, HistoryEntry, HistoryUsage, LiveMeeting, MeetingOverview, MeetingSearch, Microphone, Model, Settings, TelemetryStatus } from "./types";
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: Infinity, retry: 1, refetchOnWindowFocus: false } },
@@ -28,6 +28,14 @@ export const queries = {
   // Its own copy of the counts, read once: what orders controls by use must not move them while the window is open.
   usageOrder: queryOptions({ queryKey: ["telemetry", "order"], queryFn: () => api.get<TelemetryStatus>("/api/telemetry") }),
   agentSetup: queryOptions({ queryKey: ["agent-setup"], queryFn: () => api.get<AgentSetup>("/api/agents/setup") }),
+  coachStatus: queryOptions({ queryKey: ["coach-status"], queryFn: () => api.get<CoachStatus>("/api/coach/status") }),
+  coachDraft: queryOptions({ queryKey: ["coach-draft"], queryFn: () => api.get<CoachBrief>("/api/coach/draft") }),
+  meetingCoach: (id: string) =>
+    queryOptions({
+      queryKey: ["meeting-coach", id],
+      queryFn: () => api.get<CoachState>(`/api/meetings/${encodeURIComponent(id)}/coach`),
+      staleTime: 0,
+    }),
   // Asked again each time: a meeting saved since the last search has lines the old answer lacks.
   meetingSearch: (search: string, limit: number) =>
     queryOptions({
@@ -61,6 +69,8 @@ export function prefetchPages(client: QueryClient): void {
   void client.prefetchQuery(queries.dictionary);
   void client.prefetchQuery(queries.meetings);
   void client.prefetchQuery(queries.liveMeeting);
+  void client.prefetchQuery(queries.coachStatus);
+  void client.prefetchQuery(queries.coachDraft);
   void client.prefetchInfiniteQuery(queries.historyList(""));
   void client.prefetchQuery(queries.usage);
   const model = client.getQueryData<Settings>(["settings"])?.model_size;

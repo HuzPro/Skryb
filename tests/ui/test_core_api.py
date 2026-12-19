@@ -30,7 +30,7 @@ _SETTINGS_KEYS = {
     "question_marks", "capture_content", "input_device", "boost_quiet_speech",
     "hotkey_bindings", "double_tap_locks_hold", "recording",
     "history_retention_days", "paste_method_overrides", "check_for_updates", "meetings", "theme", "appearance",
-    "colourways", "show_english", "telemetry", "capture_edits", "agents",
+    "colourways", "show_english", "telemetry", "capture_edits", "agents", "coach",
 }
 _RECORDING_KEYS = {
     "warn_when_silent", "preferred_devices", "cues_enabled", "cue_volume",
@@ -119,6 +119,13 @@ def test_the_app_and_its_settings_answer_in_the_contracts_shapes(rig: Rig) -> No
     assert set(settings["recording"]) == _RECORDING_KEYS
     assert set(settings["meetings"]) == {"folder", "record_microphone", "language"}
     assert settings["agents"] == {"enabled": False, "dictation_history": False}
+    assert settings["coach"] == {
+        "enabled": False,
+        "model": "claude-sonnet-5-5",
+        "interval_seconds": 25,
+        "max_cost_usd": 1.0,
+        "auto_summarize": False,
+    }
     assert settings["model_size"] == PARAKEET
     assert settings["output_mode"] == "direct_paste"
     assert all(set(binding) == {"keys", "mode", "action"} for binding in settings["hotkey_bindings"])

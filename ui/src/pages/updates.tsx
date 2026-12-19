@@ -3,6 +3,7 @@ import { ArrowLeft, FileDown, FileUp, FolderOpen, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { AgentAccess } from "../components/agents";
+import { MeetingCoachSettings } from "../components/coach-settings";
 import { installDescription, installTitle, useInstall } from "../components/install";
 import { PAGE_TITLE, PageBody, ProgressBar, Row, Rows, Section, Segmented, TwoColumnGrid } from "../components/parts";
 import { useAppInfo } from "../components/shell";
@@ -282,6 +283,7 @@ export function SettingsPage() {
     <PageBody>
       {tabs}
       <TwoColumnGrid>
+      <div>
       <Section title="Appearance">
         <Rows>
           <Row title="Mode">
@@ -308,7 +310,6 @@ export function SettingsPage() {
         </Rows>
       </Section>
 
-      <div>
       <Section title="Updates">
         <Rows>
           <Row
@@ -367,6 +368,10 @@ export function SettingsPage() {
           </Row>
         </Rows>
       </Section>
+      </div>
+
+      <div>
+      <MeetingCoachSettings />
       </div>
       </TwoColumnGrid>
     </PageBody>
