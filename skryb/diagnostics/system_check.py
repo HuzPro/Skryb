@@ -10,6 +10,7 @@ from typing import Literal
 
 from skryb.diagnostics.doctor import GB, native_engine_supports
 from skryb.transcription.engine_types import HardwareProfile
+from skryb.transcription.model_info import ModelInfo, default_model_for
 
 Status = Literal["ok", "warning", "blocker", "absent", "pending"]
 
@@ -26,6 +27,14 @@ class Check:
     value: str
     status: Status
     detail: str = ""
+
+
+@dataclass(frozen=True)
+class ModelFit:
+    recommended: bool = False
+    # Why this model cannot be used on this PC, and what to do about it; both empty when it can.
+    reason: str = ""
+    fix: str = ""
 
 
 def graphics_check(hardware: HardwareProfile | None) -> Check:
@@ -99,3 +108,34 @@ def shortcut_check(shown: str, problem: str) -> Check:
     if problem:
         return Check("shortcut", title, shown or "Not set", "blocker", problem)
     return Check("shortcut", title, shown, "ok", "Free: none of Skryb's other shortcuts uses these keys.")
+
+
+def model_fit(
+    model: ModelInfo,
+    hardware: HardwareProfile | None,
+    *,
+    runs_here: bool,
+    models_dir: Path | None,
+    free_bytes: int | None,
+) -> ModelFit:
+    """Whether *model* is this PC's pick, or why it cannot be used here and what to do instead."""
+    if hardware is None:
+        return ModelFit()
+    pick = default_model_for(hardware.kind)
+    if not runs_here:
+        where = hardware.device_name or "the processor alone"
+        needs = f" It needs: {model.needs[:1].lower()}{model.needs[1:]}." if model.needs else ""
+        return ModelFit(
+            reason=f"No engine for this model runs on {where}.{needs}",
+            fix=f"Use {pick}, which runs on this PC.",
+        )
+    download = model.size_mb * 1_000_000
+    if models_dir is not None and free_bytes is not None and free_bytes < download + RESERVE_BYTES:
+        return ModelFit(
+            reason=(
+                f"Downloads {download / GB:.1f} GB and Skryb keeps {RESERVE_BYTES // GB} GB free afterwards, "
+                f"but only {free_bytes / GB:.1f} GB is free at {models_dir}."
+            ),
+            fix="Free up space on that drive, or pick a smaller model.",
+        )
+    return ModelFit(recommended=model.name == pick)

@@ -119,6 +119,10 @@ export interface Model {
   tier?: string | null;
   /** Roughly what it needs to run well. */
   needs?: string | null;
+  /** First-run setup only: the model picked for this PC's hardware. */
+  recommended?: boolean;
+  /** First-run setup only: why this PC cannot use the model, and what to do about it. */
+  blocked?: { reason: string; fix: string } | null;
   download: null | { state: DownloadState; bytes_done: number; bytes_total: number; error: string };
 }
 

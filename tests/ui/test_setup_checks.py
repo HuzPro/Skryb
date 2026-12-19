@@ -1,14 +1,19 @@
-"""First-run setup's system check, through the API a shell would call."""
+"""First-run setup's system check and model fit, through the API a shell would call."""
 
 from pathlib import Path
 from types import SimpleNamespace
 
 from skryb.diagnostics import doctor
 from skryb.diagnostics.doctor import GB, run_doctor
+from skryb.diagnostics.system_check import model_fit
 from skryb.transcription.engine_types import HardwareProfile
+from skryb.transcription.model_info import ALL_MODELS
 from tests.fakes.hardware import FakeHardwareDetector
+from tests.ui.rig import PARAKEET
 
+SMALL, LARGE = "phonon-2.5-english", "qwen3-asr-1.7b"
 OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 7800 XT", gfx_arch="gfx1101")
+NO_GPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None)
 NPU_LAPTOP = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, npu="FD3E")
 
 
@@ -18,6 +23,10 @@ def _checks(rig, **choices) -> dict[str, dict]:
     status, answer = rig.call("POST", "/api/setup/check", body)
     assert status == 200
     return {check["id"]: check for check in answer["checks"]}
+
+
+def _models(rig) -> dict[str, dict]:
+    return {model["name"]: model for model in rig.call("GET", "/api/models")[1]}
 
 
 def test_every_row_states_its_real_value_on_a_pc_where_nothing_is_wrong(make_rig, tmp_path) -> None:
@@ -104,6 +113,39 @@ def test_choices_the_core_cannot_read_are_refused(make_rig) -> None:
     rig = make_rig(first_run=True, installed=())
 
     assert rig.call("POST", "/api/setup/check", {"bindings": "ctrl+m"})[0] == 400
+
+
+def test_setup_marks_the_model_picked_for_this_pc_and_only_that_one(make_rig, tmp_path) -> None:
+    gpu = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path))
+    no_gpu = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path, hardware=FakeHardwareDetector(NO_GPU)))
+
+    assert [name for name, model in gpu.items() if model["recommended"]] == [PARAKEET]
+    assert [name for name, model in no_gpu.items() if model["recommended"]] == [SMALL]
+
+
+def test_a_model_no_engine_can_run_here_says_why_and_what_to_use_instead(tmp_path) -> None:
+    fit = model_fit(ALL_MODELS[LARGE], NO_GPU, runs_here=False, models_dir=tmp_path, free_bytes=500 * GB)
+
+    assert fit.reason == (
+        "No engine for this model runs on the processor alone. "
+        "It needs: a GPU with about 4 GB of VRAM free; an Intel NPU runs it more slowly."
+    )
+    assert (fit.fix, fit.recommended) == (f"Use {SMALL}, which runs on this PC.", False)
+
+
+def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tmp_path) -> None:
+    models = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path, free_bytes=3_200_000_000))
+
+    assert models[SMALL]["blocked"] is None
+    assert models[PARAKEET]["recommended"] is False
+    assert models[LARGE]["blocked"] == {
+        "reason": f"Downloads 4.1 GB and Skryb keeps 2 GB free afterwards, but only 3.2 GB is free at {tmp_path}.",
+        "fix": "Free up space on that drive, or pick a smaller model.",
+    }
+
+
+def test_the_settings_window_lists_models_without_setups_extras(rig) -> None:
+    assert not {"recommended", "blocked"} & set(_models(rig)[PARAKEET])
 
 
 def test_free_space_is_read_from_the_drive_of_a_folder_not_made_yet(tmp_path: Path, monkeypatch) -> None:

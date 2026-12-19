@@ -164,8 +164,9 @@ function CheckRow({ check }: { check: SystemCheck }) {
 
 const FACTS = "grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]";
 
-function CheckStep({ checks }: { checks: SystemCheck[] }) {
+function CheckStep({ checks, models }: { checks: SystemCheck[]; models: Model[] }) {
   const verdict = checkVerdict(checks);
+  const pick = models.find((model) => model.recommended);
   return (
     <div className={COLUMNS}>
       <Section title="This PC">
@@ -186,6 +187,11 @@ function CheckStep({ checks }: { checks: SystemCheck[] }) {
                 </li>
               ))}
             </ul>
+          ) : null}
+          {pick && verdict.tone !== "destructive" ? (
+            <p className="mt-2.5 text-[12.5px] text-muted-foreground">
+              Skryb suggests the {pick.tier ?? ""} model for this PC: {pick.name}, a {pick.display_size} download. You choose on the next step.
+            </p>
           ) : null}
         </Card>
       </Section>
@@ -214,7 +220,7 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
             ))}
           </dl>
           <p className="mt-2.5 text-[12.5px] text-muted-foreground">
-            Small is the fastest and the lightest, Large the most accurate.
+            Small is the fastest and the lightest, Large the most accurate. The one marked for this PC is Skryb's usual pick for the hardware the check found.
           </p>
         </Card>
       </Section>
@@ -270,7 +276,7 @@ export function SetupPage() {
   };
 
   const content: Record<StepId, ReactNode> = {
-    check: <CheckStep checks={checks} />,
+    check: <CheckStep checks={checks} models={models} />,
     model: (
       <ModelStep
         models={models}

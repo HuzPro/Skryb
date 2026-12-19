@@ -10,7 +10,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Protocol, TypeVar
@@ -30,6 +30,7 @@ from skryb.diagnostics.system_check import (
     graphics_check,
     memory_check,
     microphone_check,
+    model_fit,
     npu_check,
     shortcut_check,
 )
@@ -596,8 +597,10 @@ class CoreApi:
                 view.name: view
                 for view in sorted(views.values(), key=lambda view: view.name != selected)
             }
+        fits = self._model_fits(views) if self._first_run else {}
         return ApiResponse(200, [
             {
+                **fits.get(view.name, {}),
                 "name": view.name,
                 "display_size": view.display_size,
                 "description": view.description,
@@ -611,6 +614,26 @@ class CoreApi:
             }
             for view in views.values()
         ])
+
+    def _model_fits(self, names: Iterable[str]) -> dict[str, Json]:
+        """Setup's model rows: this PC's pick, and for a model it cannot use, why and what to do."""
+        hardware = self._service.detected_hardware()
+        free = self._free_models_bytes()
+        fits = {
+            name: model_fit(
+                ALL_MODELS[name], hardware,
+                runs_here=bool(self._service.engine_candidates_for(name)),
+                models_dir=self._models_dir, free_bytes=free,
+            )
+            for name in names
+        }
+        return {
+            name: {
+                "recommended": fit.recommended,
+                "blocked": {"reason": fit.reason, "fix": fit.fix} if fit.reason else None,
+            }
+            for name, fit in fits.items()
+        }
 
     def _download_model(self, request: ApiRequest) -> ApiResponse:
         name = _model_named(request)

@@ -631,6 +631,7 @@ class Core:
                     "update": {"state": "up_to_date", "version": "", "bytes_done": 0, "bytes_total": 0, "error": ""},
                     "meeting_recording": False}
         self.gpu = gpu
+        self.first_run = first_run
         self.free_bytes = int(86.4 * GB)
         self.hardware = {"probe_pending": True, "streaming_supported": False, "kind": "", "device_name": ""}
         self.microphones = [
@@ -710,7 +711,17 @@ class Core:
         return next((model for model in self.models if model["name"] == name), None)
 
     def public_models(self):
-        return [{key: value for key, value in model.items() if key != "size"} for model in self.models]
+        return [{**{key: value for key, value in model.items() if key != "size"}, **self.fit(model)} for model in self.models]
+
+    def fit(self, model: dict) -> dict:
+        """Setup's extras on a model row: this PC's pick, or why its disk cannot take the download."""
+        if not self.first_run or self.hardware["probe_pending"]:
+            return {}
+        if self.free_bytes < model["size"] + RESERVE_BYTES:
+            reason = (f"Downloads {model['size'] / GB:.1f} GB and Skryb keeps 2 GB free afterwards, "
+                      f"but only {self.free_bytes / GB:.1f} GB is free at {MODELS_FOLDER}.")
+            return {"recommended": False, "blocked": {"reason": reason, "fix": "Free up space on that drive, or pick a smaller model."}}
+        return {"recommended": model["name"] == ("parakeet-ultra" if self.gpu else "phonon-2.5-english"), "blocked": None}
 
     def probe_hardware(self) -> None:
         def probed() -> None:

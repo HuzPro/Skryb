@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check } from "lucide-react";
+import { Check, TriangleAlert } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { api, errorText } from "../lib/api";
 import { queries } from "../lib/queries";
@@ -34,6 +34,8 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
   const download = model.download;
   const active = download?.state === "downloading" || download?.state === "paused";
   const queued = download?.state === "queued";
+  // Only a model still to download can be in the way; one already here is the user's to use.
+  const blocked = model.installed ? null : (model.blocked ?? null);
 
   const act = (verb: string) => async (event: MouseEvent) => {
     event.stopPropagation();
@@ -75,6 +77,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
             {model.tier ? <Badge variant="primary">{model.tier}</Badge> : null}
             <span className="self-baseline text-[13.5px] font-medium">{model.name}</span>
             <span className="self-baseline text-[12px] text-muted-foreground">{model.display_size}</span>
+            {model.recommended ? <Badge variant="success">Recommended for this PC</Badge> : null}
             {model.installed ? (
               <Badge variant="success">
                 <Check className="size-3" />
@@ -84,6 +87,14 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
           </div>
           <div className="mt-0.5 text-[12.5px] text-muted-foreground">{model.description}</div>
           {model.needs ? <div className="mt-0.5 text-[12px] text-muted-foreground">Needs: {model.needs}</div> : null}
+          {blocked ? (
+            <div className="mt-1.5 flex items-start gap-1.5 text-[12px]">
+              <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0 text-warning" />
+              <span>
+                <span className="text-warning">{blocked.reason}</span> <span className="text-muted-foreground">{blocked.fix}</span>
+              </span>
+            </div>
+          ) : null}
         </button>
         <div className="flex shrink-0 gap-2">
           {active ? (
@@ -104,7 +115,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
               Delete
             </Button>
           ) : (
-            <Button size="sm" onClick={act("download")}>
+            <Button size="sm" disabled={Boolean(blocked)} onClick={act("download")}>
               {download?.state === "failed" ? "Retry download" : "Download"}
             </Button>
           )}
