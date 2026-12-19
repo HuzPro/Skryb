@@ -289,7 +289,8 @@ export function Disclosure({ label, children, defaultOpen = false }: { label: st
         {label}
         <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
       </summary>
-      <div className="mt-2">{children}</div>
+      {/* Padding, not a margin: a margin would sit outside the part that opens and closes, and jump. */}
+      <div className="pt-2">{children}</div>
     </details>
   );
 }

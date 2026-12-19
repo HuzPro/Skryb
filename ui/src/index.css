@@ -750,6 +750,29 @@
   }
 }
 
+/*
+ * A native disclosure ("Advanced") opens and closes over the page's own duration instead of snapping.
+ * Only Chromium, which the window runs on, can move to a height of auto; anywhere else it snaps as before.
+ */
+details {
+  interpolate-size: allow-keywords;
+  &::details-content {
+    block-size: 0;
+    overflow-y: clip;
+    transition:
+      block-size var(--page-dur) var(--ease),
+      padding-block-end var(--page-dur) var(--ease),
+      margin-block-end var(--page-dur) var(--ease),
+      content-visibility var(--page-dur) allow-discrete;
+  }
+  /* Room inside the clip for the shadow under a card (Glass reaches 30px), given back by the margin so nothing below moves. The shadow is uncovered with the card and never cut; the content shows up to this much ahead of the space it has opened. */
+  &[open]::details-content {
+    block-size: auto;
+    padding-block-end: 2rem;
+    margin-block-end: -2rem;
+  }
+}
+
 /* Two icons in one spot, one shown at a time: Copy turning into a tick (IconSwap). Small icons only, as blur is costly. */
 .swap {
   display: inline-grid;
