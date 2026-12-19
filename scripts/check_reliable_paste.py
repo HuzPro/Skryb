@@ -3,13 +3,21 @@
 RUN IT IN A THROWAWAY VM ONLY. It overwrites the clipboard, opens windows and types into
 whatever has the focus. It refuses to start without --in-a-vm.
 
-    python scripts\\check_reliable_paste.py --in-a-vm [--repeat 10] [--gap 0.3] [--app "wt.exe"] ...
+    python scripts\\check_reliable_paste.py --in-a-vm [--repeat 10] [--gap 0.3] [--wait 5] [--app "wt.exe"] ...
+    python scripts\\check_reliable_paste.py --in-a-vm --history
+    python scripts\\check_reliable_paste.py --in-a-vm --usual
 
 Part 1 needs no app: this script plays the target and reads the clipboard itself.
 Part 2 opens each app (Notepad and an Edge text box unless --app is given), pastes --repeat
 dictations --gap seconds apart through the same code path Skryb uses, then reads the box back
 with Ctrl+A, Ctrl+C. The stale-clipboard bug this replaces shows as OLD CLIPBOARD in the box.
-Each app's box must start empty and take the focus when it opens ("in front:" names what did).
+Each app's box must start empty. The script brings the app's window to the front and waits
+--wait seconds before pasting ("in front:" names what has the focus by then).
+
+--usual pastes with the switch off, the way Skryb pastes every day, to compare.
+
+--history instead puts four things on the clipboard for a look at Win+V afterwards (clipboard
+history has to be on): only the two whose text says "should be listed" may be there.
 
 What a good run prints (the ms figures vary; every line ends in PASS):
 
@@ -47,9 +55,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from skryb.edit_capture.win32_foreground import foreground_window  # noqa: E402
+from skryb.output.clipboard_preserving_decorator import ClipboardPreservingDecorator  # noqa: E402
+from skryb.output.paste_and_clipboard_adapter import PasteAndClipboardAdapter  # noqa: E402
 from skryb.output.paste_method import PasteMethod  # noqa: E402
 from skryb.output.receipt_paste import RESTORE_TIMEOUT_SECONDS, ReceiptPaste  # noqa: E402
 from skryb.output.sleeper import TimeSleeper  # noqa: E402
+from skryb.output.win32_clipboard_preserver import Win32ClipboardPreserver  # noqa: E402
 from skryb.output.win32_clipboard_writer import Win32ClipboardWriter  # noqa: E402
 from skryb.output.win32_delayed_clipboard import Win32DelayedClipboard  # noqa: E402
 from skryb.output.win32_key_sender import Win32KeySender, _send_combination  # noqa: E402
@@ -60,7 +71,10 @@ MARKERS = {
     "CanIncludeInClipboardHistory": 0,
     "CanUploadToCloudClipboard": 0,
 }
-EDGE_BOX = 'msedge.exe --new-window "data:text/html,<textarea autofocus style=width:90vw;height:80vh></textarea>"'
+EDGE_BOX = (
+    'msedge.exe --no-first-run --new-window '
+    '"data:text/html,<textarea autofocus style=width:90vw;height:80vh></textarea>"'
+)
 
 user32 = ctypes.WinDLL("user32")
 kernel32 = ctypes.WinDLL("kernel32")
@@ -71,6 +85,13 @@ user32.RegisterClipboardFormatW.argtypes = [wt.LPCWSTR]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalLock.argtypes = [wt.HANDLE]
 kernel32.GlobalUnlock.argtypes = [wt.HANDLE]
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.GetForegroundWindow.restype = wt.HWND
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+EACH_WINDOW = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+user32.EnumWindows.argtypes = [EACH_WINDOW, wt.LPARAM]
 
 failures: list[str] = []
 
@@ -115,6 +136,57 @@ def markers() -> dict[str, int | None]:
     return found
 
 
+def titled_windows() -> set[int]:
+    found: set[int] = set()
+
+    @EACH_WINDOW
+    def each(hwnd: int, _: int) -> bool:
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            found.add(hwnd)
+        return True
+
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def area(hwnd: int) -> int:
+    rect = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return (rect.right - rect.left) * (rect.bottom - rect.top)
+
+
+def bring_to_front(opened: set[int]) -> None:
+    """A program started from the background opens behind what is in front, so its window is raised."""
+    if not opened:
+        return
+    window = max(opened, key=area)
+    if user32.GetForegroundWindow() == window:
+        return
+    # Windows lets only the program that got the last key press hand the foreground on.
+    user32.keybd_event(0x12, 0, 0, 0)
+    user32.keybd_event(0x12, 0, 2, 0)
+    user32.SetForegroundWindow(window)
+
+
+def history() -> None:
+    print("Win+V history: four writes, then look at Win+V")
+    plain = Win32ClipboardWriter(TimeSleeper())
+    plain.set_text("CONTROL 1, usual copy (should be listed)")
+    time.sleep(1.0)
+    Win32ClipboardWriter(TimeSleeper(), keep_out_of_history=lambda: True).set_text(
+        "SECRET A, the usual paste with the history switch on (should NOT be listed)",
+    )
+    time.sleep(1.0)
+    plain.set_text("CONTROL 2, the user's own copy before a dictation (should be listed)")
+    time.sleep(1.0)
+    receipts = Win32DelayedClipboard(TimeSleeper()).publish("SECRET B, a reliable paste (should NOT be listed)")
+    receipts.paste_sent_at = time.monotonic()
+    report("the reliable paste was readable", text() == "SECRET B, a reliable paste (should NOT be listed)")
+    time.sleep(1.0)
+    report("CONTROL 2 is back on the clipboard", (text() or "").startswith("CONTROL 2"))
+    print("  now open Win+V: CONTROL 1 and CONTROL 2 listed, neither SECRET")
+
+
 def part_one() -> None:
     print("part 1: the clipboard alone")
     writer = Win32ClipboardWriter(TimeSleeper())
@@ -141,6 +213,14 @@ def part_one() -> None:
     report("a newer copy is left alone", text() == "NEWER COPY")
 
     writer.set_text(OLD)
+    receipts = clipboard.publish("dictation for a slow program")
+    receipts.paste_sent_at = time.monotonic()
+    time.sleep(1.5)
+    report("a program that reads 1.5 s after the keys still gets the dictation", text() == "dictation for a slow program")
+    time.sleep(0.6)
+    report("and the old clipboard is back after it", text() == OLD)
+
+    writer.set_text(OLD)
     receipts = clipboard.publish("dictation three")
     receipts.paste_sent_at = time.monotonic()
     time.sleep(RESTORE_TIMEOUT_SECONDS + 0.5)
@@ -150,17 +230,31 @@ def part_one() -> None:
     report("the plain writer adds the markers when asked", markers() == MARKERS)
 
 
-def part_two(command: str, repeat: int, gap: float) -> None:
-    print(f"part 2: {command.split()[0]}")
+def the_usual_paste() -> ClipboardPreservingDecorator:
+    sleeper = TimeSleeper()
+    return ClipboardPreservingDecorator(
+        inner=PasteAndClipboardAdapter(
+            sleeper=sleeper, writer=Win32ClipboardWriter(sleeper), key_sender=Win32KeySender(),
+        ),
+        preserver=Win32ClipboardPreserver(sleeper=sleeper),
+        sleeper=sleeper,
+    )
+
+
+def part_two(command: str, repeat: int, gap: float, wait: float, reliable: bool) -> None:
+    print(f"part 2{'' if reliable else ' (the usual paste, switch off)'}: {command.split()[0]}")
+    before = titled_windows()
     # "start" finds apps the way the Run box does (Edge is not on PATH).
     subprocess.Popen(f'start "" {command}', shell=True)  # noqa: S602 - the tester's own command line, in a VM
     time.sleep(5.0)
+    bring_to_front(titled_windows() - before)
+    time.sleep(wait)
     print(f"  in front: {foreground_window().process}")
     Win32ClipboardWriter(TimeSleeper()).set_text(OLD)
     clipboard = Win32DelayedClipboard(TimeSleeper())
     paste = ReceiptPaste(
-        usual=_NeverTheUsualPaste(),
-        enabled=lambda: True,
+        usual=_NeverTheUsualPaste() if reliable else the_usual_paste(),
+        enabled=lambda: reliable,
         clipboard=clipboard,
         key_sender=Win32KeySender(),
         sleeper=TimeSleeper(),
@@ -194,15 +288,21 @@ def main() -> int:
     parser.add_argument("--in-a-vm", action="store_true", help="confirm this is a throwaway VM")
     parser.add_argument("--repeat", type=int, default=10, help="dictations pasted back to back per app")
     parser.add_argument("--gap", type=float, default=0.3, help="seconds between dictations; 0 is the hardest")
+    parser.add_argument("--wait", type=float, default=5.0, help="seconds between an app opening and the first paste")
+    parser.add_argument("--history", action="store_true", help="only the writes for the Win+V check")
+    parser.add_argument("--usual", action="store_true", help="paste with the reliable paste switch off")
     parser.add_argument("--app", action="append", help="command line of an app whose text box takes the focus")
     args = parser.parse_args()
     if not args.in_a_vm:
         print("This overwrites the clipboard and types into the focused window. Run it in a VM, with --in-a-vm.")
         return 2
     logging.basicConfig(level=logging.INFO, format="  %(message)s", stream=sys.stdout)
-    part_one()
-    for command in args.app or ["notepad.exe", EDGE_BOX]:
-        part_two(command, args.repeat, args.gap)
+    if args.history:
+        history()
+    else:
+        part_one()
+        for command in args.app or ["notepad.exe", EDGE_BOX]:
+            part_two(command, args.repeat, args.gap, args.wait, reliable=not args.usual)
     print("ALL PASS" if not failures else f"{len(failures)} FAILED: " + "; ".join(failures))
     return 1 if failures else 0
 
