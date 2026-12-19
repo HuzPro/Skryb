@@ -6,7 +6,7 @@ import { copyText } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { AgentSettings } from "../lib/types";
-import { Row, Rows, Section } from "./parts";
+import { IconSwap, Row, Rows, Section } from "./parts";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
 
@@ -67,7 +67,7 @@ export function AgentAccess() {
         >
           {copied ? <span role="status" className="text-[12.5px] text-muted-foreground">{note.text}</span> : null}
           <Button variant="outline" data-track="copy-mcp-config" onClick={() => void copy()}>
-            {copied ? <Check /> : <Copy />}
+            <IconSwap idle={Copy} done={Check} on={copied} />
             Copy MCP config
           </Button>
         </Row>

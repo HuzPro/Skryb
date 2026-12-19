@@ -1,9 +1,9 @@
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Copy, Download, FileDown, Play, RotateCcw, Search, SlidersHorizontal, Square, Trash2, type LucideIcon } from "lucide-react";
+import { Check, Copy, Download, FileDown, Play, RotateCcw, Search, SlidersHorizontal, Square, Trash2, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Interlinear } from "../components/english";
-import { Card, PAGE_EDGE, PAGE_TITLE, Row, TEXT_INSET } from "../components/parts";
+import { Card, IconSwap, PAGE_EDGE, PAGE_TITLE, Row, TEXT_INSET } from "../components/parts";
 import { ResizeEdge, saveWidth, savedWidth, useAppInfo } from "../components/shell";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -309,10 +309,18 @@ export function HistoryPage() {
     if (event.event === "retry_failed" && event.id) setRetries((all) => ({ ...all, [event.id as string]: { state: "failed", error: event.error ?? "" } }));
   });
   useEffect(() => () => clearTimeout(playTimer.current), []);
+  // The Copy button shows a tick for a moment after it has copied.
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2500);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   const select = (id: string | null) => {
     setSelectedId(id);
     setNote({ text: "", error: false });
+    setCopied(false);
   };
   const act = async (work: () => Promise<string>) => {
     try {
@@ -337,7 +345,7 @@ export function HistoryPage() {
   const noteIsError = note.text ? note.error : retry?.state === "failed" || Boolean(selected?.error && !retry);
 
   const actions = selected && {
-    copy: () => act(async () => (await copyText(shownText), "Copied.")),
+    copy: () => act(async () => (await copyText(shownText), setCopied(true), "Copied.")),
     play: () =>
       act(async () => {
         clearTimeout(playTimer.current);
@@ -548,11 +556,11 @@ export function HistoryPage() {
                   <div dir="auto" className="selectable whitespace-pre-wrap">{shownText || <span className="text-muted-foreground italic">No text.</span>}</div>
                 )}
               </div>
-              {statusNote ? <p className={cn("px-4 pb-2 text-[12.5px]", noteIsError ? "selectable text-destructive" : "text-muted-foreground")}>{statusNote}</p> : null}
+              {statusNote ? <p role={noteIsError ? undefined : "status"} className={cn("px-4 pb-2 text-[12.5px]", noteIsError ? "selectable text-destructive" : "text-muted-foreground")}>{statusNote}</p> : null}
               <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3">
                 {buttons.map(({ name, label, icon: Icon, disabled, run }, at) => (
                   <Button key={name} variant={at === 0 ? "default" : "outline"} data-track={name} disabled={disabled} onClick={() => void run()}>
-                    <Icon />
+                    {name === "copy" ? <IconSwap idle={Icon} done={Check} on={copied} /> : <Icon />}
                     {label}
                   </Button>
                 ))}

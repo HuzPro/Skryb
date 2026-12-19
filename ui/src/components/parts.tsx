@@ -294,6 +294,16 @@ export function Disclosure({ label, children, defaultOpen = false }: { label: st
   );
 }
 
+/** One icon that turns into another while `on`, in the same spot: Copy into a tick. Words nearby must say it too; the icons are hidden from screen readers. */
+export function IconSwap({ idle: Idle, done: Done, on }: { idle: LucideIcon; done: LucideIcon; on: boolean }) {
+  return (
+    <span className="swap" data-done={on || undefined} aria-hidden>
+      <Idle />
+      <Done />
+    </span>
+  );
+}
+
 export type Tone = "success" | "warning" | "destructive" | "muted" | "primary";
 
 export function StatusDot({ tone }: { tone: Tone }) {

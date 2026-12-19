@@ -750,6 +750,24 @@
   }
 }
 
+/* Two icons in one spot, one shown at a time: Copy turning into a tick (IconSwap). Small icons only, as blur is costly. */
+.swap {
+  display: inline-grid;
+  & > svg {
+    grid-area: 1 / 1;
+    transition:
+      opacity var(--dur) var(--ease),
+      scale var(--dur) var(--ease),
+      filter var(--dur) var(--ease);
+  }
+  &:not([data-done]) > :last-child,
+  &[data-done] > :first-child {
+    opacity: 0;
+    scale: 0.9;
+    filter: blur(2px);
+  }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;
