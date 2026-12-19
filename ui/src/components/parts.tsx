@@ -1,7 +1,7 @@
 import { ChevronRight, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { keyCaps } from "../lib/keys";
-import { cn } from "../lib/utils";
+import { cn, rolled } from "../lib/utils";
 import { Input } from "./ui/input";
 
 /**
@@ -413,12 +413,68 @@ export function ContextMenu({ x, y, label, items, onClose: closed }: { x: number
   );
 }
 
-/** One number on a card: what it counts, the number, and a line under it. */
-export function Stat({ label, value, detail, className, title }: { label: string; value: string; detail?: ReactNode; className?: string; title?: string }) {
+/** How long a number takes to roll to a new value. */
+const ROLL_MS = 600;
+
+/**
+ * *target*, reached by rolling from the number last shown when it changes while it is on screen. The first number
+ * is shown as it is, so nothing counts up when a page opens; a change part-way through a roll carries on from there.
+ */
+function useCountUp(target: number): number {
+  const [shown, setShown] = useState(target);
+  const current = useRef(target);
+  useEffect(() => {
+    const from = current.current;
+    if (from === target || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      current.current = target;
+      setShown(target);
+      return;
+    }
+    const began = performance.now();
+    let frame = requestAnimationFrame(function tick(now) {
+      current.current = rolled(from, target, (now - began) / ROLL_MS);
+      setShown(current.current);
+      if (current.current !== target) frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [target]);
+  return shown;
+}
+
+/**
+ * One number on a card: what it counts, the number, and a line under it. Given `rolls` (the number behind `value`
+ * and how to write it), a change while the card is on screen rolls from the old number to the new one.
+ */
+export function Stat({
+  label,
+  value,
+  detail,
+  className,
+  title,
+  rolls,
+}: {
+  label: string;
+  value: string;
+  detail?: ReactNode;
+  className?: string;
+  title?: string;
+  rolls?: { to: number; format: (value: number) => string };
+}) {
+  const shown = Math.round(useCountUp(rolls?.to ?? 0));
   return (
     <Card className={cn("px-4 py-4", className)} title={title}>
       <p className="text-[12.5px] text-muted-foreground">{label}</p>
-      <p className="mt-1 text-[24px] leading-tight font-semibold tabular-nums">{value}</p>
+      <p className="mt-1 text-[24px] leading-tight font-semibold tabular-nums">
+        {rolls && shown !== rolls.to ? (
+          <>
+            {/* The moving number is for the eye; a screen reader gets where it ends. */}
+            <span aria-hidden>{rolls.format(shown)}</span>
+            <span className="sr-only">{value}</span>
+          </>
+        ) : (
+          value
+        )}
+      </p>
       {detail ? <p className="mt-0.5 text-[12.5px] text-muted-foreground">{detail}</p> : null}
     </Card>
   );

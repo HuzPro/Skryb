@@ -221,7 +221,7 @@ function UsageSection() {
   return (
     <Section title="Your dictation">
       <div className="grid grid-cols-2 gap-3 @min-[860px]:grid-cols-4">
-        <Stat label="Today so far" value={words(today.words)} detail={todayDetail} />
+        <Stat label="Today so far" value={words(today.words)} detail={todayDetail} rolls={{ to: today.words, format: words }} />
         <Stat
           label="This week so far"
           value={words(week.words)}

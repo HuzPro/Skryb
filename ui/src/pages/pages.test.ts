@@ -3,7 +3,7 @@ import { launchPath, restoredPath } from "../app";
 import type { HistoryEntry, Model, Settings, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
-import { formatSaved, versusUsual } from "../lib/utils";
+import { formatSaved, rolled, versusUsual } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
 import { microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
@@ -442,5 +442,42 @@ describe("a deleted dictionary row while it folds away", () => {
 
   it("leaves the list as it is when nothing is folding", () => {
     expect(withLeaving(names, null)).toBe(names);
+  });
+});
+
+describe("a number rolling to a new value", () => {
+  const steps = Array.from({ length: 2001 }, (_, at) => at / 2000);
+
+  it("starts on the old number, ends exactly on the new one, and only ever moves towards it", () => {
+    for (const [from, to] of [[1284, 1321], [0, 1], [999, 1002], [9_998, 10_041], [2_500_000, 2_500_037], [0.5, 61.5]] as const) {
+      const values = steps.map((progress) => rolled(from, to, progress));
+      expect(values[0]).toBe(from);
+      expect(values.at(-1)).toBe(to);
+      expect(values.every((value, at) => at === 0 || value >= values[at - 1]!)).toBe(true);
+      expect(values.every((value) => value >= from && value <= to)).toBe(true);
+    }
+  });
+
+  it("rolls down the same way when the number falls, as after deleting a dictation", () => {
+    const values = steps.map((progress) => rolled(1321, 1284, progress));
+    expect(values[0]).toBe(1321);
+    expect(values.at(-1)).toBe(1284);
+    expect(values.every((value, at) => at === 0 || value <= values[at - 1]!)).toBe(true);
+  });
+
+  it("stays on the old number for a frame timed before the roll began, and on the new one for any frame after it ended", () => {
+    expect(rolled(1284, 1321, -0.02)).toBe(1284);
+    expect(rolled(1284, 1321, -400)).toBe(1284);
+    expect(rolled(1284, 1321, 1.0001)).toBe(1321);
+    expect(rolled(1284, 1321, 9000)).toBe(1321);
+  });
+
+  it("covers most of the distance early: more than half by a quarter of the way through", () => {
+    expect(rolled(0, 1000, 0.25)).toBeGreaterThan(500);
+    expect(rolled(0, 1000, 0.5)).toBe(875);
+  });
+
+  it("does not move a number that has not changed", () => {
+    expect(new Set(steps.map((progress) => rolled(37, 37, progress)))).toEqual(new Set([37]));
   });
 });
