@@ -260,7 +260,8 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
             ))}
           </dl>
           <p className="mt-2.5 text-[12.5px] text-muted-foreground">
-            Small is the fastest and the lightest, Large the most accurate. The one marked for this PC is Skryb's usual pick for the hardware the check found.
+            Small is the fastest and the lightest, Large the most accurate.
+            {models.some((model) => model.recommended) ? " The one marked for this PC is Skryb's usual pick for the hardware the check found." : null}
           </p>
         </Card>
       </Section>
