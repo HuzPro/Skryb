@@ -24,9 +24,18 @@ from skryb.core.events import (
 )
 from skryb.core.release_update import ReleaseUpdater
 from skryb.core.state_machine import AppState
+from skryb.diagnostics.doctor import free_bytes_at, total_memory_bytes
+from skryb.diagnostics.system_check import (
+    disk_check,
+    graphics_check,
+    memory_check,
+    microphone_check,
+    npu_check,
+    shortcut_check,
+)
 from skryb.history.entries import HistoryEntry
 from skryb.history.service import HistoryService, RetryOutcome
-from skryb.hotkeys.bindings import Binding, BindingError, validate_bindings
+from skryb.hotkeys.bindings import Binding, BindingAction, BindingError, validate_bindings
 from skryb.output.dictionary_config import DictionaryRule
 from skryb.output.rule_counts import RuleCounts
 from skryb.people.terms import (
@@ -270,9 +279,15 @@ class CoreApi:
         telemetry: TelemetryStore | None = None,
         intelligence: IntelligenceApi | None = None,
         coach: CoachApi | None = None,
+        models_dir: Path | None = None,
+        memory_bytes: Callable[[], int | None] = total_memory_bytes,
+        free_bytes: Callable[[Path], int] = free_bytes_at,
     ) -> None:
         self._coach = coach
         self._intelligence = intelligence
+        self._models_dir = models_dir
+        self._memory_bytes = memory_bytes
+        self._free_bytes = free_bytes
         self._translation = translation
         self._telemetry = (
             TelemetryApi(telemetry, context=self._telemetry_context) if telemetry is not None else None
@@ -344,6 +359,7 @@ class CoreApi:
             ("PUT", "/api/logs/directory", self._set_logs_directory),
             ("POST", "/api/pill/reset-position", self._reset_pill_position),
             ("POST", "/api/setup/done", self._setup_done),
+            ("POST", "/api/setup/check", self._system_check),
             ("POST", "/api/updates/check", self._check_for_updates),
             ("POST", "/api/updates/install", self._install_update),
         ]
@@ -536,6 +552,35 @@ class CoreApi:
         self._on_setup_done()
         return _NO_CONTENT
 
+    def _system_check(self, request: ApiRequest) -> ApiResponse:
+        """One row per thing setup depends on, for the shortcuts and microphone chosen so far."""
+        bindings, chosen = _read(_check_request, request.body, "Those choices could not be read.")
+        hardware = self._service.detected_hardware()
+        if hardware is None:
+            self._service.request_hardware_probe(
+                lambda: self._hub.publish("hardware", self._hardware()),
+            )
+        names, labels = self._microphone_names(rescan=False)
+        dictate = next((b.combo for b in bindings if b.action is BindingAction.DICTATE), "")
+        checks = [
+            graphics_check(hardware),
+            npu_check(hardware),
+            memory_check(self._memory_bytes()),
+            disk_check(self._models_dir, self._free_models_bytes(), _smallest_download_bytes()),
+            microphone_check(names, labels.get(chosen, chosen) if chosen else "Windows default"),
+            shortcut_check(shown_combination(dictate), _shortcut_problem(bindings)),
+        ]
+        return ApiResponse(200, {"checks": [asdict(check) for check in checks]})
+
+    def _free_models_bytes(self) -> int | None:
+        if self._models_dir is None:
+            return None
+        try:
+            return self._free_bytes(self._models_dir)
+        except OSError:
+            _logger.warning("Could not read the free space at %s.", self._models_dir, exc_info=True)
+            return None
+
     # -- models, engines, hardware --------------------------------------------------
 
     def _list_models(self, _request: ApiRequest) -> ApiResponse:
@@ -634,13 +679,14 @@ class CoreApi:
 
     # -- microphones and shortcuts -------------------------------------------------
 
-    def _list_microphones(self, request: ApiRequest) -> ApiResponse:
-        rescan = request.query.get("rescan") == "1"
+    def _microphone_names(self, rescan: bool) -> tuple[list[str], dict[str, str]]:
         if hasattr(self._microphones, "names_and_labels"):
-            names, labels = self._microphones.names_and_labels(rescan=rescan)
-        else:
-            names = self._microphones.names(rescan=rescan)
-            labels = self._microphones.labels(names)
+            return self._microphones.names_and_labels(rescan=rescan)
+        names = self._microphones.names(rescan=rescan)
+        return names, self._microphones.labels(names)
+
+    def _list_microphones(self, request: ApiRequest) -> ApiResponse:
+        names, labels = self._microphone_names(request.query.get("rescan") == "1")
         chosen = self._service.current_draft().input_device
         # The shell offers "Windows default" itself; the devices come from here.
         microphones: list[Json] = [
@@ -849,6 +895,23 @@ def _check_shortcuts(bindings: Sequence[Binding]) -> None:
         validate_bindings(bindings)
     except BindingError as exc:
         raise ApiError(400, str(exc)) from exc
+
+
+def _shortcut_problem(bindings: Sequence[Binding]) -> str:
+    try:
+        validate_bindings(bindings)
+    except BindingError as exc:
+        return str(exc)
+    return ""
+
+
+def _smallest_download_bytes() -> int:
+    return min(info.size_mb for info in ALL_MODELS.values() if info.tier) * 1_000_000
+
+
+def _check_request(body: object) -> tuple[tuple[Binding, ...], str]:
+    fields = Fields(body, "body")
+    return bindings_from_json(fields.items("bindings")), fields.text("input_device")
 
 
 def _path_from(request: ApiRequest) -> Path:

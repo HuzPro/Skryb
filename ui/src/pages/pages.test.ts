@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
-import type { HistoryEntry, Model, Settings, UpdateStatus } from "../lib/types";
+import type { HistoryEntry, Model, Settings, SystemCheck, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, rolled, versusUsual } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
 import { microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
+import { checkVerdict, microphoneName, stepOf, stepStates } from "./setup";
 import { setOptionalKeys } from "./shortcuts";
 import { byTier, fitLanguageToModel, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
@@ -479,5 +480,58 @@ describe("a number rolling to a new value", () => {
 
   it("does not move a number that has not changed", () => {
     expect(new Set(steps.map((progress) => rolled(37, 37, progress)))).toEqual(new Set([37]));
+  });
+});
+
+describe("first-run setup", () => {
+  const row = (id: string, status: SystemCheck["status"], detail = ""): SystemCheck => ({ id, title: id, value: "", status, detail });
+  const fine = ["graphics", "npu", "memory", "disk", "microphone", "shortcut"].map((id) => row(id, id === "npu" ? "absent" : "ok"));
+
+  it("opens on the system check, and on it again for a step that does not exist", () => {
+    expect(stepOf(new URLSearchParams(""))).toBe("check");
+    expect(stepOf(new URLSearchParams("step=input"))).toBe("input");
+    expect(stepOf(new URLSearchParams("step=billing"))).toBe("check");
+    expect(stepOf(new URLSearchParams("step="))).toBe("check");
+  });
+
+  it("calls a PC ready when nothing is in the way, a missing NPU included", () => {
+    expect(checkVerdict(fine)).toEqual({ tone: "success", headline: "This PC is ready for Skryb", problems: [] });
+  });
+
+  it("is still checking until every row has an answer, or while there are no rows yet", () => {
+    expect(checkVerdict([]).headline).toBe("Checking this PC...");
+    expect(checkVerdict([...fine.slice(2), row("graphics", "pending")]).tone).toBe("muted");
+  });
+
+  it("counts what must be fixed and lists only those rows, even while other rows are still being checked", () => {
+    const low = row("disk", "blocker", "only 1.1 GB is free");
+    const none = row("microphone", "blocker", "Plug in a microphone");
+    expect(checkVerdict([low, row("graphics", "warning"), ...fine.slice(4)])).toEqual({ tone: "destructive", headline: "1 thing to fix before you go on", problems: [low] });
+    expect(checkVerdict([row("graphics", "pending"), low, none]).headline).toBe("2 things to fix before you go on");
+  });
+
+  it("lets a PC with only notes through, and says how many", () => {
+    const verdict = checkVerdict([row("graphics", "warning"), row("memory", "warning"), ...fine.slice(3)]);
+    expect(verdict.headline).toBe("This PC can run Skryb, with 2 notes");
+    expect(verdict.problems).toHaveLength(2);
+  });
+
+  it("stays right over thousands of rows with the same id", () => {
+    const many = Array.from({ length: 5000 }, (_, at) => row("disk", at % 1000 === 0 ? "blocker" : "ok"));
+    expect(checkVerdict(many).headline).toBe("5 things to fix before you go on");
+  });
+
+  it("marks each step on the rail done, in the way, or still to do", () => {
+    expect(stepStates([], false)).toEqual({ check: "todo", model: "todo", input: "todo", privacy: "todo" });
+    expect(stepStates(fine, true)).toEqual({ check: "done", model: "done", input: "todo", privacy: "todo" });
+    expect(stepStates([row("disk", "blocker")], false).check).toBe("problem");
+    expect(stepStates([row("graphics", "warning")], false).check).toBe("done");
+  });
+
+  it("names the chosen microphone by its full label, and one Windows no longer lists by its name", () => {
+    const microphones = [{ name: "Headset (Jabra Evolve2 65 Mon", label: "Headset (Jabra Evolve2 65 Mono)", connected: true, is_default: false }];
+    expect(microphoneName(microphones, "")).toBe("Windows default");
+    expect(microphoneName(microphones, "Headset (Jabra Evolve2 65 Mon")).toBe("Headset (Jabra Evolve2 65 Mono)");
+    expect(microphoneName(microphones, "Mikrofon – Büro 🎙")).toBe("Mikrofon – Büro 🎙");
   });
 });

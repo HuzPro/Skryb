@@ -10,9 +10,15 @@ and share the output without needing extra diagnostic skill.
 
 import importlib
 import os
+import shutil
 import sys
+from pathlib import Path
 
 from skryb.core.paths import AppPaths
+from skryb.transcription.engine_types import HardwareProfile
+from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
+
+GB = 1_000_000_000
 
 _BACKEND_INSTALL_HINTS: dict[str, str] = {
     "nano_parakeet": "pip install nano-parakeet",
@@ -27,7 +33,9 @@ def run_doctor() -> str:
         _probe_python(),
         _probe_torch(),
         _probe_engine_backends(),
+        _probe_graphics_card(),
         _probe_audio(),
+        _probe_models_folder(),
         _probe_hf_cache(),
         _probe_diagnostics_path(),
     ]
@@ -73,6 +81,58 @@ def _read_torch_info() -> list[str]:
                 f"  device[{index}]: {torch.cuda.get_device_name(index)}"
             )
     return lines
+
+
+def native_engine_supports(hardware: HardwareProfile) -> bool:
+    """Whether the fast native engine was built for this card's family."""
+    return hardware.gfx_arch in NATIVE_GPU_ARCHS
+
+
+def free_bytes_at(folder: Path) -> int:
+    """Free space on the drive *folder* is on; a folder not made yet counts as its nearest parent."""
+    for place in (folder, *folder.parents):
+        if place.exists():
+            return shutil.disk_usage(place).free
+    raise FileNotFoundError(f"No drive holds '{folder}'.")
+
+
+def total_memory_bytes() -> int | None:
+    """The PC's RAM, or None where it cannot be read (psutil ships on Windows only)."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return int(psutil.virtual_memory().total)
+
+
+def _probe_graphics_card() -> list[str]:
+    try:
+        return ["[Graphics card]", *_read_graphics_card()]
+    except Exception as exc:
+        return ["[Graphics card]", f"  ERROR: {exc}"]
+
+
+def _read_graphics_card() -> list[str]:
+    from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
+
+    hardware = TorchHardwareDetector().detect()
+    return [
+        f"  device: {hardware.device_name or '(none)'}",
+        f"  family: {hardware.gfx_arch or '(none)'}",
+        f"  fast native engine: {'supported' if native_engine_supports(hardware) else 'not supported'}",
+    ]
+
+
+def _probe_models_folder() -> list[str]:
+    try:
+        return ["[Models folder]", *_read_models_folder()]
+    except Exception as exc:
+        return ["[Models folder]", f"  ERROR: {exc}"]
+
+
+def _read_models_folder() -> list[str]:
+    folder = AppPaths().models_dir
+    return [f"  directory: {folder}", f"  free: {free_bytes_at(folder) / GB:.1f} GB"]
 
 
 def _probe_engine_backends() -> list[str]:

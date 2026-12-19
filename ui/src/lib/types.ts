@@ -122,6 +122,17 @@ export interface Model {
   download: null | { state: DownloadState; bytes_done: number; bytes_total: number; error: string };
 }
 
+export type CheckStatus = "ok" | "warning" | "blocker" | "absent" | "pending";
+
+/** One row of setup's system check: what was looked at, what was found, and what is in the way if anything is. */
+export interface SystemCheck {
+  id: string;
+  title: string;
+  value: string;
+  status: CheckStatus;
+  detail: string;
+}
+
 export interface EngineCandidate {
   id: string;
   label: string;

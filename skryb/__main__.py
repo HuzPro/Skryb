@@ -485,6 +485,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
             api_server=api_server,
             launcher=ShellLauncher(api_server, notify=_show_setup_problem),
             diagnostics_dir=paths.diagnostics_dir,
+            models_dir=paths.models_dir,
         )
 
     if needs_setup and not _configured_model_installed(config, model_manager):
@@ -584,6 +585,7 @@ def _run_first_time_setup(
     api_server: ApiServer,
     launcher: ShellLauncher,
     diagnostics_dir: Path,
+    models_dir: Path | None = None,
 ) -> None:
     """Serve setup to the shell and wait, pumping Tk, until it is done or closed.
 
@@ -624,6 +626,7 @@ def _run_first_time_setup(
         diagnostics_dir=diagnostics_dir,
         first_run=True,
         on_setup_done=setup_done.set,
+        models_dir=models_dir,
     ).serve_on(api_server)
     if launcher.open("setup"):
         wait_for_setup(root, lambda: setup_done.is_set() or not launcher.is_running())

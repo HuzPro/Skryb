@@ -25,6 +25,7 @@ const MeetingOutputPage = lazy(() => import("./pages/meetings").then((m) => ({ d
 const SavedMeetingPage = lazy(() => import("./pages/meetings").then((m) => ({ default: m.SavedMeetingPage })));
 const OutputPage = lazy(() => import("./pages/output").then((m) => ({ default: m.OutputPage })));
 const SetupPage = lazy(() => import("./pages/setup").then((m) => ({ default: m.SetupPage })));
+const SetupRail = lazy(() => import("./pages/setup").then((m) => ({ default: m.SetupRail })));
 const ShortcutsPage = lazy(() => import("./pages/shortcuts").then((m) => ({ default: m.ShortcutsPage })));
 const TranscriptionPage = lazy(() => import("./pages/transcription").then((m) => ({ default: m.TranscriptionPage })));
 const SettingsPage = lazy(() => import("./pages/updates").then((m) => ({ default: m.SettingsPage })));
@@ -247,7 +248,11 @@ function Shell() {
         <ThemeSync />
         <TelemetrySync />
         <div className="relative flex h-full">
-          {setup ? null : (
+          {setup ? (
+            <Suspense fallback={null}>
+              <SetupRail />
+            </Suspense>
+          ) : (
             <Sidebar
               items={NAV}
               mode={mode}
@@ -257,9 +262,7 @@ function Shell() {
             />
           )}
           <div className="relative flex min-w-0 flex-1 flex-col">
-            <TopBar nativeTitlebar={launch?.native_titlebar ?? false} onClose={() => void close()} showStatus={setup}>
-              {setup ? <span className="pointer-events-none text-[13px] font-semibold">Skryb</span> : null}
-            </TopBar>
+            <TopBar nativeTitlebar={launch?.native_titlebar ?? false} onClose={() => void close()} showStatus={setup} />
             {/* Each page gets its own scroll area, so only a change of page animates; the panel stays put. */}
             <div className="content-panel flex min-h-0 flex-1 flex-col overflow-hidden">
               {/* In the panel's flow, so a banner pushes the page down instead of covering its header. */}

@@ -65,6 +65,10 @@ MODELS = [
 ]
 
 BROKEN_MICROPHONE = "Microphone Array (Realtek(R) A"
+GB = 1_000_000_000
+# What setup keeps free on the models drive after a download.
+RESERVE_BYTES = 2 * GB
+MODELS_FOLDER = "C:\\Users\\Sam\\AppData\\Roaming\\Skryb\\models"
 USB_MICROPHONE = {"name": "USB Microphone (Røde NT-USB Mi", "label": "USB Microphone (Røde NT-USB Mini)",
                   "connected": True, "is_default": False}
 HOT_PLUG_AFTER_SECONDS = 45.0
@@ -627,6 +631,7 @@ class Core:
                     "update": {"state": "up_to_date", "version": "", "bytes_done": 0, "bytes_total": 0, "error": ""},
                     "meeting_recording": False}
         self.gpu = gpu
+        self.free_bytes = int(86.4 * GB)
         self.hardware = {"probe_pending": True, "streaming_supported": False, "kind": "", "device_name": ""}
         self.microphones = [
             {"name": "Microphone (Blue Yeti)", "label": "Microphone (Blue Yeti)", "connected": True, "is_default": True},
@@ -706,6 +711,42 @@ class Core:
 
     def public_models(self):
         return [{key: value for key, value in model.items() if key != "size"} for model in self.models]
+
+    def probe_hardware(self) -> None:
+        def probed() -> None:
+            with self.lock:
+                self.hardware = {"probe_pending": False, "streaming_supported": self.gpu,
+                                 "kind": "cuda" if self.gpu else "cpu", "device_name": "NVIDIA GeForce RTX 4070" if self.gpu else ""}
+            self.emit("hardware", self.hardware)
+
+        self.later(1.5, probed)
+
+    def system_checks(self, bindings: list, chosen: str) -> list[dict]:
+        def row(key: str, title: str, value: str, status: str, detail: str = "") -> dict:
+            return {"id": key, "title": title, "value": value, "status": status, "detail": detail}
+
+        pending = self.hardware["probe_pending"]
+        free = self.free_bytes / GB
+        label = next((mic["label"] for mic in self.microphones if mic["name"] == chosen), chosen) or "Windows default"
+        dictate = next((binding["keys"] for binding in bindings if binding["action"] == "dictate"), "")
+        shown = " + ".join(part.upper() if len(part) == 1 else part.capitalize() for part in dictate.split("+") if part)
+        return [
+            row("graphics", "Graphics card", "Checking...", "pending") if pending
+            else row("graphics", "Graphics card", self.hardware["device_name"], "ok", "The fast native engine supports this card.") if self.gpu
+            else row("graphics", "Graphics card", "None that Skryb can use", "absent",
+                     "Dictation runs on the processor. The Small model is built for that."),
+            row("npu", "Intel NPU", "Checking...", "pending") if pending
+            else row("npu", "Intel NPU", "Not found", "absent", "Not needed: it is one more place a model can run."),
+            row("memory", "Memory", "32.0 GB", "ok"),
+            row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "blocker",
+                f"The smallest model downloads 0.2 GB and Skryb keeps 2 GB free afterwards, but only {free:.1f} GB is free. "
+                "Free up space on that drive first.") if self.free_bytes < 164_000_000 + RESERVE_BYTES
+            else row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "ok", "Models are stored here."),
+            row("microphone", "Microphone", f"{len(self.microphones)} found", "ok", f"Using {label}.") if self.microphones
+            else row("microphone", "Microphone", "None found", "blocker", "Plug in a microphone or headset, then press Re-check."),
+            row("shortcut", "Dictation shortcut", shown, "ok", "Free: none of Skryb's other shortcuts uses these keys.") if dictate
+            else row("shortcut", "Dictation shortcut", "Not set", "blocker", "Add at least one dictation shortcut."),
+        ]
 
     # -- engine -----------------------------------------------------------
     def load_engine(self, model: str) -> None:
@@ -1348,15 +1389,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"candidates": candidates, "hardware": self.core.hardware})
 
     def _hardware(self, method, rest, query) -> None:
-        core = self.core
-
-        def probed() -> None:
-            with core.lock:
-                core.hardware = {"probe_pending": False, "streaming_supported": core.gpu,
-                                 "kind": "cuda" if core.gpu else "cpu", "device_name": "NVIDIA RTX 4070" if core.gpu else ""}
-            core.emit("hardware", core.hardware)
-
-        core.later(1.5, probed)
+        self.core.probe_hardware()
         self._send(202)
 
     def _microphones(self, method, rest, query) -> None:
@@ -1499,7 +1532,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(204)
 
     def _setup(self, method, rest, query) -> None:
-        self.core.app["first_run"] = False
+        core = self.core
+        if rest == ["check"]:
+            body = self._body()
+            if core.hardware["probe_pending"]:
+                core.probe_hardware()
+            self._send(200, {"checks": core.system_checks(body["bindings"], body["input_device"])})
+            return
+        core.app["first_run"] = False
         self._send(204)
 
     def _meetings(self, method, rest, query) -> None:
@@ -1929,12 +1969,14 @@ def main() -> None:
     parser.add_argument("--token", default="dev")
     parser.add_argument("--first-run", action="store_true", help="no model installed, as on a fresh install")
     parser.add_argument("--gpu", action="store_true", help="the hardware probe finds a GPU, so Live is available")
+    parser.add_argument("--free-gb", type=float, default=86.4, help="free space on the models drive, as setup's system check finds it")
     parser.add_argument("--cycle-states", action="store_true", help="loop through recording, transcribing and loading")
     parser.add_argument("--updates-dir", type=Path, help="rehearse a whole in-app update through this folder")
     parser.add_argument("--shell-exe", default="", help="the skryb-ui.exe to reopen after the rehearsed update")
     args = parser.parse_args()
     core = Core(first_run=args.first_run, gpu=args.gpu)
     core.updates_dir, core.shell_exe, core.port, core.token = args.updates_dir, args.shell_exe, args.port, args.token
+    core.free_bytes = int(args.free_gb * GB)
     if core.updates_dir is not None:
         core.updates_dir.mkdir(parents=True, exist_ok=True)
     for work in (core.tick, core.meter, core.heartbeat, core.hot_plug):

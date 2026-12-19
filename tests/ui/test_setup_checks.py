@@ -1,0 +1,125 @@
+"""First-run setup's system check, through the API a shell would call."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from skryb.diagnostics import doctor
+from skryb.diagnostics.doctor import GB, run_doctor
+from skryb.transcription.engine_types import HardwareProfile
+from tests.fakes.hardware import FakeHardwareDetector
+
+OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 7800 XT", gfx_arch="gfx1101")
+NPU_LAPTOP = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, npu="FD3E")
+
+
+def _checks(rig, **choices) -> dict[str, dict]:
+    bindings = rig.call("GET", "/api/settings")[1]["hotkey_bindings"]
+    body = {"bindings": bindings, "input_device": "", **choices}
+    status, answer = rig.call("POST", "/api/setup/check", body)
+    assert status == 200
+    return {check["id"]: check for check in answer["checks"]}
+
+
+def test_every_row_states_its_real_value_on_a_pc_where_nothing_is_wrong(make_rig, tmp_path) -> None:
+    rig = make_rig(first_run=True, installed=(), models_dir=tmp_path / "models", free_bytes=86_400_000_000)
+
+    checks = _checks(rig)
+
+    assert list(checks) == ["graphics", "npu", "memory", "disk", "microphone", "shortcut"]
+    assert (checks["graphics"]["value"], checks["graphics"]["status"]) == ("Fake GPU", "ok")
+    assert "fast native engine supports" in checks["graphics"]["detail"]
+    assert (checks["npu"]["value"], checks["npu"]["status"]) == ("Not found", "absent")
+    assert checks["memory"]["value"] == "32.0 GB"
+    assert checks["disk"]["value"] == f"86.4 GB free at {tmp_path / 'models'}"
+    assert (checks["microphone"]["value"], checks["microphone"]["detail"]) == ("2 found", "Using Windows default.")
+    assert checks["shortcut"]["status"] == "ok" and checks["shortcut"]["value"]
+    assert not [check for check in checks.values() if check["status"] == "blocker"]
+
+
+def test_a_card_the_native_engine_was_not_built_for_is_named_with_its_family(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(OLDER_RADEON))
+
+    graphics = _checks(rig)["graphics"]
+
+    assert (graphics["value"], graphics["status"]) == ("AMD Radeon RX 7800 XT", "warning")
+    assert "not built for this card's family (gfx1101)" in graphics["detail"]
+
+
+def test_a_pc_with_an_intel_npu_and_no_graphics_card_says_so_on_both_rows(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(NPU_LAPTOP))
+
+    checks = _checks(rig)
+
+    assert checks["graphics"]["status"] == "absent"
+    assert (checks["npu"]["value"], checks["npu"]["status"]) == ("Found (device FD3E)", "ok")
+
+
+def test_the_rows_wait_for_the_hardware_probe_and_the_shell_is_told_when_it_lands(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(probed=False))
+    events = rig.events()
+
+    assert _checks(rig)["graphics"]["status"] == "pending"
+    assert events.until("hardware")["device_name"] == "Fake GPU"
+    assert _checks(rig)["graphics"]["status"] == "ok"
+    events.close()
+
+
+def test_too_little_disk_for_even_the_smallest_model_is_a_blocker_with_its_numbers(make_rig, tmp_path) -> None:
+    rig = make_rig(first_run=True, installed=(), models_dir=tmp_path, free_bytes=1_100_000_000)
+
+    disk = _checks(rig)["disk"]
+
+    assert disk["status"] == "blocker"
+    assert "downloads 0.2 GB and Skryb keeps 2 GB free afterwards, but only 1.1 GB is free" in disk["detail"]
+
+
+def test_low_memory_points_at_the_small_model_and_unreadable_memory_is_not_a_fault(make_rig) -> None:
+    assert _checks(make_rig(first_run=True, installed=(), memory_bytes=4 * GB))["memory"]["status"] == "warning"
+    unknown = _checks(make_rig(first_run=True, installed=(), memory_bytes=None))["memory"]
+    assert (unknown["value"], unknown["status"]) == ("Could not be read", "absent")
+
+
+def test_the_microphone_row_names_the_one_chosen_by_its_full_label(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=())
+
+    row = _checks(rig, input_device="Headset (Jabra Evolve2 65 Mon")["microphone"]
+
+    assert row["detail"] == "Using Headset (Jabra Evolve2 65 Mono)."
+
+
+def test_a_shortcut_that_clashes_with_another_of_skrybs_is_a_blocker_in_its_own_words(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=())
+    twice = [
+        {"keys": "ctrl+shift+m", "mode": "toggle", "action": "dictate"},
+        {"keys": "ctrl+shift+m", "mode": "toggle", "action": "dictate"},
+    ]
+
+    shortcut = _checks(rig, bindings=twice)["shortcut"]
+
+    assert (shortcut["value"], shortcut["status"]) == ("Ctrl + Shift + M", "blocker")
+    assert "used twice" in shortcut["detail"]
+
+
+def test_choices_the_core_cannot_read_are_refused(make_rig) -> None:
+    rig = make_rig(first_run=True, installed=())
+
+    assert rig.call("POST", "/api/setup/check", {"bindings": "ctrl+m"})[0] == 400
+
+
+def test_free_space_is_read_from_the_drive_of_a_folder_not_made_yet(tmp_path: Path, monkeypatch) -> None:
+    asked: list[Path] = []
+
+    def usage(place: Path) -> SimpleNamespace:
+        asked.append(Path(place))
+        return SimpleNamespace(free=7 * GB)
+
+    monkeypatch.setattr(doctor.shutil, "disk_usage", usage)
+
+    assert doctor.free_bytes_at(tmp_path / "Skryb" / "models" / "not-made-yet") == 7 * GB
+    assert asked == [tmp_path]
+
+
+def test_the_doctor_report_names_the_graphics_card_and_the_models_folder() -> None:
+    report = run_doctor()
+
+    assert "[Graphics card]" in report and "[Models folder]" in report
