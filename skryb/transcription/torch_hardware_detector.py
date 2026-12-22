@@ -61,9 +61,8 @@ class TorchHardwareDetector(HardwareDetector):
         torch = self._torch_loader()
         if torch is None or not torch.cuda.is_available():
             return _CPU_PROFILE
-        if torch.version.hip is not None:
-            return self._rocm_profile(torch)
-        return self._cuda_profile(torch)
+        profile = self._rocm_profile(torch) if torch.version.hip is not None else self._cuda_profile(torch)
+        return profile if _has_kernels(torch, profile.gfx_arch or "") else _CPU_PROFILE
 
     @staticmethod
     def _rocm_profile(torch: object) -> HardwareProfile:
@@ -83,3 +82,11 @@ class TorchHardwareDetector(HardwareDetector):
             # The compute capability as nvcc names it: an RTX 5060 is "sm_120".
             gfx_arch=f"sm_{props.major}{props.minor}",
         )
+
+
+def _has_kernels(torch: object, arch: str) -> bool:
+    """Whether this PyTorch can run anything on the card: it also lists cards it was not built for."""
+    built = torch.cuda.get_arch_list()
+    if arch.startswith("sm_"):  # code for 8.6 runs on 8.6 and every later 8.x
+        return any(code[:-1] == arch[:-1] and code <= arch for code in built)
+    return arch.split(":")[0] in built

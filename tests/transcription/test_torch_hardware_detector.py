@@ -15,6 +15,7 @@ def _fake_torch(
     return types.SimpleNamespace(
         version=types.SimpleNamespace(hip=hip_version),
         cuda=types.SimpleNamespace(
+            get_arch_list=lambda: ["sm_80", "sm_120", "gfx1200"],
             is_available=lambda: cuda_available,
             get_device_name=lambda idx: device_name,
             get_device_properties=lambda idx: types.SimpleNamespace(
