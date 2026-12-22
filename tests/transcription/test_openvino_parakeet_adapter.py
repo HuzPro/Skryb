@@ -611,7 +611,7 @@ class TestWhenTheNpuWillNotRunIt:
         core = _FakeCore({"NPU": "ok", "CPU": "ok"})
         engine, _, _ = engine_on(core)
         engine.load_model()
-        _eventually(lambda: len(core.compiled) == len(BUCKET_FRAMES))
+        _eventually(lambda: len(engine._model._encoder._compiled_by_frames) == len(BUCKET_FRAMES))
         for compiled in engine._model._encoder._compiled_by_frames.values():
             compiled.broken = "ZE_RESULT_ERROR_DEVICE_LOST"
 
