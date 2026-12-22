@@ -39,6 +39,7 @@ constexpr int kMaxRows = 8;       // decode / verify rows per step (the GEMV pat
 constexpr int kSplitKeys = 64;    // keys per split in decode attention
 constexpr int kMaxSplits = 512;   // 32768 positions
 constexpr int kPrefillRows = 2048;  // prefill runs in row chunks: scratch stays flat for any length
+constexpr uint64_t kBlock = 256ull << 20;  // the largest single allocation of weights
 constexpr size_t kKvKeepBytes = 512ull << 20;  // a cache grown past this is freed after the call
 
 using Clock = std::chrono::steady_clock;
@@ -217,7 +218,15 @@ std::u32string strip(const std::u32string& s) {
 struct QasrEngine {
     Cfg cfg;
     hipStream_t s{};
-    char* dev = nullptr;
+    // The weights, in blocks of up to kBlock bytes that each start at a tensor: Windows puts one allocation of
+    // a gigabyte or more in system memory even with room on the card, and every read then crosses PCIe.
+    struct Block { uint64_t start, end; char* p; };
+    std::vector<Block> blocks;
+    char* at(uint64_t off) const {
+        size_t i = blocks.size() - 1;
+        while (blocks[i].start > off) i--;
+        return blocks[i].p + (off - blocks[i].start);
+    }
     std::unordered_map<std::string, Entry> table;
     std::vector<uint32_t> vocab_off;
     std::vector<uint8_t> vocab;
@@ -293,12 +302,12 @@ struct QasrEngine {
     std::vector<Layer> layers;
     Q4 q_head{}, q_embed{};
     Q8 q8_embed{};
-    void* q4_mem = nullptr;
+    std::vector<void*> q4_mem;
 
     bf16* w(const std::string& name) {
         auto it = table.find(name);
         if (it == table.end() || it->second.host) throw std::runtime_error("missing tensor " + name);
-        return (bf16*)(dev + (it->second.off - kHeader));
+        return (bf16*)at(it->second.off);
     }
 
     template <class T>
@@ -374,7 +383,7 @@ Q8 QasrEngine::packed_q8(const std::string& name, int N, int K) {
     const size_t s_off = (q_bytes + 255) & ~size_t(255);
     const size_t s_bytes = (size_t)N * (K / 32) * 2;
     if (s_off + s_bytes > it->second.bytes) throw std::runtime_error("truncated Q8 tensor " + name + ".q8");
-    char* base = dev + (it->second.off - kHeader);
+    char* base = at(it->second.off);
     return Q8{(const int8_t*)base, (const f16*)(base + s_off)};
 }
 
@@ -551,7 +560,16 @@ void QasrEngine::load(const char* path) {
     const size_t fixed_bytes = align256(o_comma + kMaxRows * 2 * 4);
 
     const auto t_alloc = Clock::now();
-    HIP_OK(hipMalloc(&dev, dev_bytes));
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    for (const auto& kv : table) if (!kv.second.host) spans.push_back({kv.second.off, kv.second.off + kv.second.bytes});
+    std::sort(spans.begin(), spans.end());
+    for (const auto& [a, b] : spans) {
+        if (blocks.empty() || b - blocks.back().start > kBlock) {
+            if (!blocks.empty()) blocks.back().end = a;
+            blocks.push_back({a, b, nullptr});
+        } else blocks.back().end = b;
+    }
+    for (Block& b : blocks) HIP_OK(hipMalloc(&b.p, b.end - b.start));
     HIP_OK(hipMalloc(&fixed_mem, fixed_bytes));
     const double alloc_ms = ms_since(t_alloc);
 
@@ -581,7 +599,12 @@ void QasrEngine::load(const char* path) {
     const auto t_read = Clock::now();
     HIP_OK(hipMemcpyAsync(fixed_mem, host_consts.data(), upload_bytes, hipMemcpyHostToDevice, s));
     HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
-    prefetcher.upload(dev, s);  // synchronizes stream s before returning, so host_consts is also done
+    prefetcher.upload([&](uint64_t from, uint64_t) {
+        const uint64_t off = from + kHeader;
+        size_t i = blocks.size() - 1;
+        while (blocks[i].start > off) i--;
+        return std::pair<char*, uint64_t>(blocks[i].p + (off - blocks[i].start), blocks[i].end - off);
+    }, s);  // synchronizes stream s before returning, so host_consts is also done
     const double weights_ms = ms_since(t_read);
 
     // Queue 4-bit draft quantization on stream s without blocking host return: stream s is in-order,
@@ -685,15 +708,23 @@ void QasrEngine::prepare_decoder() {
         mats.push_back({&L.q_down, L.down, L.q8_down, D, cfg.dec_ffn});
     }
     mats.push_back({&q_head, cfg.q8 ? nullptr : w("dec.embed"), q8_embed, cfg.vocab, D});
-    size_t bytes = 0;
-    for (auto& m : mats) bytes += (size_t)m.N * m.K / 2 + ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256;
-    if (hipMalloc(&q4_mem, bytes) != hipSuccess) {
-        q4_mem = nullptr;
-        draft_len = 0;
-        return;
-    }
-    char* at = (char*)q4_mem;
-    for (auto& m : mats) {
+    auto bytes_of = [](const Mat& m) { return (size_t)m.N * m.K / 2 + ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256; };
+    char* at = nullptr;
+    size_t left = 0;
+    for (size_t i = 0; i < mats.size(); i++) {
+        Mat& m = mats[i];
+        if (left < bytes_of(m)) {
+            left = 0;
+            for (size_t j = i; j < mats.size() && (left == 0 || left + bytes_of(mats[j]) <= kBlock); j++) left += bytes_of(mats[j]);
+            void* p = nullptr;
+            if (hipMalloc(&p, left) != hipSuccess) {
+                draft_len = 0;
+                return;
+            }
+            q4_mem.push_back(p);
+            at = (char*)p;
+        }
+        left -= bytes_of(m);
         uint4* q = (uint4*)at;
         at += (size_t)m.N * m.K / 2;
         f16* sc = (f16*)at;
@@ -1202,8 +1233,9 @@ QASR_API void qasr_free(QasrEngine* e) {
     if (e->round_graph) (void)hipGraphExecDestroy(e->round_graph);
     for (hipEvent_t ev : e->prof_pool) if (ev) (void)hipEventDestroy(ev);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
-    void* devs[] = {e->dev, e->fixed_mem, e->q4_mem};
-    for (void* p : devs) if (p) (void)hipFree(p);
+    for (auto& b : e->blocks) if (b.p) (void)hipFree(b.p);
+    for (void* p : e->q4_mem) (void)hipFree(p);
+    if (e->fixed_mem) (void)hipFree(e->fixed_mem);
     if (e->s) (void)hipStreamDestroy(e->s);
     delete e;
 }

@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Reader threads fill a ring of ordinary (pageable) buffers starting immediately on construction,
@@ -83,6 +84,13 @@ class WeightPrefetcher {
     ~WeightPrefetcher() { stop(); }
 
     void upload(char* dev, hipStream_t stream) {
+        upload([dev](uint64_t at, uint64_t) { return std::pair<char*, uint64_t>(dev + at, UINT64_MAX); }, stream);
+    }
+
+    // `where(at, n)` gives the device address of byte `at` of the image and how many bytes from there on are
+    // contiguous, so the image can sit in several allocations.
+    template <class Where>
+    void upload(Where where, hipStream_t stream) {
         if (chunks_ == 0) return;
         std::vector<hipEvent_t> events(kSlots, nullptr);
         auto destroy_events = [&]() {
@@ -163,8 +171,13 @@ class WeightPrefetcher {
             }
             const uint64_t c = (uint64_t)chunk;
             const uint64_t want = std::min(kStep, bytes_ - c * kStep);
-            const hipError_t ce = hipMemcpyAsync(dev + c * kStep, ring_ + (size_t)slot * kStep, want,
-                                                 hipMemcpyHostToDevice, stream);
+            hipError_t ce = hipSuccess;
+            for (uint64_t done = 0; done < want && ce == hipSuccess;) {
+                const auto [to, room] = where(c * kStep + done, want - done);
+                const uint64_t n = std::min(want - done, room);
+                ce = hipMemcpyAsync(to, ring_ + (size_t)slot * kStep + done, n, hipMemcpyHostToDevice, stream);
+                done += n;
+            }
             if (ce != hipSuccess) {
                 fail(std::string("hipMemcpyAsync: ") + hipGetErrorString(ce));
                 break;
