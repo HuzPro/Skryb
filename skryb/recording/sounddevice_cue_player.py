@@ -100,11 +100,11 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
 
     def _run_worker(self, worker_queue: queue.Queue[tuple[str, np.ndarray | None]]) -> None:
         while True:
-            kind, samples = worker_queue.get()
+            kind, make_samples = worker_queue.get()
             if kind == "warm":
                 self._warm_sounddevice()
-            elif samples is not None:
-                self._emit_safely(samples)
+            elif make_samples is not None:
+                self._emit_safely(make_samples())
 
     def _warm_sounddevice(self) -> None:
         try:
@@ -143,23 +143,27 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
 
     def preview(self, cue: str, volume: float) -> None:
         """The start or stop tone at *volume*, so the Settings slider can be heard before saving."""
-        self._play_at(self._tone("stop" if cue == "stop" else "start"), volume)
+        self._play_at("stop" if cue == "stop" else "start", volume)
 
     def _play(self, tone_name: str) -> None:
         if self._enabled():
-            self._play_at(self._tone(tone_name), self._volume())
+            self._play_at(tone_name, self._volume())
 
-    def _play_at(self, samples: np.ndarray, volume: float) -> None:
+    def _play_at(self, tone_name: str, volume: float) -> None:
         gain = min(max(volume, 0.0), 1.0) / _UNCHANGED_VOLUME
         if not math.isfinite(gain) or gain <= 0:
             return
-        import numpy as np
 
-        scaled = samples * np.float32(gain)
+        def scaled() -> np.ndarray:
+            import numpy as np
+
+            return self._tone(tone_name) * np.float32(gain)
+
         if self._async_playback:
+            # The samples are made on the cue worker: the first ones import NumPy, which held up "ready".
             self._enqueue(("play", scaled))
             return
-        self._emit_safely(scaled)
+        self._emit_safely(scaled())
 
     def _emit_safely(self, samples: np.ndarray) -> None:
         try:
