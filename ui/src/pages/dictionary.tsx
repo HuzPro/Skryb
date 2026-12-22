@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check as CheckIcon, LoaderCircle, Pencil, Plus, Trash2, Undo2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { Card, InlineError, PageBody, PageTitle, Row, Rows, Section, TwoColumnGrid } from "../components/parts";
+import { Card, InlineError, PageBody, PageTitle, Row, Section, TwoColumnGrid } from "../components/parts";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -12,11 +12,13 @@ import { useDictionaryStore, useSyncedDraft, type DictionarySave } from "../lib/
 import type { Dictionary, DictionaryRule, LiteralRule, Suggestion, Term } from "../lib/types";
 import { cn } from "../lib/utils";
 
+// The master switch above these turns them all off together. A row each of words, then punctuation, then commands.
 const OPTIONS: { key: keyof Dictionary["options"]; title: string; description: string }[] = [
   { key: "remove_fillers", title: "Remove fillers", description: "Drops um, uh, erm and accidental repeats like “the the”." },
-  { key: "spoken_commands", title: "Spoken commands", description: "Say “new line” or “period” to type them." },
   { key: "numbers", title: "Format numbers", description: "Writes “twenty five” as 25." },
-  { key: "punctuation_model", title: "Restore punctuation", description: "Adds punctuation with a small extra model." },
+  { key: "texting_shortcuts", title: "Texting shortcuts", description: "No full stops around idk, lmk or asap: “It broke, idk”." },
+  { key: "trailing_off", title: "Trailing off", description: "Types “take the... I mean” when you break off mid-sentence." },
+  { key: "spoken_commands", title: "Spoken commands", description: "Say “new line” or “period” to type them." },
 ];
 
 const KINDS = [
@@ -274,6 +276,9 @@ export function DictionaryPage() {
   const draft = dictionary?.draft;
   if (!draft) return <PageBody><PageTitle title="Dictionary" />{failed ? <InlineError>The dictionary could not be loaded.</InlineError> : null}</PageBody>;
 
+  const cleanupOn = draft.options.cleanup;
+  const setOption = (key: keyof Dictionary["options"], on: boolean) =>
+    dispatchDictionary({ type: "edit", update: (current) => ({ ...current, options: { ...current.options, [key]: on } }) });
   const editRules = (update: (rules: DictionaryRule[]) => DictionaryRule[]) =>
     dispatchDictionary({ type: "edit", update: (current) => ({ ...current, rules: update(current.rules) }) });
   /**
@@ -377,19 +382,33 @@ export function DictionaryPage() {
         </div>
       </PageTitle>
       <Section title="Cleanup">
-        <Rows className="grid @min-[960px]:grid-cols-2 @min-[960px]:divide-y-0">
+        <Card className="grid @min-[960px]:grid-cols-2">
+          <div className="@min-[960px]:col-span-2">
+            <Row
+              title="Clean up dictation"
+              description="Fixes up what Skryb heard so it reads the way you'd type it. Off types the words as heard; your dictionary still applies."
+            >
+              <Switch aria-label="Clean up dictation" checked={cleanupOn} onCheckedChange={(on) => setOption("cleanup", on)} />
+            </Row>
+          </div>
           {OPTIONS.map(({ key, title, description }, idx) => (
-            <div key={key} className={cn(idx >= 2 && "@min-[960px]:border-t", idx % 2 === 1 && "@min-[960px]:border-l")}>
-              <Row title={title} description={description}>
-                <Switch
-                  aria-label={title}
-                  checked={draft.options[key]}
-                  onCheckedChange={(on) => dispatchDictionary({ type: "edit", update: (current) => ({ ...current, options: { ...current.options, [key]: on } }) })}
-                />
-              </Row>
+            <div key={key} className={cn("border-t", idx % 2 === 1 && "@min-[960px]:border-l")}>
+              {/* Dimmed inside the cell, so the dividing lines keep their strength. */}
+              <div className={cn("transition-opacity", !cleanupOn && "opacity-50")}>
+                <Row title={title} description={description}>
+                  <Switch
+                    aria-label={title}
+                    className="disabled:opacity-100"
+                    disabled={!cleanupOn}
+                    checked={draft.options[key]}
+                    onCheckedChange={(on) => setOption(key, on)}
+                  />
+                </Row>
+              </div>
             </div>
           ))}
-        </Rows>
+          {OPTIONS.length % 2 ? <div aria-hidden className="hidden border-t border-l @min-[960px]:block" /> : null}
+        </Card>
       </Section>
 
       <TwoColumnGrid>

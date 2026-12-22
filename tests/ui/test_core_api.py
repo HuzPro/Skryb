@@ -724,7 +724,8 @@ def test_a_shell_that_goes_away_mid_recording_leaves_no_hook_or_meter_behind(mak
 
 _DICTIONARY: dict[str, Any] = {
     "options": {
-        "remove_fillers": True, "spoken_commands": False, "numbers": True, "punctuation_model": False,
+        "cleanup": False, "remove_fillers": True, "spoken_commands": False, "numbers": True,
+        "punctuation_model": False, "texting_shortcuts": False, "trailing_off": True,
     },
     "rules": [
         {"kind": "literal", "spoken": ["aisha", "ayesha"], "replacement": "Aïsha", "case_sensitive": False,
@@ -749,8 +750,8 @@ def test_the_dictionary_round_trips_with_the_people_and_terms_list_and_rebuilds_
     assert status == 200
     assert empty == {
         "options": {
-            "remove_fillers": False, "spoken_commands": False, "numbers": False,
-            "punctuation_model": False,
+            "cleanup": True, "remove_fillers": False, "spoken_commands": False, "numbers": False,
+            "punctuation_model": False, "texting_shortcuts": True, "trailing_off": False,
         },
         "rules": [],
         "people": [],

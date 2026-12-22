@@ -3,6 +3,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 
 from skryb.output.caret_context import (
@@ -16,6 +17,7 @@ from skryb.output.dictionary_config import (
     DictionaryRule,
     LiteralRule,
     RegexRule,
+    texting_words,
 )
 from skryb.output.punctuation_stage import (
     PunctuationBackend,
@@ -235,7 +237,12 @@ _VALID_ENDING_PREDECESSORS: dict[str, frozenset[str]] = {
     "if": frozenset({"as"}),
     "since": frozenset({"ever"}),
     "between": frozenset({"in"}),
+    # "what it looks like", and "you'd like", whose last word reads as "d".
+    "like": frozenset({"look", "looks", "looked", "sound", "sounds", "d"}),
+    "through": frozenset({"it", "this", "that", "them", "me", "us", "go", "goes", "going", "went"}),
 }
+# Words a speaker trails off on without the sentence being broken: "It just... never loads."
+_TRAIL_OFF_WORDS = frozenset({"just", "every"})
 # Words that open a sentence without being a name, so they can lose their capital after "idk,". Any word
 # missing here keeps its capital and the full stop before it.
 _ORDINARY_OPENERS = _PHRASE_STUTTER_WORDS | _PAUSE_ONLY_BEFORE_MORE | frozenset({
@@ -251,7 +258,6 @@ _ORDINARY_OPENERS = _PHRASE_STUTTER_WORDS | _PAUSE_ONLY_BEFORE_MORE | frozenset(
     "continue", "take", "push", "write", "read", "hold", "send", "draft", "show", "remove", "delete", "build", "start",
     "talk", "see", "update", "set", "search", "pick", "note", "work", "feel", "say", "find", "run", "change", "open",
 })
-_SHORTEST_TEXTING_WORD = 3
 _URL_REPLACEMENT = re.compile(r"^(?:https?://|ftp://|mailto:|www\.)\S+$", re.IGNORECASE)
 _EMAIL_REPLACEMENT = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _PAUSE_MARK = re.compile(
@@ -354,20 +360,6 @@ def _preserve_case_phrases(rules: Sequence[DictionaryRule], terms: Sequence[Term
     return tuple(phrases)
 
 
-def _texting_words(rules: Sequence[DictionaryRule]) -> frozenset[str]:
-    """Lowercase replacements spelled from their phrase's initials: "i don't know" typed as "idk"."""
-    return frozenset(
-        rule.replacement.strip()
-        for rule in rules
-        if isinstance(rule, LiteralRule) and rule.enabled
-        and len(rule.replacement.strip()) >= _SHORTEST_TEXTING_WORD and rule.replacement.islower()
-        and any(
-            "".join(word[0] for word in alias.casefold().split()) == rule.replacement.strip()
-            for alias in rule.spoken
-        )
-    )
-
-
 def _texting_pattern(words: frozenset[str]) -> str:
     return r"(?<![\w'’-])(?P<word>" + "|".join(re.escape(word) for word in sorted(words)) + r")(?![\w'’-])"
 
@@ -449,22 +441,22 @@ def _caret_stage(
     preserve_case: tuple[str, ...] = (),
     on_correction: Callable[[str, str], None] = _ignore_correction,
     target_app: Callable[[], str] = _no_target_app,
-    texting_words: frozenset[str] = frozenset(),
+    texting: frozenset[str] = frozenset(),
 ) -> Callable[[str], str]:
     def fit(text: str) -> str:
         context = caret_context()
         picked = repick(text, context.selected, terms) if terms and context.selected.strip() else None
         if picked is None:
-            swapped = join_texting_words(swap(text), texting_words)
+            swapped = join_texting_words(swap(text), texting)
             protected = (
                 preserve_case + _swapped_leading_capital(text, swapped)
-                + _name_after_texting_word(swapped, texting_words, context.before)
+                + _name_after_texting_word(swapped, texting, context.before)
             )
             fitted = fit_to_context(swapped, context, preserve_case=protected)
             # Only here is the selection known, so the numbers stage before this leaves zero to two as words.
             if numbers and _WRITTEN_NUMBER.fullmatch(context.selected.strip()):
                 fitted = _number_over_a_number(fitted)
-            fitted = drop_texting_stop(fitted, texting_words, context)
+            fitted = drop_texting_stop(fitted, texting, context)
             fitted = drop_search_entry_stop(fitted, target_app(), context)
             if context.selected.strip():
                 pair = correction_pair(context, text, fitted, terms)
@@ -497,8 +489,9 @@ class TextPipeline:
         on_fired: FiredRules = _ignore_fired,
         on_correction: Callable[[str, str], None] = _ignore_correction,
     ) -> "TextPipeline":
+        options = config.options.in_effect()
         stages: list[Callable[[str], str]] = []
-        if config.options.punctuation_model:
+        if options.punctuation_model:
             backend = punctuation_backend
             if backend is None:
                 if models_dir is None:
@@ -507,22 +500,22 @@ class TextPipeline:
                     models_dir = AppPaths().models_dir
                 backend = create_punctuation_backend(models_dir)
             stages.append(PunctuationStage(backend).apply)
-        if config.options.remove_fillers:
+        if options.remove_fillers:
             stages.append(remove_fillers)
             stages.append(collapse_stutters)
         # Before spoken commands, so a full stop the speaker asked for by
         # saying "period" is never taken for a pause.
-        stages.append(join_pause_breaks)
-        if config.options.spoken_commands:
+        stages.append(partial(join_pause_breaks, trail_off=options.trailing_off))
+        if options.spoken_commands:
             stages.append(apply_spoken_commands)
         stages.append(add_trailing_sentence_space)
         # Before the dictionary, so rules match what the numbers stage types ("V 3 lab", not "V three lab").
-        if config.options.numbers:
+        if options.numbers:
             stages.append(format_numbers)
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
-            config.options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
-            _texting_words(config.rules),
+            options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
+            texting_words(config.rules) if options.texting_shortcuts else frozenset(),
         ))
         return cls(tuple(stages))
 
@@ -531,7 +524,7 @@ class TextPipeline:
         cls, config: DictionaryConfig, terms: Sequence[Term] = (), on_fired: FiredRules = _ignore_fired,
     ) -> "TextPipeline":
         stages: list[Callable[[str], str]] = []
-        if config.options.remove_fillers:
+        if config.options.in_effect().remove_fillers:
             stages.append(remove_fillers)
             stages.append(collapse_stutters)
         safe = [
@@ -679,7 +672,7 @@ def apply_spoken_commands(text: str) -> str:
     return formatter.value()
 
 
-def join_pause_breaks(text: str) -> str:
+def join_pause_breaks(text: str, trail_off: bool = False) -> str:
     """Carry a sentence on through a mark the transcriber put at a pause.
 
     Only after a word no sentence ends on, and never after a sentence's
@@ -687,21 +680,30 @@ def join_pause_breaks(text: str) -> str:
     its capital unless it is a name: "I", a word with capitals inside it,
     or one written with a capital mid-sentence elsewhere in the dictation.
     At the end of a dictation the mark goes and a space stays, so the next
-    dictation carries the sentence on.
+    dictation carries the sentence on. With *trail_off*, a full stop before
+    more words becomes "...", as the pause is typed: "take the... whole thing".
     """
     names = _capitalized_mid_sentence(text)
 
     def join(match: re.Match[str]) -> str:
         word, following = match["word"], match["next"]
-        if not _is_pause_mark(text, match):
+        trails_off = trail_off and match["mark"] == "." and following is not None
+        if not _is_pause_mark(text, match) and not (trails_off and _is_trail_off(text, match)):
             return match.group(0)
         if following is None:
             return word + " "
-        if following not in names and not _is_deliberate_capital(following):
+        # After "..." a capital reads fine, so a word that may be a name keeps it.
+        may_be_name = trails_off and not _can_follow_a_comma(following)
+        if following not in names and not _is_deliberate_capital(following) and not may_be_name:
             following = following[0].lower() + following[1:]
-        return f"{word} {following}"
+        return f"{word}{'...' if trails_off else ''} {following}"
 
     return _PAUSE_MARK.sub(join, text)
+
+
+def _is_trail_off(text: str, match: re.Match[str]) -> bool:
+    before = _WORD_PATTERN.findall(text[:match.start()])
+    return bool(before) and (match["word"] in _TRAIL_OFF_WORDS or (before[-1].casefold(), match["word"]) == ("and", "then"))
 
 
 def _is_pause_mark(text: str, match: re.Match[str]) -> bool:

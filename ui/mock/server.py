@@ -632,7 +632,10 @@ class Core:
             {"name": "Microphone Array (Realtek(R) A", "label": "Microphone Array (Realtek(R) Audio)", "connected": True, "is_default": False},
         ]
         self.dictionary = {
-            "options": {"remove_fillers": True, "spoken_commands": True, "numbers": False, "punctuation_model": False},
+            "options": {
+                "cleanup": True, "remove_fillers": True, "spoken_commands": True, "numbers": False,
+                "punctuation_model": False, "texting_shortcuts": True, "trailing_off": False,
+            },
             "rules": [
                 {"kind": "literal", "spoken": ["jason", "jayson"], "replacement": "JSON", "case_sensitive": False,
                  "whole_words": True, "phonetic": False, "enabled": True, "fired": 41},

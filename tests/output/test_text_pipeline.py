@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from skryb.output.dictionary_config import (
@@ -481,6 +483,73 @@ class TestPauseBreaks:
         assert _batch(heard) == heard
 
 
+class TestTrailingOff:
+    @pytest.mark.parametrize(
+        ("heard", "typed"),
+        [
+            ("You can sort of take the. I mean, it works.", "You can sort of take the... I mean, it works. "),
+            ("It was cheaper, but. Still.", "It was cheaper, but... still. "),
+            ("Ask the. Thandiwe team.", "Ask the... Thandiwe team. "),
+            ("The emails are just. Asking for something.", "The emails are just... Asking for something. "),
+            ("Give her access, and then. We can talk.", "Give her access, and then... we can talk. "),
+            ("Take the. And then. Maybe café.", "Take the... and then... maybe café. "),
+        ],
+    )
+    def test_a_full_stop_after_a_word_that_cannot_end_a_sentence_becomes_three_dots(
+        self, heard: str, typed: str,
+    ) -> None:
+        assert _batch(heard, options=DictionaryOptions(trailing_off=True)) == typed
+
+    @pytest.mark.parametrize(
+        "heard",
+        [
+            "Show me what it looks like. That's it. ",
+            "Use as many as you'd like. Use them for coding. ",
+            "I want you to think this through. Look at it again. ",
+            "Ignore the video then. Move on. ",
+            "It took a while. Then it finished. ",
+            "Then. We left. ",
+            "",
+        ],
+    )
+    @pytest.mark.parametrize("trailing_off", [True, False])
+    def test_real_sentence_endings_keep_their_full_stop(self, heard: str, trailing_off: bool) -> None:
+        assert _batch(heard, options=DictionaryOptions(trailing_off=trailing_off)) == heard
+
+    def test_a_dictation_that_stops_mid_sentence_gets_no_dots_so_the_next_one_carries_on(self) -> None:
+        assert _batch("Make a plan and.", options=DictionaryOptions(trailing_off=True)) == "Make a plan and "
+
+    def test_trailing_off_into_a_texting_shortcut_reads_as_one_thought(self) -> None:
+        typed = _batch("We could use the. I don't know. Fix this.", _TEXTING_RULES, DictionaryOptions(trailing_off=True))
+
+        assert typed == "We could use the... idk, fix this. "
+
+    def test_thousands_of_trail_offs_in_one_dictation_are_all_typed(self) -> None:
+        typed = _batch("Take the. I mean it. " * 3000, options=DictionaryOptions(trailing_off=True))
+
+        assert typed.count("Take the... I mean it.") == 3000
+
+
+class TestCleanupMasterSwitch:
+    _ALL_ON = DictionaryOptions(remove_fillers=True, spoken_commands=True, numbers=True, trailing_off=True)
+    _HEARD = "Um, take the. I mean twenty five. I don't know. Fix this new line now."
+
+    def test_on_applies_every_switch_that_is_on(self) -> None:
+        assert _batch(self._HEARD, _TEXTING_RULES, self._ALL_ON) == "Take the... I mean 25, idk, fix this\nnow. "
+
+    def test_off_types_the_words_as_heard_and_still_applies_the_dictionary(self) -> None:
+        options = replace(self._ALL_ON, cleanup=False)
+
+        assert _batch(self._HEARD, _TEXTING_RULES, options) == (
+            "Um, take the I mean twenty five. idk. Fix this new line now. "
+        )
+
+    def test_off_leaves_fillers_in_live_mode_too(self) -> None:
+        pipeline = TextPipeline.for_streaming(DictionaryConfig(options=replace(self._ALL_ON, cleanup=False)))
+
+        assert pipeline.process("um hello") == "um hello"
+
+
 class TestRuleStage:
     def test_should_apply_the_longest_multi_alias_literal_match(self) -> None:
         rules = (
@@ -678,6 +747,11 @@ class TestTextingWords:
     )
     def test_ellipses_questions_and_ordinary_rules_keep_their_marks(self, spoken: str, typed: str) -> None:
         assert _batch(spoken, _TEXTING_RULES).rstrip() == typed.rstrip()
+
+    def test_with_texting_shortcuts_off_the_words_are_swapped_and_the_full_stops_stay(self) -> None:
+        options = DictionaryOptions(texting_shortcuts=False)
+
+        assert _batch("It broke. I don't know. Fix this.", _TEXTING_RULES, options) == "It broke. idk. Fix this. "
 
     def test_a_disabled_texting_rule_changes_no_punctuation(self) -> None:
         rules = (LiteralRule(("i don't know",), "idk", enabled=False),)

@@ -179,7 +179,16 @@ export interface Suggestion {
 }
 
 export interface Dictionary {
-  options: { remove_fillers: boolean; spoken_commands: boolean; numbers: boolean; punctuation_model: boolean };
+  /** `cleanup` is the master: with it off the others keep their values but do nothing. */
+  options: {
+    cleanup: boolean;
+    remove_fillers: boolean;
+    spoken_commands: boolean;
+    numbers: boolean;
+    punctuation_model: boolean;
+    texting_shortcuts: boolean;
+    trailing_off: boolean;
+  };
   rules: DictionaryRule[];
   people: Term[];
   /** Read-only: accepted or dismissed through their own requests. */

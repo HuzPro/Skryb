@@ -2,8 +2,8 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import cast
 
@@ -11,14 +11,23 @@ _logger = logging.getLogger(__name__)
 # The settings window rewrites dictionary.json from the API's threads; each rewrite holds this for its
 # whole read and write.
 _WRITE_LOCK = threading.Lock()
+_SHORTEST_TEXTING_WORD = 3
 
 
 @dataclass(frozen=True)
 class DictionaryOptions:
+    """The cleanup switches. ``cleanup`` is the master: with it off the others keep their values but do nothing."""
+
+    cleanup: bool = True
     remove_fillers: bool = False
     spoken_commands: bool = False
     numbers: bool = False
     punctuation_model: bool = False
+    texting_shortcuts: bool = True
+    trailing_off: bool = False
+
+    def in_effect(self) -> "DictionaryOptions":
+        return self if self.cleanup else DictionaryOptions(cleanup=False, texting_shortcuts=False)
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,20 @@ class DictionaryConfig:
     options: DictionaryOptions = DictionaryOptions()
     rules: tuple[DictionaryRule, ...] = ()
     version: int = 2
+
+
+def texting_words(rules: Sequence[DictionaryRule]) -> frozenset[str]:
+    """Lowercase replacements spelled from their phrase's initials: "i don't know" typed as "idk"."""
+    return frozenset(
+        rule.replacement.strip()
+        for rule in rules
+        if isinstance(rule, LiteralRule) and rule.enabled
+        and len(rule.replacement.strip()) >= _SHORTEST_TEXTING_WORD and rule.replacement.islower()
+        and any(
+            "".join(word[0] for word in alias.casefold().split()) == rule.replacement.strip()
+            for alias in rule.spoken
+        )
+    )
 
 
 def load_dictionary(path: Path) -> DictionaryConfig:
@@ -114,12 +137,7 @@ def _write_dictionary(path: Path, config: DictionaryConfig) -> None:
 def dictionary_to_json(config: DictionaryConfig) -> dict[str, object]:
     return {
         "version": 2,
-        "options": {
-            "remove_fillers": config.options.remove_fillers,
-            "spoken_commands": config.options.spoken_commands,
-            "numbers": config.options.numbers,
-            "punctuation_model": config.options.punctuation_model,
-        },
+        "options": asdict(config.options),
         "rules": [_rule_to_json(rule) for rule in config.rules],
     }
 
@@ -164,6 +182,9 @@ def _load_v2(document: dict[object, object]) -> DictionaryConfig:
         rule = _load_rule(raw_rule, index)
         if rule is not None:
             rules.append(rule)
+    if "trailing_off" not in raw_options:
+        # Saved before the switch existed: on for someone who already types "idk", off for everyone else.
+        options = replace(options, trailing_off=bool(texting_words(rules)))
     return DictionaryConfig(options=options, rules=tuple(rules))
 
 
@@ -194,25 +215,14 @@ def _is_version_two(value: object) -> bool:
 
 
 def _load_options(document: dict[object, object]) -> DictionaryOptions | None:
-    names = (
-        "remove_fillers",
-        "spoken_commands",
-        "numbers",
-        "punctuation_model",
-    )
     values: dict[str, bool] = {}
-    for name in names:
-        value = document.get(name, False)
+    for field in fields(DictionaryOptions):
+        value = document.get(field.name, field.default)
         if not isinstance(value, bool):
-            _logger.warning("Dictionary ignored: option '%s' must be boolean", name)
+            _logger.warning("Dictionary ignored: option '%s' must be boolean", field.name)
             return None
-        values[name] = value
-    return DictionaryOptions(
-        remove_fillers=values["remove_fillers"],
-        spoken_commands=values["spoken_commands"],
-        numbers=values["numbers"],
-        punctuation_model=values["punctuation_model"],
-    )
+        values[field.name] = value
+    return DictionaryOptions(**values)
 
 
 def _load_rule(raw_rule: object, index: int) -> DictionaryRule | None:
