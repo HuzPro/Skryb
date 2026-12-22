@@ -9,6 +9,7 @@ from skryb.output.caret_context import (
     NO_CONTEXT,
     CaretContext,
     fit_to_context,
+    text_follows_on_the_line,
 )
 from skryb.output.dictionary_config import (
     DictionaryConfig,
@@ -235,6 +236,22 @@ _VALID_ENDING_PREDECESSORS: dict[str, frozenset[str]] = {
     "since": frozenset({"ever"}),
     "between": frozenset({"in"}),
 }
+# Words that open a sentence without being a name, so they can lose their capital after "idk,". Any word
+# missing here keeps its capital and the full stop before it.
+_ORDINARY_OPENERS = _PHRASE_STUTTER_WORDS | _PAUSE_ONLY_BEFORE_MORE | frozenset({
+    "maybe", "perhaps", "probably", "honestly", "actually", "basically", "anyway", "anyways", "either", "whatever",
+    "yeah", "yes", "no", "ok", "okay", "well", "please", "let's", "let", "some", "something", "even", "though",
+    "now", "him", "her", "them", "us", "only", "really", "all", "any", "both", "each", "every", "never", "always",
+    "cuz", "cause", "right", "sure", "good", "great", "nice", "sounds", "seems", "thanks", "thank", "sorry", "man",
+    "after", "before", "once", "again", "instead", "otherwise", "except", "besides", "however", "whenever", "here",
+    "one", "two", "three", "first", "another", "other", "same", "more", "stuff", "everything", "anything", "nothing",
+    "ideally", "essentially", "obviously", "potentially", "apparently", "definitely", "literally", "currently",
+    "it'll", "where's", "how's", "kinda", "kind", "sort", "got", "need", "fix", "figure", "give", "make", "look", "go",
+    "tell", "try", "use", "ask", "add", "get", "check", "stop", "keep", "think", "wait", "put", "explain", "come",
+    "continue", "take", "push", "write", "read", "hold", "send", "draft", "show", "remove", "delete", "build", "start",
+    "talk", "see", "update", "set", "search", "pick", "note", "work", "feel", "say", "find", "run", "change", "open",
+})
+_SHORTEST_TEXTING_WORD = 3
 _URL_REPLACEMENT = re.compile(r"^(?:https?://|ftp://|mailto:|www\.)\S+$", re.IGNORECASE)
 _EMAIL_REPLACEMENT = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _PAUSE_MARK = re.compile(
@@ -337,6 +354,77 @@ def _preserve_case_phrases(rules: Sequence[DictionaryRule], terms: Sequence[Term
     return tuple(phrases)
 
 
+def _texting_words(rules: Sequence[DictionaryRule]) -> frozenset[str]:
+    """Lowercase replacements spelled from their phrase's initials: "i don't know" typed as "idk"."""
+    return frozenset(
+        rule.replacement.strip()
+        for rule in rules
+        if isinstance(rule, LiteralRule) and rule.enabled
+        and len(rule.replacement.strip()) >= _SHORTEST_TEXTING_WORD and rule.replacement.islower()
+        and any(
+            "".join(word[0] for word in alias.casefold().split()) == rule.replacement.strip()
+            for alias in rule.spoken
+        )
+    )
+
+
+def _texting_pattern(words: frozenset[str]) -> str:
+    return r"(?<![\w'’-])(?P<word>" + "|".join(re.escape(word) for word in sorted(words)) + r")(?![\w'’-])"
+
+
+def join_texting_words(text: str, words: frozenset[str]) -> str:
+    """Punctuate "idk" the way it is texted, not as the sentence "I don't know." was.
+
+    Full stops around it become commas: "It broke. idk. Fix this." is "It
+    broke, idk, fix this." The second stop stays when the next word may be a
+    name. An "idk" still opening a sentence takes its capital.
+    """
+    if not words:
+        return text
+    pattern = re.compile(
+        r"(?P<before>(?<!\.)\.[ \t]+|[?!][ \t]+)?" + _texting_pattern(words)
+        + r"(?P<stop>\.(?!\S)(?:[ \t]+(?P<next>\w[\w'’]*))?)?",
+        re.IGNORECASE,
+    )
+    parts: list[str] = []
+    cursor = 0
+    while (match := pattern.search(text, cursor)) is not None:
+        before, word, following = match["before"] or "", match["word"], match["next"]
+        if match["stop"] and before.startswith("."):
+            before = "," + before[1:]
+        elif before:
+            word = word[0].upper() + word[1:]
+        parts += [text[cursor:match.start()], before, word]
+        cursor = match.end("word")
+        if following is not None and (following.casefold() in words or _can_follow_a_comma(following)):
+            parts.append(", ")
+            cursor = match.start("next")
+            if following.casefold() not in words and not _is_deliberate_capital(following):
+                parts.append(following[0].lower())
+                cursor += 1
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _can_follow_a_comma(word: str) -> bool:
+    return word[0].isdigit() or _is_deliberate_capital(word) or word.replace("’", "'").casefold() in _ORDINARY_OPENERS
+
+
+def _name_after_texting_word(text: str, words: frozenset[str], before: str) -> tuple[str, ...]:
+    """The first word of *text* when it may be a name and lands right after an "idk" with no full stop."""
+    first = re.search(r"\w[\w'’]*", text)
+    if not words or first is None or _can_follow_a_comma(first.group(0)):
+        return ()
+    return (first.group(0),) if re.search(_texting_pattern(words) + r"\W*$", before, re.IGNORECASE) else ()
+
+
+def drop_texting_stop(text: str, words: frozenset[str], context: CaretContext = NO_CONTEXT) -> str:
+    """No full stop after a closing "idk" or "lmk", unless more text follows it on the line."""
+    if not words or text_follows_on_the_line(context):
+        return text
+    return re.sub(_texting_pattern(words) + r"\.(?P<space>\s*)$", r"\g<word>\g<space>", text, flags=re.IGNORECASE)
+
+
 def _swapped_leading_capital(before_swap: str, after_swap: str) -> tuple[str, ...]:
     if before_swap == after_swap:
         return ()
@@ -361,17 +449,22 @@ def _caret_stage(
     preserve_case: tuple[str, ...] = (),
     on_correction: Callable[[str, str], None] = _ignore_correction,
     target_app: Callable[[], str] = _no_target_app,
+    texting_words: frozenset[str] = frozenset(),
 ) -> Callable[[str], str]:
     def fit(text: str) -> str:
         context = caret_context()
         picked = repick(text, context.selected, terms) if terms and context.selected.strip() else None
         if picked is None:
-            swapped = swap(text)
-            protected = preserve_case + _swapped_leading_capital(text, swapped)
+            swapped = join_texting_words(swap(text), texting_words)
+            protected = (
+                preserve_case + _swapped_leading_capital(text, swapped)
+                + _name_after_texting_word(swapped, texting_words, context.before)
+            )
             fitted = fit_to_context(swapped, context, preserve_case=protected)
             # Only here is the selection known, so the numbers stage before this leaves zero to two as words.
             if numbers and _WRITTEN_NUMBER.fullmatch(context.selected.strip()):
                 fitted = _number_over_a_number(fitted)
+            fitted = drop_texting_stop(fitted, texting_words, context)
             fitted = drop_search_entry_stop(fitted, target_app(), context)
             if context.selected.strip():
                 pair = correction_pair(context, text, fitted, terms)
@@ -429,6 +522,7 @@ class TextPipeline:
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
             config.options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
+            _texting_words(config.rules),
         ))
         return cls(tuple(stages))
 

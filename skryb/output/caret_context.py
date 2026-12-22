@@ -14,7 +14,8 @@ _PUNCTUATION_THAT_FOLLOWS = ".,;:!?)]}\"'" + _ARABIC_QUESTION_MARK + _ARABIC_MID
 _CLOSING_MARKS = ")]}\"'\u201d\u2019"
 _SPACED_PUNCTUATION = ".!?,;:\u2026" + _ARABIC_QUESTION_MARK + _ARABIC_MID_SENTENCE
 _INVISIBLE_CHARACTERS = "\ufeff\u200b\u200c\u200d\u2060\ufffc"
-_WITHOUT_INVISIBLE_CHARACTERS = str.maketrans("", "", _INVISIBLE_CHARACTERS)
+# Chromium keeps the space at the end of a contenteditable line as a no-break space.
+_WITHOUT_INVISIBLE_CHARACTERS = str.maketrans("\u00a0", " ", _INVISIBLE_CHARACTERS)
 _WORD_PATTERN = re.compile(r"\w+", re.UNICODE)
 _PROSE_WORD_PATTERN = re.compile(r"\w+(?:['’-]\w+)*", re.UNICODE)
 # A list item's marker at the start of a line: "3. ", "3) ", "- ", "* " or "• ".
@@ -120,6 +121,10 @@ def fit_to_context(
     if context == NO_CONTEXT:
         return text
     return _fit_to_visible_context(text, _without_invisible_characters(context), tuple(preserve_case))
+
+
+def text_follows_on_the_line(context: CaretContext) -> bool:
+    return bool(_lines(_without_invisible_characters(context).after)[0].strip())
 
 
 def list_layout(context: CaretContext) -> ListLayout | None:

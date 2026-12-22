@@ -599,7 +599,7 @@ class TestRuleStage:
     @pytest.mark.parametrize(
         ("spoken", "rule", "expected"),
         [
-            ("By the way.", LiteralRule(("by the way",), "btw"), "btw. "),
+            ("Send it over text.", LiteralRule(("over text",), "by sms"), "Send it by sms. "),
             ("We use node js.", LiteralRule(("node js",), "Node.js"), "We use Node.js. "),
             ("my site link.", LiteralRule(("my site link",), "https://example.com", whole_words=False), "https://example.com. "),
         ],
@@ -619,6 +619,106 @@ class TestRuleStage:
         )
         assert _batch("My site link.", both_rules) == "https://custom.example "
         assert _batch("My site link", both_rules) == "https://example.com"
+
+
+_TEXTING_RULES = (
+    LiteralRule(("i don't know",), "idk"),
+    LiteralRule(("let me know",), "lmk"),
+    LiteralRule(("by the way",), "btw"),
+    LiteralRule(("we are",), "we're"),
+    LiteralRule(("application programming interface",), "API"),
+)
+
+
+class TestTextingWords:
+    @pytest.mark.parametrize(
+        ("spoken", "typed"),
+        [
+            ("It links to the list, potentially. I don't know.", "It links to the list, potentially, idk "),
+            ("It would be great if we could like, I don't know. Fix this.", "It would be great if we could like, idk, fix this. "),
+            ("It feels weird. I don't know. I think it broke.", "It feels weird, idk, I think it broke. "),
+            ("It feels weird. I don't know. 3 of them broke.", "It feels weird, idk, 3 of them broke. "),
+            ("I don't know. What do you think?", "idk, what do you think? "),
+            ("All done. I don't know. Let me know.", "All done, idk, lmk "),
+            ("Push it, and let me know.", "Push it, and lmk "),
+            ("Café résumé größe. I don't know. Maybe naïve.", "Café résumé größe, idk, maybe naïve. "),
+            ("Use the new one by the way.", "Use the new one btw "),
+        ],
+    )
+    def test_full_stops_around_a_texting_word_become_commas_and_the_closing_one_goes(
+        self, spoken: str, typed: str,
+    ) -> None:
+        assert _batch(spoken, _TEXTING_RULES) == typed
+
+    @pytest.mark.parametrize(
+        ("spoken", "typed"),
+        [
+            ("It broke. I don't know if that helps.", "It broke. Idk if that helps. "),
+            ("It broke. By the way, call me.", "It broke. Btw, call me. "),
+            ("This is fine, right? I don't know. You tell me.", "This is fine, right? Idk, you tell me. "),
+            ("Is it done? Let me know.", "Is it done? Lmk "),
+        ],
+    )
+    def test_a_texting_word_that_still_opens_a_sentence_takes_a_capital(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, _TEXTING_RULES) == typed
+
+    def test_a_possible_name_after_a_texting_word_keeps_its_capital_and_full_stop(self) -> None:
+        assert _batch("It broke. I don't know. Thandiwe can look.", _TEXTING_RULES) == "It broke, idk. Thandiwe can look. "
+
+    @pytest.mark.parametrize(
+        ("spoken", "typed"),
+        [
+            ("Well... I don't know...", "Well... idk..."),
+            ("Do you, or I don't know?", "Do you, or idk? "),
+            ("It broke. We are. Maybe.", "It broke. we're. Maybe. "),
+            ("Read the docs. Application programming interface. Maybe.", "Read the docs. API. Maybe. "),
+            ("", ""),
+            ("   ", "   "),
+        ],
+    )
+    def test_ellipses_questions_and_ordinary_rules_keep_their_marks(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, _TEXTING_RULES).rstrip() == typed.rstrip()
+
+    def test_a_disabled_texting_rule_changes_no_punctuation(self) -> None:
+        rules = (LiteralRule(("i don't know",), "idk", enabled=False),)
+
+        assert _batch("It broke. idk. Maybe.", rules) == "It broke. idk. Maybe. "
+
+    @pytest.mark.parametrize(
+        ("before", "after", "typed"),
+        [
+            ("It broke. ", "", "Not sure, idk "),
+            ("It broke. ", "\nNext line", "Not sure, idk "),
+            ("It broke. ", "Then it worked.", "Not sure, idk. "),
+        ],
+    )
+    def test_the_closing_full_stop_stays_only_when_text_follows_on_the_line(
+        self, before: str, after: str, typed: str,
+    ) -> None:
+        pipeline = TextPipeline.for_batch(
+            DictionaryConfig(rules=_TEXTING_RULES), caret_context=lambda: CaretContext(before, "", after),
+        )
+
+        assert pipeline.process("Not sure. I don't know.") == typed
+
+    @pytest.mark.parametrize("space", [" ", "\u00a0"])
+    @pytest.mark.parametrize(
+        ("spoken", "typed"),
+        [("Thandiwe can look.", "Thandiwe can look. "), ("This seems wrong.", "this seems wrong. ")],
+    )
+    def test_the_next_dictation_after_a_closing_texting_word_runs_on_but_a_name_keeps_its_capital(
+        self, spoken: str, typed: str, space: str,
+    ) -> None:
+        pipeline = TextPipeline.for_batch(
+            DictionaryConfig(rules=_TEXTING_RULES), caret_context=lambda: CaretContext("Not sure, idk" + space, "", ""),
+        )
+
+        assert pipeline.process(spoken) == typed
+
+    def test_thousands_of_texting_words_in_one_dictation_are_all_joined(self) -> None:
+        typed = _batch("It broke. I don't know. Maybe later. " * 3000, _TEXTING_RULES)
+
+        assert typed.count("It broke, idk, maybe later.") == 3000
 
 
 class TestPeopleAndTerms:
