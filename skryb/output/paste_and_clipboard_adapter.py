@@ -30,12 +30,12 @@ def open_clipboard_window() -> int:
     if sys.platform != "win32":
         return 0
     try:
-        return _queryopen_clipboard_window()
+        return _query_open_clipboard_window()
     except Exception:
         return 0
 
 
-def _queryopen_clipboard_window() -> int:
+def _query_open_clipboard_window() -> int:
     return int(ctypes.windll.user32.GetOpenClipboardWindow() or 0)
 
 
