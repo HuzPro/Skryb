@@ -63,6 +63,8 @@ def _apply_torch_env_overrides() -> None:
     if os.environ.get("SKRYB_DISABLE_CUDA_CACHE") == "1":
         os.environ["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
     os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
+    # NumPy's OpenBLAS commits 32 MB per thread on import; the app only multiplies small matrices with it.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     from skryb.core.rocm_env import prepare_rocm_environment
 
     prepare_rocm_environment()
