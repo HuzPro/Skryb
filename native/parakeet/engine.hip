@@ -72,7 +72,7 @@ std::vector<float> mel_filterbank() {
 
 struct NpkEngine {
     hipStream_t s{};
-    char* dev = nullptr;
+    WeightBlocks weights;
     std::unordered_map<std::string, Entry> table;
     std::vector<uint32_t> vocab_off;
     std::vector<uint8_t> vocab;
@@ -91,7 +91,7 @@ struct NpkEngine {
     bf16* w(const std::string& name) {
         auto it = table.find(name);
         if (it == table.end() || it->second.host) throw std::runtime_error("missing tensor " + name);
-        return (bf16*)(dev + (it->second.off - kHeader));
+        return (bf16*)weights.at(it->second.off);
     }
     float* wf(const std::string& name) { return (float*)w(name); }
 
@@ -142,8 +142,12 @@ void NpkEngine::load(const char* path) {
     }
     // Reading and copying overlap, as in the other engines.
     const uint64_t dev_bytes = dev_end - kHeader;
-    HIP_OK(hipMalloc(&dev, dev_bytes));
-    stream_to_device(path, kHeader, false, 4, dev, dev_bytes);
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    for (const auto& [name, e] : table)
+        if (!e.host) spans.push_back({e.off, e.off + e.bytes});
+    HIP_OK(weights.allocate(spans));
+    WeightPrefetcher(path, kHeader, false, 4, dev_bytes)
+        .upload([&](uint64_t at, uint64_t) { return weights.place(kHeader + at); }, nullptr);
     auto read_host = [&](const char* name, void* dst) {
         const Entry& e = table.at(name);
         LARGE_INTEGER pos;
@@ -397,7 +401,7 @@ NPK_API void npk_free(NpkEngine* e) {
     (void)hipDeviceSynchronize();
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     for (auto& g : e->step) if (g) (void)hipGraphExecDestroy(g);
-    void* devs[] = {e->dev, e->window, e->cos_sin, e->fb, e->H[0], e->H[1], e->C[0], e->C[1], e->pred, e->x_dec,
+    void* devs[] = {e->window, e->cos_sin, e->fb, e->H[0], e->H[1], e->C[0], e->C[1], e->pred, e->x_dec,
                     e->h0_bf16, e->h1_bf16, e->z, e->logits, e->label_t, e->td};
     for (void* p : devs) if (p) (void)hipFree(p);
     if (e->io) (void)hipHostFree(e->io);

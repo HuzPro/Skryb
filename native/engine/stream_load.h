@@ -236,6 +236,43 @@ class WeightPrefetcher {
     std::vector<std::thread> pool_;
 };
 
+// A file's weights in blocks of up to 256 MB that each start at a tensor: Windows puts one allocation of a
+// gigabyte or more in system memory even with room on the card, and every read then crosses PCIe.
+class WeightBlocks {
+   public:
+    static constexpr uint64_t kBlock = 256ull << 20;
+
+    // spans: [start, end) of each tensor in the file.
+    hipError_t allocate(std::vector<std::pair<uint64_t, uint64_t>> spans) {
+        std::sort(spans.begin(), spans.end());
+        for (const auto& [a, b] : spans) {
+            if (blocks_.empty() || b - blocks_.back().start > kBlock) {
+                if (!blocks_.empty()) blocks_.back().end = a;
+                blocks_.push_back({a, b, nullptr});
+            } else blocks_.back().end = b;
+        }
+        for (Block& b : blocks_)
+            if (const hipError_t e = hipMalloc(&b.p, b.end - b.start); e != hipSuccess) return e;
+        return hipSuccess;
+    }
+    char* at(uint64_t offset) const { return find(offset).p + (offset - find(offset).start); }
+    // What WeightPrefetcher::upload asks for: the address of a byte of the file and how many follow it in place.
+    std::pair<char*, uint64_t> place(uint64_t offset) const { return {at(offset), find(offset).end - offset}; }
+    ~WeightBlocks() {
+        for (Block& b : blocks_)
+            if (b.p) (void)hipFree(b.p);
+    }
+
+   private:
+    struct Block { uint64_t start, end; char* p; };
+    const Block& find(uint64_t offset) const {
+        size_t i = blocks_.size() - 1;
+        while (blocks_[i].start > offset) i--;
+        return blocks_[i];
+    }
+    std::vector<Block> blocks_;
+};
+
 inline void stream_to_device(const char* path, uint64_t start, bool unbuffered, int readers, char* dev, uint64_t bytes,
                              hipStream_t stream = nullptr) {
     WeightPrefetcher prefetcher(path, start, unbuffered, readers, bytes);
