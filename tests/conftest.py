@@ -17,7 +17,7 @@ import sys
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 # Registries built when a test module is imported (before any fixture runs) must not find a native
 # engine this checkout happens to have built; _no_native_engines below keeps it so for each test.
-for _variable in ("NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL",
+for _variable in ("QASR_DLL", "NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL",
                   "NPK_CPU_DLL", "QASR_CPU_DLL"):
     os.environ[_variable] = os.path.join(os.path.dirname(__file__), "native engines are not used in tests", _variable)
 if sys.platform == "win32":
@@ -93,7 +93,7 @@ def _no_native_engines(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest
     driver_hardware_detector.checked_card.cache_clear()
     monkeypatch.setattr(load_mark, "_file", lambda: tmp_path_factory.getbasetemp() / "model-loading")
     for variable in (
-        "NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL", "TDT_CPU_DLL",
+        "QASR_DLL", "NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL", "TDT_CPU_DLL",
         "NPK_CPU_DLL", "QASR_CPU_DLL",
     ):
         monkeypatch.setenv(variable, str(tmp_path_factory.getbasetemp() / f"{variable} not built"))
