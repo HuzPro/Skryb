@@ -369,7 +369,7 @@ class TestTheSetupScript:
         assert r"Result := ExpandConstant('{app}\python\{#AppName}.exe');" in _code_between("function SkrybExe(", "{ [Run] starts")
         for shortcut in opens_the_app:
             # Through pythonw.exe, Windows lists the running app as "Python".
-            assert shortcut["Filename"] == "{code:SkrybExe}"
+            assert shortcut["Filename"].startswith("{code:SkrybExe|")
             assert "Parameters" not in shortcut
             assert shortcut["WorkingDir"] == "{app}"
             # The file Skryb repaints in the colour chosen in Settings.
@@ -437,6 +437,23 @@ class TestTheSetupScript:
         assert "AddBinToPath();" in script.split("if CurStep = ssPostInstall then", 1)[1]
         assert "CurPageChanged(" not in script and "GetCustomSetupExitCode(" not in script
 
+    def test_an_update_leaves_the_shortcuts_to_skryb_alone(self):
+        """Inno Setup deletes one before it makes it anew, and takes it away again when a later step fails. Whoever looked for Skryb in
+        the Start menu after an update that was ended just then found nothing."""
+        shortcuts = [_entry(line) for line in _setup_script_section("Icons")]
+        deleted = [_entry(line) for line in _setup_script_section("UninstallDelete")]
+        what_they_start = _code_between("function SkrybExe(", "{ [Run] starts")
+
+        # Whoever installed another copy elsewhere gets the shortcut to that one.
+        _assert_in_this_order(what_they_start, ["HandOver();", "if FileExists(Shortcut) and (CompareText(WizardForm.PrevAppDir, ", "Result := ''", "else"])
+        for shortcut in (shortcuts[0], shortcuts[2]):
+            its_file = shortcut["Name"] + ".lnk"
+            assert shortcut["Filename"] == "{code:SkrybExe|" + its_file + "}"
+            assert shortcut["Flags"] == "createonlyiffileexists"
+            assert {"Type": "files", "Name": its_file} in deleted
+        # Somebody can have put other things in there: only when it is empty.
+        assert {"Type": "dirifempty", "Name": "{group}"} in deleted
+
     def test_a_second_setup_stops_before_it_closes_skryb_or_writes_a_file(self):
         """One run by hand closed the Skryb whose meeting an update waited for, and then both put the same files in place."""
         turn = _code_between("function IsItsTurn(): Boolean;", "function WhoseTurnItIs(")
@@ -503,7 +520,7 @@ class TestTheSetupScript:
         reopening = _code_between("procedure ReopenAfterStoppedUpdate();", "{ Setup ending")
 
         _assert_in_this_order(when_setup_ends, [
-            "if InstallFinished then", "WriteFailure();", "if not TakenOver", "DelTree(VersionDir", "if FirstInstall then",
+            "if InstallFinished then", "WriteFailure();", "if (FirstInstall or not TakenOver)", "DelTree(VersionDir", "if FirstInstall then",
             r"DelTree(ExpandConstant('{app}\python')", "ReopenAfterStoppedUpdate();",
         ])
         # Before Setup makes any folder. Later that one is no sign of a Skryb any more, which must never be deleted here.

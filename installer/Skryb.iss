@@ -84,15 +84,19 @@ Source: "..\brand\skryb.ico"; DestDir: "{app}"; Flags: onlyifdoesntexist
 ; Skryb.exe runs whichever version is in use (native/host/skryb.c), and no update moves it. Before the
 ; first shortcut to it is made, the new version takes over (SkrybExe). IconFilename is {app}\skryb.ico,
 ; the file Skryb repaints in the colour chosen in Settings.
-Name: "{group}\{#AppName}"; Filename: "{code:SkrybExe}"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"
+Name: "{group}\{#AppName}"; Filename: "{code:SkrybExe|{group}\{#AppName}.lnk}"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"; Flags: createonlyiffileexists
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{code:SkrybExe}"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{code:SkrybExe|{autodesktop}\{#AppName}.lnk}"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"; Flags: createonlyiffileexists; Tasks: desktopicon
 
 [Run]
 ; No skipifsilent: after a silent in-app update this is what reopens Skryb.
 Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; Description: "Start {#AppName}"; Flags: nowait postinstall
 
 [UninstallDelete]
+; An update leaves the shortcuts as they are, so they aren't in its list either.
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"
+Type: files; Name: "{group}\{#AppName}.lnk"
+Type: dirifempty; Name: "{group}"
 ; The versions Skryb was updated to since, and what the installs up to 0.35 downloaded, are in no list of setup's.
 Type: filesandordirs; Name: "{app}"
 ; What WebView2 keeps for the window. It means nothing to a later install, unlike the settings, the History and the models.
@@ -642,8 +646,13 @@ end;
   one, so it is the moment for the new version to take over. When it can't,
   Abort has Setup take back everything it did: a first install that failed
   leaves no shortcut and no entry in Windows' list of apps, and after an
-  update that failed that list still names the version that is there. }
-function SkrybExe(Param: String): String;
+  update that failed that list still names the version that is there.
+
+  One that is there needs no other, and then this is no file, so Inno Setup
+  leaves it alone. It would delete it first and make it anew, and take it away
+  if a later step fails: whoever had Skryb before couldn't start it any more.
+  Those of 0.18 are repaired in the end. }
+function SkrybExe(Shortcut: String): String;
 begin
   if not TakenOver then
   begin
@@ -653,7 +662,10 @@ begin
     if not TakenOver then
       Abort();
   end;
-  Result := ExpandConstant('{app}\python\{#AppName}.exe');
+  if FileExists(Shortcut) and (CompareText(WizardForm.PrevAppDir, ExpandConstant('{app}')) = 0) then
+    Result := ''
+  else
+    Result := ExpandConstant('{app}\python\{#AppName}.exe');
 end;
 
 { [Run] starts the new version. An update that stopped after Skryb closed
@@ -677,13 +689,16 @@ begin
 end;
 
 { Setup ending any other way than a finished install, cancelled or failed,
-  still says so, or Skryb and its window would wait forever. }
+  still says so, or Skryb and its window would wait forever. A first install
+  leaves nothing. An update that failed after the new version took over leaves
+  that one: it runs, and only the uninstaller and the number in Windows' list
+  are still of the version before. }
 procedure DeinitializeSetup();
 begin
   if InstallFinished then
     Exit;
   WriteFailure();
-  if not TakenOver and (VersionDir <> '') then
+  if (FirstInstall or not TakenOver) and (VersionDir <> '') then
   begin
     DelTree(VersionDir, True, True, True);
     if FirstInstall then
