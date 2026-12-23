@@ -67,9 +67,10 @@ def renamed_in_time(rename: Callable[[], object], stop_if_asked: Callable[[], No
     """Try *rename* for a minute, and say whether it worked.
 
     Windows gives nothing a new name while a program has it open, or a file in it, and a virus scanner opens every new file.
+    A folder's new name also has to be free, and an older folder stays while a file in it is in use.
     """
     for _ in range(_RENAMES):
-        with contextlib.suppress(PermissionError):
+        with contextlib.suppress(PermissionError, FileExistsError):
             rename()
             return True
         stop_if_asked()

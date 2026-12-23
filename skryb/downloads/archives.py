@@ -140,13 +140,16 @@ class ArchivesJob:
                 unpack(archive, unpacked, self.leave_out)
             if not (unpacked / self.landmark).is_file():
                 raise InstallError("The download was incomplete. Try again.")
-            shutil.rmtree(self.target, ignore_errors=True)
             stop_if_asked = functools.partial(_stop_if_asked, cancel_event, pause_event)
-            if not renamed_in_time(functools.partial(unpacked.rename, self.target), stop_if_asked):
+            if not renamed_in_time(functools.partial(self._take_the_place_of_a_broken_copy, unpacked), stop_if_asked):
                 raise InstallError(STILL_IN_USE)
         finally:  # a disk that ran full gets the room back
             shutil.rmtree(unpacked, ignore_errors=True)
         shutil.rmtree(self._downloads, ignore_errors=True)
+
+    def _take_the_place_of_a_broken_copy(self, unpacked: Path) -> None:
+        shutil.rmtree(self.target, ignore_errors=True)
+        unpacked.rename(self.target)
 
 
 class JobsInOrder:
