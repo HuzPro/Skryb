@@ -62,12 +62,12 @@ _NEMOTRON_STREAMING_DESCRIPTOR = EngineDescriptor(
     streaming_only=True,
 )
 
-# Runs on the CPU whatever the hardware, so every hardware kind can select it.
 _PHONON2_CPU_DESCRIPTOR = EngineDescriptor(
     engine_id="phonon2_cpu",
     display_name="Processor (slower)",
     supported_hardware=("nvidia_cuda", "amd_rocm", "cpu"),
     base_priority=80,
+    processor_only=True,
 )
 
 # Hand-written kernels behind a DLL, no torch import: tuned and checked on the

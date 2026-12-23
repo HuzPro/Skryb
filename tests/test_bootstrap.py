@@ -321,7 +321,7 @@ class TestTheWayDownFromAFailedEngine:
         monkeypatch.setattr(bootstrap, "resolve_device", lambda *_args: "auto")
         monkeypatch.setattr(bootstrap, "selectable_engine_ids", lambda *_args: ())
         loaded = _load_engine_with_fallback(
-            FakeConfig(settings), MagicMock(), _REGISTRY, hardware, _ALLOW_ALL_LICENCES, diagnostics,
+            FakeConfig(settings), MagicMock(), build_engine_registry(), hardware, _ALLOW_ALL_LICENCES, diagnostics,
         )
         tried = [call.kwargs.get("device_override") for call in create.call_args_list]
         return loaded, tried, diagnostics.engine_loaded.call_args.args[1]
@@ -377,6 +377,17 @@ class TestTheWayDownFromAFailedEngine:
         assert loaded is engines[1]
         assert (tried, device) == ([None, "cpu"], "cpu")
 
+    def test_a_model_that_pytorch_only_runs_on_the_processor_goes_there_at_once_and_pytorch_is_not_kept_for_it(self, monkeypatch):
+        config = FakeConfig({"transcription.model_size": "phonon-2.5-english"})
+        monkeypatch.setattr(sys.modules[__name__], "FakeConfig", lambda _settings: config)
+
+        _loaded, tried, device = self._load(
+            monkeypatch, [self._engine("GPU", self._SELF_CHECK), self._engine("CPU")], pytorch_for_the_card=True,
+        )
+
+        assert (tried, device) == ([None, "cpu"], "cpu")
+        assert config.get("hardware.needs_pytorch") is None
+
     def test_an_engine_that_loads_but_cannot_dictate_on_the_card_makes_room_for_the_next_one(self, monkeypatch):
         native, pytorch, card = FakeTranscriptionEngine(), self._engine("GPU"), MagicMock()
         native.will_fail(GpuEngineError("Parakeet stopped with an error. hipMalloc(&p, bytes): out of memory"))
@@ -398,13 +409,13 @@ class TestTheWayDownFromAFailedEngine:
         ({}, _ROCM_DETECTOR.peek(), _SELF_CHECK, True),
         ({"transcription.model_size": "qwen3-asr-1.7b"}, HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89"), _SELF_CHECK, True),
         ({"transcription.model_size": "jais-asr"}, _ROCM_DETECTOR.peek(), _SELF_CHECK, False),  # PyTorch doesn't run that model
+        ({"transcription.model_size": "phonon-2.5-english"}, HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89"), _SELF_CHECK, False),
         ({}, HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032"), _SELF_CHECK, False),  # nor anything on that card
         ({}, _ROCM_DETECTOR.peek(), GpuEngineError("Parakeet stopped with an error. hipMalloc(&p, bytes): out of memory"), False),  # a game's
         ({}, _ROCM_DETECTOR.peek(), OSError("model.safetensors is damaged"), False),
     ])
     def test_a_download_of_pytorch_is_offered_only_where_it_could_use_the_card_that_failed(self, monkeypatch, settings, card, failure, offered):
         monkeypatch.setattr("skryb.transcription.pytorch_files.FOR_THIS_PYTHON", True)
-        monkeypatch.setattr(sys.modules[__name__], "_REGISTRY", build_engine_registry())
         for module in ("skryb.bootstrap", "skryb.transcription.pytorch_files"):
             monkeypatch.setattr(f"{module}.pytorch_runs_on", lambda _hardware: False)  # there is none yet
 

@@ -953,15 +953,26 @@ def _load_next_engine_down(
     """PyTorch on the same card where a native engine failed and PyTorch has code for that card, else the processor."""
     if isinstance(failed, GpuEngineError):
         hardware_detector.forget_trial()
-        with loading():  # PyTorch's first look at a card can take Skryb down as well
-            pytorch_has_code = TorchHardwareDetector().detect().kind != "cpu"
-        if pytorch_has_code:
+        if _pytorch_runs_the_model_on(hardware_detector.peek(), config, registry) and _pytorch_has_code_for_this_card():
             try:
                 return _load_engine(config, paths, registry, hardware_detector, license_policy, "cuda"), "cuda"
             except Exception as exc:
                 _logger.warning("load_engine: PyTorch failed on the card too: %s", exc)
     _logger.info("load_engine: retrying on CPU")
     return _load_engine(config, paths, registry, hardware_detector, license_policy, "cpu"), "cpu"
+
+
+def _pytorch_runs_the_model_on(hardware: HardwareProfile | None, config: JsonConfigAdapter, registry: EngineRegistry) -> bool:
+    model = get_model_info(config.get("transcription.model_size", DEFAULT_MODEL))
+    return hardware is not None and any(
+        engine.requires_torch and not engine.processor_only and engine.engine_id in model.compatible_engines
+        and hardware.kind in engine.supported_hardware for engine in registry.all_descriptors()
+    )
+
+
+def _pytorch_has_code_for_this_card() -> bool:
+    with loading():  # its first look at a card can take Skryb down as well
+        return TorchHardwareDetector().detect().kind != "cpu"
 
 
 def _remember_whether_the_card_needs_pytorch(
@@ -982,12 +993,7 @@ def _pytorch_could_help(
     """Whether a download of PyTorch could use the card that Skryb's own engine failed on. A full card is only full for now."""
     if hardware is None or not isinstance(failed, GpuEngineError) or graphics_memory_is_full(failed):
         return False
-    model = get_model_info(config.get("transcription.model_size", DEFAULT_MODEL))
-    runs_the_model_there = any(
-        engine.requires_torch and engine.engine_id in model.compatible_engines and hardware.kind in engine.supported_hardware
-        for engine in registry.all_descriptors()
-    )
-    return runs_the_model_there and can_run_pytorch(hardware) and not pytorch_runs_on(hardware)
+    return _pytorch_runs_the_model_on(hardware, config, registry) and can_run_pytorch(hardware) and not pytorch_runs_on(hardware)
 
 
 def _pytorch_for_the_card(engine: TranscriptionEngine, models_dir: Path, hardware: HardwareProfile | None) -> ArchivesJob | None:
