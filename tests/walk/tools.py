@@ -537,6 +537,7 @@ def assert_settings_are(before: dict[str, object]) -> None:
 def quit_skryb() -> None:
     choose_by_the_clock("Quit")
     until(lambda: not processes("Skryb.exe"), 20, "No Skryb left")
+    window_is_gone()
 
 
 def menu_by_the_clock() -> dict[str, tuple[float, float]]:
