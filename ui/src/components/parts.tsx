@@ -86,7 +86,7 @@ export function Row({
         </div>
         {children ? <div className={cn("flex shrink-0 items-center gap-2", stacked && "w-full")}>{children}</div> : null}
       </div>
-      {note ? <p className="mt-2 text-[12.5px] text-muted-foreground">{note}</p> : null}
+      {note ? <p className="mt-2 text-[12.5px] text-pretty text-muted-foreground">{note}</p> : null}
       {error ? <InlineError>{error}</InlineError> : null}
     </div>
   );
@@ -672,6 +672,7 @@ export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; cla
     const next = movedOnHeatmap(focused ?? busiestHour(matrix), event.key);
     if (!next) return;
     event.preventDefault();
+    setHovered(null);
     setFocused(next);
   };
   const tone = (value: number) => {
