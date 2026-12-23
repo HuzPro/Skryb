@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import os
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -17,7 +16,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
-from skryb.core.text_file import delete_patiently, put_on_disk
+from skryb.core.text_file import (
+    delete_patiently,
+    open_patiently,
+    put_on_disk,
+    replace_patiently,
+)
 from skryb.recording.audio_segment import AudioSegment, as_pcm
 from skryb.recording.speech_level import has_no_sound
 
@@ -151,17 +155,17 @@ def bring_back(
 def _into_history(path: Path, save: Callable[[AudioSegment, datetime], Path | None]) -> tuple[Path, float] | None:
     import numpy as np
 
-    os.replace(path, path)  # Windows refuses this while another Skryb still writes the file
+    replace_patiently(path, path)  # Windows refuses this while another Skryb still writes the file
     samples = np.fromfile(path, "<i2").astype(np.float32) / 32768
     if samples.size < _LEAST_SECONDS * _SAMPLE_RATE or has_no_sound(audio := AudioSegment(samples, _SAMPLE_RATE)):
-        path.unlink()
+        delete_patiently(path)
         return None
     saved = save(audio, datetime.fromtimestamp(path.stat().st_mtime, UTC))
     if saved is None:
         return None
-    with saved.open("rb+") as copy:
+    with open_patiently(saved, "rb+") as copy:
         put_on_disk(copy)  # before the only other one goes
-    path.unlink()
+    delete_patiently(path)
     return saved, audio.duration_seconds
 
 
