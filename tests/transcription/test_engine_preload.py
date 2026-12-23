@@ -150,13 +150,10 @@ class TestTakingAPreloadedEngine:
         self, monkeypatch, bootstrap,
     ) -> None:
         cpu_engine = _ready_engine()
+        load = MagicMock(return_value=cpu_engine)
         monkeypatch.setattr(bootstrap, "resolve_device", lambda *_args: "auto")
         monkeypatch.setattr(bootstrap, "selectable_engine_ids", lambda *_args: ())
-        monkeypatch.setattr(bootstrap, "_load_engine_on_cpu", lambda *_args: cpu_engine)
-        monkeypatch.setattr(
-            bootstrap, "_load_engine",
-            MagicMock(side_effect=AssertionError("preload must replace the first attempt")),
-        )
+        monkeypatch.setattr(bootstrap, "_load_engine", load)
         gpu_engine = _ready_engine()
         gpu_engine.load_model = MagicMock(side_effect=RuntimeError("no HIP device"))
         diagnostics = MagicMock()
@@ -167,4 +164,6 @@ class TestTakingAPreloadedEngine:
         )
 
         assert engine is cpu_engine
+        assert load.call_args.args[-1] == "cpu"
+        load.assert_called_once()  # the preload stood in for the first attempt
         assert diagnostics.engine_loaded.call_args.args[1] == "cpu"

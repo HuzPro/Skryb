@@ -108,8 +108,16 @@ shows the words sooner.
   only uses the processor, and takes that one.
 - You don't need the CUDA Toolkit.
 - Skryb's own engines have an experimental build for the GTX 10 to RTX 50
-  series. They check themselves when they load, and Skryb uses the processor if
-  the results are wrong.
+  series. They check themselves when they load.
+
+### When a card doesn't work
+
+- The first time a version of Skryb sees a card, it tries it in a separate
+  process. If the driver crashes or hangs there, Skryb doesn't use the card until
+  you update the driver, change the card or update Skryb.
+- If one of Skryb's own engines doesn't start or can't dictate, PyTorch takes over
+  on the same card when it supports that card. Otherwise the processor does. A
+  message by the clock and the Home page tell you, with the reason.
 
 ### You already have your own PyTorch
 

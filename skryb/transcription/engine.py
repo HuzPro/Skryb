@@ -14,6 +14,9 @@ _WARMUP_DURATION_SECONDS = 2.0
 
 class TranscriptionEngine(ABC):
 
+    # Why this engine runs and not the one this PC's graphics card should, in a sentence; None when nothing went wrong.
+    fell_back: str | None = None
+
     @abstractmethod
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         pass

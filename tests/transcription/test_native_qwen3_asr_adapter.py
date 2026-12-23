@@ -7,11 +7,12 @@ Real-weights accuracy and speed are checked by hand with native/bench
 import ctypes
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from skryb.core.exceptions import TranscriptionError
+from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import qwen3_asr_pack
 from skryb.transcription.native_qwen3_asr_adapter import (
@@ -91,6 +92,14 @@ def test_truncated_trailing_utf8_bytes_or_replacement_chars_never_leak_into_text
 
     assert "\ufffd" not in text
     assert text == expected
+
+
+def test_a_dictation_the_card_cannot_finish_is_an_error_the_loader_knows_as_the_cards(tmp_path: Path) -> None:
+    adapter = NativeQwen3AsrAdapter(tmp_path)
+    adapter._lib, adapter._handle = SimpleNamespace(qasr_transcribe=lambda *_args: -1), 1
+
+    with pytest.raises(GpuEngineError, match="Qwen3-ASR stopped with an error"):
+        adapter.warmup()
 
 
 def test_dispose_before_loading_does_nothing(tmp_path: Path) -> None:
@@ -500,3 +509,4 @@ class TestQ8PackingAndHostPreload:
         adapter.load_model()
         assert adapter.is_model_loaded() is True
         assert adapter._handle == 222
+        assert adapter.needs_startup_warmup is False

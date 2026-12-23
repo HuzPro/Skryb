@@ -582,6 +582,11 @@ def create_engine_for_active_model(
     )
     if device_override == "cpu" and "cpu" not in registry.descriptor(engine_id).supported_hardware:
         engine_id = _cpu_engine_for(model_info, registry, installed) or engine_id
+    elif device_override == "cuda" and registry.descriptor(engine_id).supported_gfx:
+        # A card with no chip named has no native engine, which leaves PyTorch's.
+        card = replace(hardware_detector.detect(), gfx_arch=None)
+        on_pytorch = [candidate.engine_id for candidate in rank_engines(model_info, card, registry.all_descriptors())]
+        engine_id = next((e for e in on_pytorch if e in installed), engine_id)
     spec = EngineSpec(
         model_name=model_name,
         repo_id=model_info.repo_id,

@@ -22,3 +22,6 @@ class HardwareDetector(ABC):
 
         Safe on the GUI thread: it never imports torch or waits on a probe.
         """
+
+    def forget_trial(self) -> None:
+        """Note that an engine failed on the card, so the next start tries the card again before it uses it."""

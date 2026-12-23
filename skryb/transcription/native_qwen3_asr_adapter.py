@@ -263,8 +263,6 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
     """Batch Qwen3-ASR through ``qasr.dll``. One call at a time, like every adapter here."""
 
     encoder_device = "GPU"
-    # Precompiled HIP/CUDA kernels and async draft quantization already warm the GPU during load.
-    needs_startup_warmup = False
     _expected_pack_magic: bytes | None = b"QASR0002"
 
     def __init__(
@@ -338,6 +336,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
             return False
         self._lib = _configure_library(ctypes.CDLL("", handle=preloaded.dll_handle))
         self._handle = preloaded.engine_handle
+        # Skryb.exe loads early only where the last start's engine worked, and loading alone warms the card up.
+        self.needs_startup_warmup = False
         _logger.info(
             "[load_model native qwen3-asr] claimed host preload (%.2fs, wait %.2fs) | %s",
             preloaded.load_ms / 1000.0, time.perf_counter() - started_at, self._stats(),
@@ -419,7 +419,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         started_at = time.perf_counter()
         length = run()
         if length < 0:
-            raise TranscriptionError(f"Qwen3-ASR stopped with an error. {self._text.value.decode(errors='replace')}")
+            raise GpuEngineError(f"Qwen3-ASR stopped with an error. {self._text.value.decode(errors='replace')}")
         _logger.debug("native qwen3-asr %s", self._stats())
         raw_text = _decode_utf8_clean(self._text.raw[:length])
         self._last_question_probability = None

@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,6 +41,14 @@ def test_on_nvidia_it_looks_for_the_nvidia_build(tmp_path: Path, monkeypatch: py
     monkeypatch.setenv("NPK_CUDA_DLL", str(tmp_path / "missing.dll"))
 
     assert NativeParakeetAdapter(tmp_path, "moondream/parakeet-ultra", cuda=True)._dll_path == Path("npk_cuda.dll")
+
+
+def test_a_dictation_the_card_cannot_finish_is_an_error_the_loader_knows_as_the_cards(tmp_path: Path) -> None:
+    adapter = NativeParakeetAdapter(tmp_path, "moondream/parakeet-ultra")
+    adapter._lib, adapter._handle = SimpleNamespace(npk_transcribe=lambda *_args: -1), 1
+
+    with pytest.raises(adapter_module.GpuEngineError, match="Parakeet stopped with an error"):
+        adapter.warmup()
 
 
 def test_transcribing_before_loading_is_refused(tmp_path: Path) -> None:

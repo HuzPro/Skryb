@@ -32,6 +32,7 @@ from skryb.core.events import (
 from skryb.core.exceptions import (
     EngineDependencyMissingError,
     EngineWarmupError,
+    GpuEngineError,
 )
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths, local_data_dir
@@ -189,6 +190,7 @@ from skryb.transcription.engine_types import EngineId
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.model_info import (
+    CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
     best_model_left,
     ModelInfo,
@@ -204,6 +206,7 @@ from skryb.transcription.streaming.live_streaming_controller import (
 from skryb.transcription.streaming.streaming_engine import (
     StreamingTranscriptionEngine,
 )
+from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from skryb.translation.service import TranslationService
 from skryb.tray.app import SystemTrayApp
@@ -817,14 +820,12 @@ def _load_engine_with_fallback(
     diagnostics: SessionDiagnostics,
     preload: EnginePreload | None = None,
 ) -> TranscriptionEngine:
-    """Try the active engine on its preferred device, falling back to CPU.
+    """Try the active engine on its preferred device, and what is left for the same model after that.
 
-    Never silently switches engines on failure - the user picked the
-    engine explicitly (or via ``transcription.engine="auto"`` at config
-    time), and a runtime swap to a different engine would download
-    different model files. CPU-fallback within the same engine is the
-    only automatic step. A *preload* that startup already began stands
-    in for the first attempt.
+    Never switches silently: ``fell_back`` on the engine returned says where
+    dictation ended up and why, for the window and the tray. Every step runs
+    the model files already here, so none starts a download. A *preload* that
+    startup already began stands in for the first attempt.
     """
     started_at = time.monotonic()
     device = resolve_device(
@@ -839,20 +840,56 @@ def _load_engine_with_fallback(
                     config, paths, registry, hardware_detector, license_policy,
                 )
             )
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, OSError, EngineWarmupError) as exc:
             _logger.warning("load_engine: primary device failed: %s", exc)
-            _logger.info("load_engine: retrying on CPU")
-            device = "cpu"
-            engine = _load_engine_on_cpu(
-                config, paths, registry, hardware_detector, license_policy,
+            engine, device = _load_next_engine_down(
+                exc, config, paths, registry, hardware_detector, license_policy,
             )
+            engine.fell_back = _fallback_note(exc, engine, config)
     except Exception as exc:
         diagnostics.engine_load_failed(
             time.monotonic() - started_at, exc, device,
         )
         raise
     diagnostics.engine_loaded(time.monotonic() - started_at, device)
+    hardware = hardware_detector.peek()
+    if hardware is not None and hardware.problem:
+        engine.fell_back = f"{hardware.problem} Until then your processor does the work. {_best_on_the_processor(config)}"
     return engine
+
+
+def _load_next_engine_down(
+    failed: Exception,
+    config: JsonConfigAdapter,
+    paths: AppPaths,
+    registry: EngineRegistry,
+    hardware_detector: HardwareDetector,
+    license_policy: LicensePolicy,
+) -> tuple[TranscriptionEngine, str]:
+    """PyTorch on the same card where a native engine failed and PyTorch has code for that card, else the processor."""
+    if isinstance(failed, GpuEngineError):
+        hardware_detector.forget_trial()
+        if TorchHardwareDetector().detect().kind != "cpu":
+            try:
+                return _load_engine(config, paths, registry, hardware_detector, license_policy, "cuda"), "cuda"
+            except Exception as exc:
+                _logger.warning("load_engine: PyTorch failed on the card too: %s", exc)
+    _logger.info("load_engine: retrying on CPU")
+    return _load_engine(config, paths, registry, hardware_detector, license_policy, "cpu"), "cpu"
+
+
+def _fallback_note(failed: Exception, engine: TranscriptionEngine, config: JsonConfigAdapter) -> str:
+    if getattr(engine, "encoder_device", None) == "GPU":
+        return f"Skryb switched to a slower way of using your graphics card. {failed}"
+    return f"Your processor took over. {_best_on_the_processor(config)} {failed}"
+
+
+def _best_on_the_processor(config: JsonConfigAdapter) -> str:
+    """A larger model can take many times as long as the dictation there, so the small one is worth naming."""
+    small = get_model_info(CPU_DEFAULT_MODEL)
+    if config.get("transcription.model_size", DEFAULT_MODEL) == small.name or _dictation_language(config) != "en":
+        return "Dictation is slower there."
+    return f"{small.label} is the fastest model for it."
 
 
 def _load_engine(
@@ -861,9 +898,11 @@ def _load_engine(
     registry: EngineRegistry,
     hardware_detector: HardwareDetector,
     license_policy: LicensePolicy,
+    device: str | None = None,
 ) -> TranscriptionEngine:
     engine = create_engine_for_active_model(
-        config, paths, registry, hardware_detector, license_policy=license_policy,
+        config, paths, registry, hardware_detector,
+        license_policy=license_policy, device_override=device,
     )
     engine.load_model()
     milestone("model-loaded")
@@ -876,23 +915,6 @@ def _take_preloaded(preload: EnginePreload) -> TranscriptionEngine:
     engine = preload.wait()
     if not preload.warmed:
         _warmup_safely(engine)
-    return engine
-
-
-def _load_engine_on_cpu(
-    config: JsonConfigAdapter,
-    paths: AppPaths,
-    registry: EngineRegistry,
-    hardware_detector: HardwareDetector,
-    license_policy: LicensePolicy,
-) -> TranscriptionEngine:
-    engine = create_engine_for_active_model(
-        config, paths, registry, hardware_detector,
-        license_policy=license_policy, device_override="cpu",
-    )
-    engine.load_model()
-    milestone("model-loaded")
-    _warmup_safely(engine)
     return engine
 
 
@@ -1175,11 +1197,16 @@ def _warmup_safely(engine: TranscriptionEngine) -> None:
     - missing backend, missing model file, dead device - are re-raised
     as :class:`EngineWarmupError` so the bootstrap layer can publish
     :class:`EngineLoadFailedEvent` and surface an actionable message
-    to the tray instead of leaving a half-broken engine attached.
+    to the tray instead of leaving a half-broken engine attached. A native
+    GPU engine's own failure is passed on as it is: every dictation would
+    end like this one, and the loader knows what to try instead.
     """
     started_at = time.monotonic()
     try:
         _run_warmup(engine)
+    except GpuEngineError:
+        engine.dispose()  # what is tried next needs its graphics memory
+        raise
     except (
         EngineDependencyMissingError,
         ImportError,
@@ -1306,8 +1333,8 @@ def _build_meetings(
 
 
 def _device_of(engine: TranscriptionEngine) -> tuple[str | None, str | None]:
-    """The device an engine that can say runs dictation on, GPU, NPU or CPU, and why when it is not the NPU."""
-    return getattr(engine, "encoder_device", None), getattr(engine, "device_note", None)
+    """The device an engine that can say runs dictation on, GPU, NPU or CPU, and why when it is not the one it should be."""
+    return getattr(engine, "encoder_device", None), engine.fell_back or getattr(engine, "device_note", None)
 
 
 def _publish_device_changes(
@@ -1859,9 +1886,15 @@ def build_app(
     # shortcut both reach it.
     api.serve_on(api_server)
     app_address.publish(api_server.port, api_server.token)
+
+    def tell_device_change() -> None:
+        api.publish_app_info()
+        if note := record_and_transcribe_use_case.current_engine().fell_back:
+            app.notify(note)
+
     threading.Thread(
         target=_publish_device_changes,
-        args=(lambda: _device_of(record_and_transcribe_use_case.current_engine()), api.publish_app_info, threading.Event()),
+        args=(lambda: _device_of(record_and_transcribe_use_case.current_engine()), tell_device_change, threading.Event()),
         daemon=True,
         name="engine-device-watch",
     ).start()

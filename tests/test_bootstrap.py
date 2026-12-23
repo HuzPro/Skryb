@@ -11,6 +11,7 @@ import skryb.bootstrap as bootstrap
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
+from tests.fakes.transcription import FakeTranscriptionEngine
 from skryb.bootstrap import (
     _build_output,
     _build_streaming_engine_for,
@@ -20,6 +21,7 @@ from skryb.bootstrap import (
     _make_active_engine_provider,
     _build_edit_capture,
     _delivery_reporter,
+    _device_of,
     _ignore_delivery,
     _key_observer,
     _warmup_safely,
@@ -34,6 +36,7 @@ from skryb.core.events import EngineLoadFailedEvent, StateChangedEvent
 from skryb.core.exceptions import (
     EngineDependencyMissingError,
     EngineWarmupError,
+    GpuEngineError,
     LicenseNotAcceptedError,
 )
 from skryb.core.json_config_adapter import JsonConfigAdapter
@@ -270,6 +273,116 @@ class TestLoadEngineWithFallback:
         assert second_call.kwargs["device_override"] == "cpu"
         assert first_call.kwargs["license_policy"] is (
             second_call.kwargs["license_policy"]
+        )
+
+
+class TestTheWayDownFromAFailedEngine:
+    """Native engine, then PyTorch on the same card, then the processor, and the engine says where it ended up and why."""
+
+    _SELF_CHECK = GpuEngineError("Parakeet didn't start on your graphics card. GPU self-check failed: gemm 600x64x64 off by 0.31")
+
+    @staticmethod
+    def _engine(device: str, failing_with: Exception | None = None) -> FakeTranscriptionEngine:
+        engine = FakeTranscriptionEngine()
+        engine.encoder_device = device
+        engine.load_model = MagicMock(side_effect=failing_with)
+        return engine
+
+    @staticmethod
+    def _load(monkeypatch, engines, *, pytorch_for_the_card: bool, hardware=_ROCM_DETECTOR, settings=None):
+        create, diagnostics = MagicMock(side_effect=engines), MagicMock(spec=SessionDiagnostics)
+        monkeypatch.setattr(bootstrap, "create_engine_for_active_model", create)
+        by_pytorch = _ROCM_DETECTOR.peek() if pytorch_for_the_card else HardwareProfile("cpu", "CPU", None)
+        monkeypatch.setattr(bootstrap, "TorchHardwareDetector", lambda: FakeHardwareDetector(by_pytorch))
+        monkeypatch.setattr(bootstrap, "resolve_device", lambda *_args: "auto")
+        monkeypatch.setattr(bootstrap, "selectable_engine_ids", lambda *_args: ())
+        loaded = _load_engine_with_fallback(
+            FakeConfig(settings), MagicMock(), _REGISTRY, hardware, _ALLOW_ALL_LICENCES, diagnostics,
+        )
+        tried = [call.kwargs.get("device_override") for call in create.call_args_list]
+        return loaded, tried, diagnostics.engine_loaded.call_args.args[1]
+
+    def test_pytorch_takes_over_on_the_same_card_when_it_has_code_for_it(self, monkeypatch):
+        native, pytorch = self._engine("GPU", self._SELF_CHECK), self._engine("GPU")
+
+        loaded, tried, device = self._load(monkeypatch, [native, pytorch], pytorch_for_the_card=True)
+
+        assert loaded is pytorch
+        assert (tried, device) == ([None, "cuda"], "cuda")
+        assert loaded.fell_back == (
+            "Skryb switched to a slower way of using your graphics card. "
+            "Parakeet didn't start on your graphics card. GPU self-check failed: gemm 600x64x64 off by 0.31"
+        )
+
+    def test_the_processor_is_next_when_pytorch_cannot_use_the_card_either(self, monkeypatch):
+        engines = [
+            self._engine("GPU", self._SELF_CHECK),
+            self._engine("GPU", AssertionError("Torch not compiled with CUDA enabled")),
+            self._engine("CPU"),
+        ]
+
+        loaded, tried, device = self._load(monkeypatch, engines, pytorch_for_the_card=True)
+
+        assert loaded is engines[2]
+        assert (tried, device) == ([None, "cuda", "cpu"], "cpu")
+        assert loaded.fell_back.startswith(
+            "Your processor took over. Phonon 2.5 English is the fastest model for it. Parakeet didn't start",
+        )
+
+    @pytest.mark.parametrize("settings", [
+        {"transcription.model_size": "phonon-2.5-english"},
+        {"transcription.model_size": "qwen3-asr-1.7b", "transcription.language": "hi"},
+    ])
+    def test_the_small_model_is_not_named_to_someone_who_has_it_or_speaks_another_language(self, monkeypatch, settings):
+        engines = [self._engine("GPU", self._SELF_CHECK), self._engine("CPU")]
+
+        loaded, _tried, _device = self._load(monkeypatch, engines, pytorch_for_the_card=False, settings=settings)
+
+        assert loaded.fell_back.startswith("Your processor took over. Dictation is slower there. Parakeet didn't start")
+
+    @pytest.mark.parametrize(("failure", "pytorch"), [
+        (_SELF_CHECK, False),
+        (RuntimeError("CUDA out of memory"), True),  # PyTorch itself failed there
+        (OSError("exception: access violation reading 0x0000000000000010"), True),  # the driver is in no state to try again
+    ])
+    def test_the_card_is_not_tried_again_where_only_the_processor_can_help(self, monkeypatch, failure, pytorch):
+        engines = [self._engine("GPU", failure), self._engine("CPU")]
+
+        loaded, tried, device = self._load(monkeypatch, engines, pytorch_for_the_card=pytorch)
+
+        assert loaded is engines[1]
+        assert (tried, device) == ([None, "cpu"], "cpu")
+
+    def test_an_engine_that_loads_but_cannot_dictate_on_the_card_makes_room_for_the_next_one(self, monkeypatch):
+        native, pytorch, card = FakeTranscriptionEngine(), self._engine("GPU"), MagicMock()
+        native.will_fail(GpuEngineError("Parakeet stopped with an error. hipErrorLaunchFailure"))
+        card.peek.return_value = _ROCM_DETECTOR.peek()
+
+        loaded, tried, _device = self._load(monkeypatch, [native, pytorch], pytorch_for_the_card=True, hardware=card)
+
+        assert (loaded, tried) == (pytorch, [None, "cuda"])
+        assert loaded.fell_back.endswith("graphics card. Parakeet stopped with an error. hipErrorLaunchFailure")
+        assert native.dispose_called
+        card.forget_trial.assert_called_once_with()
+
+    def test_an_engine_that_loads_at_the_first_try_has_nothing_to_explain(self, monkeypatch):
+        loaded, tried, _device = self._load(monkeypatch, [self._engine("GPU")], pytorch_for_the_card=True)
+
+        assert tried == [None]
+        assert _device_of(loaded) == ("GPU", None)
+
+    def test_a_card_that_failed_its_trial_is_named_beside_the_device_that_runs_instead(self, monkeypatch):
+        crashed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 6800 XT. Update the driver.")
+
+        loaded, tried, _device = self._load(
+            monkeypatch, [self._engine("CPU")], pytorch_for_the_card=True, hardware=FakeHardwareDetector(crashed),
+        )
+
+        assert tried == [None]
+        assert _device_of(loaded) == (
+            "CPU",
+            "Skryb isn't using your AMD Radeon RX 6800 XT. Update the driver. "
+            "Until then your processor does the work. Phonon 2.5 English is the fastest model for it.",
         )
 
 

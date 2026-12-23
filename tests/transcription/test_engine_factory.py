@@ -198,6 +198,23 @@ class TestTheNativeParakeetEngine:
         assert isinstance(engine, NanoParakeetAdapter)
         assert engine._device == "cpu"
 
+    def test_pytorch_runs_parakeet_on_the_card_after_the_native_engine_would_not_start_there(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_parakeet_dll", lambda: tmp_path / "npk.dll")
+        monkeypatch.setattr(
+            "skryb.transcription.engine_factory.engines_with_model_on_disk",
+            lambda *_args: frozenset({"native_parakeet", "nano_parakeet"}),
+        )
+
+        engine = create_engine_for_active_model(
+            _config(model_size="parakeet-ultra", device="auto"), _paths(tmp_path), build_engine_registry(),
+            _GPU, license_policy=AllowAllLicensePolicy(), device_override="cuda",
+        )
+
+        assert isinstance(engine, NanoParakeetAdapter)
+        assert engine._device == "cuda"
+
     def test_startup_skips_torch_when_an_earlier_launch_found_an_rx_9060_xt(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:

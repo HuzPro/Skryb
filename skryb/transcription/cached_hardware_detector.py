@@ -21,7 +21,7 @@ _GFX_ARCH_KEY = "hardware.probe.gfx_arch"
 _FINGERPRINT_KEY = "hardware.probe.fingerprint"
 _PYTORCH_KEY = "hardware.probe.pytorch"
 _PROBLEM_KEY = "hardware.probe.problem"
-# The Skryb that last tried the card. Skryb.exe reads it too: it loads the model early only on a card its own version tried.
+# The Skryb that last tried the card, None once an engine failed on it. Skryb.exe loads early only where this is its own version.
 _CHECKED_BY_KEY = "hardware.probe.checked_by"
 
 
@@ -66,6 +66,10 @@ class CachedHardwareDetector(HardwareDetector):
             self._remember(profile, fingerprint)
         return None if profile is None else self._with_npu(profile)
 
+    def forget_trial(self) -> None:
+        self._config.set(_CHECKED_BY_KEY, None)
+        self._save()
+
     def peek(self) -> HardwareProfile | None:
         profile = self._remembered(self._fingerprint()) or self._inner.peek()
         return None if profile is None else self._with_npu(profile)
@@ -106,6 +110,9 @@ class CachedHardwareDetector(HardwareDetector):
         self._config.set(_FINGERPRINT_KEY, fingerprint)
         self._config.set(_PYTORCH_KEY, _pytorch_version())
         self._config.set(_CHECKED_BY_KEY, app_version())
+        self._save()
+
+    def _save(self) -> None:
         try:
             self._config.save()
         except OSError:

@@ -121,7 +121,7 @@ class NativeParakeetAdapter(TranscriptionEngine):
             self._text, _TEXT_BUFFER_BYTES,
         )
         if length < 0:
-            raise TranscriptionError(f"Parakeet stopped with an error. {self._text.value.decode(errors='replace')}")
+            raise GpuEngineError(f"Parakeet stopped with an error. {self._text.value.decode(errors='replace')}")
         _logger.debug("native parakeet %s", self._stats())
         return self._text.raw[:length].decode("utf-8", errors="replace").strip()
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
 from skryb.core.build_info import app_version
+from skryb.core.config import ConfigurationStore
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.transcription import cached_hardware_detector
 from skryb.transcription.cached_hardware_detector import (
@@ -220,7 +221,7 @@ class _Trials:
         return self.result
 
 
-def _start(config: FakeConfig, trials: _Trials, fingerprint: str = _AMD_DESKTOP) -> CachedHardwareDetector:
+def _start(config: ConfigurationStore, trials: _Trials, fingerprint: str = _AMD_DESKTOP) -> CachedHardwareDetector:
     return CachedHardwareDetector(
         FakeHardwareDetector(_NO_CARD, probed=False), config, lambda: fingerprint, _no_npu, trials,
     )
@@ -239,6 +240,20 @@ def test_a_card_is_tried_once_and_again_after_a_new_skryb_or_graphics_driver(mon
 
     assert _start(config, trials, "AMD Radeon RX 9060 XT 32.0.99999.1").detect_without_pytorch() == _RX_9060
     assert trials.count == 3
+
+
+def test_a_card_an_engine_failed_on_is_tried_again_at_the_next_start(tmp_path: Path) -> None:
+    config, trials = JsonConfigAdapter(tmp_path / "config.json"), _Trials(_RX_9060)
+    detector = _start(config, trials)
+    detector.detect()
+
+    detector.forget_trial()
+
+    assert detector.peek() == _RX_9060  # still the card for the rest of this run
+    after_a_restart = JsonConfigAdapter(tmp_path / "config.json")
+    after_a_restart.load()
+    assert _start(after_a_restart, trials).detect_without_pytorch() == _RX_9060
+    assert trials.count == 2
 
 
 def test_a_card_that_failed_stays_left_alone_with_its_reason_until_a_driver_update_fixes_it() -> None:
