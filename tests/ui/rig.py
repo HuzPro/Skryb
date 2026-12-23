@@ -60,6 +60,7 @@ def add_gated_model(monkeypatch: Any) -> None:
 class FakeCaptureBridge:
     def __init__(self) -> None:
         self.key_pressed = Signal()
+        self.key_released = Signal()
         self.running = False
 
     def start(self) -> None:

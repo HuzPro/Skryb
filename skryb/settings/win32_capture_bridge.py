@@ -10,9 +10,9 @@ class Win32CaptureBridge:
     Installs native low-level keyboard and mouse hooks that swallow every
     key and mouse buttons 3-5 (so OS shortcuts and a browser's back button
     cannot fire mid-recording; left and right clicks still reach the Stop
-    button), and emits the canonical name of each one pressed through a
-    callback-list :class:`Signal`. The emission runs on a hook's worker
-    thread; the consuming widget marshals it onto the GUI thread.
+    button), and emits the canonical name of each one pressed and let go
+    through a callback-list :class:`Signal`. The emission runs on a hook's
+    worker thread; the consuming widget marshals it onto the GUI thread.
 
     Several capture widgets share one bridge, so the hooks stay installed
     until every ``start`` has been matched by a ``stop``.
@@ -20,6 +20,7 @@ class Win32CaptureBridge:
 
     def __init__(self) -> None:
         self.key_pressed = Signal()
+        self.key_released = Signal()
         self._hook = Win32KeyboardHook(self._handle_key)
         self._mouse_hook = Win32MouseHook(self._handle_key)
         self._users = 0
@@ -45,8 +46,7 @@ class Win32CaptureBridge:
             self._mouse_hook.stop()
 
     def _handle_key(self, is_key_down: bool, vk: int) -> bool:
-        if is_key_down:
-            name = keys.name_for_vk(vk)
-            if name is not None:
-                self.key_pressed.emit(name)
+        name = keys.name_for_vk(vk)
+        if name is not None:
+            (self.key_pressed if is_key_down else self.key_released).emit(name)
         return True  # suppress every key while recording

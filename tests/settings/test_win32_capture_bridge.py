@@ -47,6 +47,17 @@ class TestWin32CaptureBridgeSignal:
 
         assert emitted == []
 
+    def test_a_key_let_go_is_reported_by_name_as_let_go(self):
+        bridge = Win32CaptureBridge()
+        let_go: list[str] = []
+        bridge.key_released.connect(let_go.append)
+
+        for vk in (keys.VK_RCONTROL, keys.VK_LWIN, 0x4D, keys.VK_XBUTTON1, 0x2C):  # the last is Print Screen
+            bridge._handle_key(True, vk)
+            bridge._handle_key(False, vk)
+
+        assert let_go == ["ctrl_r", "cmd", "m", "mouse4"]
+
     def test_should_not_emit_for_unrecognized_key(self):
         bridge = Win32CaptureBridge()
         emitted: list[str] = []

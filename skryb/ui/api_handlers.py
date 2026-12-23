@@ -39,7 +39,8 @@ from skryb.diagnostics.system_check import (
 from skryb.history.entries import HistoryEntry
 from skryb.history.service import HistoryService, RetryOutcome
 from skryb.hotkeys.bindings import Binding, BindingAction, BindingError, validate_bindings
-from skryb.hotkeys.key_parser import shown_combination
+from skryb.hotkeys.key_parser import parse_hotkey_combo, shown_combination
+from skryb.hotkeys.keys import MODIFIER_VKS
 from skryb.output.dictionary_config import DictionaryRule
 from skryb.output.rule_counts import RuleCounts
 from skryb.people.terms import (
@@ -100,6 +101,7 @@ class CaptureBridge(Protocol):
     """The native key source a shortcut is recorded from."""
 
     key_pressed: Signal
+    key_released: Signal
 
     def start(self) -> None: ...
     def stop(self) -> None: ...
@@ -144,6 +146,11 @@ class ShortcutCapture:
     thread, which has to answer Windows at once and cannot stop its own hook,
     so the release after Esc happens on a worker.
 
+    The shell ends the recording at the first key that isn't Ctrl, Alt, Shift
+    or Win. Nothing else says a shortcut made of only those is complete, so
+    letting go of one ends it here, with all that were down together; one let
+    go on its own was a slip, and is forgotten.
+
     Swallowing the Copilot key also stops Windows swapping it for Right Ctrl,
     so when ``copilot_acts_as_right_ctrl`` says that swap is on, its
     Win+Shift+F23 is recorded as the Right Ctrl the shortcut will see.
@@ -171,6 +178,7 @@ class ShortcutCapture:
         self._last_key = ""
         self._copilot_is_right_ctrl = False
         bridge.key_pressed.connect(self._on_key)
+        bridge.key_released.connect(self._on_key_let_go)
 
     def start(self) -> None:
         # Read for each recording: the Windows setting can change while the app runs.
@@ -221,6 +229,22 @@ class ShortcutCapture:
                 self._parts[-3:] = ["ctrl_r"]
             combo = "+".join(self._parts)
         self._publish({"keys": combo, "display": shown_combination(combo)})
+
+    def _on_key_let_go(self, name: str) -> None:
+        with self._lock:
+            combo = "+".join(self._parts)
+            if not self._active or name not in self._parts or not _only_modifiers(combo):
+                return
+            if len(self._parts) == 1:
+                self._parts, self._last_key = [], ""
+                return
+            self._active = False
+        self._publish({"keys": combo, "display": shown_combination(combo), "done": True})
+        self._run_in_background(self._release)
+
+
+def _only_modifiers(combo: str) -> bool:
+    return all(key.vk in MODIFIER_VKS for key in parse_hotkey_combo(combo))
 
 
 class _LevelThrottle:

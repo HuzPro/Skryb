@@ -64,7 +64,10 @@ export function keyCaps(combo: string): string[] {
   return combo.split("+").filter((part) => part.trim()).map(keyCap);
 }
 
-/** The core reports a combination at every key press; it is complete once a key that is not a modifier joins it, the Copilot key aside. */
+/**
+ * The core reports a combination at every key press; it is complete once a key that is not a modifier joins it, the Copilot key aside.
+ * One of only modifiers never gets there, so the core says when it is done: at the first one let go.
+ */
 export function endsOnKey(combo: string): boolean {
   const parts = combo.split("+").map((part) => part.trim().toLowerCase()).filter(Boolean);
   const last = parts.at(-1);
