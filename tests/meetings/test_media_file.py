@@ -115,3 +115,12 @@ def test_a_file_windows_cant_read_is_refused_with_a_sentence(tmp_path: Path, con
 
     with pytest.raises(MediaFileError, match=message):
         check(path)
+
+
+def test_the_end_of_a_long_file_is_read_too(tmp_path: Path) -> None:
+    from skryb.meetings.media_file import decode_audio
+
+    path = tmp_path / "phone call.wav"
+    soundfile.write(path, np.zeros(11025 * 60, np.float32), 11025)  # Windows hands it over in blocks of 1,102.5 samples
+
+    assert len(decode_audio(path)) == RATE * 60

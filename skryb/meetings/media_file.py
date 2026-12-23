@@ -234,7 +234,7 @@ def _read_all(
 ) -> np.ndarray:
     resampler = Resampler(rate)
     pieces: list[np.ndarray] = []
-    heard = 0
+    heard = 0.0  # not whole samples: rounding each block down lost seconds of an hour's file
     while not cancelled():
         flags, timestamp, sample = c_uint32(), c_int64(), c_void_p()
         _call(reader, _READ_SAMPLE, (c_uint32, _FIRST_AUDIO_STREAM), (c_uint32, 0), (POINTER(c_uint32), None),
@@ -248,7 +248,7 @@ def _read_all(
                 resampler = Resampler(rate)
             if sample:
                 block = _samples(sample, channels)
-                heard += len(block) * RATE // rate
+                heard += len(block) * RATE / rate
                 pieces.append(resampler(block))
                 if duration:
                     progress(min(1.0, timestamp.value / 1e7 / duration))
@@ -258,7 +258,7 @@ def _read_all(
             _release(sample)
     pieces.append(resampler.flush())
     audio = np.concatenate(pieces) if pieces else np.zeros(0, np.float32)
-    return audio[:heard]
+    return audio[:round(heard)]
 
 
 def _samples(sample: c_void_p, channels: int) -> np.ndarray:
