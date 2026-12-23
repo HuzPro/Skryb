@@ -22,8 +22,8 @@ LANGUAGES = frozenset({"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl
 # Told another language than the one that is spoken, it writes little that is right. So where it is this sure of the one it would name
 # itself, it writes in that: right for 336 of 338 public recordings in 13 other languages. A name or a greeting said alone passes for
 # another one, too: 9 times in 3,675 English dictations read by both sizes, with at most 1 s of a voice in them. So it takes 1.5 s of
-# one, in windows of 32 ms.
-_SURE_OF_A_LANGUAGE, _LONG_ENOUGH = 0.99, 47
+# one, in windows of 32 ms, or a short answer in a language that somebody has spoken here for 3 s at a time.
+_SURE_OF_A_LANGUAGE, _LONG_ENOUGH, _SPOKEN_HERE = 0.99, 47, 94
 # How likely it found each step of a text, as the average of the logs. Below this it mostly doesn't know the language. So it was for
 # 341 of 394 public recordings in 15 languages it can't write, for none of 400 in those it can and for 40 of 3,675 dictations.
 _DOUBTED, _FEWEST_STEPS = -0.25, 5
@@ -75,6 +75,7 @@ class CohereWriter:
         self._end, self._verbatim, self._clean = (self._tokens[f"<|{name}|>"] for name in ("endoftext", "verbatim", "clean"))
         self._no_words = [token for piece, token in self._tokens.items() if piece == _WORD_MARK or _CONTROL.fullmatch(piece)]
         self._languages = {token: named[1] for piece, token in self._tokens.items() if (named := _LANGUAGE.fullmatch(piece))}
+        self._spoken_here: set[int] = set()
         written_out = lambda piece: not (_CONTROL.fullmatch(piece) or _RAW_BYTE.fullmatch(piece))
         self._spoken = {piece: token for piece, token in self._tokens.items() if written_out(piece)}
         self._starts_word = {token for piece, token in self._spoken.items() if piece.startswith(_WORD_MARK)}
@@ -150,7 +151,7 @@ class CohereWriter:
             rows = read_behind(guesses, opening + 1 + len(guesses))
             if opening:
                 named = self._surely_named(rows[0])
-                if named is not None and named != prompt[-1] and (voice() > _SURELY_A_VOICE).sum() >= _LONG_ENOUGH:
+                if named is not None and named != prompt[-1] and self._counts(named, (voice() > _SURELY_A_VOICE).sum()):
                     prompt, held = [*prompt[:-1], named], len(prompt) - 1
                     continue
                 rows = rows[1:]
@@ -207,6 +208,12 @@ class CohereWriter:
         chances = np.exp(scores[known] - scores[known].max())
         likeliest = known[int(chances.argmax())]
         return likeliest if self._languages[likeliest] in LANGUAGES and 1 > _SURE_OF_A_LANGUAGE * chances.sum() else None
+
+    def _counts(self, language: int, windows: int) -> bool:
+        """Whether there is so much of a voice that this language isn't just a name or a greeting."""
+        if windows >= _SPOKEN_HERE:
+            self._spoken_here.add(language)
+        return windows >= (_FEWEST_WINDOWS if language in self._spoken_here else _LONG_ENOUGH)
 
     def _sure_of_silence(self, scores: np.ndarray) -> float:
         chances = np.exp(scores - scores.max())

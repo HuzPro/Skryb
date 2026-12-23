@@ -357,6 +357,20 @@ def test_the_prompt_names_the_mode_and_the_language_or_leaves_it_to_the_model(
     assert pieces == ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", *last_two]
 
 
+def _polyglot(named: dict[str, float]) -> tuple[CohereWriter, _Engine]:
+    """A model that finds these languages so likely, and has another word for each."""
+    pieces, end = [*_PIECES, "<|hi|>"], {_PIECES[_END]: 1}
+    behind = {"<|verbatim|>": named, "<|en|>": {"▁the": 1}, "<|de|>": {"▁met": 1}, "<|unklang|>": {"▁is": 1}}
+
+    def model(tokens: list[int]) -> np.ndarray:
+        scores = np.full(len(pieces), -50.0, np.float32)
+        for piece, chance in behind.get(pieces[tokens[-1]], end).items():
+            scores[pieces.index(piece)] = np.log(chance)
+        return scores
+
+    return CohereWriter(pieces), _Engine(model)
+
+
 @pytest.mark.parametrize(("told", "named", "windows", "language", "text"), [
     ("en", {"<|de|>": 0.995, "<|en|>": 0.005}, 47, "de", "met"),
     ("en", {"<|de|>": 0.995, "<|en|>": 0.005}, 46, "en", "the"),  # so little is a name or a greeting
@@ -369,21 +383,22 @@ def test_the_prompt_names_the_mode_and_the_language_or_leaves_it_to_the_model(
 def test_it_writes_in_the_language_it_is_sure_to_hear_for_long_enough_and_else_in_the_one_it_is_told(
     told: str | None, named: dict[str, float], windows: int, language: str | None, text: str,
 ) -> None:
-    pieces, end = [*_PIECES, "<|hi|>"], {_PIECES[_END]: 1}
-    behind = {"<|verbatim|>": named, "<|en|>": {"▁the": 1}, "<|de|>": {"▁met": 1}, "<|unklang|>": {"▁is": 1}}
-    writer = CohereWriter(pieces)
+    writer, engine = _polyglot(named)
 
-    def model(tokens: list[int]) -> np.ndarray:
-        scores = np.full(len(pieces), -50.0, np.float32)
-        for piece, chance in behind.get(pieces[tokens[-1]], end).items():
-            scores[pieces.index(piece)] = np.log(chance)
-        return scores
-
-    engine = _Engine(model)
     written = writer.write(engine.read, writer.prompt(told, False), 40, voice=_heard(0.9, windows))
 
     assert (writer.text(written.tokens), written.language) == (text, language)
     assert len(engine.reads) == (2 if language == told else 3)
+
+
+@pytest.mark.parametrize(("before", "answer", "language"), [(94, 12, "de"), (94, 11, "en"), (93, 46, "en")])
+def test_a_short_answer_comes_in_another_language_once_that_was_spoken_for_longer(before: int, answer: int, language: str) -> None:
+    writer, engine = _polyglot({"<|de|>": 1})
+    prompt = writer.prompt("en", False)
+
+    first, second = (writer.write(engine.read, prompt, 40, voice=_heard(0.9, windows)) for windows in (before, answer))
+
+    assert (first.language, second.language) == ("de", language)
 
 
 @pytest.mark.parametrize(("behind_a_comma", "told", "text"), [
