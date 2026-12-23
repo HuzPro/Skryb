@@ -196,6 +196,8 @@ _FALLBACK_BEAM_SIZE = 1
 # What a dictation Cohere is unsure of waits for Qwen3-ASR's text. A card has it within a second. A processor took 0.4 s to load
 # and 0.8 to 1.8 s to read up to 8 s of sound, on two cores. From a cold disk it takes longer, and then the next one gets it.
 _SECOND_TEXT_ON_A_CARD, _SECOND_TEXT_ON_THE_PROCESSOR = 1.2, 3.0
+# Qwen3-ASR's file for the processor, which stays in memory while it reads, and 0.4 GB to work with.
+_QWEN_IN_MEMORY = 2_500_000_000
 
 
 def descriptors_here() -> list[EngineDescriptor]:
@@ -385,10 +387,15 @@ def _build_qwen_beside_another(spec: EngineSpec) -> TranscriptionEngine | None:
     return engine
 
 
-def _build_qwen_without_drafts(spec: EngineSpec) -> TranscriptionEngine:
-    """Phonon's drafts are English, and what Cohere is unsure of mostly isn't."""
+def _build_qwen_without_drafts(spec: EngineSpec) -> TranscriptionEngine | None:
+    """Phonon's drafts are English, and what Cohere is unsure of mostly isn't. None where other programs need the memory: to make
+    room Windows would write theirs to the disk, for a text that comes too late."""
+    import psutil
+
     from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
 
+    if psutil.virtual_memory().available < _QWEN_IN_MEMORY:
+        return None
     return CpuQwen3AsrAdapter(spec.model_dir, spec.repo_id, spec.revision, language=spec.language)
 
 

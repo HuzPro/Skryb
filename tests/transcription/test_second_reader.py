@@ -1,5 +1,6 @@
 """A second model reads what the first is unsure of. It is loaded only for that, gone soon after, and nobody waits long for it."""
 
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -13,7 +14,12 @@ import pytest
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import native_engine_dll
 from skryb.transcription.engine import TranscriptionEngine
-from skryb.transcription.engine_factory import _build_cpu_cohere_engine, _build_native_cohere_engine, _build_qwen_beside_another
+from skryb.transcription.engine_factory import (
+    _build_cpu_cohere_engine,
+    _build_native_cohere_engine,
+    _build_qwen_beside_another,
+    _build_qwen_without_drafts,
+)
 from skryb.transcription.engine_registry import EngineBuilder, EngineSpec
 from skryb.transcription.model_info import get_model_info
 from skryb.transcription.native_qwen3_asr_adapter import packed_model_path
@@ -182,3 +188,12 @@ def test_qwen_only_comes_beside_another_model_where_the_card_has_room(
     monkeypatch.setattr(native_engine_dll, "open_native_engine", lambda _dll: engine)
 
     assert (_build_qwen_beside_another(_spec(tmp_path, _QWEN.repo_id, _QWEN.revision)) is not None) is comes
+
+
+@pytest.mark.parametrize(("free", "comes"), [(2_400_000_000, False), (2_600_000_000, True)])
+def test_on_a_processor_qwen_only_comes_where_other_programs_leave_the_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: int, comes: bool,
+) -> None:
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(virtual_memory=lambda: SimpleNamespace(available=free)))
+
+    assert (_build_qwen_without_drafts(_spec(tmp_path, _QWEN.repo_id, _QWEN.revision)) is not None) is comes
