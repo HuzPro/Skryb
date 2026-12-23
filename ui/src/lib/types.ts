@@ -27,6 +27,7 @@ export interface RecordingSettings {
   duck_level: number;
   max_duration_seconds: number;
   warn_before_cap_seconds: number;
+  show_pill: boolean;
 }
 
 /** English; Urdu, written in Roman Urdu; each sentence in whichever of those two it is; or Arabic. */

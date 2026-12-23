@@ -169,6 +169,7 @@ class Harness:
         self.saved: list[tuple[float, float]] = []
         self.skin: PillSkin = DEFAULT_SKIN
         self.model_loading = False
+        self.wanted = True
         self.overlay = RecordingOverlay(
             root=self.root,
             event_bus=self.bus,
@@ -185,6 +186,7 @@ class Harness:
             save_position=self.saved.append,
             skin=lambda: self.skin,
             model_loading=lambda: self.model_loading,
+            wanted=lambda: self.wanted,
         )
 
     def _pressed(self) -> None:
@@ -227,6 +229,45 @@ class Harness:
 
     def origin(self) -> tuple[int, int]:
         return self.api.origin
+
+
+class TestSwitchedOff:
+    def test_nothing_comes_up_for_a_whole_dictation(self):
+        harness = Harness()
+        harness.wanted = False
+
+        harness.start_recording()
+        harness.bus.publish(RecordingPausedEvent())
+        harness.bus.publish(MicrophoneSilentEvent(device_name="Mikrofon (Gerät für Café ✓)"))
+        harness.bus.publish(RecordingCapWarningEvent(remaining_seconds=30.0))
+        harness.state("recording", "transcribing")
+        harness.root.run(1.0)
+        harness.bus.publish(TextPastedEvent())
+        harness.state("transcribing", "idle")
+        harness.root.run(1.0)
+
+        assert harness.api.shown_at == []
+        assert harness.api.frames == []
+        assert harness.overlay.mode is Mode.CLOSED
+
+    def test_switching_it_counts_from_the_next_recording(self):
+        harness = Harness()
+        harness.start_recording()
+        harness.wanted = False
+
+        harness.state("recording", "transcribing")
+        harness.root.run(0.5)
+        assert harness.overlay.mode is Mode.TRANSCRIBING
+
+        harness.state("transcribing", "idle")
+        harness.root.run(1.0)
+        harness.start_recording()
+        assert len(harness.api.shown_at) == 1
+
+        harness.state("recording", "idle")
+        harness.wanted = True
+        harness.start_recording()
+        assert len(harness.api.shown_at) == 2
 
 
 class TestAppearing:

@@ -31,6 +31,7 @@ class TestRecordingPreferences:
             duck_level=0.2,
             max_duration_seconds=600.0,
             warn_before_cap_seconds=30.0,
+            show_pill=True,
         )
 
     def test_a_saved_set_reads_back_the_same(self):
@@ -44,6 +45,7 @@ class TestRecordingPreferences:
             duck_level=0.1,
             max_duration_seconds=90.0,
             warn_before_cap_seconds=0.0,
+            show_pill=False,
         )
 
         chosen.save_to(config)
@@ -55,14 +57,14 @@ class TestRecordingPreferences:
         config = JsonConfigAdapter(path)
         config.load()
 
-        RecordingPreferences(preferred_devices=("Blue Yeti",)).save_to(config)
+        RecordingPreferences(preferred_devices=("Blue Yeti",), show_pill=False).save_to(config)
         config.save()
 
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["audio"]["preferred_devices"] == ["Blue Yeti"]
         assert saved["audio"]["duck_other_audio"] == "off"
         assert saved["recording"]["warn_before_cap_seconds"] == 30.0
-        assert saved["overlay"]["position"] == {"x": 0.5, "y": 1.0}
+        assert saved["overlay"] == {"enabled": False, "position": {"x": 0.5, "y": 1.0}}
 
     def test_the_preferred_list_drops_blanks_duplicates_and_non_names(self):
         config = FakeConfig()
@@ -89,6 +91,8 @@ class TestRecordingPreferences:
             ("recording.max_duration_seconds", 7200, "max_duration_seconds", 7200.0),
             ("recording.warn_before_cap_seconds", -30, "warn_before_cap_seconds", 0.0),
             ("audio.preferred_devices", "Blue Yeti", "preferred_devices", ()),
+            ("overlay.enabled", None, "show_pill", True),
+            ("overlay.enabled", "off", "show_pill", True),
         ],
     )
     def test_hand_edited_nonsense_falls_back_to_something_safe(

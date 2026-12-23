@@ -28,6 +28,7 @@ const settings: Settings = {
     duck_level: 0.2,
     max_duration_seconds: 600,
     warn_before_cap_seconds: 30,
+    show_pill: true,
   },
   history_retention_days: 90,
   paste_method_overrides: [["notepad.exe", "shift_insert"]],

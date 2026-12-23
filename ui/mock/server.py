@@ -218,7 +218,7 @@ def _default_settings():
         "double_tap_locks_hold": True,
         "recording": {"warn_when_silent": True, "preferred_devices": ["Microphone (Blue Yeti)", "Laptop Array Microphone"],
                       "cues_enabled": True, "cue_volume": 0.6, "duck_other_audio": "off", "duck_level": 0.2,
-                      "max_duration_seconds": 600.0, "warn_before_cap_seconds": 30.0},
+                      "max_duration_seconds": 600.0, "warn_before_cap_seconds": 30.0, "show_pill": True},
         "history_retention_days": 90,
         "paste_method_overrides": [["notepad.exe", "shift_insert"], ["windowsterminal.exe", "ctrl_shift_v"]],
         "check_for_updates": True,

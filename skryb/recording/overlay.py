@@ -747,6 +747,10 @@ def _nothing_loads() -> bool:
     return False
 
 
+def _always() -> bool:
+    return True
+
+
 def _default_position() -> PillPosition:
     return DEFAULT_PILL_POSITION
 
@@ -768,7 +772,8 @@ class RecordingOverlay:
 
     Dragging the pill by anything but its buttons moves it, and it comes
     back there next time; a double click puts it back at the bottom centre.
-    Each recording reads ``skin`` afresh, so a new theme shows on the next one.
+    Each recording reads ``skin`` and ``wanted`` afresh, so a new theme, or the
+    switch that hides the pill, counts from the next one.
     """
 
     def __init__(
@@ -788,8 +793,10 @@ class RecordingOverlay:
         save_position: Callable[[PillPosition], None] = _forget_position,
         skin: Callable[[], PillSkin] = _default_skin,
         model_loading: Callable[[], bool] = _nothing_loads,
+        wanted: Callable[[], bool] = _always,
     ) -> None:
         self._root = root
+        self._wanted = wanted
         self._event_bus = event_bus
         self._dispatcher = dispatcher
         self._level_provider = level_provider
@@ -867,6 +874,8 @@ class RecordingOverlay:
     def show(self) -> None:
         """Grow the pill in for a new recording."""
         if not self._visible:
+            if not self._wanted():
+                return
             self._work_area = self._window_api.work_area_for_foreground()
             self._take_skin_and_scale()
             self._origin = pill_origin(self._load_position(), self._work_area)

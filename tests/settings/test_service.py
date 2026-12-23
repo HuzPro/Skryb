@@ -1019,6 +1019,7 @@ def test_recording_preferences_round_trip_through_saved_settings_without_a_rebui
         duck_level=0.3,
         max_duration_seconds=300.0,
         warn_before_cap_seconds=15.0,
+        show_pill=False,
     )
 
     changes = service.apply_draft(replace(draft, recording=chosen))

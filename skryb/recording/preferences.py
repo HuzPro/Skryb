@@ -41,6 +41,7 @@ class RecordingPreferences:
     duck_level: float = 0.2
     max_duration_seconds: float = 600.0
     warn_before_cap_seconds: float = 30.0
+    show_pill: bool = True
 
     @classmethod
     def from_config(cls, config: ConfigurationStore) -> "RecordingPreferences":
@@ -68,6 +69,7 @@ class RecordingPreferences:
                 config.get("recording.warn_before_cap_seconds"),
                 default.warn_before_cap_seconds, 0.0, math.inf,
             ),
+            show_pill=config.get("overlay.enabled", True) is not False,
         )
 
     def save_to(self, config: ConfigurationStore) -> None:
@@ -79,6 +81,7 @@ class RecordingPreferences:
         config.set("audio.duck_level", self.duck_level)
         config.set("recording.max_duration_seconds", self.max_duration_seconds)
         config.set("recording.warn_before_cap_seconds", self.warn_before_cap_seconds)
+        config.set("overlay.enabled", self.show_pill)
 
 
 def load_pill_position(config: ConfigurationStore) -> PillPosition:

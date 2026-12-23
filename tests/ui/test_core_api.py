@@ -39,7 +39,7 @@ _SETTINGS_KEYS = {
 }
 _RECORDING_KEYS = {
     "warn_when_silent", "preferred_devices", "cues_enabled", "cue_volume",
-    "duck_other_audio", "duck_level", "max_duration_seconds", "warn_before_cap_seconds",
+    "duck_other_audio", "duck_level", "max_duration_seconds", "warn_before_cap_seconds", "show_pill",
 }
 _CHANGE_KEYS = {
     "engine_reload_required", "hotkey_changed", "output_changed", "mode_changed",
@@ -181,6 +181,18 @@ def test_saving_settings_applies_them_and_tells_every_open_window(rig: Rig) -> N
     assert rig.config.get_all()["output"]["paste_method_overrides"] == {
         "code.exe": "ctrl_v", "mintty.exe": "shift_insert",
     }
+
+
+def test_the_recording_pill_can_be_switched_off_and_on_without_loading_anything(rig: Rig) -> None:
+    for shown in (False, True):
+        settings = _settings(rig)
+        settings["recording"]["show_pill"] = shown
+
+        status, reply = rig.call("PUT", "/api/settings", settings)
+
+        assert (status, reply["engine_reload_started"]) == (200, False)
+        assert rig.config.get("overlay.enabled") is shown
+        assert _settings(rig)["recording"]["show_pill"] is shown
 
 
 def test_a_gated_model_is_refused_until_its_licence_is_accepted_then_it_loads(make_rig, monkeypatch) -> None:

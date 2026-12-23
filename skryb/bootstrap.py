@@ -1690,24 +1690,21 @@ def build_app(
         config, record_and_transcribe_use_case, hotkey_actions,
         _key_observer(edit_capture),
     )
-    overlay = (
-        RecordingOverlay(
-            root=root,
-            event_bus=event_bus,
-            dispatcher=gui_dispatcher,
-            level_provider=lambda: recorder.current_rms,
-            on_cancel=record_and_transcribe_use_case.on_cancel,
-            on_pause_toggle=record_and_transcribe_use_case.on_pause_toggled,
-            on_finish=record_and_transcribe_use_case.on_hotkey_deactivated,
-            on_press=_paste_memory.excuse_click,
-            on_tick=_paste_memory.sync_clicks,
-            load_position=functools.partial(load_pill_position, config),
-            save_position=functools.partial(save_pill_position, config),
-            skin=functools.partial(load_pill_skin, config),
-            model_loading=state_machine.is_loading,
-        )
-        if config.get("overlay.enabled", True)
-        else None
+    overlay = RecordingOverlay(
+        root=root,
+        event_bus=event_bus,
+        dispatcher=gui_dispatcher,
+        level_provider=lambda: recorder.current_rms,
+        on_cancel=record_and_transcribe_use_case.on_cancel,
+        on_pause_toggle=record_and_transcribe_use_case.on_pause_toggled,
+        on_finish=record_and_transcribe_use_case.on_hotkey_deactivated,
+        on_press=_paste_memory.excuse_click,
+        on_tick=_paste_memory.sync_clicks,
+        load_position=functools.partial(load_pill_position, config),
+        save_position=functools.partial(save_pill_position, config),
+        skin=functools.partial(load_pill_skin, config),
+        wanted=lambda: preferences().show_pill,
+        model_loading=state_machine.is_loading,
     )
 
     active_engine_provider = _make_active_engine_provider(
@@ -1908,7 +1905,7 @@ def build_app(
     notice = Notice(
         root,
         load_position=functools.partial(load_pill_position, config),
-        pill_showing=lambda: overlay is not None and overlay.mode is not PillMode.CLOSED,
+        pill_showing=lambda: overlay.mode is not PillMode.CLOSED,
         skin=functools.partial(load_pill_skin, config),
     )
     event_bus.subscribe(SessionChangedEvent, functools.partial(_hold_notices_while_locked, notice))

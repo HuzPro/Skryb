@@ -142,11 +142,23 @@ export function OutputPage() {
 
       <Section title="Recording pill">
         <Rows>
-          <Row title="Position" description={pillNote || "Drag the pill anywhere on the screen."} error={pillError}>
-            <Button variant="outline" onClick={() => void resetPill()}>
-              Put it back
-            </Button>
+          <Row
+            title="Show the recording pill"
+            description="Without it, the icon by the clock still shows when Skryb is recording."
+          >
+            <Switch
+              aria-label="Show the recording pill"
+              checked={draft.recording.show_pill}
+              onCheckedChange={(on) => editSettings((current) => ({ ...current, recording: { ...current.recording, show_pill: on } }))}
+            />
           </Row>
+          {draft.recording.show_pill ? (
+            <Row title="Position" description={pillNote || "Drag the pill anywhere on the screen."} error={pillError}>
+              <Button variant="outline" onClick={() => void resetPill()}>
+                Put it back
+              </Button>
+            </Row>
+          ) : null}
         </Rows>
       </Section>
       </div>
