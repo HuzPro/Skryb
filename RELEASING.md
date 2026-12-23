@@ -105,8 +105,11 @@ starts.txt                        the version those run, and the one before it
    and the old version stays.
 3. The new version takes over (`take-over` in the same file): `starts.txt` names
    it, and the two small programs are put in place if they have changed.
-4. Setup adds `skryb` to the PATH and makes the Start menu entry and, if asked,
-   one on the desktop.
+4. Setup makes the Start menu entry and, if asked, one on the desktop, unless
+   they are there already, and adds `skryb` to the PATH.
+
+A first install that fails in any of these steps leaves nothing. An update that
+fails leaves the old version until step 3 is done, and the new one from then on.
 
 `Skryb.exe` and `skryb-cli.exe` (`native/host/skryb.c`) only run the folder that
 `starts.txt` names, in their own process, so Task Manager lists the app as
@@ -135,7 +138,9 @@ Uninstalling removes the whole folder. Settings, history and models stay.
 Skryb-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
-`/TARGET=`, which chose the graphics card up to 0.35, is ignored.
+It ends with 0, with 7 when it hasn't begun because another setup is at work or
+the disk is too full, and with 4 or 5 when it failed. `/TARGET=`, which chose the
+graphics card up to 0.35, is ignored.
 
 ## In-app updates
 
@@ -154,7 +159,8 @@ and Skryb goes on working while setup unpacks. Once setup writes that the new
 version is ready, Skryb waits for a dictation or a meeting to end and quits.
 Setup then has the new version take over and starts it, which takes about half a
 second. If setup has to stop, it starts the old version again, which says that
-the update didn't finish.
+the update didn't finish. A version that took over and then didn't come up isn't
+offered again until there is a newer one.
 
 Up to 0.35 Skryb quits first and doesn't send `/KEEPSRUNNING`. Setup still does
 all of the above for it, but nobody can dictate until it has unpacked.
