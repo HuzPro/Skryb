@@ -292,19 +292,19 @@ class TestCompilingOneLength:
 
 
 @pytest.mark.skipif(importlib.util.find_spec("openvino") is None, reason="openvino is not installed")
-def test_openvinos_usage_reporting_is_replaced_by_its_no_op_stub() -> None:
+def test_openvinos_model_converter_which_reports_usage_to_google_never_loads() -> None:
     code = (
+        "import sys\n"
         "from skryb.transcription.openvino_parakeet_adapter import import_openvino\n"
-        "import_openvino()\n"
-        "import openvino.tools.ovc.telemetry_utils as telemetry\n"
-        "print(telemetry.tm.__name__)\n"
+        "import_openvino().Core()\n"
+        "print([name for name, module in sys.modules.items() if module and ('.ovc' in name or 'telemetry' in name)])\n"
     )
 
     completed = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=True,
     )
 
-    assert completed.stdout.strip().endswith("telemetry_stub")
+    assert completed.stdout.strip() == "[]"
 
 
 class TestDeletingACacheFolder:

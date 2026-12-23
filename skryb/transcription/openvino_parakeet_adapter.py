@@ -512,14 +512,11 @@ def split_at_pauses(samples: np.ndarray, longest: int) -> list[np.ndarray]:
 
 
 def import_openvino() -> object:
-    """OpenVINO, with its converter's usage reporting kept out.
+    """OpenVINO without its model converter, which Skryb has no use for: it writes its graphs itself.
 
-    OpenVINO's model converter sends usage events to Google Analytics
-    unless the user has opted out. With its telemetry package unimportable
-    it falls back to its own no-op stub, so Skryb hides the package before
-    OpenVINO first loads.
+    The converter takes half of the import, and sends usage events to Google Analytics unless the user has opted out.
     """
-    sys.modules.setdefault("openvino_telemetry", None)
+    sys.modules.setdefault("openvino.tools.ovc", None)
     try:
         import openvino
     except ImportError as exc:
