@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import numpy
 import sounddevice
@@ -230,6 +232,26 @@ def write_registry(root: int, path: str, name: str, value: str) -> None:
         winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
 
 
+def _output_of(*command: str) -> str:
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+@contextmanager
+def a_silent_server_for(address: str) -> Iterator[None]:
+    """Meanwhile this machine is the one the file comes from. It takes every call and never says a word."""
+    host = urlsplit(_output_of("curl.exe", "--silent", "--head", "--output", "NUL", "--write-out", "%{redirect_url}", address)).hostname
+    hosts = Path(os.environ["WINDIR"]) / "System32/drivers/etc/hosts"
+    before = hosts.read_text()
+    with socket.create_server(("127.0.0.1", 443)):
+        hosts.write_text(f"{before}\n127.0.0.1 {host}\n")
+        _output_of("ipconfig", "/flushdns")
+        try:
+            yield
+        finally:
+            hosts.write_text(before)
+            _output_of("ipconfig", "/flushdns")
+
+
 def microphone_for_apps(answer: str) -> None:
     """"Allow" or "Deny", as with the three switches in Windows' settings under Privacy, Microphone."""
     store = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
@@ -401,6 +423,32 @@ def text_in(box: int) -> str:
     text = ctypes.create_unicode_buffer(length + 1)
     user32.SendMessageW(box, 0x000D, length + 1, text)  # WM_GETTEXT
     return text.value.replace("\r\n", "\n")
+
+
+class _Focus(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND), ("focus", wintypes.HWND), ("capture", wintypes.HWND),
+        ("menu", wintypes.HWND), ("moved", wintypes.HWND), ("caret", wintypes.HWND), ("caret_at", wintypes.RECT),
+    ]
+
+
+def choose_in_windows_file_dialog(file: Path) -> None:
+    """Type its name and look at what is there before Enter: while the dialog comes up, it can lose the first letters."""
+
+    def typed() -> bool:
+        front, kind = _Focus(ctypes.sizeof(_Focus)), ctypes.create_unicode_buffer(100)
+        user32.GetGUIThreadInfo(0, ctypes.byref(front))
+        user32.GetClassNameW(wintypes.HWND(front.focus), kind, 100)
+        if kind.value != "Edit":
+            return False
+        user32.SendMessageW(front.focus, 0x000C, 0, ctypes.create_unicode_buffer(""))  # WM_SETTEXT
+        type_text(str(file))
+        time.sleep(0.3)
+        return text_in(front.focus) == str(file)
+
+    until(lambda: windows("#32770"), 10, "Windows' file dialog")
+    until(typed, 20, "The name of the file in Windows' dialog")
+    press(ENTER)
 
 
 def text_that_lands(box: int, seconds: float = 30) -> str:

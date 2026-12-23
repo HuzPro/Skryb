@@ -5,6 +5,7 @@ The real downloader, job and manager against a stand-in for the server, which sl
 """
 
 import errno
+import os
 import shutil
 import threading
 import time
@@ -18,6 +19,7 @@ import requests
 
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import DownloadFailedEvent
+from skryb.downloads import chunked_file_downloader
 from skryb.downloads.chunked_file_downloader import ChunkedFileDownloader, HeadResult
 from skryb.downloads.download_manager import DownloadHandle, DownloadManager
 from skryb.downloads.hf_repo_resolver import ResolvedFile, ResolvedRepo
@@ -175,6 +177,25 @@ def test_a_download_stopped_any_other_way_goes_on_from_where_it_was_even_after_a
     assert server.sent == TOTAL - brought
     snapshot = desk.models_dir / "models--example--asr" / "snapshots" / "c0mm1t"
     assert {path.name: path.read_bytes() for path in snapshot.iterdir()} == FILES
+
+
+def test_nothing_more_is_fetched_after_a_click_on_pause_while_the_disk_is_still_busy_with_what_has_come(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chunked_file_downloader, "_CHECKPOINT_SECONDS", 0.01)
+    handle = desk.halfway()
+    busy, free, to_disk = threading.Event(), threading.Event(), os.fsync
+    monkeypatch.setattr(os, "fsync", lambda file: (busy.set(), free.wait(10), to_disk(file)))
+    assert busy.wait(10)
+
+    handle.pause()
+    desk.server.drips_after = None  # the rest would come in an instant
+    time.sleep(0.3)
+    sent = desk.server.sent
+    free.set()
+
+    until(lambda: handle.state() is DownloadState.PAUSED)
+    assert sent < TOTAL - 500_000
 
 
 def test_a_cancelled_download_can_be_started_again_from_the_beginning(desk: Desk) -> None:

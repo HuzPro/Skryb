@@ -1,16 +1,9 @@
 """1. A new PC: install Skryb, go through its setup, dictate the first sentence."""
 
-import os
 import re
-import socket
-import subprocess
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
-from urllib.parse import urlsplit
 
 from tools import (
-    APP, DATA, OUT, assert_same_words, dictate, icon, log, look_for_errors_in_the_window, microphone_for_apps, notepad, open_as_a_person,
+    APP, DATA, OUT, a_silent_server_for, assert_same_words, dictate, icon, log, look_for_errors_in_the_window, microphone_for_apps, notepad, open_as_a_person,
     prepare_the_machine, put_the_icon_on_the_taskbar, say, shortcut_to, step, text_that_lands, until, voice, wait_for_log, window, window_is_gone,
 )
 
@@ -19,27 +12,7 @@ SETUP_LOG = OUT / "setup.log"
 FIRST = "The weather is lovely this morning, so we will walk to the old market by the river."
 SECOND = "Please water the tomatoes tonight and leave the garden gate open for the children."
 MODEL = "https://huggingface.co/FermionResearch/Phonon-2.5-English/resolve/main/phonon-2.5-en.bps.tar.zst"
-HOSTS = Path(os.environ["WINDIR"]) / "System32/drivers/etc/hosts"
-
-
-def output_of(*command: str) -> str:
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
-
-
-@contextmanager
-def a_silent_server_for(address: str) -> Iterator[None]:
-    """Meanwhile this machine is the one the file comes from. It takes every call and never says a word."""
-    host = urlsplit(output_of("curl.exe", "--silent", "--head", "--output", "NUL", "--write-out", "%{redirect_url}", address)).hostname
-    before = HOSTS.read_text()
-    with socket.create_server(("127.0.0.1", 443)):
-        HOSTS.write_text(f"{before}\n127.0.0.1 {host}\n")
-        output_of("ipconfig", "/flushdns")
-        try:
-            yield
-        finally:
-            HOSTS.write_text(before)
-            output_of("ipconfig", "/flushdns")
-
+AT_ONCE = 3_000  # milliseconds, on a machine that may be busy
 
 prepare_the_machine()
 microphone_for_apps("Deny")
@@ -58,15 +31,21 @@ with step("Skryb starts by itself, and its first page says that Windows blocks t
     page.get_by_role("button", name="Check again").click()
     page.get_by_text("Your PC is ready").wait_for()
 
-with step("The model it suggests is downloaded, and while the server sends nothing the page says so"):
-    page.get_by_role("button", name="Continue").click()
-    download = page.get_by_role("radio", name=re.compile("^Phonon 2.5 English")).locator("xpath=..").get_by_role("button", name="Download")
-    if any(DATA.glob("models/models--*")):  # the workflow has put the files there, so Skryb asks the server for none
+page.get_by_role("button", name="Continue").click()
+button = page.get_by_role("radio", name=re.compile("^Phonon 2.5 English")).locator("xpath=..").get_by_role("button")
+download = button.filter(has_text="Download")
+if not any(DATA.glob("models/models--*")):  # or the workflow has put the files there, and Skryb asks the server for none
+    with step("While the model's server sends nothing, the page says so, and Pause and Cancel are done at once"), a_silent_server_for(MODEL):
         download.click()
-    else:
-        with a_silent_server_for(MODEL):
-            download.click()
-            page.get_by_text("Nothing is coming from the server right now, but Skryb keeps trying.").wait_for(timeout=40_000)
+        page.get_by_text("Nothing is coming from the server right now, but Skryb keeps trying.").wait_for(timeout=40_000)
+        button.filter(has_text="Pause").click()
+        button.filter(has_text="Resume").click(timeout=AT_ONCE)
+        button.filter(has_text="Cancel").click()
+        download.wait_for(timeout=AT_ONCE)
+        assert not any(DATA.glob("models/*")), "Cancel left something of it"
+
+with step("The model it suggests is downloaded"):
+    download.click()
     page.get_by_role("radio", name=re.compile("^Phonon 2.5 English.*installed$")).click(timeout=300_000)
 
 with step("A sentence said into the microphone comes back as text"):

@@ -130,11 +130,9 @@ def test_a_download_that_goes_on_after_a_pause_keeps_what_it_has_on_show_while_t
     handle = desk.download("model.safetensors")
     until(lambda: desk.shown().get("silent"))
     handle.pause()
-    desk.server.speaks.set()
     until(lambda: handle.state() is DownloadState.PAUSED)
     before = desk.shown()
 
-    desk.server.speaks.clear()
     handle.resume()
     until(lambda: desk.shown().get("silent"))
     waiting = desk.shown()

@@ -9,8 +9,8 @@ import sounddevice
 from playwright.sync_api import expect
 
 from tools import (
-    DAVID, ENTER, ESC, LOUDSPEAKER, MICROPHONE, ZIRA, assert_same_words, dictate, go_to, icon_picture, make_it_windows_own_microphone,
-    menu_by_the_clock, notepad, open_skryb, press, say, step, text_that_lands, type_text, until, voice, what_the_loudspeaker_plays, windows,
+    DAVID, ESC, LOUDSPEAKER, MICROPHONE, ZIRA, assert_same_words, choose_in_windows_file_dialog, dictate, go_to, icon_picture,
+    make_it_windows_own_microphone, menu_by_the_clock, notepad, open_skryb, press, say, step, text_that_lands, until, voice, what_the_loudspeaker_plays,
 )
 
 REPORT = (
@@ -58,10 +58,7 @@ with step("The models a meeting needs are downloaded"):
 
 with step("A sound file becomes a saved meeting: every word, and the two voices told apart"):
     page.get_by_role("button", name="Choose file").click()
-    until(lambda: windows("#32770"), 10, "Windows' file dialog")
-    time.sleep(1)
-    type_text(str(report))
-    press(ENTER)
+    choose_in_windows_file_dialog(report)
     page.get_by_text("Saved", exact=True).wait_for(timeout=240_000)
     meeting = newest_meeting()
     assert_same_words(" ".join(line["text"] for line in meeting["entries"]), *(words for _, words in REPORT))
