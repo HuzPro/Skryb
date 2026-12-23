@@ -187,6 +187,35 @@ class TestChunkedFileDownloaderResume:
         assert set(http.range_calls) == {(500, 749), (750, 999)}
         assert (tmp_path / "file.bin").read_bytes() == body
 
+    def test_a_download_picked_up_again_goes_on_from_where_it_was_and_ends_at_the_whole_file(self, tmp_path):
+        size = 1000
+        body = b"R" * size
+        (tmp_path / "file.bin.part").write_bytes(body[:600] + b"\x00" * 400)
+        Sidecar(
+            url="https://example.com/file.bin",
+            etag='"same"',
+            content_length=size,
+            chunks=[
+                ChunkState(index=0, start=0, end=499, bytes_done=500),
+                ChunkState(index=1, start=500, end=999, bytes_done=100),
+            ],
+        ).save(tmp_path / "file.bin.part.meta")
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=size, etag='"same"', accept_ranges="bytes"),
+            bodies={(600, 999): body[600:]},
+        )
+        reports: list[int] = []
+
+        ChunkedFileDownloader(http=http, n_chunks=2).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=reports.append,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert reports[0] == 600
+        assert sum(reports) == size
+
     def test_should_restart_when_etag_changed(self, tmp_path):
         size = 1000
         part = tmp_path / "file.bin.part"

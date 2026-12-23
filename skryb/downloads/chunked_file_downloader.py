@@ -270,6 +270,8 @@ class ChunkedFileDownloader:
     ) -> Sidecar:
         _create_part_file(part_path, sidecar.content_length)
         shared = _SharedDownloadState(sidecar=sidecar)
+        if sidecar.bytes_done:
+            on_progress(sidecar.bytes_done)
 
         workers = min(len(sidecar.chunks), self._n_chunks)
         with ThreadPoolExecutor(max_workers=workers) as pool:
