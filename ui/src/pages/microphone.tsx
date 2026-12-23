@@ -54,7 +54,10 @@ export function OpenWindowsSettings({ page, ...button }: { page: string } & Comp
   );
 }
 
-/** Streams the level of `device` into the bars while mounted; the core only holds the microphone open meanwhile. */
+/**
+ * Streams the level of `device` into the bars while mounted; the core only holds the microphone open meanwhile.
+ * The bars are no taller than the line of text they stand on, so what is below doesn't move when they appear.
+ */
 export function LevelMeter({ device }: { device: string }) {
   const bars = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<MeterState>("listening");
@@ -106,7 +109,7 @@ export function LevelMeter({ device }: { device: string }) {
         {state === "failed" ? errorText(failure) : "Say something."}
       </span>
       {state === "listening" ? (
-        <div ref={bars} aria-hidden className="ml-auto flex h-5 items-center gap-[3px]">
+        <div ref={bars} aria-hidden className="ml-auto flex h-[18px] items-center gap-[3px]">
           {Array.from({ length: METER_BARS }, (_, index) => (
             <span key={index} className="h-full w-[5px] rounded-full bg-primary opacity-20 transition-opacity duration-100" />
           ))}
