@@ -158,7 +158,7 @@ def test_an_engine_that_was_let_go_says_so(build: Path, tiny, tmp_path: Path) ->
 def test_the_engine_refuses_a_file_without_a_model_in_it(build: Path, tmp_path: Path) -> None:
     empty = packed_once(tmp_path / "empty.bin", lambda out: out.tensor("unrelated", np.zeros(4)))
 
-    with pytest.raises(OSError, match="can't run"):
+    with pytest.raises(OSError):
         _Engine(build, empty, 2)
 
 

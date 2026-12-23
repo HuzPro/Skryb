@@ -1,9 +1,11 @@
 """Which models a meeting needs on disk, by meeting language, and what the download button fetches."""
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from skryb.meetings import model_files
 from skryb.meetings.model_files import MeetingModelFiles, diarizer_for
 from skryb.meetings.models import DIARIZER, ROMAN_URDU, SMALL_DIARIZER
 from skryb.transcription.engine_types import HardwareProfile
@@ -11,6 +13,11 @@ from skryb.transcription.engine_types import HardwareProfile
 _ALL = ("nemotron-3-diarization", "nemotron-3-diarization-small", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex", "jais-asr")
 _ONLY_A_PROCESSOR = HardwareProfile("cpu", "Intel(R) Core(TM) i5-10210U", None)
 _DICTATION_MODELS = ("qwen3-asr-1.7b", "jais-asr")
+
+
+@pytest.fixture(autouse=True)
+def _a_processor_that_tells_people_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_files, "native_cpu_dll", lambda engine: Path(f"{engine}_cpu_avx2.dll"))
 
 
 class Rig:
@@ -174,6 +181,37 @@ def test_the_meetings_page_names_the_size_that_is_downloaded_and_downloads_that_
     assert "Speaker labels" in rig.files.missing()
     assert rig.meeting_only_downloads[0] == "nemotron-3-diarization-small"
     assert "nemotron-3-diarization" not in rig.meeting_only_downloads
+
+
+@pytest.mark.parametrize(("language", "asked_for"), [
+    ("en", ["Qwen3-ASR speech-to-text"]), ("ar", ["Jais-ASR Arabic speech-to-text"]),
+    ("ur", ["Qwen3-ASR speech-to-text", "Roman Urdu speech-to-text"]),
+])
+def test_a_processor_too_old_to_tell_people_apart_is_never_asked_for_the_speaker_model(
+    monkeypatch: pytest.MonkeyPatch, language: str, asked_for: list[str],
+) -> None:
+    monkeypatch.setattr(model_files, "native_cpu_dll", lambda _engine: None)
+    rig = Rig(language, missing=_ALL, hardware=_ONLY_A_PROCESSOR)
+
+    assert rig.files.missing() == asked_for
+    rig.files.download_missing()
+    for name in (*rig.dictation_downloads, *rig.meeting_only_downloads):
+        rig.installed[name] = True
+    ready, views = rig.files.overview()
+    rig.files.download_missing()
+
+    assert ready
+    assert [view["label"] for view in views] == ["Qwen3-ASR speech-to-text", "Roman Urdu speech-to-text", "Jais-ASR Arabic speech-to-text"]
+    assert not any("diarization" in name for name in rig.meeting_only_downloads)
+
+
+@pytest.mark.parametrize("hardware", [
+    HardwareProfile("cpu", "Intel(R) Core(TM) Ultra 5 125U", None, has_npu=True), HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 3060", "sm_86"), None,
+])
+def test_a_graphics_card_or_an_npu_tells_people_apart_whatever_the_processor(monkeypatch: pytest.MonkeyPatch, hardware) -> None:
+    monkeypatch.setattr(model_files, "native_cpu_dll", lambda _engine: None)
+
+    assert diarizer_for(hardware) is DIARIZER
 
 
 def test_the_rest_of_the_models_never_include_the_speaker_model_for_other_pcs() -> None:
