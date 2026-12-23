@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -188,14 +189,18 @@ def test_switching_off_save_my_dictations_in_the_middle_of_one_deletes_what_is_o
     assert not path.exists()
 
 
-def test_nothing_is_kept_for_somebody_who_does_not_save_their_dictations(tmp_path: Path) -> None:
-    recording, path = _begin(tmp_path, wanted=lambda: False)
+def test_nothing_is_kept_for_somebody_who_does_not_save_their_dictations_and_nobody_looks_at_their_text_box(
+    tmp_path: Path,
+) -> None:
+    looks_at_the_text_box = MagicMock(return_value=False)
+    recording, path = _begin(tmp_path, wanted=lambda: False, secret=looks_at_the_text_box)
 
     _say(recording, _sound(1.0))
     recording.end()
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
 
     assert not path.parent.exists()
+    looks_at_the_text_box.assert_not_called()
 
 
 @pytest.mark.parametrize("pieces_before", [0, 3])
@@ -279,8 +284,9 @@ def test_closing_skryb_waits_until_the_last_words_are_on_disk_but_not_for_a_disk
 
     spinning_up = threading.Event()
     monkeypatch.setattr(unfinished, "put_on_disk", lambda file: spinning_up.wait(10))
-    stuck, _path = _begin(tmp_path)
+    stuck, its_file = _begin(tmp_path / "a drive that has to wake up")
     _say(stuck, _sound(1.0))
+    _until(its_file.exists)
     began = time.monotonic()
     stuck.leave(0.1)
     assert time.monotonic() - began < 5
