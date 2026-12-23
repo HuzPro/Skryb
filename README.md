@@ -137,7 +137,8 @@ settings you use, in a file called `telemetry.jsonl` next to the logs. What you
 say, names and folders are never in it, and Skryb never sends it anywhere. You
 can export it or delete it in Settings.
 
-What you dictate into a password box isn't saved.
+What you dictate into a password box isn't saved. In a window that runs as
+administrator, Skryb can't tell that it is one.
 
 Two things send text to another company, and only if you turn them on. The
 meeting coach and meeting summaries send the meeting's text, the speakers' names
