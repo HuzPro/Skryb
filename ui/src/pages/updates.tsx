@@ -297,7 +297,15 @@ export function SettingsPage() {
               onChange={(appearance) => editSettings((current) => ({ ...current, appearance }))}
             />
           </Row>
-          <Row title="Style">
+          <Row
+            title="Style"
+            description={
+              // Glass shows the screen behind the pill by leaving the pill out of every picture of the screen. Solid, it is in them.
+              <span className="forced-colors:hidden [@media(prefers-reduced-transparency:reduce)]:hidden">
+                With Glass, the recording pill stays out of recordings and shared screens.
+              </span>
+            }
+          >
             <Segmented
               label="Style"
               className="w-[302px]"
