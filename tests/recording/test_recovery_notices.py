@@ -105,6 +105,7 @@ def test_an_app_that_shows_no_text_box_can_be_pasted_into_from_now_on() -> None:
 @pytest.mark.parametrize(("reason", "process"), [
     ("no_text_field", ""),  # Windows wouldn't say which app it is
     ("no_text_field", "explorer.exe"),
+    ("no_text_field", "lockapp.exe"),  # the PC was locked in the middle of the dictation
     ("no_text_field", "applicationframehost.exe"),  # what every Store app is called
     ("paste_failed", "terminal.exe"),
     ("clipboard_busy", "terminal.exe"),

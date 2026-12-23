@@ -26,9 +26,9 @@ _NOT_PASTED = {
     ),
 }
 
-# No text ever goes into the desktop or the taskbar. The other one is the window around every Store app,
-# so a rule for it would count for all of them.
-_NO_RULE_FOR = ("", "explorer.exe", "applicationframehost.exe")
+# No text ever goes into the desktop, the taskbar or the lock screen. The last one is the window around
+# every Store app, so a rule for it would count for all of them.
+_NO_RULE_FOR = ("", "explorer.exe", "lockapp.exe", "applicationframehost.exe")
 
 
 class NoticeDisplay(Protocol):
