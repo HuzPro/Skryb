@@ -124,9 +124,11 @@ def main() -> None:
         from skryb.agents.cli import run
 
         raise SystemExit(run(sys.argv[1:]))
+    from skryb.core.full_speed import stay_at_full_speed
     from skryb.core.screen_scaling import become_dpi_aware
     from skryb.core.startup_log import begin_startup_timing
 
+    stay_at_full_speed()
     become_dpi_aware()
     begin_startup_timing()
     options = _parse_cli()
