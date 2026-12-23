@@ -50,6 +50,11 @@ python native/cuda/build.py           # all four, next to the AMD ones in native
 Every engine runs `gpu_self_check` at load: the GEMM paths and attention on small random inputs against a CPU
 reference. A GPU the kernels misbehave on fails to load (and Skryb retries on the CPU) instead of writing nonsense.
 
+`scripts/check_nvidia.ipynb` tries them on a borrowed card (Google Colab's T4, for nothing): it builds the sources of
+one commit there for Linux, with `scripts/nvidia/windows.h` in place of Windows' own, lets them read 40 public clips and
+compares the text with what the AMD engines wrote, `scripts/nvidia/amd.json`. After a change to an engine
+`scripts/check_nvidia.py --amd` writes that file anew, and the notebook has to name the commit that holds both.
+
 `-DMMA_NV_LAYOUT` and `-DMMA_GFX11_LAYOUT` build the RTX 30 to 50 and RDNA 3 tile layouts for another AMD card, with the
 matrix product done by shuffles, so everything but those cards' own instructions can be checked on the RX 9060 XT;
 `-DMMA_SOFT_LAYOUT` builds the plain path. On the bench corpus all three match the AMD build to bf16 rounding.

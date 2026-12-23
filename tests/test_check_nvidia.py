@@ -366,6 +366,16 @@ def test_the_linux_compiler_is_unpacked_without_its_outermost_folder_and_can_be_
     assert sys.platform == "win32" or (tmp_path / "bin" / "nvcc").stat().st_mode & 0o100
 
 
+def test_the_notebook_starts_the_script_of_one_fixed_commit():
+    notebook = json.loads((ROOT / "scripts" / "check_nvidia.ipynb").read_text(encoding="utf-8"))
+    code = "".join("".join(cell["source"]) + "\n" for cell in notebook["cells"] if cell["cell_type"] == "code")
+
+    assert re.search(r"^git fetch .* https://github\.com/HuzPro/Skryb\.git [0-9a-f]{40}$", code, re.M)
+    assert re.search(r"^!python3 -u /tmp/skryb/scripts/check_nvidia\.py$", code, re.M)
+    assert notebook["metadata"]["accelerator"] == "GPU"
+    assert not any(cell.get("outputs") for cell in notebook["cells"])
+
+
 def test_the_stand_in_has_every_windows_call_the_card_engines_make():
     files = [path for folder in ("engine", "parakeet", "diar") for path in (ROOT / "native" / folder).glob("*.h*")]
     code = "\n".join(line.partition("//")[0] for path in files for line in path.read_text(encoding="utf-8").splitlines())
