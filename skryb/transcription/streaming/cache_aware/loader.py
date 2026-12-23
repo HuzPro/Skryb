@@ -36,17 +36,17 @@ def _extract_member(nemo_path: Path, suffix: str, dest_dir: Path) -> Path:
     return dest
 
 
-def _load_checkpoint(ckpt_path: Path, map_location: str) -> object:
-    return torch.load(
-        str(ckpt_path), map_location=map_location, weights_only=True,
-    )
+def _load_checkpoint(ckpt_path: Path) -> dict:
+    return torch.load(str(ckpt_path), map_location="cpu", weights_only=True, mmap=True)
 
 
-def _raw_state_dict(ckpt_path: Path, map_location: str) -> dict:
-    state = _load_checkpoint(ckpt_path, map_location)
-    if isinstance(state, dict) and "state_dict" in state:
-        return state["state_dict"]
-    return state
+def _copy_weights(ckpt_path: Path, model: torch.nn.Module) -> None:
+    """Each weight goes from the mapped file to where the model is, or the graphics memory would hold all of them twice.
+
+    PyTorch keeps what it once took there. Nothing here may outlive the call: Windows deletes no file that is mapped.
+    """
+    state = _load_checkpoint(ckpt_path)
+    model.load_state_dict(remap_state_dict(state.get("state_dict", state)))
 
 
 def remap_state_dict(sd: dict) -> dict:
@@ -71,16 +71,6 @@ def remap_state_dict(sd: dict) -> dict:
     return remapped
 
 
-def load_streaming_state_dict(
-    nemo_path: str | Path, map_location: str = "cpu",
-) -> dict:
-    nemo_path = Path(nemo_path)
-    with tempfile.TemporaryDirectory() as tmp:
-        ckpt = _extract_member(nemo_path, _CKPT_SUFFIX, Path(tmp))
-        raw = _raw_state_dict(ckpt, map_location)
-    return remap_state_dict(raw)
-
-
 def load_tokenizer(nemo_path: str | Path) -> object:
     import sentencepiece as spm
 
@@ -93,30 +83,15 @@ def load_tokenizer(nemo_path: str | Path) -> object:
     return sp
 
 
-def load_streaming_model(
-    nemo_path: str | Path,
-    device: str = "cuda",
-    dtype: torch.dtype | None = None,
-    strict: bool = True,
-) -> object:
-    """Build the model, load weights + tokenizer, move to device."""
+def load_streaming_model(nemo_path: str | Path, device: str = "cuda") -> object:
+    """Build the model on the device, and load its weights and tokenizer."""
     from skryb.transcription.streaming.cache_aware.model import (
         CacheAwareStreamingParakeet,
     )
 
-    # Build on the target device first so the random-init CPU copy is freed
-    # before the checkpoint loads; load weights straight to the device too.
+    # On the device first, so that its random weights have left the memory before the real ones come.
     model = CacheAwareStreamingParakeet().to(device).eval()
-    sd = load_streaming_state_dict(nemo_path, map_location=device)
-    missing, unexpected = model.load_state_dict(sd, strict=strict)
-    del sd
-    if strict and (missing or unexpected):
-        raise RuntimeError(
-            f"state_dict mismatch: missing={missing[:8]} unexpected={unexpected[:8]}"
-        )
-    if dtype is not None:
-        model.encoder.to(dtype)
-        model.decoder.to(dtype)
-        model.joint.to(dtype)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        _copy_weights(_extract_member(Path(nemo_path), _CKPT_SUFFIX, Path(tmp)), model)
     model.sp = load_tokenizer(nemo_path)
     return model
