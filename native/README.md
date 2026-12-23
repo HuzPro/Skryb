@@ -72,24 +72,28 @@ both, and without it the engine decodes through OpenVINO. On a Core 5 320 it dec
 
 For PCs without a graphics card Skryb can use. `npk_cpu.c` runs Parakeet's encoder (Phonon and Ultra) on int8 weights,
 or 4-bit ones where a row holds only five values, as Phonon's do; `tdt_cpu.dll` makes the features and picks the words.
-Work is cut into small pieces the threads take one after another, so an efficiency core simply takes fewer. Plain C:
-no GPU, ROCm, OpenVINO or PyTorch.
+`qasr_cpu.c` runs both halves of Qwen3-ASR on int8 weights. Work is cut into small pieces the threads take one after
+another, so an efficiency core simply takes fewer. Plain C: no GPU, ROCm, OpenVINO or PyTorch.
 
 ```bash
 python native/cpu/build.py   # with the ROCm wheel's clang and the Windows SDK; into native/cpu/build
 ```
 
-There is one DLL per instruction set, and `cpu_level()` in `tdt_cpu.dll` says which one this processor gets:
+There is one DLL of each per instruction set, and `cpu_level()` in `tdt_cpu.dll` says which one this processor gets:
 
 | Build | Needs | Processors |
 |---|---|---|
-| `npk_cpu_avx512.dll` | AVX-512 with VNNI and VBMI | Intel Ice, Tiger and Rocket Lake; AMD Zen 4 and 5 |
-| `npk_cpu_avxvnni.dll` | AVX-VNNI | Intel 12th generation to Panther Lake |
-| `npk_cpu_avx2.dll` | AVX2, FMA and F16C | Intel from Haswell (2013), AMD Zen 1 to 3 |
+| `avx512` | AVX-512 with VNNI and VBMI | Intel Ice, Tiger and Rocket Lake; AMD Zen 4 and 5 |
+| `avxvnni` | AVX-VNNI | Intel 12th generation to Panther Lake |
+| `avx2` | AVX2, FMA and F16C | Intel Core from Haswell (2013), Celeron and Pentium from late 2020; AMD from Excavator (2015) to Zen 3 |
 
 Without AVX2 Skryb keeps to the other engines. At load the engine multiplies one block of the real weights and compares
 it with plain C; if that fails, or memory runs out, the load fails and Skryb takes the next engine.
 
-The app loads `skryb/transcription/npk_cpu_*.dll` when installed, then the build folder; `NPK_CPU_DLL` overrides both.
+The app loads `skryb/transcription/npk_cpu_*.dll` and `qasr_cpu_*.dll` when installed, then the build folder;
+`NPK_CPU_DLL` and `QASR_CPU_DLL` override both.
 The weights are packed at the first load into `.native-cpu/` inside the download, one tensor at a time, and memory-mapped
 read-only from then on.
+
+Qwen3-ASR checks a whole draft in the pass that reads the prompt. For English the draft is Phonon's text, when Phonon is
+downloaded; it only decides how many passes a clip takes, never a word of it.

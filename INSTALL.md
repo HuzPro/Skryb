@@ -53,11 +53,14 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 | Intel Core Series 3 with an NPU | `phonon-2.5-english`, on the NPU |
 
 `qwen3-asr-1.7b` makes fewer mistakes than either and is a bigger download. It
-runs on graphics cards and Intel NPUs.
+runs on graphics cards, Intel NPUs and processors. On a processor, keep Phonon
+downloaded too: for English it guesses the text first and Qwen only checks it,
+which is up to twice as fast.
 
 On a 6-core desktop limited to AVX2, Phonon turned 3 seconds of speech into text
-in about 0.2 s, and Parakeet 10 seconds in the same time. Parakeet needs AVX2 for
-that, which Intel Core processors have since 2013 and AMD's since 2015.
+in about 0.2 s, Parakeet 10 seconds in the same time, and Qwen 10 seconds in about
+1 s. Parakeet and Qwen need AVX2 for that, which Intel Core processors have
+since 2013 and AMD's since 2015.
 
 ### Intel NPU and Intel graphics
 

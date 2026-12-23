@@ -25,6 +25,7 @@ from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.hf_model_manager import repo_has_loadable_snapshot
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.model_info import (
+    CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
     NEMOTRON_STREAMING_MODELS,
     PARAKEET_MODELS,
@@ -101,6 +102,16 @@ _CPU_PARAKEET_DESCRIPTOR = EngineDescriptor(
 )
 
 
+# Qwen3-ASR on the same kind of kernels, int8 throughout.
+_CPU_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
+    engine_id="cpu_qwen3_asr",
+    display_name="Processor",
+    supported_hardware=("cpu",),
+    base_priority=95,
+    requires_torch=False,
+)
+
+
 # Qwen3-ASR through transformers, for every machine the native engine can't serve.
 _QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="qwen3_asr",
@@ -170,6 +181,7 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "native_jais_asr": 1,
     "openvino_jais_asr": 1,
     "cpu_parakeet": 1,
+    "cpu_qwen3_asr": 1,
 }
 _FALLBACK_BEAM_SIZE = 1
 
@@ -198,6 +210,7 @@ def build_engine_registry() -> EngineRegistry:
                 available=importlib.util.find_spec("openvino") is not None,
             ),
             replace(_CPU_PARAKEET_DESCRIPTOR, available=native_cpu_dll("npk") is not None),
+            replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=native_cpu_dll("qasr") is not None),
         ],
         builders={
             "nano_parakeet": _build_nano_parakeet_engine,
@@ -211,6 +224,7 @@ def build_engine_registry() -> EngineRegistry:
             "native_jais_asr": _build_native_jais_asr_engine,
             "openvino_jais_asr": _build_openvino_jais_asr_engine,
             "cpu_parakeet": _build_cpu_parakeet_engine,
+            "cpu_qwen3_asr": _build_cpu_qwen3_asr_engine,
         },
     )
 
@@ -265,6 +279,22 @@ def _build_cpu_parakeet_engine(spec: EngineSpec) -> TranscriptionEngine:
     from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 
     return CpuParakeetAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision))
+
+
+def _build_cpu_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
+
+    return CpuQwen3AsrAdapter(
+        spec.model_dir, spec.repo_id, spec.revision, language=spec.language, draft_engine=_cpu_drafter(spec),
+    )
+
+
+def _cpu_drafter(spec: EngineSpec) -> TranscriptionEngine | None:
+    """Phonon, to write English drafts in a tenth of Qwen's time, when it is downloaded: a PC without a GPU starts with it."""
+    phonon = get_model_info(CPU_DEFAULT_MODEL)
+    if native_cpu_dll("npk") is None or not engines_with_model_on_disk(phonon, spec.model_dir):
+        return None
+    return _build_cpu_parakeet_engine(replace(spec, repo_id=phonon.repo_id, revision=phonon.revision))
 
 
 def _build_phonon2_cpu_engine(spec: EngineSpec) -> TranscriptionEngine:
@@ -769,6 +799,7 @@ def build_composite_model_manager(
             "nemotron_streaming": nemotron_streaming_manager,
             "phonon2_cpu": phonon2_manager,
             "native_qwen3_asr": qwen3_asr_manager,
+            "cpu_qwen3_asr": qwen3_asr_manager,
             "qwen3_asr": qwen3_asr_manager,
             "openvino_qwen3_asr": qwen3_asr_manager,
             "native_jais_asr": jais_asr_manager,

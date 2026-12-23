@@ -136,16 +136,16 @@ def default_model_for(hardware: HardwareKind) -> str:
 
 
 _QWEN3_ASR_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
-    {"native_qwen3_asr": 100, "openvino_qwen3_asr": 90, "qwen3_asr": 50},
+    {"native_qwen3_asr": 100, "cpu_qwen3_asr": 95, "openvino_qwen3_asr": 90, "qwen3_asr": 50},
 )
 _QWEN3_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_qwen3_asr": 110},
 )
 
 # The most accurate open model on the Open ASR Leaderboard as of Oct 2026,
-# run by this repo's own HIP engine (native/engine) on the RX 9060 XT, by
-# OpenVINO on machines without a GPU (on the NPU when there is one) and by
-# transformers everywhere else. Pinned because the packer's tensor
+# run by this repo's own HIP engine (native/engine) on the RX 9060 XT, by its
+# own processor engine (native/cpu) on machines without a GPU, by OpenVINO on an
+# Intel NPU and by transformers everywhere else. Pinned because the packer's tensor
 # layout is written against this exact checkpoint.
 QWEN3_ASR_MODELS: dict[str, ModelInfo] = {
     "qwen3-asr-1.7b": ModelInfo(
@@ -155,11 +155,12 @@ QWEN3_ASR_MODELS: dict[str, ModelInfo] = {
         description="Makes the fewest mistakes, in English and Arabic.",
         repo_id="Qwen/Qwen3-ASR-1.7B-hf",
         revision="bcd2b5b7f32b480ab5790554cfa8347f246a14f3",
-        compatible_engines=("native_qwen3_asr", "openvino_qwen3_asr", "qwen3_asr"),
+        compatible_engines=("native_qwen3_asr", "cpu_qwen3_asr", "openvino_qwen3_asr", "qwen3_asr"),
         engine_priorities=_QWEN3_ASR_ENGINE_PRIORITIES,
         npu_engine_priorities=_QWEN3_ASR_NPU_ENGINE_PRIORITIES,
+        other_npu_engine_priorities=MappingProxyType({"cpu_qwen3_asr": 85}),
         tier="Large",
-        needs="a graphics card with 4 GB free, or an Intel NPU, which is slower",
+        needs="a graphics card with 4 GB free. An Intel NPU, or only the processor and 3 GB of free memory, works too but is slower",
     ),
 }
 

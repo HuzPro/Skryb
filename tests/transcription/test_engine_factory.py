@@ -339,7 +339,7 @@ class TestBuildEngineRegistry:
         assert {d.engine_id for d in registry.all_descriptors()} == {
             "nano_parakeet", "nemotron_streaming", "phonon2_cpu", "native_qwen3_asr", "openvino_parakeet",
             "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr",
-            "cpu_parakeet",
+            "cpu_parakeet", "cpu_qwen3_asr",
         }
 
 
@@ -583,7 +583,7 @@ class TestEngineResolutionSkipsTheProbe:
 
 
 class TestTheProcessorEngine:
-    """Parakeet runs on the hand-written processor engine on a PC without a GPU, when its DLL is there."""
+    """Parakeet and Qwen3-ASR run on hand-written processor engines on a PC without a GPU, when their DLLs are there."""
 
     _CPU_ONLY = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None)
     _TUNED_NPU = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None, npu="FD3E", has_npu=True)
@@ -601,7 +601,7 @@ class TestTheProcessorEngine:
         registry = build_engine_registry()
         recording = EngineRegistry(
             descriptors=[
-                replace(d, available=True) if d.engine_id == "openvino_parakeet" else d for d in registry.all_descriptors()
+                replace(d, available=True) if d.engine_id.startswith("openvino") else d for d in registry.all_descriptors()
             ],
             builders={d.engine_id: lambda spec, name=d.engine_id: built.append(name) for d in registry.all_descriptors()},
         )
@@ -611,22 +611,24 @@ class TestTheProcessorEngine:
         )
         return built[0]
 
-    @pytest.mark.parametrize(("model", "engine"), [("parakeet-ultra", "cpu_parakeet")])
+    @pytest.mark.parametrize(("model", "engine"), [("parakeet-ultra", "cpu_parakeet"), ("qwen3-asr-1.7b", "cpu_qwen3_asr")])
     def test_a_computer_without_a_gpu_runs_the_model_on_it(self, model: str, engine: str) -> None:
         assert self._picked(model, self._CPU_ONLY) == engine
 
-    @pytest.mark.parametrize(("model", "engine"), [("parakeet-ultra", "openvino_parakeet")])
+    @pytest.mark.parametrize(("model", "engine"), [
+        ("parakeet-ultra", "openvino_parakeet"), ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
+    ])
     def test_a_tuned_npu_still_comes_first(self, model: str, engine: str) -> None:
         assert self._picked(model, self._TUNED_NPU) == engine
 
     @pytest.mark.parametrize(("model", "todays"), [
-        ("parakeet-ultra", "openvino_parakeet"),
+        ("parakeet-ultra", "openvino_parakeet"), ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
     ])
     def test_with_an_npu_skryb_was_not_tuned_on_the_engine_that_ran_before_stays_first(self, model: str, todays: str) -> None:
         assert self._picked(model, self._OTHER_NPU) == todays
 
     @pytest.mark.parametrize(("model", "engine"), [
-        ("parakeet-ultra", "cpu_parakeet"),
+        ("parakeet-ultra", "cpu_parakeet"), ("qwen3-asr-1.7b", "cpu_qwen3_asr"),
     ])
     def test_it_takes_over_where_openvino_does_not_load(self, model: str, engine: str) -> None:
         assert self._picked(model, self._OTHER_NPU, override="cpu") == engine
@@ -635,7 +637,9 @@ class TestTheProcessorEngine:
     def test_a_computer_with_a_gpu_never_starts_on_it(self, kind: str) -> None:
         assert self._picked("parakeet-ultra", HardwareProfile(kind=kind, device_name="GPU", gfx_arch=None)) == "nano_parakeet"
 
-    @pytest.mark.parametrize(("model", "next_best"), [("parakeet-ultra", "openvino_parakeet")])
+    @pytest.mark.parametrize(("model", "next_best"), [
+        ("parakeet-ultra", "openvino_parakeet"), ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
+    ])
     def test_when_it_does_not_load_the_next_best_engine_is_tried_instead_of_the_same_one(
         self, model: str, next_best: str,
     ) -> None:
@@ -646,6 +650,26 @@ class TestTheProcessorEngine:
         rx_9060_xt = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 9060 XT", gfx_arch="gfx1200")
 
         assert self._picked("parakeet-ultra", rx_9060_xt, override="cpu") == "cpu_parakeet"
+
+    @pytest.mark.parametrize("phonon_downloaded", [True, False])
+    def test_qwen_gets_phonon_to_write_its_drafts_when_it_is_downloaded(
+        self, tmp_path: Path, phonon_downloaded: bool,
+    ) -> None:
+        for name in ("qwen3-asr-1.7b", *["phonon-2.5-english"] * phonon_downloaded):
+            info = get_model_info(name)
+            repo = tmp_path / f"models--{info.repo_id.replace('/', '--')}"
+            (repo / "snapshots" / info.revision).mkdir(parents=True)
+            for file in ("config.json", "model.safetensors", "phonon-2.5-en.bps.tar.zst"):
+                (repo / "snapshots" / info.revision / file).write_bytes(b"{}")
+            (repo / "refs").mkdir()
+            (repo / "refs" / "main").write_text(info.revision)
+
+        engine = create_engine_for_active_model(
+            _config(model_size="qwen3-asr-1.7b"), _paths(tmp_path), build_engine_registry(),
+            FakeHardwareDetector(self._CPU_ONLY), license_policy=AllowAllLicensePolicy(),
+        )
+
+        assert (engine.draft_engine is not None) is phonon_downloaded
 
     def test_startup_loads_it_without_torch(self, tmp_path: Path) -> None:
         config = FakeConfig({"transcription.model_size": "parakeet-ultra", "transcription.engine": "auto"})

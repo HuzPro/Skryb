@@ -1,0 +1,204 @@
+"""Qwen3-ASR's packed file, decode loop and engine for the processor.
+
+The loop runs over a made-up language model; the engine, where native/cpu is built, over a tiny random Qwen3-ASR that
+transformers runs too.
+"""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from skryb.people.hints import transcribe_with_terms
+from skryb.people.terms import Term
+from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription import native_engine_dll
+from skryb.transcription.cpu_pack_file import packed_once, read_pack
+from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter, _NativeQwen
+from skryb.transcription.cpu_qwen3_asr_pack import linear, pack
+from skryb.transcription.openvino_graph import Safetensors, widen_bf16
+
+_EOS = (48, 49)
+
+
+@pytest.mark.parametrize(("outputs", "inputs"), [(64, 64), (5000, 100), (3, 1)])
+def test_packed_weights_come_back_within_half_a_step_whatever_size_the_pieces_are(tmp_path, outputs: int, inputs: int) -> None:
+    w = np.random.default_rng(outputs).normal(0, 0.1, (outputs, inputs)).astype(np.float32)
+    w[0] = 0
+    halves = [w[:2048], w[2048:]] if outputs > 2048 else [w]
+
+    tensors = read_pack(packed_once(tmp_path / "p.bin", lambda out: linear("p", halves, np.ones(outputs, np.float32), out)))
+    blocks, groups = -(-outputs // 64), -(-inputs // 64)
+    q = tensors["p.q"].view(np.int8).reshape(blocks, groups * 16, 64, 4).transpose(0, 2, 1, 3).reshape(blocks * 64, -1)
+    scale = tensors["p.s"].view(np.float32)[:outputs, None]
+    minus_sums = tensors["p.z"].view(np.int16).reshape(blocks, groups, 64).transpose(0, 2, 1).reshape(blocks * 64, -1)
+
+    assert (np.abs(q[:outputs, :inputs] * scale - w) <= scale / 2 + 1e-7).all()
+    np.testing.assert_array_equal(minus_sums, -q.reshape(len(q), groups, 64).astype(int).sum(axis=2))
+
+
+class _MadeUpModel(_NativeQwen):
+    """The decode loop over a model whose next token depends on every token before it. A row is one number, its token."""
+
+    def __init__(self) -> None:
+        self._cached_prompt = None
+        self._cache: list[int] = []
+        self.rows_read = 0
+        self.fails = False
+
+    def _run(self, rows: np.ndarray, start: int, wanted: int) -> np.ndarray:
+        if self.fails:
+            raise OSError("not enough memory")
+        assert start <= len(self._cache)
+        self._cache[start:] = [int(row[0]) for row in rows]
+        self.rows_read += len(rows)
+        first = len(self._cache) - wanted + 1
+        return np.array([self.next_token(self._cache[:first + i]) for i in range(wanted)], np.int32)
+
+    @staticmethod
+    def next_token(tokens: list[int]) -> int:
+        return (sum((i + 1) * token for i, token in enumerate(tokens)) * 7 + 3) % 50
+
+
+def _rows(tokens: list[int]) -> np.ndarray:
+    return np.array(tokens, np.float32).reshape(-1, 1)
+
+
+def _one_by_one(prompt: list[int], budget: int) -> list[int]:
+    written: list[int] = []
+    while len(written) < budget and (token := _MadeUpModel.next_token(prompt + written)) not in _EOS:
+        written.append(token)
+    return written
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_draft_changes_no_token_however_wrong_it_is(seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    prompt = rng.integers(0, 48, 30).tolist()
+    expected = _one_by_one(prompt, 40)
+    a_word_off = [*expected[:5], 1, *expected[6:]]
+    drafts = [[], expected, expected[:3], a_word_off, expected[4:], [*expected, *expected], rng.integers(0, 50, 60).tolist()]
+
+    assert [_MadeUpModel().decode(_rows(prompt), draft, _rows, 40, _EOS) for draft in drafts] == [expected] * len(drafts)
+
+
+def test_rows_a_prompt_shares_with_the_last_one_are_not_read_again() -> None:
+    model, names = _MadeUpModel(), list(range(1, 41))
+    model.decode(_rows([*names, 7, 8, 9]), [], _rows, 1, _EOS)
+    model.rows_read = 0
+
+    text = model.decode(_rows([*names, 5, 6]), [], _rows, 1, _EOS)
+
+    assert model.rows_read == 2
+    assert text == _one_by_one([*names, 5, 6], 1)
+
+
+def test_names_on_the_list_are_read_before_the_clip() -> None:
+    engine, prompts = CpuQwen3AsrAdapter(Path("not read"), "qwen"), []
+    engine._ids, engine._embeds = lambda text: list(map(ord, text)), _rows
+    engine._audio, engine._eos = lambda samples: _rows([0]), _EOS
+    engine._decoder = SimpleNamespace(decode=lambda prompt, *_: prompts.append(prompt) or [])
+    engine._tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
+    clip = AudioSegment(np.zeros(3 * 16_000, np.float32), 16_000)
+
+    transcribe_with_terms(engine, clip, [Term("Ngozi", note="my sister"), Term("Zoë")], "en")
+
+    before_the_clip = "".join(chr(int(row[0])) for row in prompts[0]).partition("\0")[0]
+    assert "Ngozi (my sister), Zoë" in before_the_clip
+
+
+def test_the_same_clip_twice_gives_the_same_text_twice() -> None:
+    model, prompt = _MadeUpModel(), _rows([3, 1, 4, 1, 5])
+
+    assert model.decode(prompt, [9, 9], _rows, 20, _EOS) == model.decode(prompt, [], _rows, 20, _EOS)
+
+
+def test_after_running_out_of_memory_the_next_clip_starts_from_nothing() -> None:
+    model, prompt = _MadeUpModel(), [2, 7, 1, 8]
+    model.decode(_rows(prompt), [], _rows, 5, _EOS)
+    model.fails = True
+    with pytest.raises(OSError, match="memory"):
+        model.decode(_rows([*prompt, 1]), [], _rows, 5, _EOS)
+    model.fails, model._cache = False, []
+
+    assert model.decode(_rows(prompt), [], _rows, 5, _EOS) == _one_by_one(prompt, 5)
+
+
+@pytest.fixture(scope="module")
+def tiny_snapshot(tmp_path_factory):
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.Qwen3ASRConfig(
+        audio_config={"num_mel_bins": 128, "d_model": 128, "encoder_layers": 2, "encoder_attention_heads": 2,
+                      "encoder_ffn_dim": 256, "downsample_hidden_size": 480, "output_dim": 256, "n_window": 50,
+                      "n_window_infer": 800, "max_position_embeddings": 13},
+        text_config={"hidden_size": 256, "intermediate_size": 512, "num_hidden_layers": 2, "num_attention_heads": 2,
+                     "num_key_value_heads": 1, "head_dim": 128, "vocab_size": 512, "tie_word_embeddings": True,
+                     "rope_parameters": {"rope_theta": 1e6, "rope_type": "default"}},
+        audio_token_id=509,
+    )
+    snapshot = tmp_path_factory.mktemp("tiny")
+    transformers.Qwen3ASRForConditionalGeneration(config).eval().to(torch.bfloat16).save_pretrained(snapshot)
+    return snapshot
+
+
+@pytest.fixture(params=["avx2", "avxvnni", "avx512"])
+def engine(request, tiny_snapshot, monkeypatch):
+    """The tiny model on one of the builds this processor runs; the best one runs every lesser one but AVX-VNNI's."""
+    monkeypatch.delenv("TDT_CPU_DLL", raising=False)
+    level = native_engine_dll._ask_cpu_level(dll) if (dll := native_engine_dll.native_tdt_dll()) else 0
+    build = native_engine_dll._CPU_BUILD_FOLDER / f"qasr_cpu_{request.param}.dll"
+    if not build.is_file() or not (native_engine_dll._CPU_BUILDS.get(level) == request.param or level and request.param == "avx2"):
+        pytest.skip(f"native/cpu isn't built, or this processor doesn't run {request.param}")
+    packed = packed_once(tiny_snapshot / "pack.bin", lambda out: pack(tiny_snapshot, out))
+    running = _NativeQwen(build, packed)
+    yield running
+    running.close()
+
+
+def test_the_engine_hears_what_transformers_hears(engine, tiny_snapshot) -> None:
+    torch, transformers = pytest.importorskip("torch"), pytest.importorskip("transformers")
+    reference = transformers.Qwen3ASRForConditionalGeneration.from_pretrained(tiny_snapshot, dtype=torch.float32).eval()
+    for frames in (57, 800, 1130):  # part of a chunk, a whole window, and past one
+        mel = np.random.default_rng(frames).normal(0, 0.5, (128, frames)).astype(np.float32)
+        padded = np.pad(mel, ((0, 0), (0, -frames % 100)))
+        mask = torch.zeros(1, padded.shape[1], dtype=torch.long)
+        mask[0, :frames] = 1
+        with torch.no_grad():
+            expected = reference.model.get_audio_features(torch.from_numpy(padded[None]), mask).pooler_output.numpy()
+
+        heard = engine.audio(mel, 256)
+
+        assert heard.shape == expected.shape
+        assert np.linalg.norm(heard - expected) < 0.05 * np.linalg.norm(expected)
+
+
+def test_the_engine_writes_what_transformers_writes_whole_or_token_by_token(engine, tiny_snapshot) -> None:
+    torch, transformers = pytest.importorskip("torch"), pytest.importorskip("transformers")
+    reference = transformers.Qwen3ASRForConditionalGeneration.from_pretrained(tiny_snapshot, dtype=torch.float32).eval()
+    embedding = widen_bf16(Safetensors(tiny_snapshot / "model.safetensors").bf16_rows("model.language_model.embed_tokens.weight"))
+    rows = embedding[np.random.default_rng(1).integers(0, 500, 300)]
+    with torch.no_grad():
+        hidden = reference.model.language_model(inputs_embeds=torch.from_numpy(rows[None])).last_hidden_state
+        expected = reference.lm_head(hidden)[0].argmax(dim=-1).numpy()
+
+    whole = engine._run(rows, 0, 300)
+    in_steps = np.concatenate([engine._run(rows[:200], 0, 200), *(engine._run(rows[i:i + 1], i, 1) for i in range(200, 300))])
+
+    # In 8 bits a near tie can fall the other way.
+    assert (whole == expected).mean() > 0.9
+    assert (in_steps == whole).mean() > 0.97
+
+
+def test_the_engine_refuses_a_file_without_a_model_in_it(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("TDT_CPU_DLL", raising=False)
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 1)
+    dll = native_engine_dll.native_cpu_dll("qasr", environ={})
+    if dll is None:
+        pytest.skip("native/cpu isn't built")
+    empty = packed_once(tmp_path / "empty.bin", lambda out: out.tensor("unrelated", np.zeros(4)))
+
+    with pytest.raises(OSError, match="can't run"):
+        _NativeQwen(dll, empty)
