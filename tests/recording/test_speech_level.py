@@ -86,3 +86,17 @@ class TestSilentOrAccidentalTap:
     def test_keeps_real_quiet_speech_two_seconds_or_longer_and_ordinary_short_speech(self) -> None:
         assert not is_silent_or_accidental_tap(_speech(0.005, seconds=2.5))
         assert not is_silent_or_accidental_tap(_speech(0.05, seconds=0.35))
+
+    @pytest.mark.parametrize("seconds", [1.0, 5.0, 300.0])
+    def test_skips_a_muted_microphone_at_any_length(self, seconds: float) -> None:
+        steps = np.random.default_rng(3).integers(-1, 2, int(16000 * seconds)) / 32768
+
+        assert is_silent_or_accidental_tap(AudioSegment(data=steps.astype(np.float32), sample_rate=16000))
+
+    def test_keeps_a_whispered_word_and_skips_flat_room_noise_of_the_same_level(self) -> None:
+        room = np.random.default_rng(5).normal(0, 0.001, 16000)
+        whisper = room.copy()
+        whisper[4000:10000] += np.sin(2 * np.pi * 220 * np.arange(6000) / 16000) * 0.006
+
+        assert is_silent_or_accidental_tap(AudioSegment(data=room.astype(np.float32), sample_rate=16000))
+        assert not is_silent_or_accidental_tap(AudioSegment(data=whisper.astype(np.float32), sample_rate=16000))
