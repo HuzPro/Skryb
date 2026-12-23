@@ -2,7 +2,7 @@
 
 Qwen3-ASR reads the list, notes included, as text before the audio, so it
 can tell "Skryb (the app I'm building)" from the ordinary word. Phonon's
-decoder favours up to 25 of the entries. The other engines hear nothing of it.
+decoder favours the 25 newest entries. The other engines hear nothing of it.
 """
 
 import logging
@@ -71,5 +71,6 @@ def transcribe_with_terms(
     if isinstance(engine, PromptedTranscriber):
         return transcribe_with_hint(engine, audio, hint_text(terms), language)
     if isinstance(engine, HotwordTranscriber):
-        engine.set_hotwords([term.written for term in terms[:HOTWORD_LIMIT]])
+        # The newest: a name just added because it came out wrong has to work the next time it is said.
+        engine.set_hotwords([term.written for term in terms[-HOTWORD_LIMIT:]])
     return engine.transcribe(audio)
