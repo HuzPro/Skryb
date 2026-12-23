@@ -609,7 +609,7 @@ function MeetingLayout({
 }) {
   return (
     <MeetingPlayer meetingId={played?.id ?? null} entries={played?.entries ?? NO_ENTRIES}>
-      <div className={cn(PAGE_EDGE, "flex w-full flex-col gap-3 pb-3", fill ? "h-full" : "min-h-full")}>
+      <div className={cn(PAGE_EDGE, "flex w-full flex-col gap-3 pb-3", fill ? "meeting-fill h-full" : "min-h-full")}>
         {header}
         {warning ? (
           <div role="alert" className="selectable flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-4 py-2 text-[12.5px] text-warning">
