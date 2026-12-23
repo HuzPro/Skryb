@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 import wave
@@ -413,6 +414,35 @@ def test_export_refuses_a_recording_outside_its_session_folder(tmp_path) -> None
         export_audio(tmp_path, forged, destination)
 
     assert not destination.exists()
+
+
+def _never_written_down(root: Path, at: datetime) -> Path:
+    """What a crash in the middle of a dictation leaves behind."""
+    path = root / "unfinished" / f"{_session_name(at, 5)}-{at:%Y%m%dT%H%M%S%f}.pcm"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"\x01\x02" * 16000)
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    return path
+
+
+def test_delete_all_takes_the_dictations_that_never_got_their_text_too(tmp_path) -> None:
+    left = [_never_written_down(tmp_path, _NOW - timedelta(days=days)) for days in (0, 3)]
+    _write_session(tmp_path, _session_name(_NOW, 1), [_dictation(1, "Send it over.", _NOW)])
+
+    assert delete_all_history(tmp_path, _NOW) == 1
+
+    assert not any(path.exists() for path in left)
+
+
+def test_a_dictation_that_never_got_its_text_goes_with_the_days_somebody_keeps_their_history(tmp_path) -> None:
+    old = _never_written_down(tmp_path, _NOW - timedelta(days=31))
+    recent = _never_written_down(tmp_path, _NOW - timedelta(days=29))
+
+    prune_history(tmp_path, 0, _NOW)
+    assert old.exists() and recent.exists()
+
+    prune_history(tmp_path, 30, _NOW)
+    assert not old.exists() and recent.exists()
 
 
 def test_retention_deletes_only_entries_older_than_the_boundary(tmp_path) -> None:

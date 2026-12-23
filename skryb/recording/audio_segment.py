@@ -43,13 +43,18 @@ def without_broken_samples(samples: np.ndarray) -> np.ndarray:
     return np.where(np.abs(samples) <= _NO_SOUND_IS_LOUDER, samples, np.float32(0))
 
 
+def as_pcm(samples: np.ndarray) -> np.ndarray:
+    """The 16-bit samples that *samples* are saved as."""
+    import numpy as np
+
+    return np.clip(samples * 32768.0, -32768, 32767).astype(np.int16)
+
+
 def save_recording(path: Path, audio: AudioSegment) -> None:
     """Write *audio* as FLAC: the same 16-bit samples as a WAV file holds, in half the space."""
-    import numpy as np
     import soundfile
 
-    pcm = np.clip(audio.data * 32768.0, -32768, 32767).astype(np.int16)
-    soundfile.write(path, pcm, audio.sample_rate, format="FLAC", subtype="PCM_16")
+    soundfile.write(path, as_pcm(audio.data), audio.sample_rate, format="FLAC", subtype="PCM_16")
 
 
 def load_recording(path: Path) -> AudioSegment:

@@ -24,6 +24,7 @@ from skryb.diagnostics.jsonl import JsonlWriter, encode_line
 from skryb.history.entries import HistoryEntry, load_history
 from skryb.output.dictation_trace import TYPED_FIELD
 from skryb.recording.audio_segment import copy_as_wav
+from skryb.recording.unfinished import delete_unfinished
 
 _logger = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ def delete_entries(
 
 
 def delete_all_history(diagnostics_dir: Path, now: datetime) -> int:
+    delete_unfinished(diagnostics_dir)
     return delete_entries(diagnostics_dir, load_history(diagnostics_dir), now)
 
 

@@ -241,8 +241,8 @@ class SessionDiagnostics:
         requested_at: datetime,
         output_seconds: float = 0.0,
         trace: DictationTrace | None = None,
-    ) -> None:
-        """Log one transcription.
+    ) -> Path | None:
+        """Log one transcription, and return the file its sound was saved in, if it was.
 
         ``output_seconds`` is the part of the wall time spent after the
         engine, in the text pipeline; the timing estimate leaves it out.
@@ -278,11 +278,10 @@ class SessionDiagnostics:
         audio_path = Path("audio") / f"{index:04d}.flac"
         transcript_path = Path("transcripts") / f"{index:04d}.txt"
         capture_content = content_recording_enabled(self._config) and not secret
-        if capture_content and audio is not None:
-            self._attempt_write(
-                f"audio {index}",
-                lambda: self._save_audio(self._paths.session_dir / audio_path, audio),
-            )
+        sound_is_saved = capture_content and audio is not None and self._attempt_write(
+            f"audio {index}",
+            lambda: self._save_audio(self._paths.session_dir / audio_path, audio),
+        )
         if capture_content:
             self._attempt_write(
                 f"transcript {index}",
@@ -339,6 +338,7 @@ class SessionDiagnostics:
             len(text),
             len(text.split()),
         )
+        return self._paths.session_dir / audio_path if sound_is_saved else None
 
     def dispose(self) -> None:
         with self._lock:
@@ -381,11 +381,13 @@ class SessionDiagnostics:
             lambda: self._events.append(event),
         )
 
-    def _attempt_write(self, operation: str, write: Callable[[], None]) -> None:
+    def _attempt_write(self, operation: str, write: Callable[[], None]) -> bool:
         try:
             write()
         except Exception as exc:  # noqa: BLE001
             _logger.warning("Diagnostics write failed for %s: %s", operation, exc)
+            return False
+        return True
 
     def _prune_sessions(self) -> None:
         if self._retain_sessions <= 0:

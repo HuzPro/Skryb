@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -313,6 +314,24 @@ class TestTranscriptionArtifacts:
         assert "word_count=2" in app_caplog.text
         assert "café transcript" not in app_caplog.text
 
+
+    @pytest.mark.parametrize(("saving", "secret", "disk_works", "is_saved"), [
+        (True, False, True, True), (False, False, True, False), (True, True, True, False), (True, False, False, False),
+    ])
+    def test_whoever_hands_in_a_recording_hears_whether_and_where_its_sound_was_saved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saving: bool, secret: bool, disk_works: bool, is_saved: bool,
+    ) -> None:
+        paths = _session_paths(tmp_path)
+        diagnostics = SessionDiagnostics(paths, FakeConfig({"diagnostics.capture_content": saving}), _REGISTRY, _HARDWARE)
+        if not disk_works:
+            monkeypatch.setattr("skryb.diagnostics.session.save_recording", MagicMock(side_effect=OSError("No space left")))
+
+        saved = diagnostics.transcription_finished(
+            _audio(), RuntimeError("failed"), datetime.now(UTC), trace=DictationTrace(secret=secret),
+        )
+
+        assert saved == (paths.session_dir / "audio" / "0001.flac" if is_saved else None)
+        assert saved is None or saved.is_file()
 
     def test_what_was_said_into_a_password_box_is_not_kept(self, tmp_path: Path) -> None:
         paths = _session_paths(tmp_path)

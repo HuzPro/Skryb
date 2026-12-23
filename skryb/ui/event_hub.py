@@ -14,6 +14,7 @@ from typing import Protocol
 
 from skryb.core.event_bus import EventBus
 from skryb.core.events import (
+    DictationBroughtBackEvent,
     DomainEvent,
     DownloadCompletedEvent,
     DownloadFailedEvent,
@@ -42,7 +43,7 @@ HEARTBEAT_SECONDS = 15.0
 # for a progress bar and keeps a fast download from flooding the shell.
 _PROGRESS_SECONDS = 0.1
 _HISTORY_EVENTS: tuple[type[DomainEvent], ...] = (
-    TranscriptionCompletedEvent, TranscriptionFailedEvent, RecordingCancelledEvent,
+    TranscriptionCompletedEvent, TranscriptionFailedEvent, RecordingCancelledEvent, DictationBroughtBackEvent,
 )
 
 

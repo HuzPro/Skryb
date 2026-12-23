@@ -45,6 +45,10 @@ def replace_patiently(source: Path, target: Path) -> None:
     _patiently(functools.partial(os.replace, source, target))
 
 
+def delete_patiently(path: Path) -> None:
+    _patiently(functools.partial(path.unlink, missing_ok=True))
+
+
 def read_patiently(path: Path) -> bytes:
     return _patiently(path.read_bytes)
 

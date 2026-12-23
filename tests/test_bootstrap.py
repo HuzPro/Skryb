@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -6,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
+import numpy as np
 import pytest
 
 import skryb.bootstrap as bootstrap
@@ -34,6 +36,7 @@ from skryb.bootstrap import (
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
+    DictationBroughtBackEvent,
     EngineLoadFailedEvent,
     EngineLoadStartedEvent,
     SessionChange,
@@ -51,6 +54,7 @@ from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
+from skryb.history.entries import load_history
 from skryb.hotkeys.actions import HotkeyActions
 from skryb.edit_capture.delivery_recording_decorator import (
     DeliveryRecordingDecorator,
@@ -1857,6 +1861,95 @@ def test_the_urdu_model_kept_for_the_next_voice_note_makes_way_for_a_dictation_m
     bus.publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
 
     assert given_back == ["given back"] and kept.take() is None
+
+
+class TestADictationThatNeverGotItsText:
+    """It is in the folder "unfinished" when Skryb starts again after a crash."""
+
+    def _start(
+        self, tmp_path: Path, *ages_in_days: float, dictating: tuple[bool, ...] = (False,), **config: object,
+    ) -> tuple[SessionDiagnostics, list[DictationBroughtBackEvent], AppPaths]:
+        paths = AppPaths(base=tmp_path)
+        paths.ensure_dirs()
+        session = paths.diagnostics_dir / "20261223T143000Z-0a1b2c3d"
+        session.mkdir()
+        paths.activate_session(session)
+        folder = paths.diagnostics_dir / "unfinished"
+        folder.mkdir()
+        for number, days in enumerate(ages_in_days):
+            path = folder / f"20261222T091500Z-9f8e7d6c-{number:04d}.pcm"
+            path.write_bytes(np.full((number + 1) * 16000, 3000, "<i2").tobytes())
+            os.utime(path, (time.time() - days * 86400,) * 2)
+        settings = FakeConfig({
+            "diagnostics.capture_content": True, "transcription.engine": "native_qwen3_asr", "transcription.device": "cpu",
+            **config,
+        })
+        diagnostics = SessionDiagnostics(paths, settings, build_engine_registry(), FakeHardwareDetector(), defer_startup_io=True)
+        use_case, bus, told = MagicMock(), SimpleEventBus(), []
+        use_case.is_dictating.side_effect = dictating
+        bus.subscribe(DictationBroughtBackEvent, told.append)
+        bootstrap._bring_back_unfinished(settings, paths, diagnostics, use_case, bus)
+        assert use_case.is_dictating.call_count in (0, len(dictating))
+        return diagnostics, told, paths
+
+    def test_it_is_offered_once_and_only_when_nobody_dictates(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        waited: list[float] = []
+        monkeypatch.setattr("skryb.bootstrap.time.sleep", waited.append)
+
+        _, told, paths = self._start(tmp_path, 0.1, dictating=(True, True, False))
+
+        event, = told
+        entry, = load_history(paths.diagnostics_dir)
+        assert waited == [1.0, 1.0]
+        assert (event.recording, event.audio_seconds) == (entry.audio_path, 1.0)
+        assert entry.error == "Skryb closed before it wrote this down."
+        assert list((paths.diagnostics_dir / "unfinished").iterdir()) == []
+
+    def test_of_several_only_the_newest_is_offered_and_history_has_them_all(self, tmp_path: Path) -> None:
+        _, told, paths = self._start(tmp_path, 3.0, 2.0, 0.5)
+
+        assert [event.audio_seconds for event in told] == [3.0]
+        assert [entry.audio_seconds for entry in load_history(paths.diagnostics_dir)] == [3.0, 2.0, 1.0]
+
+    def test_somebody_who_no_longer_saves_their_dictations_hears_nothing_and_it_is_deleted(self, tmp_path: Path) -> None:
+        _, told, paths = self._start(tmp_path, 0.1, 0.1, **{"diagnostics.capture_content": False})
+
+        assert told == [] and load_history(paths.diagnostics_dir) == []
+        assert list((paths.diagnostics_dir / "unfinished").iterdir()) == []
+
+    def test_what_is_older_than_somebody_keeps_their_history_is_deleted_and_not_offered(self, tmp_path: Path) -> None:
+        _, told, paths = self._start(tmp_path, 7.5, 6.5, 8.0, **{"history.retention_days": 7})
+
+        assert [event.audio_seconds for event in told] == [2.0]
+        assert [entry.audio_seconds for entry in load_history(paths.diagnostics_dir)] == [2.0]
+        assert list((paths.diagnostics_dir / "unfinished").iterdir()) == []
+
+    @pytest.mark.parametrize("saving", [True, False])
+    def test_it_goes_at_once_when_save_my_dictations_is_switched_off(self, tmp_path: Path, saving: bool) -> None:
+        left = tmp_path / "unfinished" / "20261222T091500Z-9f8e7d6c-0001.pcm"
+        left.parent.mkdir()
+        left.write_bytes(b"\x01\x02" * 16000)
+        changes = ChangeSet(engine_reload_required=False, hotkey_changed=False, output_changed=False, diagnostics_changed=True)
+
+        apply_settings(
+            changes, FakeConfig({"diagnostics.capture_content": saving}), MagicMock(), MagicMock(), gui_dispatcher=MagicMock(),
+            diagnostics_dir=tmp_path,
+        )
+
+        for thread in threading.enumerate():
+            if thread.name == "unfinished-delete":
+                thread.join(10)
+        assert left.exists() is saving
+
+    def test_the_file_of_a_recording_asks_whether_the_box_hides_its_letters_without_telling_the_paste_that_is_under_way(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(bootstrap, "read_caret_context", lambda: PASSWORD_BOX)
+        monkeypatch.setattr(bootstrap._paste_memory, "in_password_box", False)
+
+        assert bootstrap._caret_is_in_password_box()
+        assert not bootstrap._paste_memory.in_password_box
+        assert bootstrap._into_password_box() and bootstrap._paste_memory.in_password_box
 
 
 def test_an_update_waits_for_a_dictation_and_for_a_meeting_until_its_last_line_is_written(tmp_path: Path) -> None:

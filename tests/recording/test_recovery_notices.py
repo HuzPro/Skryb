@@ -1,10 +1,12 @@
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import pytest
 
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
+    DictationBroughtBackEvent,
     RecordingCancelledEvent,
     TranscriptionFailedEvent,
 )
@@ -17,12 +19,14 @@ class FakeNotice:
     def __init__(self) -> None:
         self.shown: list[tuple[str, list[NoticeAction]]] = []
         self.warnings: list[bool] = []
+        self.extra_seconds: list[float] = []
 
     def show(
-        self, message: str, buttons: Sequence[NoticeAction] = (), *, warning: bool = False,
+        self, message: str, buttons: Sequence[NoticeAction] = (), *, warning: bool = False, extra_seconds: float = 0.0,
     ) -> None:
         self.shown.append((message, list(buttons)))
         self.warnings.append(warning)
+        self.extra_seconds.append(extra_seconds)
 
     def labels(self) -> list[str]:
         return [label for label, _action in self.shown[-1][1]]
@@ -42,6 +46,7 @@ class Setup:
             self.notice,
             self.scheduled.append,
             retry=lambda: self.calls.append("retry"),
+            transcribe=lambda recording: self.calls.append(f"transcribe {recording.name}"),
             paste_again=lambda text: self.calls.append(f"paste {text}"),
             always_paste_in=lambda process, text: self.calls.append(f"always paste in {process}, now {text}"),
             open_history=lambda: self.calls.append("history"),
@@ -64,6 +69,27 @@ def test_a_failed_transcription_offers_another_try_and_history() -> None:
     assert setup.notice.shown[0][0] == "Skryb couldn't turn that into text."
     assert setup.notice.labels() == ["Try again", "Open history"]
     assert setup.calls == ["retry"]
+
+
+@pytest.mark.parametrize(("seconds", "length"), [
+    (0.6, "1 second"), (1.9, "1 second"), (42.7, "42 seconds"), (59.99, "59 seconds"),
+    (60.0, "1 minute"), (125.0, "2 minutes"), (7265.0, "121 minutes"),
+])
+def test_a_dictation_skryb_never_wrote_down_can_be_typed_after_all_and_its_notice_leaves_time_to_find_the_box(
+    seconds: float, length: str,
+) -> None:
+    setup = Setup()
+
+    setup.publish_on_worker(DictationBroughtBackEvent(recording=Path("audio") / "0007.flac", audio_seconds=seconds))
+    setup.notice.press("Transcribe")
+    setup.notice.press("Open history")
+
+    assert setup.notice.shown[0][0] == (
+        f"Skryb closed before it wrote down your last dictation. It saved {length} of the recording."
+    )
+    assert setup.notice.labels() == ["Transcribe", "Open history"]
+    assert setup.calls == ["transcribe 0007.flac", "history"]
+    assert setup.notice.extra_seconds == [20.0]
 
 
 def test_a_failure_with_nothing_to_retry_only_offers_history() -> None:
