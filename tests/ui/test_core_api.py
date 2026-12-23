@@ -613,7 +613,8 @@ def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(m
     assert rig.manager.delete_calls == [NEMOTRON]
 
 
-def test_engines_answer_before_the_gpu_probe_and_the_probe_reports_later(make_rig) -> None:
+def test_engines_answer_before_the_gpu_probe_and_the_probe_reports_later(make_rig, monkeypatch) -> None:
+    monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: True)
     profile = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 9060 XT", gfx_arch="gfx1200")
     detector = FakeHardwareDetector(profile, probed=False)
     with without_openvino():
