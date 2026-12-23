@@ -728,7 +728,7 @@ def write_amd_results(work: Path, models: Path) -> int:
     """What the NVIDIA engines are compared with: the same clips through the AMD engines, as they ship and with the plain
     arithmetic of GTX and RTX 20 cards. The second keeps only what it writes differently. The copy that guesses ahead is
     left out: it takes 1.3 GB, and changes no more than rounding does."""
-    card, runs = native_card(), {build: Run(work, models, work / build) for build in ("shipped", "plain")}
+    card, runs = native_card("driver"), {build: Run(work, models, work / build) for build in ("shipped", "plain")}
     if not (work / "clips.json").exists():
         runs["shipped"].part("packages")
         runs["shipped"].part("clips")
