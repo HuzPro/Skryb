@@ -336,7 +336,7 @@ def _packaged_patterns() -> set[str]:
 
 def _setup_script_section(name: str) -> list[str]:
     """The entries of one section of the Setup script, comments left out."""
-    section = _SETUP_SCRIPT.read_text(encoding="utf-8").split(f"[{name}]", 1)[1].split("\n[", 1)[0]
+    section = _SETUP_SCRIPT.read_text(encoding="utf-8").split(f"\n[{name}]\n", 1)[1].split("\n[", 1)[0]
     return [line.strip() for line in section.splitlines() if line.strip() and not line.lstrip().startswith(";")]
 
 

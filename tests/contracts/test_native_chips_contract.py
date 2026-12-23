@@ -50,7 +50,9 @@ def test_the_launcher_uses_the_card_and_the_copy_of_amds_runtime_that_passed_the
 
     for key, variable in ((_HIP_RUNTIME_KEY, "hip_runtime"), (_HIP_DEVICE_KEY, "hip_device")):
         assert f'"{key.rsplit(".", 1)[1]}", {variable}, sizeof({variable}))' in launcher
-    assert 'strcmp(hip_runtime, "driver") != 0 && beside_exe_copy(ROCM_CORE_BIN' in launcher
+    assert 'strcmp(hip_runtime, "driver") != 0 && !(beside_copy(NULL, ROCM_CORE_BIN' in launcher
+    assert r'AMD_RUNTIME L"amd-runtime\\bin"' in launcher
+    assert 'AppPaths().models_dir / "amd-runtime" / "bin"' in _read("../skryb/transcription/native_engine_dll.py")
     assert f'"%s{_OURS}", device)' in launcher
     assert launcher.index("show_only_card(hip_device);") < launcher.index("CreateThread(NULL, 0, qasr_preload_thread_proc")
 
