@@ -119,10 +119,10 @@ def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:
     ],
 )
 def test_a_failure_with_a_remedy_is_told_in_a_sentence_and_its_own_text_goes_to_the_log(
-    error: Exception, said: str, caplog: pytest.LogCaptureFixture,
+    error: Exception, said: str, app_caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert in_words(error) == said
-    assert str(error) in caplog.text and type(error).__name__ in caplog.text
+    assert str(error) in app_caplog.text and type(error).__name__ in app_caplog.text
     assert disk_is_full(error) is (said == FULL)
 
 
@@ -137,10 +137,10 @@ def test_a_failure_with_a_remedy_is_told_in_a_sentence_and_its_own_text_goes_to_
     ValueError(""),
 ])
 def test_any_other_failure_points_to_the_logs_where_its_text_and_where_it_happened_are(
-    error: Exception, caplog: pytest.LogCaptureFixture,
+    error: Exception, app_caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert in_words(error) == IN_THE_LOGS
-    (record,) = caplog.records
+    (record,) = app_caplog.records
     assert record.levelno == logging.WARNING and record.exc_info is not None and record.exc_info[1] is error
 
 
@@ -151,19 +151,19 @@ def test_any_other_failure_points_to_the_logs_where_its_text_and_where_it_happen
     FileNotFoundError("That meeting isn't in your meetings folder any more."),
     ConfigurationError("The Urdu model isn't downloaded yet. You can download it on the Model page."),
 ])
-def test_an_error_that_skryb_wrote_for_people_is_told_as_it_is(error: Exception, caplog: pytest.LogCaptureFixture) -> None:
+def test_an_error_that_skryb_wrote_for_people_is_told_as_it_is(error: Exception, app_caplog: pytest.LogCaptureFixture) -> None:
     assert in_words(error) == str(error)
-    assert not caplog.records
+    assert not app_caplog.records
 
 
-def test_the_nearest_error_that_has_words_wins_over_what_wraps_it_and_what_is_under_it(caplog: pytest.LogCaptureFixture) -> None:
+def test_the_nearest_error_that_has_words_wins_over_what_wraps_it_and_what_is_under_it(app_caplog: pytest.LogCaptureFixture) -> None:
     reset = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
     held = caused_by(windows_error(32, "The process cannot access the file", PermissionError), reset)
     told = caused_by(FileDownloadError("Chunk download failed: [WinError 32] The process cannot access the file"), held)
     outer = caused_by(ModelDownloadError("Failed to download model.safetensors: Chunk download failed"), told)
 
     assert in_words(outer) == IN_USE
-    assert all(str(error) in caplog.text for error in (outer, told, held, reset))
+    assert all(str(error) in app_caplog.text for error in (outer, told, held, reset))
 
 
 def test_a_file_that_was_missing_before_something_else_failed_is_not_the_reason() -> None:

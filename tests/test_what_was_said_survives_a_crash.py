@@ -312,16 +312,21 @@ def test_a_skryb_killed_in_the_middle_of_a_sentence_has_it_in_history_at_the_nex
          str(folder)],
         cwd=REPO, stdout=subprocess.PIPE, text=True,
     )
-    said = [(float(line), time.monotonic()) for line, _ in zip(talking.stdout, range(150), strict=False)]
+
+    def seconds_on_disk() -> float:
+        return sum(path.stat().st_size for path in folder.glob("unfinished/*")) / (2 * RATE)  # 16 bits a sample
+
+    while seconds_on_disk() < 1 and talking.stdout.readline():
+        pass
+    on_disk = seconds_on_disk()
     talking.kill()
     talking.communicate()
-    killed_at = time.monotonic()
 
     newest = next_start.bring_back()
 
     assert newest is not None
     recording, seconds = newest
-    assert seconds >= max(said_so_far for said_so_far, at in said if at < killed_at - 0.5)
+    assert seconds >= on_disk
     entry, = load_history(folder)
     assert (entry.status, entry.error) == (FAILED, "Skryb closed before it wrote this down.")
     assert entry.audio_path == recording and entry.audio_seconds == seconds

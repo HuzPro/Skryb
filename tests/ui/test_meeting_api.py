@@ -307,7 +307,7 @@ def test_a_file_the_text_cant_go_into_is_refused_with_a_sentence(
 
 
 def test_a_text_that_cannot_be_written_because_the_file_is_open_elsewhere_says_what_to_do(
-    rig: MeetingRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    rig: MeetingRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
 ) -> None:
     rig.saved_meeting(_SPOKEN, _SAID)
     open_elsewhere = PermissionError(13, "Permission denied", str(tmp_path / "Übersicht.txt"))
@@ -319,7 +319,7 @@ def test_a_text_that_cannot_be_written_because_the_file_is_open_elsewhere_says_w
         "error": "Couldn't save Übersicht.txt. Windows won't let Skryb use that file or folder. "
                  "Close any program that has it open, or pick another folder.",
     })
-    assert "Permission denied" in caplog.text
+    assert "Permission denied" in app_caplog.text
 
 
 @pytest.mark.parametrize("meeting_id", ["..", "missing", "vocabulary.txt"])
