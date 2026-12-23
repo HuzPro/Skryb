@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+from skryb.transcription.whole_file import written_whole
+
 _ALIGN = 256
 _HEADER = 65536
 _ENCODER_LAYERS = 24
@@ -204,7 +206,7 @@ def _prompt_ids(model_dir: Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def pack(model_dir: Path, out: Path, *, q8: bool = True, q8_encoder: bool = True) -> None:
-    """Write *out* from the snapshot in *model_dir*, via a temporary name renamed into place."""
+    """Write *out* from the snapshot in *model_dir*."""
     tensors = _device_tensors(read_checkpoint(model_dir), q8=q8, q8_encoder=q8_encoder)
     offsets, blob = _vocab(model_dir)
     prefix, suffix = _prompt_ids(model_dir)
@@ -219,16 +221,14 @@ def write_pack(
     *,
     magic: bytes = PACK_MAGIC_BF16,
 ) -> None:
-    """The device tensors, then the host ones, behind the header; written beside *out*, then renamed into place."""
+    """The device tensors, then the host ones, behind the header."""
     entries = [(n, a, 0) for n, a in tensors] + [(n, a, 1) for n, a in host]
     assert 8 + 4 + len(entries) * 84 <= _HEADER
     table, pos = [], _HEADER
     for name, arr, is_host in entries:
         table.append((name, pos, arr.nbytes, is_host))
         pos += -(-arr.nbytes // _ALIGN) * _ALIGN
-    out.parent.mkdir(parents=True, exist_ok=True)
-    partial = out.with_name(out.name + ".partial")
-    with partial.open("wb") as f:
+    with written_whole(out) as staged, staged.open("wb") as f:
         head = magic + struct.pack("<I", len(entries))
         for name, offset, nbytes, is_host in table:
             head += name.encode().ljust(64, b"\0") + struct.pack("<QQI", offset, nbytes, is_host)
@@ -237,7 +237,6 @@ def write_pack(
             f.seek(offset)
             f.write(np.ascontiguousarray(arr).tobytes())
         f.truncate(pos)
-    partial.replace(out)
 
 
 if __name__ == "__main__":

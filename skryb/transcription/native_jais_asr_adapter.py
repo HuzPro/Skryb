@@ -45,7 +45,7 @@ class NativeJaisAsrAdapter(NativeQwen3AsrAdapter):
     """
 
     works_ahead = False
-    _expected_pack_magic = None
+    _expected_pack_magic = b"QASR0001"
 
     def __init__(self, snapshot: Path, dll_path: Path | None = None, cuda: bool = False, code_switch: bool = True) -> None:
         super().__init__(snapshot, dll_path=dll_path, question_threshold=None, cuda=cuda)

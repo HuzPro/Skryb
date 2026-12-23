@@ -106,6 +106,15 @@ def test_a_pack_that_lost_its_end_is_made_again(tmp_path, length: int) -> None:
     assert packed_once(target, _two_tensors).read_bytes() == whole
 
 
+@pytest.mark.parametrize("at", [8, 11, 16, 60, 64, 131_071])
+def test_a_pack_with_one_wrong_byte_in_its_table_of_contents_is_made_again(tmp_path, at: int) -> None:
+    target = packed_once(tmp_path / "pack.bin", _two_tensors)
+    whole = target.read_bytes()
+    target.write_bytes(whole[:at] + bytes([whole[at] ^ 0xFF]) + whole[at + 1:])
+
+    assert packed_once(target, _two_tensors).read_bytes() == whole
+
+
 def test_a_pack_another_version_wrote_is_made_again_and_its_room_is_free_by_then(tmp_path, monkeypatch) -> None:
     target, there = tmp_path / "pack.bin", []
     monkeypatch.setattr(cpu_pack_file, "_MAGIC", b"PKCPU000")
@@ -116,16 +125,6 @@ def test_a_pack_another_version_wrote_is_made_again_and_its_room_is_free_by_then
 
     assert there == [False]
     assert target.read_bytes()[:8] == b"PKCPU002"
-
-
-def test_a_pack_gets_its_name_only_once_it_is_on_the_disk(tmp_path, monkeypatch) -> None:
-    target, named = tmp_path / "pack.bin", []
-    monkeypatch.setattr(cpu_pack_file.os, "fsync", lambda _file: named.append(target.exists()))
-
-    packed_once(target, _two_tensors)
-
-    assert named == [False]
-    assert target.exists()
 
 
 def _two_tensors(out: PackWriter) -> None:

@@ -29,6 +29,7 @@ _logger = logging.getLogger(__name__)
 
 _PACK_DIRECTORY_NAME = ".npk"
 _PACK_FILENAME = "parakeet.bin"
+_PACK_MAGIC = b"NPK00001"
 _SAMPLE_RATE = 16000
 _TEXT_BUFFER_BYTES = 1 << 20
 _ERROR_BUFFER_BYTES = 1024
@@ -76,14 +77,14 @@ class NativeParakeetAdapter(NativeGpuEngine):
         weights = transformers_layout_weights(self._model_dir, self._repo_id)
         if weights is not None:
             packed = packed_model_path(weights)
-            if not packed.exists():
+            if not _is_packed(packed):
                 _pack_snapshot(packed, lambda: _safetensors_state(weights))
             return packed
         snapshot = _phonon_snapshot(self._model_dir, self._repo_id)
         if snapshot is None:
             raise TranscriptionError("The model isn't completely downloaded. Download it again on the Model page.")
         packed = snapshot / _PACK_DIRECTORY_NAME / _PACK_FILENAME
-        if not packed.exists():
+        if not _is_packed(packed):
             _pack_snapshot(packed, lambda: _phonon_state(snapshot))
         return packed
 
@@ -172,6 +173,14 @@ def _phonon_state(snapshot: Path) -> dict[str, np.ndarray]:
     from skryb.transcription.phonon2_cpu_adapter import dense_weights, phonon_container
 
     return remap_hf_parakeet_state_dict(dense_weights(phonon_container(snapshot)))
+
+
+def _is_packed(packed: Path) -> bool:
+    """False when it isn't there, or when a power cut left only its length."""
+    if not packed.is_file():
+        return False
+    with packed.open("rb") as file:
+        return file.read(len(_PACK_MAGIC)) == _PACK_MAGIC
 
 
 def _pack_snapshot(packed: Path, state: Callable[[], dict[str, np.ndarray]]) -> None:

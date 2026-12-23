@@ -1,8 +1,8 @@
 """The file a processor engine (``native/cpu``) works from: named tensors behind a 128 KiB header.
 
 Header: magic "PKCPU002" (change it with the layout: every PC then packs again), u32 tensor count, then name (40 bytes),
-u64 offset and u64 bytes for each. Tensors start on 4096-byte boundaries. The engine maps the file read-only, so the
-weights cost no commit and Windows can drop and re-read them.
+u64 offset and u64 bytes for each, and in its last 4 bytes the CRC-32 of all before them. Tensors start on 4096-byte
+boundaries. The engine maps the file read-only, so the weights cost no commit and Windows can drop and re-read them.
 """
 
 import logging
@@ -10,10 +10,14 @@ import os
 import struct
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
+
+from skryb.transcription.whole_file import written_whole
 
 # Beside the download, so deleting the model deletes it too.
 PACK_DIRECTORY_NAME = ".native-cpu"
@@ -28,32 +32,11 @@ _logger = logging.getLogger(__name__)
 
 
 class PackWriter:
-    """Writes tensors one after the other, a piece at a time if they are large. The file gets its name once it is whole."""
+    """Writes tensors one after the other, a piece at a time if they are large, and what they are once all are there."""
 
-    def __init__(self, target: Path) -> None:
-        self._target, self._partial = target, target.with_suffix(".partial")
-        self._end = _HEADER
+    def __init__(self, file: BinaryIO) -> None:
+        self._file, self._end = file, _HEADER
         self._entries: list[list] = []
-
-    def __enter__(self) -> "PackWriter":
-        self._target.parent.mkdir(parents=True, exist_ok=True)
-        self._file = self._partial.open("wb")
-        return self
-
-    def __exit__(self, failure: type[BaseException] | None, *_: object) -> None:
-        try:
-            self._close(whole=failure is None)
-        finally:
-            self._partial.unlink(missing_ok=True)  # there only if something failed
-
-    def _close(self, whole: bool) -> None:
-        with self._file:
-            if whole:
-                self._write_header()
-                self._file.flush()
-                os.fsync(self._file.fileno())  # else a power cut can leave the right length with nothing in it
-        if whole:
-            self._partial.replace(self._target)
 
     def begin(self, name: str) -> None:
         self._end = -(-self._end // _ALIGN) * _ALIGN
@@ -69,12 +52,13 @@ class PackWriter:
         self.begin(name)
         self.add(array)
 
-    def _write_header(self) -> None:
+    def finish(self) -> None:
         header = bytearray(_HEADER)
         header[:8] = _MAGIC
         struct.pack_into("<I", header, 8, len(self._entries))
         for i, entry in enumerate(self._entries):
             _ENTRY.pack_into(header, 16 + i * _ENTRY.size, *entry)
+        struct.pack_into("<I", header, _HEADER - 4, zlib.crc32(header[:-4]))
         self._file.seek(0)
         self._file.write(header)
 
@@ -93,20 +77,22 @@ def packed_once(target: Path, write: Callable[[PackWriter], None]) -> Path:
         if not _is_readable(target):
             started_at = time.monotonic()
             target.unlink(missing_ok=True)  # first, for its room
-            with PackWriter(target) as out:
+            with written_whole(target) as staged, staged.open("wb") as file:
+                out = PackWriter(file)
                 write(out)
+                out.finish()
             _logger.info("Packed %s (once per download) in %.1fs", target, time.monotonic() - started_at)
     return target
 
 
 def _is_readable(path: Path) -> bool:
-    """False when it isn't there, has another version's layout or lost its end."""
+    """False when it isn't there, has another version's layout, is damaged or lost its end."""
     if not path.is_file():
         return False
     with path.open("rb") as file:
         header = file.read(_HEADER)
         length = file.seek(0, os.SEEK_END)
-    if length < _HEADER or not header.startswith(_MAGIC):
+    if not header.startswith(_MAGIC) or zlib.crc32(header[:-4]) != int.from_bytes(header[-4:], "little"):
         return False
     return all(at + size <= length for _, at, size in _entries(header))
 

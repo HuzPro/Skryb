@@ -105,6 +105,16 @@ class TestPhononOnTheNativeEngine:
 
         assert packs == []
 
+    def test_a_packed_file_that_a_power_cut_emptied_is_packed_again(self, tmp_path: Path, packs: list) -> None:
+        snapshot = _phonon_download(tmp_path, packed=True)
+        (snapshot / ".npk" / "parakeet.bin").write_bytes(bytes(1000))
+        adapter = NativeParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English", dll_path=tmp_path / "npk.dll")
+
+        with pytest.raises(TranscriptionError, match="native/parakeet/build.sh"):
+            adapter.load_model()
+
+        assert len(packs) == 1
+
     def test_a_snapshot_with_no_phonon_config_is_reported_as_not_downloaded(self, tmp_path: Path, packs: list) -> None:
         snapshot = _phonon_download(tmp_path)
         (snapshot / "config.json").write_text("{}", encoding="utf-8")

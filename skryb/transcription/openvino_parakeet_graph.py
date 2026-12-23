@@ -8,7 +8,6 @@ real frames.
 All 24 layers are the same subgraph, which lets the NPU plugin compile one of them and run it 24 times.
 """
 
-import os
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +16,7 @@ from skryb.transcription.openvino_graph import Graph, opset, save
 from skryb.transcription.openvino_int8_weights import int8_rows
 from skryb.transcription.parakeet_hf_checkpoint import nano_parakeet_key
 from skryb.transcription.parakeet_numpy import DECODING_TENSORS
+from skryb.transcription.whole_file import written_whole
 
 _WIDTH, _HEADS, _HEAD_WIDTH, _LAYERS, _N_MELS = 1024, 8, 128, 24, 128
 # Encoder frames the position table covers: 512 is 41 s, past the longest piece the adapter cuts (30.7 s).
@@ -160,9 +160,7 @@ def write_encoder(openvino: object, weights: object, path: Path, layers: int = _
 
 
 def write_decoder(weights: object, path: Path) -> None:
-    """The prediction net and joint as fp32 NumPy arrays under nano-parakeet's names, written atomically."""
+    """The prediction net and joint as fp32 NumPy arrays under nano-parakeet's names."""
     named = {nano_parakeet_key(name): name for name in getattr(weights, "header", weights)}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".partial.npz")
-    np.savez(partial, **{name: weights[named[name]] for name in DECODING_TENSORS})
-    os.replace(partial, path)
+    with written_whole(path) as staged:
+        np.savez(staged, **{name: weights[named[name]] for name in DECODING_TENSORS})

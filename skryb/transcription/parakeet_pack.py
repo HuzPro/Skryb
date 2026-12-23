@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from skryb.transcription.parakeet_hf_checkpoint import remap_hf_parakeet_state_dict
+from skryb.transcription.whole_file import written_whole
 
 _ALIGN = 256
 _HEADER = 65536
@@ -194,7 +195,7 @@ def pack(weights: Path, out: Path) -> None:
 
 
 def pack_state(state: dict[str, np.ndarray], out: Path) -> None:
-    """Write *state* (nano-parakeet's names, fp32) to *out* as the engine's parakeet.bin, atomically."""
+    """Write *state* (nano-parakeet's names, fp32) to *out* as the engine's parakeet.bin."""
     device = list(_device_tensors(state))
     offsets, vocab_bytes = _vocab()
     host = [("vocab.offsets", offsets), ("vocab.bytes", vocab_bytes)]
@@ -207,14 +208,11 @@ def pack_state(state: dict[str, np.ndarray], out: Path) -> None:
     struct.pack_into("<I", header, 8, len(entries))
     for i, (name, off, size, is_host) in enumerate(entries):
         struct.pack_into("<64sQQI", header, 12 + i * 84, name.encode(), off, size, is_host)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    partial = out.with_suffix(out.suffix + ".partial")
-    with partial.open("wb") as f:
+    with written_whole(out) as staged, staged.open("wb") as f:
         f.write(header)
         for (name, off, _, _), (_, array) in zip(entries, device + host):
             f.seek(off)
             f.write(np.ascontiguousarray(array).tobytes())
-    partial.replace(out)
 
 
 if __name__ == "__main__":

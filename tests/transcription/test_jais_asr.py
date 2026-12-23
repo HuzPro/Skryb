@@ -174,6 +174,8 @@ def test_the_native_jais_engine_types_the_transcript_without_its_tag_and_ignores
     packed.write_bytes(b"QASR0001")
     (tmp_path / "model.safetensors").write_bytes(b"")
     assert adapter._needs_pack(packed) is False
+    packed.write_bytes(bytes(1000))  # what a power cut can leave
+    assert adapter._needs_pack(packed) is True
 
 
 @pytest.mark.parametrize(("raw", "typed"), [

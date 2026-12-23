@@ -7,11 +7,12 @@ keeps compressed and expands as it multiplies.
 
 import importlib
 import json
-import os
 import struct
 from pathlib import Path
 
 import numpy as np
+
+from skryb.transcription.whole_file import written_whole
 
 LAYER_NORM_EPS = 1e-5
 _ROWS_AT_A_TIME = 1024
@@ -86,10 +87,8 @@ def widen_bf16(rows: np.ndarray) -> np.ndarray:
 
 
 def save(openvino: object, model: object, path: Path, compress_to_fp16: bool) -> None:
-    staged = path.with_name(path.stem + ".partial.xml")
-    openvino.save_model(model, str(staged), compress_to_fp16=compress_to_fp16)
-    os.replace(staged.with_suffix(".bin"), path.with_suffix(".bin"))
-    os.replace(staged, path)
+    with written_whole(path) as staged:
+        openvino.save_model(model, str(staged), compress_to_fp16=compress_to_fp16)
 
 
 def opset(openvino: object) -> object:
