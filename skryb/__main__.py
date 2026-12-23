@@ -28,6 +28,9 @@ if TYPE_CHECKING:
     from skryb.ui.api_server import ApiServer
     from skryb.ui.launcher import ShellLauncher
 
+# Not __name__: the running app calls this module "__main__", and the session log hears only "skryb" and what is below it.
+_logger = logging.getLogger("skryb.__main__")
+
 _MB_ICONERROR = 0x10
 _MB_SETFOREGROUND = 0x10000
 _MB_TOPMOST = 0x40000
@@ -171,7 +174,7 @@ def main() -> None:
     except Exception:
         import traceback
 
-        logging.getLogger(__name__).exception("Startup failed")
+        _logger.exception("Startup failed")
         _show_error(traceback.format_exc())
         raise SystemExit(1)
     finally:
@@ -308,13 +311,12 @@ def _run_maintenance(options: argparse.Namespace) -> int | None:
 
 
 def _consume_torch_prewarm(prewarm: Future[ModuleType]) -> None:
-    logger = logging.getLogger(__name__)
     try:
         module = prewarm.result()
     except BaseException:
-        logger.exception("Torch prewarm failed")
+        _logger.exception("Torch prewarm failed")
         return
-    logger.info(
+    _logger.info(
         "Torch prewarm complete (version=%s)",
         getattr(module, "__version__", "unknown"),
     )
@@ -382,7 +384,7 @@ def _load_settings(config: JsonConfigAdapter, paths: AppPaths) -> str:
         config.load()
         return ""
     except ValueError:
-        logging.getLogger(__name__).exception("The settings can't be read, so Skryb starts with its defaults")
+        _logger.exception("The settings can't be read, so Skryb starts with its defaults")
     from skryb.core.text_file import put_aside
 
     old_settings = put_aside(paths.config_path).name
@@ -423,7 +425,7 @@ def _start_torch_prewarm_if_needed(
     from skryb.transcription.engine_factory import startup_requires_torch
 
     if not startup_requires_torch(config, registry, models_dir, _hardware_without_pytorch(config)):
-        logging.getLogger(__name__).info(
+        _logger.info(
             "Torch prewarm skipped: no engine this launch can select needs it",
         )
         return _nothing_to_await

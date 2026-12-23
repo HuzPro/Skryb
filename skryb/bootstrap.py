@@ -1854,7 +1854,7 @@ def build_app(
         gui_dispatcher.dispatch(functools.partial(
             notice.show,
             f"Skryb couldn't read your settings, so it started with its defaults. The old file is kept as {old_settings}.",
-            [("Open settings", functools.partial(show_page, "settings"))],
+            [("Open settings", functools.partial(show_page, "updates"))],
             warning=True, extra_seconds=20.0,
         ))
 
