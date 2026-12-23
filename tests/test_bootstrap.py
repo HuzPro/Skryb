@@ -401,7 +401,18 @@ class TestTheWayDownFromAFailedEngine:
             "Close a game or another program that uses it, then try again."
         )
         assert native.dispose_called
-        card.forget_trial.assert_called_once_with()
+
+    @pytest.mark.parametrize(("failure", "again"), [
+        (_SELF_CHECK, True),
+        (GpuEngineError("Parakeet stopped with an error. hipMalloc(&p, bytes): out of memory"), False),  # a game's
+    ])
+    def test_the_next_start_tries_out_a_card_that_failed_but_not_one_that_was_only_full(self, monkeypatch, failure, again):
+        card = MagicMock()
+        card.peek.return_value = _ROCM_DETECTOR.peek()
+
+        self._load(monkeypatch, [self._engine("GPU", failure), self._engine("CPU")], pytorch_for_the_card=False, hardware=card)
+
+        assert card.forget_trial.call_count == again
 
     _TAKEN_OVER = "Your processor took over. The Model page has a slower way to use your graphics card, as a download. "
 

@@ -55,6 +55,7 @@ class CachedHardwareDetector(HardwareDetector):
         self._npu = npu
         self._driver = driver  # the card the native engines run on, tried in a process of its own
         self._has_npu = has_npu
+        self._forgotten = False
 
     def detect(self) -> HardwareProfile:
         known = self.detect_without_pytorch()
@@ -74,6 +75,8 @@ class CachedHardwareDetector(HardwareDetector):
         return None if profile is None else self._with_npu(profile)
 
     def forget_trial(self) -> None:
+        """For the next start. This one goes on with the card, which the engine that takes over asks for in a moment."""
+        self._forgotten = True
         self._config.set(_CHECKED_BY_KEY, None)
         self._save()
 
@@ -104,7 +107,7 @@ class CachedHardwareDetector(HardwareDetector):
 
     def _tried(self, fingerprint: str) -> bool:
         same_card = fingerprint != "" and self._config.get(_FINGERPRINT_KEY) == fingerprint
-        return same_card and self._config.get(_CHECKED_BY_KEY) == app_version()
+        return same_card and (self._forgotten or self._config.get(_CHECKED_BY_KEY) == app_version())
 
     def _remembered(self, fingerprint: str) -> HardwareProfile | None:
         if not fingerprint or self._config.get(_FINGERPRINT_KEY) != fingerprint:

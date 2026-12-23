@@ -953,7 +953,8 @@ def _load_next_engine_down(
 ) -> tuple[TranscriptionEngine, str]:
     """PyTorch on the same card where a native engine failed and PyTorch has code for that card, else the processor."""
     if isinstance(failed, GpuEngineError):
-        hardware_detector.forget_trial()
+        if not graphics_memory_is_full(failed):  # by a game, which says nothing about the card
+            hardware_detector.forget_trial()
         if _pytorch_runs_the_model_on(hardware_detector.peek(), config, registry) and _pytorch_has_code_for_this_card():
             try:
                 return _load_engine(config, paths, registry, hardware_detector, license_policy, "cuda"), "cuda"

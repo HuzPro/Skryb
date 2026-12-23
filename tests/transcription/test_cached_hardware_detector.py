@@ -272,7 +272,9 @@ def test_a_card_an_engine_failed_on_is_tried_again_at_the_next_start(tmp_path: P
 
     detector.forget_trial()
 
-    assert detector.peek() == _RX_9060  # still the card for the rest of this run
+    # Still the card for the rest of this run. The engine that takes over asks for it.
+    assert detector.peek() == detector.detect() == _RX_9060
+    assert trials.count == 1
     after_a_restart = JsonConfigAdapter(tmp_path / "config.json")
     after_a_restart.load()
     assert _start(after_a_restart, trials).detect_without_pytorch() == _RX_9060
