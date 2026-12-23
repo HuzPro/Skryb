@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from skryb.downloads import archives
+from skryb.downloads import archives, chunked_file_downloader
 from skryb.downloads.archives import Archive, ArchivesJob, InstallError, JobsInOrder
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 
@@ -181,7 +181,7 @@ def scanned(monkeypatch: pytest.MonkeyPatch, times: float, meanwhile: Callable[[
         return rename(path, target)
 
     monkeypatch.setattr(Path, "rename", refuse_or_rename)
-    monkeypatch.setattr(archives, "_RETRY_SECONDS", 0)
+    monkeypatch.setattr(chunked_file_downloader, "_SECONDS_BETWEEN_RENAMES", 0)
 
 
 def test_a_virus_scanner_that_reads_the_new_files_only_delays_the_end(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
