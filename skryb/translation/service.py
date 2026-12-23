@@ -12,6 +12,7 @@ import logging
 import os
 import queue
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
@@ -26,6 +27,8 @@ from skryb.translation.translator import Translation, Translator, has_arabic
 
 _logger = logging.getLogger(__name__)
 _CACHED_LINES = 512
+# A start that fails can take the graphics card seconds, and a meeting brings a line every few.
+_SECONDS_BETWEEN_STARTS = 60.0
 _ROCM_PACKAGES = ("_rocm_sdk_libraries_custom", "_rocm_sdk_core")
 _GPU_MAKERS = {"rocm": "AMD", "cuda": "NVIDIA"}
 
@@ -80,7 +83,9 @@ class TranslationService:
         self._server = make_server(self._launch, log_path)
         self._translator = Translator(self._complete)
         self._device: Device | None = None
+        # Why the model last didn't start, and when a line may try again.
         self._failure = ""
+        self._next_start = 0.0
         self._lines: queue.Queue[tuple[str, Done]] = queue.Queue()
         self._worker: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -137,22 +142,23 @@ class TranslationService:
         while True:
             line, done = self._lines.get()
             try:
-                translation = self.annotate(line)
+                done(self.annotate(line))
             except (ServerError, ValueError) as exc:
                 _logger.warning("A line was left without English: %s", exc)
-                continue
-            done(translation)
+            except Exception:  # its meeting can be renamed or deleted by now; the lines after it still get theirs
+                _logger.exception("A line was left without English")
 
     def _complete(self, prompt: str, max_tokens: int, grammar: str | None) -> str:
         if not self.installed():
             raise ServerError("The translation model isn't downloaded yet. Turn on Show English to download it.")
-        if self._failure:
+        if self._failure and time.monotonic() < self._next_start:
             raise ServerError(self._failure)
         try:
             endpoint = self._server.endpoint()
         except ServerError as exc:
-            self._failure = str(exc)
+            self._failure, self._next_start = str(exc), time.monotonic() + _SECONDS_BETWEEN_STARTS
             raise
+        self._failure = ""
         return chat(endpoint, prompt, max_tokens, grammar, options=dict(self.path.model.chat_options))
 
     def _launch(self) -> ServerLaunch:

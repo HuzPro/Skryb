@@ -98,6 +98,15 @@ def test_a_child_that_exits_while_loading_is_reported_with_the_end_of_its_log(tm
         llama.endpoint()
 
 
+def test_a_child_windows_refuses_to_run_is_reported_like_any_other_failed_start(tmp_path: Path) -> None:
+    def refused(_args: list[str], **_options: object) -> Child:
+        raise PermissionError(13, "Access is denied")
+
+    llama = LlamaServer(lambda: ServerLaunch(tmp_path / "llama-server.exe", tmp_path / "model.gguf"), tmp_path / "log", start_child=refused)
+    with pytest.raises(ServerError, match="Windows couldn't run the translation model. .*Access is denied"):
+        llama.endpoint()
+
+
 def test_a_child_that_never_becomes_healthy_is_stopped_and_reported(tmp_path: Path) -> None:
     child = Child(41)
     llama, _bound = server(tmp_path, Starts(child), healthy=False, timeout=0.05)

@@ -205,6 +205,12 @@ class LlamaServer:
             _kill(child)
 
     def _spawn(self, launch: ServerLaunch, endpoint: Endpoint) -> ChildProcess:
+        try:
+            return self._start_logged(launch, endpoint)
+        except OSError as exc:
+            raise ServerError(f"Windows couldn't run the translation model. {exc}") from exc
+
+    def _start_logged(self, launch: ServerLaunch, endpoint: Endpoint) -> ChildProcess:
         port = endpoint.base_url.rsplit(":", 1)[1]
         args = [str(launch.runtime), "-m", str(launch.model), "--host", "127.0.0.1", "--port", port, *BASE_FLAGS, *launch.flags]
         self.log_path.parent.mkdir(parents=True, exist_ok=True)

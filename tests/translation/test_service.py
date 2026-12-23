@@ -2,6 +2,7 @@ import dataclasses
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,6 +170,29 @@ def test_a_failed_start_is_not_retried_for_every_line_until_install_is_asked_for
         assert translation.view()["error"] is None
 
 
+def test_a_minute_after_a_failed_start_the_next_line_tries_again_and_gets_its_english(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [5000.0]
+    monkeypatch.setattr("skryb.translation.service.time", SimpleNamespace(monotonic=lambda: now[0]))
+    graphics_cards: Devices = []
+    with FakeLlamaServer() as fake:
+        translation, _downloads, servers = service(tmp_path, fake, devices=graphics_cards)
+        installed(tmp_path / "models", AMD)
+        with pytest.raises(ServerError):
+            translation.annotate(LINE)
+        graphics_cards.append(("ROCm0", "AMD Radeon RX 9060 XT", 16304))
+
+        now[0] += 59
+        with pytest.raises(ServerError, match="couldn't find an AMD graphics card"):
+            translation.annotate(LINE)
+        assert servers[0].starts == 1
+        now[0] += 1
+
+        assert translation.annotate(LINE).english == f"EN: {LINE}"
+        assert translation.view()["error"] is None
+
+
 def test_amd_without_the_rocm_libraries_is_refused(tmp_path: Path) -> None:
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake, rocm=[])
@@ -261,6 +285,20 @@ def test_a_line_that_fails_is_left_without_english_and_the_next_still_comes(tmp_
         translation, _downloads, _servers = service(tmp_path, fake)
         installed(tmp_path / "models", AMD)
         translation.submit(broken, collected.done)
+        translation.submit(LINE, collected.done)
+        assert collected.finished.wait(10)
+    assert collected.english == [f"EN: {LINE}"]
+
+
+def test_a_meeting_deleted_before_its_english_came_doesnt_cost_the_next_one_its_english(tmp_path: Path) -> None:
+    def deleted(_translation: Translation) -> None:
+        raise FileNotFoundError(2, "No such file or directory", "transcript.json.tmp")
+
+    collected = Collected(1)
+    with FakeLlamaServer() as fake:
+        translation, _downloads, _servers = service(tmp_path, fake)
+        installed(tmp_path / "models", AMD)
+        translation.submit(LINE, deleted)
         translation.submit(LINE, collected.done)
         assert collected.finished.wait(10)
     assert collected.english == [f"EN: {LINE}"]
