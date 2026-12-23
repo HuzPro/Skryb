@@ -10,8 +10,8 @@ class TextFilterDecorator(TextOutputHandler):
         self._pipeline = pipeline
 
     def output(self, text: str) -> None:
-        processed = self._pipeline.process(text)
         trace = current_trace()
+        processed = self._pipeline.process(text, trace.language if trace is not None else None)
         if trace is not None:
             trace.raw = text
             trace.typed = processed

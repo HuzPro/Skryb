@@ -21,13 +21,15 @@ class DictationTrace:
     raw: str | None = None
     # It goes into a password box, so nobody keeps it.
     secret: bool = False
+    # What the engine says it is written in.
+    language: str | None = None
 
 
 _local = threading.local()
 
 
-def begin_trace() -> DictationTrace:
-    trace = DictationTrace()
+def begin_trace(language: str | None = None) -> DictationTrace:
+    trace = DictationTrace(language=language)
     _local.trace = trace
     return trace
 
