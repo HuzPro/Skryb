@@ -171,11 +171,12 @@ class ArchivesJob:
 
 
 class JobsInOrder:
-    """Several downloads as one, with one bar."""
+    """Several downloads as one, with one bar. *then* runs once all of them are here."""
 
-    def __init__(self, job_id: str, jobs: Sequence[DownloadJob]) -> None:
+    def __init__(self, job_id: str, jobs: Sequence[DownloadJob], then: Callable[[], None] = _nothing_more) -> None:
         self.job_id = job_id
         self._jobs = jobs
+        self._then = then
 
     @property
     def total_bytes(self) -> int:
@@ -186,6 +187,7 @@ class JobsInOrder:
         for job in self._jobs:
             job.run(functools.partial(self._report, on_progress, before), cancel_event, pause_event)
             before += job.total_bytes
+        self._then()
 
     def discard(self) -> None:
         for job in self._jobs:

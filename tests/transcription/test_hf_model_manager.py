@@ -462,6 +462,21 @@ class TestHuggingFaceModelManagerOperations:
 
         assert prepared == [tmp_path / "snapshot"]
 
+    def test_a_model_that_brings_something_along_is_made_ready_once_that_is_here_too(self, tmp_path: Path) -> None:
+        resolver, download_manager, order = MagicMock(), MagicMock(), []
+        resolver.resolve.return_value = ResolvedRepo(requested_revision="", canonical_commit="sha", files=[])
+        what_it_runs_on = SimpleNamespace(total_bytes=88_000_000, room_needed=lambda: 0, run=lambda *_: order.append("what it runs on"))
+        manager = HuggingFaceModelManager(
+            models_dir=tmp_path, download_manager=download_manager, resolver=resolver, file_downloader=MagicMock(),
+            models={_PINNED_MODEL.name: _PINNED_MODEL}, license_policy=AllowAllLicensePolicy(),
+            post_install={_PINNED_MODEL.name: lambda snapshot: order.append(snapshot.name)}, comes_along=lambda _info: what_it_runs_on,
+        )
+
+        manager.download(_PINNED_MODEL.name)
+        download_manager.enqueue.call_args.args[0].run(MagicMock(), threading.Event(), threading.Event())
+
+        assert order == ["what it runs on", "sha"]
+
     def test_delete_should_remove_model_directory(self, tmp_path: Path) -> None:
         model_dir = _write_nemo_snapshot(tmp_path)
         manager = _make_manager(tmp_path)

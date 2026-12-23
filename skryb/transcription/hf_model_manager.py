@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import secrets
@@ -287,13 +288,13 @@ class HuggingFaceModelManager(ModelManager):
                 for other in self._models.values() if other is not info
             ),
         )
-        if name in self._post_install:
-            job.post_install = self._post_install[name]
+        prepare = self._post_install.get(name, job.post_install)
         what_it_runs_on = self._comes_along(info)
         if what_it_runs_on is None:
+            job.post_install = prepare
             return self._download_manager.enqueue(job)
         job.room_after = what_it_runs_on.room_needed
-        return self._download_manager.enqueue(JobsInOrder(name, (job, what_it_runs_on)))
+        return self._download_manager.enqueue(JobsInOrder(name, (job, what_it_runs_on), functools.partial(prepare, job.snapshot_dir)))
 
     def download_handle(self, name: str) -> DownloadHandle:
         return DownloadHandle(name, self._download_manager)

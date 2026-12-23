@@ -15,6 +15,7 @@ from skryb.transcription import engine_factory, openvino_files
 from skryb.transcription.engine_factory import build_composite_model_manager, build_hf_model_manager
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import ALL_MODELS
+from skryb.transcription.native_jais_asr_adapter import NativeJaisAsrAdapter
 from skryb.transcription.openvino_files import (
     FILES,
     delete_unneeded_openvino,
@@ -83,6 +84,24 @@ def test_on_a_processor_too_old_for_skrybs_own_engines_every_model_brings_it_alo
 
     for name in ("phonon-2.5-english", "parakeet-ultra", "qwen3-asr-1.7b"):
         assert runs_only_on_openvino(ALL_MODELS[name], _NO_CARD) is not pytorch_is_left_from_an_older_skryb
+
+
+@pytest.mark.parametrize(("hardware", "made"), [
+    (_RX_9070, ["packed for the card"]), (_NO_CARD, ["graphs"]), (_CORE_ULTRA, ["graphs"]), (None, []),
+])
+def test_jais_is_made_ready_only_for_what_will_run_it_on_this_pc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hardware: HardwareProfile | None, made: list[str],
+) -> None:
+    """Every install has the engine for a card, and packing for it takes minutes and some 4 GB."""
+    ready: list[str] = []
+    monkeypatch.setattr(NativeJaisAsrAdapter, "_pack_snapshot", lambda _self, _packed: ready.append("packed for the card"))
+    monkeypatch.setattr("skryb.transcription.openvino_qwen3_asr_graph.build", lambda *_: ready.append("graphs"))
+    monkeypatch.setattr("skryb.transcription.openvino_parakeet_adapter.import_openvino", MagicMock())
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "openvino" else None)
+
+    engine_factory.prepare_jais_asr(lambda: hardware, tmp_path)
+
+    assert ready == made
 
 
 def _size_of(manager: object, name: str) -> int:

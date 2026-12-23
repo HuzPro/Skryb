@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import threading
 from collections.abc import Callable, Iterable
@@ -341,16 +342,19 @@ def _build_native_jais_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
     return NativeJaisAsrAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), cuda=_on_nvidia(spec))
 
 
-def prepare_jais_asr(snapshot: Path) -> None:
+def prepare_jais_asr(hardware: Callable[[], HardwareProfile | None], snapshot: Path) -> None:
     """Pack Jais-ASR for the native engine, or build its OpenVINO graphs, as its download finishes: about 3
     minutes that would otherwise land on its first use."""
-    if _either_build(native_engine_dll):
+    here = hardware()
+    ranked = () if here is None else rank_engines(JAIS_ASR_MODELS["jais-asr"], here, descriptors_here())
+    runs_on = ranked[0].engine_id if ranked else None
+    if runs_on == "native_jais_asr":
         from skryb.transcription.native_jais_asr_adapter import NativeJaisAsrAdapter
 
         packed = NativeJaisAsrAdapter(snapshot)._packed_path()
         if not packed.exists():
             NativeJaisAsrAdapter(snapshot)._pack_snapshot(packed)
-    elif importlib.util.find_spec("openvino") is not None:
+    elif runs_on == "openvino_jais_asr" and importlib.util.find_spec("openvino") is not None:
         from skryb.transcription.openvino_parakeet_adapter import import_openvino
         from skryb.transcription.openvino_qwen3_asr_adapter import EXPORT_DIRECTORY_NAME
         from skryb.transcription.openvino_qwen3_asr_graph import build
@@ -770,7 +774,7 @@ def build_composite_model_manager(
         file_downloader=file_downloader,
         models=dict(JAIS_ASR_MODELS),
         license_policy=license_policy,
-        post_install={"jais-asr": prepare_jais_asr},
+        post_install={"jais-asr": functools.partial(prepare_jais_asr, hardware)},
         comes_along=comes_along,
     )
 
