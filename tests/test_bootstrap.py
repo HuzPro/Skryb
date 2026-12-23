@@ -30,6 +30,7 @@ from skryb.bootstrap import (
     _key_observer,
     _warmup_safely,
     apply_settings,
+    delete_pytorch_nothing_needs,
 )
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
@@ -733,7 +734,7 @@ class TestLicenceGateAtStartupLoad:
             bootstrap, "_build_streaming_engine_for",
             lambda model_info, paths: engine,
         )
-        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
         config = FakeConfig(
             {"transcription.model_size": "nemotron-speech-streaming-en-0.6b"},
         )
@@ -1188,6 +1189,23 @@ class TestTextWhileYouTalkOnACardThatCannot:
                 config, SimpleNamespace(models_dir=tmp_path), FakeHardwareDetector(hardware),
                 _ALLOW_ALL_LICENCES, MagicMock(spec=SessionDiagnostics),
             )
+
+
+class TestThePytorchAModelBroughtAlong:
+    @pytest.mark.parametrize(("mode", "model", "kept"), [
+        ("batch", "nvidia--nemotron-speech-streaming-en-0.6b", True),
+        ("batch", "Oriserve--Whisper-Hindi2Hinglish-Apex", True),
+        ("batch", "moondream--parakeet-ultra", False),
+        ("streaming", "moondream--parakeet-ultra", True),  # which runs on it while it writes along
+    ])
+    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, tmp_path, mode, model, kept):
+        pytorch = tmp_path / "pytorch" / "amd_rocm"
+        pytorch.mkdir(parents=True)
+        (tmp_path / f"models--{model}").mkdir()
+
+        delete_pytorch_nothing_needs(FakeConfig({"transcription.mode": mode}), tmp_path, _ROCM_DETECTOR.peek())
+
+        assert pytorch.exists() is kept
 
 
 class TestEditCaptureSwitch:

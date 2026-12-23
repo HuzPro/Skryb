@@ -1,6 +1,7 @@
 import errno
 import hashlib
 import io
+import tarfile
 import threading
 import zipfile
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from skryb.downloads import archives
 from skryb.downloads.archives import Archive, ArchivesJob, InstallError, JobsInOrder
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 
@@ -17,6 +19,16 @@ def zipped(files: dict[str, bytes]) -> bytes:
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
         for name, content in files.items():
             bundle.writestr(name, content)
+    return buffer.getvalue()
+
+
+def source_archive(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+        for name, content in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            bundle.addfile(member, io.BytesIO(content))
     return buffer.getvalue()
 
 
@@ -114,6 +126,18 @@ def test_a_folder_from_a_try_that_was_cut_off_is_replaced(web: Web, tmp_path: Pa
     assert sorted(path.name for path in (tmp_path / "build").iterdir()) == ["ggml-base.dll", "ggml-vulkan.dll", "licences", "llama-server.exe"]
 
 
+def test_it_needs_room_for_the_archives_and_for_what_comes_out_of_them_until_it_is_here(web: Web, tmp_path: Path) -> None:
+    fetching, total = job(web, tmp_path / "build"), len(SERVER) + len(LIBRARIES)
+    assert fetching.room_needed() == 3 * total
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / "server.zip").write_bytes(SERVER)
+    assert fetching.room_needed() == 3 * total - len(SERVER)
+
+    run(fetching)
+
+    assert fetching.room_needed() == 0
+
+
 def test_a_download_cancelled_while_it_unpacks_leaves_nothing_on_the_disk(web: Web, tmp_path: Path) -> None:
     cancelled = threading.Event()
     unpacking = job(web, tmp_path / "build")
@@ -129,7 +153,7 @@ def test_a_download_cancelled_while_it_unpacks_leaves_nothing_on_the_disk(web: W
 def test_a_disk_that_runs_full_while_it_unpacks_gets_that_room_back_and_the_next_try_fetches_nothing_again(
     web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def run_full(_bundle: zipfile.ZipFile, folder: Path) -> None:
+    def run_full(_bundle: zipfile.ZipFile, folder: Path, *_members: object) -> None:
         folder.mkdir(parents=True)
         (folder / "llama-server.exe").write_bytes(b"MZ")
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -142,6 +166,22 @@ def test_a_disk_that_runs_full_while_it_unpacks_gets_that_room_back_and_the_next
     run(job(web, tmp_path / "build"))
 
     assert web.fetched == ["server.zip", "libraries.zip"] and (tmp_path / "build" / "llama-server.exe").stat().st_size == 80_000
+
+
+def test_python_packages_land_beside_each_other_whether_built_or_as_source_and_without_the_parts_left_out(tmp_path: Path) -> None:
+    web = Web({
+        "torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl": zipped({"torch/__init__.py": b"", "torch/lib/torch_hip.dll": b"MZ"}),
+        "rocm_sdk_core-7.2.1-py3-none-win_amd64.whl": zipped({
+            "_rocm_sdk_core/bin/amdhip64_7.dll": b"MZ", "_rocm_sdk_core/lib/llvm/bin/clang.exe": b"MZ", "_rocm_sdk_core/lib/hiprtc.lib": b"!",
+        }),
+        "rocm-7.2.1.tar.gz": source_archive({"rocm-7.2.1/PKG-INFO": b"", "rocm-7.2.1/src/rocm_sdk/__init__.py": b"x = 1"}),
+    })
+    archives_of_it = tuple(web.archive(name) for name in web.files)
+    run(ArchivesJob("live", archives_of_it, tmp_path / "amd", "torch/__init__.py", web, leave_out=("_rocm_sdk_core/lib/llvm/",)))
+
+    assert (tmp_path / "amd" / "rocm_sdk" / "__init__.py").read_bytes() == b"x = 1"
+    assert (tmp_path / "amd" / "_rocm_sdk_core" / "lib" / "hiprtc.lib").is_file()
+    assert not (tmp_path / "amd" / "_rocm_sdk_core" / "lib" / "llvm").exists()
 
 
 def test_two_downloads_share_one_bar_that_goes_on_where_a_pause_stopped_it(web: Web, tmp_path: Path) -> None:
@@ -161,3 +201,45 @@ def test_two_downloads_share_one_bar_that_goes_on_where_a_pause_stopped_it(web: 
     assert after[0] == (len(SERVER), both.total_bytes)
     assert after[-1] == (both.total_bytes, both.total_bytes) and before[-1] < both.total_bytes
     assert web.fetched == ["server.zip", "libraries.zip"]
+
+
+def test_two_models_that_bring_the_same_part_at_the_same_time_fetch_it_once(web: Web, tmp_path: Path) -> None:
+    ready: list[str] = []
+    first, second = (job(web, tmp_path / "build", then=lambda name=name: ready.append(name)) for name in ("live text", "Urdu"))
+    other = threading.Thread(target=run, args=(second,))
+
+    def the_other_one_starts(name: str, piece: int) -> None:
+        if (name, piece) == ("server.zip", 1) and other.ident is None:
+            other.start()
+            other.join(timeout=0.3)
+
+    web.before_piece = the_other_one_starts
+    run(first)
+    other.join(timeout=10)
+
+    assert web.fetched == ["server.zip", "libraries.zip"]
+    assert sorted(ready) == ["Urdu", "live text"]
+
+
+def test_a_download_that_waits_for_the_same_files_can_be_cancelled(web: Web, tmp_path: Path) -> None:
+    cancelled = threading.Event()
+    cancelled.set()
+    waiting = job(web, tmp_path / "build")
+
+    with archives._TURNS[waiting.target], pytest.raises(InstallError, match="stopped"):
+        waiting.run(lambda _done, _total: None, cancelled, threading.Event())
+
+    assert web.fetched == []
+
+
+def test_cancelling_one_of_two_downloads_of_the_same_files_keeps_what_the_other_has_fetched(web: Web, tmp_path: Path) -> None:
+    cancelled = job(web, tmp_path / "build")
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / "server.zip").write_bytes(SERVER)
+
+    with archives._TURNS[cancelled.target]:
+        cancelled.discard()
+    assert (tmp_path / "downloads" / "server.zip").is_file()
+
+    cancelled.discard()
+    assert list(tmp_path.iterdir()) == []

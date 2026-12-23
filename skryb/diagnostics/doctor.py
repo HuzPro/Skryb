@@ -31,9 +31,9 @@ def run_doctor() -> str:
     sections: list[list[str]] = [
         ["=== Skryb diagnostic report ==="],
         _probe_python(),
+        _probe_graphics_card(),  # first, as the PyTorch a model brought along is found by the card
         _probe_torch(),
         _probe_engine_backends(),
-        _probe_graphics_card(),
         _probe_audio(),
         _probe_models_folder(),
         _probe_hf_cache(),
@@ -62,7 +62,7 @@ def _probe_torch() -> list[str]:
     try:
         return ["[torch]", *_read_torch_info()]
     except ImportError as exc:
-        return ["[torch]", f"  MISSING: {exc}"]
+        return ["[torch]", f"  MISSING (only text while you talk and Urdu meetings need it): {exc}"]
     except Exception as exc:
         return ["[torch]", f"  ERROR: {exc}"]
 
@@ -114,9 +114,12 @@ def _probe_graphics_card() -> list[str]:
 
 def _read_graphics_card() -> list[str]:
     from skryb.transcription.driver_hardware_detector import checked_card
+    from skryb.transcription.pytorch_files import use_downloaded_pytorch
     from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
 
-    hardware = checked_card() or TorchHardwareDetector().detect()
+    card = checked_card()
+    use_downloaded_pytorch(AppPaths().models_dir, card)
+    hardware = card or TorchHardwareDetector().detect()
     if hardware.problem:
         return [f"  {hardware.problem}"]
     return [

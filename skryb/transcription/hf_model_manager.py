@@ -3,11 +3,13 @@ import logging
 import secrets
 import shutil
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 from skryb.core.exceptions import ConfigurationError
+from skryb.downloads.archives import ArchivesJob, JobsInOrder
 from skryb.downloads.chunked_file_downloader import ChunkedFileDownloader
 from skryb.downloads.download_manager import DownloadHandle, DownloadManager
 from skryb.downloads.hf_repo_resolver import HfRepoResolver
@@ -39,6 +41,32 @@ def delete_folder(folder: Path) -> None:
                 path.chmod(path.stat().st_mode | stat.S_IWRITE)
         shutil.rmtree(behind)
     folder.unlink(missing_ok=True)
+
+
+def delete_whole(folder: Path, models_dir: Path) -> None:
+    """Delete *folder* in *models_dir*, or raise PermissionError and leave it whole while a file in it is open."""
+    if folder.exists():
+        aside = f"{_DELETED_PREFIX}{secrets.token_hex(4)}"
+        # Windows won't move a folder with an open file in it, where deleting one stops halfway. A link it moves
+        # whatever is open behind it, so there the folder behind the link has to move first, and back.
+        behind = folder.resolve()
+        if behind != folder:
+            behind.rename(behind.with_name(aside)).rename(behind)
+        folder.rename(models_dir / aside)
+    clear_deleted(models_dir)
+
+
+def clear_deleted(models_dir: Path) -> None:
+    """Delete every folder a delete moved aside. What a virus scanner still holds stays for the next time."""
+    for folder in models_dir.glob(f"{_DELETED_PREFIX}*"):
+        try:
+            delete_folder(folder)
+        except OSError:
+            _logger.warning("Could not delete all of %s yet", folder, exc_info=True)
+
+
+def _nothing_else() -> ArchivesJob | None:
+    return None
 
 
 def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "") -> bool:
@@ -150,6 +178,10 @@ class HuggingFaceModelManager(ModelManager):
     ``post_install`` names, per model, a step that turns the finished
     snapshot into what this computer's engine loads, so the first load
     doesn't do it.
+
+    ``pytorch`` is the download that brings PyTorch along with a model that
+    runs on it. Such a model is installed once both are here. It answers None
+    where this computer needs no such download.
     """
 
     def __init__(
@@ -161,6 +193,7 @@ class HuggingFaceModelManager(ModelManager):
         models: dict[str, ModelInfo],
         license_policy: LicensePolicy,
         post_install: Mapping[str, PostInstallStep] | None = None,
+        pytorch: Callable[[], ArchivesJob | None] = _nothing_else,
     ) -> None:
         self._models_dir = models_dir
         self._download_manager = download_manager
@@ -169,13 +202,23 @@ class HuggingFaceModelManager(ModelManager):
         self._models = models
         self._license_policy = license_policy
         self._post_install = dict(post_install or {})
+        self._pytorch = pytorch
 
     # ------------------------------------------------------------------
     # Listing / inspection
     # ------------------------------------------------------------------
 
     def list_models(self) -> list[ModelInfo]:
-        return list(self._models.values())
+        return [self._with_all_it_downloads(info) for info in self._models.values()]
+
+    def _with_all_it_downloads(self, info: ModelInfo) -> ModelInfo:
+        pytorch = self._pytorch_for(info.name)
+        if pytorch is None or pytorch.done:
+            return info
+        return replace(info, size_mb=info.size_mb + pytorch.total_bytes // 1_000_000)
+
+    def _pytorch_for(self, name: str) -> ArchivesJob | None:
+        return self._pytorch() if self._models[name].needs_pytorch else None
 
     def has_model(self, name: str) -> bool:
         return name in self._models
@@ -183,7 +226,8 @@ class HuggingFaceModelManager(ModelManager):
     def is_installed(self, name: str) -> bool:
         if name not in self._models:
             return False
-        return repo_has_loadable_snapshot(
+        pytorch = self._pytorch_for(name)
+        return (pytorch is None or pytorch.done) and repo_has_loadable_snapshot(
             self._model_cache_dir(name), self._models[name].revision,
         )
 
@@ -228,7 +272,7 @@ class HuggingFaceModelManager(ModelManager):
     def download(self, name: str) -> DownloadHandle:
         info = self._models[name]
         self._license_policy.assert_accepted(info)
-        self._clear_deleted()
+        clear_deleted(self._models_dir)
         resolved = self._resolver.resolve(info.repo_id, info.revision)
         job = ModelDownloadJob(
             job_id=name,
@@ -241,7 +285,11 @@ class HuggingFaceModelManager(ModelManager):
         )
         if name in self._post_install:
             job.post_install = self._post_install[name]
-        return self._download_manager.enqueue(job)
+        pytorch = self._pytorch_for(name)
+        if pytorch is None:
+            return self._download_manager.enqueue(job)
+        job.room_after = pytorch.room_needed
+        return self._download_manager.enqueue(JobsInOrder(name, (job, pytorch)))
 
     def download_handle(self, name: str) -> DownloadHandle:
         return DownloadHandle(name, self._download_manager)
@@ -252,24 +300,7 @@ class HuggingFaceModelManager(ModelManager):
 
     def delete(self, name: str) -> None:
         """Delete a download, or raise PermissionError and leave it whole while an engine has its files open."""
-        model_dir = self._model_cache_dir(name)
-        if model_dir.exists():
-            aside = f"{_DELETED_PREFIX}{secrets.token_hex(4)}"
-            # Windows won't move a folder with an open file in it, where deleting one stops halfway. A link it moves
-            # whatever is open behind it, so there the folder behind the link has to move first, and back.
-            behind = model_dir.resolve()
-            if behind != model_dir:
-                behind.rename(behind.with_name(aside)).rename(behind)
-            model_dir.rename(self._models_dir / aside)
-        self._clear_deleted()
-
-    def _clear_deleted(self) -> None:
-        """Delete every folder a delete moved aside. What a virus scanner still holds stays for the next time."""
-        for folder in self._models_dir.glob(f"{_DELETED_PREFIX}*"):
-            try:
-                delete_folder(folder)
-            except OSError:
-                _logger.warning("Could not delete all of %s yet", folder, exc_info=True)
+        delete_whole(self._model_cache_dir(name), self._models_dir)
 
     def get_model_path(self, name: str) -> Path | None:
         if self.is_installed(name):

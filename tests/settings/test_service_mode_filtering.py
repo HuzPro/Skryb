@@ -159,8 +159,8 @@ class TestStreamingHardwareGate:
     """Streaming is GPU-only, so the service reports whether the box can run it."""
 
     @pytest.mark.parametrize("runs", [True, False])
-    def test_should_support_streaming_only_on_a_card_the_installed_pytorch_runs_on(self, monkeypatch, runs):
-        monkeypatch.setattr("skryb.settings.service.pytorch_runs_on", lambda _hardware: runs)
+    def test_should_support_streaming_only_on_a_card_pytorch_runs_on(self, monkeypatch, runs):
+        monkeypatch.setattr("skryb.settings.service.can_run_pytorch", lambda _hardware: runs)
         service, *_ = _build_service(hardware=_gpu("nvidia_cuda"))
 
         assert service.supports_streaming_hardware() is runs

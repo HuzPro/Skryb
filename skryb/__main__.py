@@ -359,6 +359,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
         migrate_engine_field,
         migrate_removed_models,
     )
+    from skryb.transcription.pytorch_files import use_downloaded_pytorch
 
     config = JsonConfigAdapter(paths.config_path)
     old_settings = _load_settings(config, paths)
@@ -366,6 +367,9 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     milestone("config-loaded")
     migrate_removed_models(config, lambda: _best_model_left(config, paths.models_dir))
     migrate_engine_field(config)
+    hardware = _hardware_without_pytorch(config)
+    # Before the registry, which leaves out what needs PyTorch where there is none.
+    use_downloaded_pytorch(paths.models_dir, hardware)
     registry = build_engine_registry()
     forget_missing_engine(config, registry)
     return _Startup(
@@ -373,7 +377,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
         model_was_configured=model_was_configured,
         registry=registry,
         await_torch_prewarm=_start_torch_prewarm_if_needed(
-            config, registry, paths.models_dir,
+            config, registry, paths.models_dir, hardware,
         ),
         old_settings=old_settings,
     )
@@ -414,6 +418,7 @@ def _start_torch_prewarm_if_needed(
     config: ConfigurationStore,
     registry: EngineRegistry,
     models_dir: Path,
+    hardware: HardwareProfile | None,
 ) -> Callable[[], None]:
     """Warm torch on a background thread, unless nothing will use it.
 
@@ -425,7 +430,7 @@ def _start_torch_prewarm_if_needed(
     """
     from skryb.transcription.engine_factory import startup_requires_torch
 
-    if not startup_requires_torch(config, registry, models_dir, _hardware_without_pytorch(config)):
+    if not startup_requires_torch(config, registry, models_dir, hardware):
         _logger.info(
             "Torch prewarm skipped: no engine this launch can select needs it",
         )
@@ -481,9 +486,6 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     # thread until the shell connects.
     api_server = _start_api_server(event_bus)
     download_manager = DownloadManager(event_bus=event_bus)
-    model_manager = create_model_manager(
-        paths.models_dir, download_manager, license_policy,
-    )
 
     startup.await_torch_prewarm()
     from skryb.transcription.cached_hardware_detector import (
@@ -502,6 +504,9 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     # that actually needs an answer gets to pay for one.
     hardware_detector = CachedHardwareDetector(
         TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, checked_card, has_intel_npu,
+    )
+    model_manager = create_model_manager(
+        paths.models_dir, download_manager, license_policy, hardware_detector.peek,
     )
     from skryb.transcription.model_info import default_model_for
 

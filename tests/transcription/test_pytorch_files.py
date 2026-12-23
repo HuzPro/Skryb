@@ -1,0 +1,163 @@
+"""PyTorch, which comes along with the first model that runs on it."""
+
+import importlib
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from skryb.transcription import pytorch_files
+from skryb.transcription.engine_types import HardwareProfile
+from skryb.transcription.pytorch_files import (
+    FILES,
+    can_run_pytorch,
+    delete_unneeded_pytorch,
+    pytorch_job,
+    use_downloaded_pytorch,
+)
+
+_RX_9070 = HardwareProfile("amd_rocm", "AMD Radeon RX 9070", "gfx1201")
+_RX_6600 = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032")
+_RTX_4060 = HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89")
+_GTX_1080 = HardwareProfile("nvidia_cuda", "NVIDIA GeForce GTX 1080", "sm_61")
+_NO_CARD = HardwareProfile("cpu", "CPU", None)
+_REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(autouse=True)
+def _on_windows_with_setups_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pytorch_files, "_FOR_THIS_PYTHON", True)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+
+@pytest.fixture
+def installed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The names of the cards the installed PyTorch runs on."""
+    cards: set[str] = set()
+    monkeypatch.setattr(pytorch_files, "pytorch_runs_on", lambda hardware: hardware.device_name in cards)
+    return cards
+
+
+def _downloaded(models_dir: Path, *kinds: str) -> None:
+    for kind in kinds:
+        package = models_dir / "pytorch" / kind / "torch"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(f"kind = {kind!r}\n", encoding="utf-8")
+
+
+def _kinds_left(models_dir: Path) -> list[str]:
+    return sorted(folder.name for folder in (models_dir / "pytorch").glob("*"))
+
+
+@pytest.mark.parametrize("card", [_RX_9070, _RTX_4060])
+def test_a_card_gets_the_build_for_its_maker(installed: set[str], tmp_path: Path, card: HardwareProfile) -> None:
+    job = pytorch_job(tmp_path, card, MagicMock())
+
+    assert job is not None and not job.done
+    assert job.target == tmp_path / "pytorch" / card.kind
+    assert 1_900_000_000 < job.total_bytes < 2_300_000_000
+
+
+@pytest.mark.parametrize("card", [_RX_6600, _GTX_1080, _NO_CARD, None])
+def test_nothing_is_downloaded_for_a_card_pytorch_has_no_code_for(
+    installed: set[str], tmp_path: Path, card: HardwareProfile | None,
+) -> None:
+    assert pytorch_job(tmp_path, card, MagicMock()) is None
+    assert can_run_pytorch(card) is False
+
+
+def test_nothing_is_downloaded_where_skrybs_install_brought_a_pytorch_that_runs_on_the_card(installed: set[str], tmp_path: Path) -> None:
+    installed.add(_RX_9070.device_name)
+
+    assert pytorch_job(tmp_path, _RX_9070, MagicMock()) is None
+    assert can_run_pytorch(_RX_9070) is True
+
+
+def test_a_downloaded_one_is_kept_in_use_though_it_now_counts_as_installed(installed: set[str], tmp_path: Path) -> None:
+    _downloaded(tmp_path, "amd_rocm")
+    installed.add(_RX_9070.device_name)
+
+    job = pytorch_job(tmp_path, _RX_9070, MagicMock())
+
+    assert job is not None and job.done
+
+
+def test_another_python_than_setups_never_downloads_it(monkeypatch: pytest.MonkeyPatch, installed: set[str], tmp_path: Path) -> None:
+    monkeypatch.setattr(pytorch_files, "_FOR_THIS_PYTHON", False)
+
+    assert pytorch_job(tmp_path, _RX_9070, MagicMock()) is None
+    assert can_run_pytorch(_RX_9070) is False
+
+
+def test_an_import_finds_the_downloaded_one_first_from_the_moment_it_is_there(tmp_path: Path) -> None:
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+    importlib.util.find_spec("torch")
+    _downloaded(tmp_path, "amd_rocm", "nvidia_cuda")
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+
+    folder = tmp_path / "pytorch" / "amd_rocm"
+    importlib.invalidate_caches()
+    assert [entry for entry in sys.path if str(tmp_path) in entry] == [str(folder)]
+    assert sys.path[0] == str(folder)
+
+
+def test_the_finished_download_is_used_without_a_restart(tmp_path: Path) -> None:
+    _downloaded(tmp_path, "amd_rocm")
+    job = pytorch_job(tmp_path, _RX_9070, MagicMock())
+    assert job is not None
+
+    job.run(lambda _done, _total: None, MagicMock(), MagicMock())
+
+    assert sys.path[0] == str(tmp_path / "pytorch" / "amd_rocm")
+
+
+@pytest.mark.parametrize(("card", "needed", "left"), [
+    (_RX_9070, False, []),
+    (_NO_CARD, False, []),
+    (_RX_9070, True, ["amd_rocm", "downloads"]),
+    (_RTX_4060, True, ["downloads", "nvidia_cuda"]),            # the card was swapped
+    (_NO_CARD, True, ["amd_rocm", "downloads", "nvidia_cuda"]),  # the card is out for now
+    (None, True, ["amd_rocm", "downloads", "nvidia_cuda"]),
+])
+def test_what_no_model_and_no_card_needs_is_deleted(tmp_path: Path, card: HardwareProfile | None, needed: bool, left: list[str]) -> None:
+    _downloaded(tmp_path, "amd_rocm", "nvidia_cuda")
+    (tmp_path / "pytorch" / "downloads").mkdir()  # one that was paused
+
+    delete_unneeded_pytorch(tmp_path, card, needed)
+
+    assert _kinds_left(tmp_path) == left
+    assert [folder.name for folder in tmp_path.iterdir()] == (["pytorch"] if left else [])
+
+
+def test_a_pc_that_never_downloaded_it_has_nothing_to_delete(tmp_path: Path) -> None:
+    delete_unneeded_pytorch(tmp_path, _RX_9070, needed=False)
+    delete_unneeded_pytorch(tmp_path, _RX_9070, needed=True)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_files_are_those_of_the_pytorch_in_the_requirements() -> None:
+    listed = {kind: " ".join(file["url"] for file in files) for kind, files in json.loads(FILES.read_text(encoding="utf-8")).items()}
+    amd = (_REPO / "requirements-amd.txt").read_text(encoding="utf-8")
+    nvidia = (_REPO / "requirements-nvidia.txt").read_text(encoding="utf-8")
+
+    for package, version in re.findall(r"^(torch|torchaudio|rocm|rocm-sdk-core|rocm-sdk-libraries-custom)==(\S+)$", amd, re.MULTILINE):
+        assert f"/{package.replace('-', '_')}-{version.replace('+', '%2B')}" in listed["amd_rocm"]
+    index = re.search(r"^--extra-index-url \S+/(cu\d+)$", nvidia, re.MULTILINE)
+    assert index is not None and re.search(rf"/{index[1]}/torch-[\d.]+%2B{index[1]}-cp312-cp312-win_amd64\.whl", listed["nvidia_cuda"])
+
+
+def test_every_file_can_be_fetched_and_checked() -> None:
+    for files in json.loads(FILES.read_text(encoding="utf-8")).values():
+        assert len({file["url"] for file in files}) == len(files)
+        for file in files:
+            assert file["url"].startswith("https://") and file["size"] > 1_000
+            assert re.fullmatch(r"[0-9a-f]{64}", file["sha256"])
+            # A build for another Python or system can't be imported.
+            assert re.search(r"(-none-any|-win_amd64)\.whl$|\.tar\.gz$", file["url"])
+            assert not re.search(r"-cp3(?!12-|\d+-abi3-)", file["url"])

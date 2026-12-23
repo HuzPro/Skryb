@@ -44,7 +44,7 @@ def model_supports_streaming(
     flip - no edits here.
     """
     return any(
-        d.supports_streaming and d.engine_id in model.compatible_engines
+        d.supports_streaming and d.available and d.engine_id in model.compatible_engines
         for d in descriptors
     )
 

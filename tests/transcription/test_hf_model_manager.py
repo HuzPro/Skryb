@@ -1,8 +1,12 @@
 import json
 import os
+import shutil
 import stat
 import sys
+import threading
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -11,7 +15,9 @@ from tests.fakes.config import FakeConfig
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.links import move_behind_a_link
 from skryb.core.exceptions import LicenseNotAcceptedError
+from skryb.downloads.archives import Archive, ArchivesJob
 from skryb.downloads.hf_repo_resolver import ResolvedFile, ResolvedRepo
+from skryb.downloads.model_download_job import ModelDownloadError
 from skryb.transcription.hf_model_manager import HuggingFaceModelManager
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription import license_policy as license_policy_module
@@ -61,6 +67,7 @@ def _make_manager(
     resolver: MagicMock | None = None,
     models: dict[str, ModelInfo] | None = None,
     license_policy: LicensePolicy | None = None,
+    pytorch: ArchivesJob | None = None,
 ) -> HuggingFaceModelManager:
     return HuggingFaceModelManager(
         models_dir=tmp_path,
@@ -69,6 +76,7 @@ def _make_manager(
         file_downloader=MagicMock(),
         models=models or {_NEMO_MODEL.name: _NEMO_MODEL},
         license_policy=license_policy or AllowAllLicensePolicy(),
+        pytorch=lambda: pytorch,
     )
 
 
@@ -617,3 +625,70 @@ class TestLicenceGatedDownload:
         manager.download(_NEMO_MODEL.name)
 
         assert download_manager.enqueue.called is True
+
+
+class TestAModelThatRunsOnPytorch:
+    _LIVE = replace(_NEMO_MODEL, size_mb=2470, needs_pytorch=True)
+
+    def _pytorch(self, tmp_path: Path, *, here: bool) -> ArchivesJob:
+        target = tmp_path / "pytorch" / "amd_rocm"
+        if here:
+            (target / "torch").mkdir(parents=True)
+            (target / "torch" / "__init__.py").touch()
+        files = (Archive("https://example.org/torch.whl", 821_065_907, "a" * 64), Archive("https://example.org/rocm.whl", 1_134_758_140, "b" * 64))
+        return ArchivesJob("pytorch", files, target, "torch/__init__.py", MagicMock())
+
+    def _manager(self, tmp_path: Path, pytorch: ArchivesJob | None, downloads: MagicMock | None = None) -> HuggingFaceModelManager:
+        resolver = MagicMock()
+        resolver.resolve.return_value = ResolvedRepo("example/nemo", "abc123", [ResolvedFile("parakeet.nemo", 2_470_000_000, "https://example.org/nemo")])
+        return _make_manager(
+            tmp_path, models={self._LIVE.name: self._LIVE, _PINNED_MODEL.name: _PINNED_MODEL},
+            pytorch=pytorch, download_manager=downloads, resolver=resolver,
+        )
+
+    @pytest.mark.parametrize(("model_here", "pytorch_here", "installed"), [(True, True, True), (True, False, False), (False, True, False)])
+    def test_it_is_installed_once_its_files_and_pytorch_are_both_here(self, tmp_path, model_here, pytorch_here, installed) -> None:
+        if model_here:
+            _write_nemo_snapshot(tmp_path)
+
+        assert self._manager(tmp_path, self._pytorch(tmp_path, here=pytorch_here)).is_installed(self._LIVE.name) is installed
+
+    def test_where_no_pytorch_has_to_be_fetched_its_own_files_are_enough(self, tmp_path: Path) -> None:
+        _write_nemo_snapshot(tmp_path)
+        manager = self._manager(tmp_path, None)
+
+        assert manager.is_installed(self._LIVE.name) is True
+        assert [info.display_size for info in manager.list_models()] == ["2.5 GB", "10 MB"]
+
+    def test_the_size_shown_counts_pytorch_while_it_still_has_to_come(self, tmp_path: Path) -> None:
+        missing, here = (self._manager(tmp_path, self._pytorch(tmp_path, here=here)).list_models() for here in (False, True))
+
+        assert [info.display_size for info in missing] == ["4.4 GB", "10 MB"]
+        assert [info.display_size for info in here] == ["2.5 GB", "10 MB"]
+
+    @pytest.mark.parametrize("pytorch_here", [True, False])
+    def test_one_download_with_one_bar_brings_both(self, tmp_path: Path, pytorch_here: bool) -> None:
+        downloads = MagicMock()
+        self._manager(tmp_path, self._pytorch(tmp_path, here=pytorch_here), downloads).download(self._LIVE.name)
+
+        job = downloads.enqueue.call_args.args[0]
+        assert job.job_id == self._LIVE.name
+        # The same either way, or the bar of a download that goes on after a pause would jump.
+        assert job.total_bytes == 2_470_000_000 + 821_065_907 + 1_134_758_140
+
+    def test_a_disk_with_room_for_the_model_but_not_for_pytorch_is_told_before_anything_is_fetched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(shutil, "disk_usage", lambda _folder: SimpleNamespace(free=8_000_000_000))
+        downloads = MagicMock()
+        downloads.others_to_come.return_value = 0
+        self._manager(tmp_path, self._pytorch(tmp_path, here=False), downloads).download(self._LIVE.name)
+
+        with pytest.raises(ModelDownloadError, match=r"You need 8\.4 GB free for this, and there's 8\.0 GB at"):
+            downloads.enqueue.call_args.args[0].run(lambda _done, _total: None, threading.Event(), threading.Event())
+
+    def test_any_other_model_comes_without_it(self, tmp_path: Path) -> None:
+        downloads = MagicMock()
+        self._manager(tmp_path, self._pytorch(tmp_path, here=False), downloads).download(_PINNED_MODEL.name)
+
+        assert downloads.enqueue.call_args.args[0].total_bytes == 2_470_000_000
