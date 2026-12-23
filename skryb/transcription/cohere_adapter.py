@@ -17,9 +17,10 @@ import numpy as np
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.meetings.silero import WINDOW, Silero
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.cohere_writer import MOST_WRITTEN, CohereWriter
 from skryb.transcription.cohere_pack import pack
+from skryb.transcription.cohere_writer import MOST_WRITTEN, CohereWriter
 from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, load_packed, read_pack
+from skryb.transcription.cuts import mended
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.qwen3_asr_adapter import fold_loops, new_token_budget
@@ -115,17 +116,22 @@ class CohereAdapter(TranscriptionEngine):
         if self._engine is None:
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         started_at = time.monotonic()
+        so_far = so_far or TextSoFar()
         parts = split_at_pauses(audio.data, _LONGEST_SECONDS * _SAMPLE_RATE)
-        texts = map(self._writer.text, self._read_on(parts, clean, so_far or TextSoFar()))
+        across = lambda around, at: "".join(self._texts([around], clean, so_far, at))
+        texts = mended(self._texts(parts, clean, so_far), parts, across)
         between = "" if self._language in _WITHOUT_SPACES else " "
         return TranscriptionResult(
             text=fold_loops(between.join(filter(None, texts))), language=self._language or "en", language_probability=0.0,
             transcription_seconds=time.monotonic() - started_at,
         )
 
-    def _read_on(self, parts: list[np.ndarray], clean: bool, so_far: TextSoFar) -> "Iterator[list[int]]":
+    def _texts(self, parts: list[np.ndarray], clean: bool, so_far: TextSoFar, first: int = 0) -> list[str]:
+        return [self._writer.text(tokens) for tokens in self._read_on(parts, clean, so_far, first)]
+
+    def _read_on(self, parts: list[np.ndarray], clean: bool, so_far: TextSoFar, first: int) -> "Iterator[list[int]]":
         """Each part's tokens. Only the last part still grows, and what it came out as is the draft of the next reading."""
-        for at, part in enumerate(parts):
+        for at, part in enumerate(parts, first):
             if so_far.drop.value:
                 return
             # It can change in loudness as a whole, so one sample in 100 shows whether it is still the same.

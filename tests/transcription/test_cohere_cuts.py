@@ -1,0 +1,54 @@
+"""Cohere Transcribe reads a long recording in parts and ends each like a finished text. The whole still reads on as it was said."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription.cohere_adapter import CohereAdapter
+from skryb.transcription.work_ahead import TextSoFar
+
+_RATE = 16_000
+_SECONDS = 100  # cut after 31, 62 and 93 of them: behind a comma, inside a sentence and at the end of one
+_SAID = [("W" if at % 3 == 0 else "w") + str(at) + (",", "", ".")[at % 3] for at in range(_SECONDS - 1)] + ["end."]
+
+
+class _Listener(CohereAdapter):
+    """Hears one word in every second, and begins and ends whatever it hears like a finished text."""
+
+    def __init__(self) -> None:
+        super().__init__(Path("not read"), "en")
+        self._engine, self._writer = SimpleNamespace(), SimpleNamespace(names=(), text=self._text)
+        self.read: list[int] = []  # the seconds of every sound it was given
+
+    def load_model(self) -> None:
+        """It is there from the start."""
+
+    def _tokens(self, samples: np.ndarray, *_: object) -> list[int]:
+        self.read.append(samples.size // _RATE)
+        return [round(float(loudness) * 1000) - 1 for loudness in samples[::_RATE]]
+
+    def _text(self, tokens: list[int]) -> str:
+        text = " ".join(_SAID[at] for at in tokens)
+        return text[:1].upper() + text[1:].rstrip(".,") + "."
+
+
+def _spoken(seconds: int = _SECONDS) -> AudioSegment:
+    """How loud a second is says which word it holds, and it ends in a pause."""
+    words = np.repeat(np.arange(1, seconds + 1, dtype=np.float32) / 1000, _RATE).reshape(-1, _RATE)
+    words[:, -_RATE // 10:] = 0
+    return AudioSegment(words.ravel(), _RATE)
+
+
+def test_the_marks_and_capitals_at_the_cuts_are_the_ones_of_the_whole_sentence() -> None:
+    assert _Listener().transcribe(_spoken()).text == " ".join(_SAID)
+
+
+def test_read_along_the_text_is_the_same_and_nothing_finished_is_read_twice() -> None:
+    listener, so_far = _Listener(), TextSoFar()
+
+    texts = [listener.transcribe(_spoken(seconds), so_far).text for seconds in (20, 36, 68, _SECONDS, _SECONDS)]
+
+    assert texts == [_Listener().transcribe(_spoken(seconds)).text for seconds in (20, 36, 68, _SECONDS, _SECONDS)]
+    assert listener.read == [20, 31, 5, 10, 31, 6, 10, 31, 7, 10]
