@@ -160,6 +160,8 @@ class EventHub:
         self._publish_app()
 
     def _on_engine_event(self, event: DomainEvent) -> None:
+        if not event.model_name and self._engine["loading"]:
+            return  # how the old model is doing says nothing about the one that loads in its place
         model = event.model_name or self._engine["model"]
         if isinstance(event, EngineLoadStartedEvent):
             self._set_engine(loading=True, ready=False, error=None, model=model)

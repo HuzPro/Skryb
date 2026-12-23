@@ -10,6 +10,7 @@ import pytest
 from skryb.core.events import (
     EngineLoadCompletedEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     TranscriptionFailedEvent,
 )
 from skryb.core.state_machine import AppState, AppStateMachine
@@ -341,6 +342,23 @@ class TestAModelThatCannotComeBack:
 
         assert desk.typed.outputs == [SAID]
         assert [type(event) for event in desk.said_about_the_model()] == [EngineLoadFailedEvent, EngineLoadCompletedEvent]
+
+    def test_that_says_nothing_about_another_model_that_is_loading_in_its_place(self, desk: Desk) -> None:
+        loading = {"loading": True, "ready": False, "error": None, "model": "parakeet-ultra"}
+        desk.events.publish(EngineLoadStartedEvent(model_name="parakeet-ultra"))
+
+        desk.dictate()
+        assert len(desk.said_about_the_model()) == 1
+        assert desk.window.engine_status() == loading
+
+        desk.model.trouble = None
+        desk.dictate()
+        assert len(desk.said_about_the_model()) == 2
+        assert desk.window.engine_status() == loading
+
+        desk.events.publish(EngineLoadCompletedEvent(model_name="parakeet-ultra"))
+        assert desk.window.engine_status() == {**loading, "loading": False, "ready": True}
+        desk.chime.play_ready.assert_called_once_with()
 
     def test_another_model_picked_in_its_place_works_and_nothing_more_is_said_about_the_old_one(self, desk: Desk) -> None:
         desk.dictate()

@@ -17,7 +17,7 @@ import pytest
 from tests.fakes.installs import without_openvino
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.ui.rig import GATED, GATED_LICENCE, NEMOTRON, PARAKEET, QWEN, Rig, add_gated_model
-from skryb.core.events import DownloadProgressEvent
+from skryb.core.events import DownloadProgressEvent, EngineLoadCompletedEvent, EngineLoadFailedEvent, EngineLoadStartedEvent
 from skryb.core.release_update import UpdateStatus
 from skryb.transcription import engine_factory
 from skryb.core.state_machine import AppState
@@ -225,6 +225,30 @@ def test_a_gated_model_is_refused_until_its_licence_is_accepted_then_it_loads(ma
     assert rig.call("GET", "/api/app")[1]["engine"] == {
         "loading": False, "ready": True, "error": None, "model": GATED, "device": None, "device_note": None,
     }
+
+
+@pytest.mark.parametrize("old_model", [EngineLoadFailedEvent(error="Not enough graphics memory."), EngineLoadCompletedEvent()])
+def test_what_is_saved_with_another_model_takes_effect_with_it_however_the_old_one_does_meanwhile(
+    make_rig, old_model: EngineLoadFailedEvent | EngineLoadCompletedEvent,
+) -> None:
+    rig = make_rig(installed=(PARAKEET, QWEN))
+    saved_too_soon: list[object] = []
+
+    def dictate_with_the_old_model(_event: EngineLoadStartedEvent) -> None:
+        rig.bus.publish(old_model)
+        saved_too_soon.extend(rig.saved)
+
+    rig.bus.subscribe(EngineLoadStartedEvent, dictate_with_the_old_model)
+    settings = _settings(rig)
+    settings["model_size"], settings["output_mode"] = QWEN, "clipboard_only"
+
+    status, reply = rig.call("PUT", "/api/settings", settings)
+
+    assert (status, reply["engine_reload_started"]) == (200, True)
+    assert saved_too_soon == []
+    assert [changes.output_changed for changes in rig.saved] == [True]
+    engine = rig.call("GET", "/api/app")[1]["engine"]
+    assert (engine["model"], engine["ready"], engine["error"]) == (QWEN, True, None)
 
 
 def test_an_unknown_licence_cannot_be_accepted(rig: Rig) -> None:

@@ -136,7 +136,8 @@ class EngineReadyBeeper:
     flips the state machine ``LOADING -> IDLE`` (and publishes no completion
     event), while a model hot-swap publishes :class:`EngineLoadCompletedEvent`
     (and changes no state). Failed loads settle via ``ERROR -> IDLE``, so they
-    never ding.
+    never ding. Nor does a model that is back after a rest, which can be in the
+    middle of a meeting.
     """
 
     def __init__(self, event_bus: EventBus, player: ReadyCuePlayer) -> None:
@@ -155,4 +156,5 @@ class EngineReadyBeeper:
         )
 
     def _on_load_completed(self, event: EngineLoadCompletedEvent) -> None:
-        self._player.play_ready()
+        if event.model_name:
+            self._player.play_ready()

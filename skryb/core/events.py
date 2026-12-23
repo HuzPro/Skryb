@@ -185,12 +185,12 @@ class EngineLoadStartedEvent(DomainEvent):
 
 @dataclass(frozen=True)
 class EngineLoadCompletedEvent(DomainEvent):
-    model_name: str = ""
+    model_name: str = ""  # empty for the model already in use, which is back after a rest it couldn't end at first
 
 
 @dataclass(frozen=True)
 class EngineLoadFailedEvent(DomainEvent):
-    model_name: str = ""
+    model_name: str = ""  # empty for the model already in use, which couldn't come back from its rest
     error: str = ""
 
 

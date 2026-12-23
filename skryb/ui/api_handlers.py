@@ -280,11 +280,13 @@ class _ApplyOnceLoaded(EngineEventListener):
         return None
 
     def on_engine_load_completed(self, event: EngineLoadCompletedEvent) -> None:
-        self._service.unsubscribe_engine(self)
-        self._apply(self._changes)
+        if event.model_name:
+            self._service.unsubscribe_engine(self)
+            self._apply(self._changes)
 
     def on_engine_load_failed(self, event: EngineLoadFailedEvent) -> None:
-        self._service.unsubscribe_engine(self)
+        if event.model_name:
+            self._service.unsubscribe_engine(self)
 
 
 class CoreApi:

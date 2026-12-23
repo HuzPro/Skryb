@@ -408,12 +408,22 @@ class SystemTrayApp:
         if self._icon is not None:
             self._show(self._state_machine.state)
 
-    def _handle_model_change_completed(self, _event: EngineLoadCompletedEvent) -> None:
+    def _handle_model_change_completed(self, event: EngineLoadCompletedEvent) -> None:
+        if self._is_about_the_old_model(event):
+            return
+        if not event.model_name:
+            self._error_sticky = False  # the model in use is there again
         self._changing_model = False
         if self._icon is not None and not self._error_sticky:
             self._show(self._state_machine.state)
 
+    def _is_about_the_old_model(self, event: EngineLoadCompletedEvent | EngineLoadFailedEvent) -> bool:
+        """While another model loads in its place, how the old one is doing is no news."""
+        return self._changing_model and not event.model_name
+
     def _handle_engine_load_failed(self, event: EngineLoadFailedEvent) -> None:
+        if self._is_about_the_old_model(event):
+            return
         self._changing_model = False
         message = f"The model didn't load. {event.error}"
         self._pending_engine_failure = message

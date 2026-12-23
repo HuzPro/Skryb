@@ -661,6 +661,29 @@ class TestChangingTheModel:
 
         assert shown() == (AppState.ERROR, "Something went wrong")
 
+    def test_an_old_model_that_cannot_come_back_from_its_rest_says_nothing_about_the_new_one(self):
+        app, publish, shown = self._build_app_with_icon()
+        publish(EngineLoadStartedEvent(model_name="parakeet-ultra"))
+
+        publish(EngineLoadFailedEvent(error="Not enough graphics memory."))
+        assert shown() == self._LOADING
+        app._icon.notify.assert_not_called()
+
+        publish(EngineLoadCompletedEvent())
+        assert shown() == self._LOADING
+
+        publish(EngineLoadCompletedEvent(model_name="parakeet-ultra"))
+        assert shown() == (AppState.IDLE, "Ready")
+
+    def test_the_icon_is_as_always_once_the_model_in_use_is_back_from_a_rest_it_could_not_end(self):
+        _app, publish, shown = self._build_app_with_icon()
+        publish(EngineLoadFailedEvent(error="Not enough graphics memory."))
+        assert shown() == (AppState.ERROR, "Something went wrong")
+
+        publish(EngineLoadCompletedEvent())
+
+        assert shown() == (AppState.IDLE, "Ready")
+
     def test_a_model_change_before_the_icon_is_up_is_no_problem(self):
         app = _build_app()
 
