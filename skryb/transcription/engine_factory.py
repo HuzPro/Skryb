@@ -319,7 +319,19 @@ def _build_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
 def _build_openvino_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
     from skryb.transcription.openvino_qwen3_asr_adapter import OpenVinoQwen3AsrAdapter
 
-    return OpenVinoQwen3AsrAdapter(spec.model_dir, spec.repo_id, spec.revision, language=spec.language)
+    return OpenVinoQwen3AsrAdapter(
+        spec.model_dir, spec.repo_id, spec.revision, language=spec.language, draft_engine=_phonon_drafter(spec.model_dir),
+    )
+
+
+def _phonon_drafter(model_dir: Path) -> TranscriptionEngine | None:
+    """Phonon to guess a larger model's text on the NPU, at one length to keep it at 0.45 GB; None when it isn't downloaded."""
+    from skryb.transcription.openvino_parakeet_adapter import FIRST_BUCKET_FRAMES, OpenVinoParakeetAdapter
+
+    phonon = PHONON2_MODELS["phonon-2.5-english"]
+    if not repo_has_loadable_snapshot(model_dir / f"models--{phonon.repo_id.replace('/', '--')}", phonon.revision):
+        return None
+    return OpenVinoParakeetAdapter(model_dir, phonon.repo_id, lengths=(FIRST_BUCKET_FRAMES,))
 
 
 def selectable_engine_ids(

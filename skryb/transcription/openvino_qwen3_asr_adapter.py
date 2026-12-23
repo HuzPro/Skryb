@@ -6,10 +6,10 @@ the NPU plugin's own LLM pipeline (NPUW), which keeps the K/V cache on the devic
 ``snapshots/<sha>/.openvino``, and compiled once into OpenVINO's cache beside them.
 
 A decoder pass reads all 1.7 GB of weights whether it checks one token or sixteen, so decoding is
-speculative: when another engine has already transcribed the clip (Phonon, for dictation on this machine)
-its text is the draft, each pass checks up to ``PASS_WIDTH`` drafted tokens, and the ones the decoder would
-have written itself are kept. The text is exactly what greedy decoding gives; the draft only saves passes.
-On a Core 5 320 a 10 s clip takes about 0.6 s this way against 2.5 s token by token, and 9 s through
+speculative: a smaller engine (Phonon, or in a meeting whatever dictation runs) transcribes the clip while this
+one encodes it, its text is the draft, each pass checks up to ``PASS_WIDTH`` drafted tokens, and the ones the
+decoder would have written itself are kept. The text is exactly what greedy decoding gives; the draft only saves
+passes. On a Core 5 320 a 10 s clip takes about 0.6 s this way against 2.5 s token by token, and 9 s through
 transformers on the CPU.
 
 Without an NPU, or when the NPU refuses the decoder, computes something else than the CPU or stops working
@@ -82,17 +82,24 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
 
     *name* is the model's name in what the engine tells the user, such as which device it ended up on.
 
-    *drafter*, when set, transcribes the same clip with another engine; its text drafts English decodes.
+    *drafter*, when set, transcribes the same clip with another engine; its text drafts English decodes. When it
+    isn't set by then, *draft_engine* loads behind the model, or behind the first English clip where dictation
+    started in another language, and becomes the drafter.
     """
 
     name = "Qwen3-ASR"
 
-    def __init__(self, model_dir: Path, repo_id: str, revision: str = "", language: str = "en") -> None:
+    def __init__(
+        self, model_dir: Path, repo_id: str, revision: str = "", language: str = "en",
+        draft_engine: TranscriptionEngine | None = None,
+    ) -> None:
         self._model_dir = model_dir
         self._repo_id = repo_id
         self._revision = revision
         self._language = language if language in LANGUAGE_NAMES else "en"
         self.drafter: Callable[[AudioSegment], str] | None = None
+        self._draft_engine = draft_engine
+        self._drafter_asked_for = False
         self._encoder: object = None
         self._decoder: _Decoder | None = None
         self._embedding: np.ndarray | None = None
@@ -138,6 +145,24 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         for stale in _STALE_CACHE_DIRECTORY_NAMES:
             delete_cache_directory(files / stale)
         _delete_graph(files / REPLACED_DECODER_FILENAME)
+        if self._language == "en":
+            self._ask_for_drafter()
+
+    def _ask_for_drafter(self) -> None:
+        # On the CPU a pass costs more the more tokens it checks, and the smaller engine takes as long as it saves.
+        if self._draft_engine is None or self.drafter is not None or self._drafter_asked_for or self._device == CPU:
+            return
+        self._drafter_asked_for = True
+        threading.Thread(target=self._bring_up_drafter, daemon=True, name="drafter").start()
+
+    def _bring_up_drafter(self) -> None:
+        """Dictation doesn't wait for this: until it is up, a pass writes one token."""
+        try:
+            self._draft_engine.load_model()
+        except Exception:  # noqa: BLE001 - a draft only saves time
+            _logger.warning("The drafting engine did not load, so %s writes token by token", self.name, exc_info=True)
+        else:
+            self.drafter = lambda clip: self._draft_engine.transcribe(clip).text
 
     def _bring_up(self) -> None:
         """Both graphs, each on the first device that takes it and computes what the CPU does."""
@@ -190,6 +215,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _word_scores(self, decoder: object, device: str) -> np.ndarray:
         """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used."""
         run = _Decoder(decoder, on_npu=device == NPU)
+        run.start_over()
         prompt, drafted = (self._embeds(ids) for ids in (list(range(100, 160)), list(range(200, 200 + PASS_WIDTH))))
         return np.concatenate([run.scores(prompt, 0)[-1:], run.scores(drafted, len(prompt))[-PASS_WIDTH:]])
 
@@ -215,6 +241,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         if audio.sample_rate != _SAMPLE_RATE:
             raise TranscriptionError(f"{self.name} needs {_SAMPLE_RATE} Hz audio, got {audio.sample_rate}")
+        if language == "en":
+            self._ask_for_drafter()
         started_at = time.monotonic()
         samples = np.ascontiguousarray(audio.data, dtype=np.float32)
         with self._lock:
@@ -248,11 +276,13 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         return " ".join(part for part in (self._transcribe_piece(p, context, language) for p in pieces) if part)
 
     def _transcribe_piece(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
-        prefix, suffix = (self._ids(text) for text in self._prompt(context, language))
-        prompt = np.concatenate([self._embeds(prefix), self._audio(samples), self._embeds(suffix)])
-        draft = self._draft(samples, language)
-        budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
-        tokens = self._decoder.decode(prompt, draft, self._embeds, budget, self._eos)
+        # The draft is written while the encoder and the prompt run, so it costs next to no wait.
+        with ThreadPoolExecutor(1) as beside:
+            drafting = beside.submit(self._draft, samples, language)
+            prefix, suffix = (self._ids(text) for text in self._prompt(context, language))
+            prompt = np.concatenate([self._embeds(prefix), self._audio(samples), self._embeds(suffix)])
+            budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
+            tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos)
         return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
 
     def _prompt(self, context: str | None, language: str | None) -> tuple[str, str]:
@@ -303,6 +333,10 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             self._encoder = None
             self._decoder = None
             self._embedding = None
+            self.drafter = None
+            self._drafter_asked_for = False
+        if self._draft_engine is not None:
+            self._draft_engine.dispose()
 
 
 class _Decoder:
@@ -322,15 +356,15 @@ class _Decoder:
         self._mask = np.zeros(0, np.int64)
 
     def decode(
-        self, prompt: np.ndarray, draft_ids: list[int], embeds: Callable[[list[int]], np.ndarray], budget: int,
-        eos: tuple[int, ...],
+        self, prompt: np.ndarray, drafted: Callable[[], list[int]], embeds: Callable[[list[int]], np.ndarray],
+        budget: int, eos: tuple[int, ...],
     ) -> list[int]:
-        draft = Draft(draft_ids + [eos[-1]] if draft_ids else [])
+        """What greedy decoding writes after *prompt*; *drafted* is asked for its guess once the prompt is in."""
+        self.start_over()
         # The draft starts after the prompt: NPUW fails when a rejected draft is cut back out of the prompt's chunk.
-        self._request.reset_state()
-        self._cache_len = 0
-        self._mask = np.zeros(0, np.int64)
         rows = self.scores(prompt, 0)[-1:]
+        guess = drafted()
+        draft = Draft(guess + [eos[-1]] if guess else [])
         kept, proposal, tokens = len(prompt), [], []
         while True:
             accepted = 0
@@ -349,6 +383,11 @@ class _Decoder:
             feed = [new[-1]] + proposal
             rows = self.scores(embeds(feed), kept)[-len(feed):]
             kept += 1
+
+    def start_over(self) -> None:
+        self._request.reset_state()
+        self._cache_len = 0
+        self._mask = np.zeros(0, np.int64)
 
     def scores(self, embeds: np.ndarray, start: int) -> np.ndarray:
         """A score for every word piece after each of *embeds*, which go in at position *start*."""

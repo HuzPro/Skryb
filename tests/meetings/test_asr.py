@@ -127,7 +127,12 @@ class FakeDraftingQwen(FakeQwen):
     def __init__(self) -> None:
         super().__init__("own copy")
         self.drafter = None
+        self.had_a_drafter_when_it_loaded = False
         self.drafts: list[str] = []
+
+    def load_model(self) -> None:
+        super().load_model()
+        self.had_a_drafter_when_it_loaded = self.drafter is not None
 
     def transcribe_prompted(self, audio: AudioSegment, context: str | None, language: str | None) -> TranscriptionResult:
         self.drafts.append(self.drafter(audio))
@@ -147,6 +152,15 @@ def test_a_meetings_own_npu_engine_drafts_each_clip_with_dictations_engine_in_it
 
     assert text == "own copy"
     assert own.drafts == ["dictated"]
+
+
+def test_a_meetings_own_npu_engine_knows_its_drafter_before_it_loads_so_it_loads_none_of_its_own() -> None:
+    own = FakeDraftingQwen()
+    models, _ = _models(FakeParakeet(), own=own)
+
+    models.speaker_labeller()
+
+    assert own.had_a_drafter_when_it_loaded
 
 
 @pytest.mark.parametrize("setting", ["en", "ur", "auto", "klingon", "", "AR"])

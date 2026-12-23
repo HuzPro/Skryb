@@ -224,10 +224,11 @@ class MeetingModels:
     def _own_engine(self) -> PromptedTranscriber:
         if self._own is None:
             engine = self._build_asr()
-            engine.load_model()
-            # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that.
+            # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
+            # before it loads, or it would load an engine of its own for the drafts.
             if hasattr(engine, "drafter"):
                 engine.drafter = self._dictation_draft
+            engine.load_model()
             self._own = engine
             _logger.info("Loaded %s for the meeting: dictation uses another model.", "Jais-ASR" if self._jais else "Qwen3-ASR")
         assert isinstance(self._own, PromptedTranscriber)

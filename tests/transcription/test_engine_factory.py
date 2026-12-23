@@ -127,6 +127,47 @@ class TestTheNpuEngine:
         assert engine.is_model_loaded() is False
 
 
+class TestPhononDraftsForQwenOnAnNpu:
+    """On an Intel NPU a pass of Qwen costs the same for one word piece or sixteen, so a guess of its text saves most passes."""
+
+    @staticmethod
+    def _qwen(models_dir: Path) -> object:
+        from skryb.transcription.engine_registry import EngineSpec
+
+        info = get_model_info("qwen3-asr-1.7b")
+        return build_engine_registry().build("openvino_qwen3_asr", EngineSpec(
+            model_name=info.name, repo_id=info.repo_id, device="cpu", language="en", beam_size=1,
+            model_dir=models_dir, revision=info.revision,
+        ))
+
+    @staticmethod
+    def _download_phonon(models_dir: Path, revision: str) -> None:
+        repo = models_dir / "models--FermionResearch--Phonon-2.5-English"
+        (repo / "snapshots" / revision).mkdir(parents=True)
+        (repo / "snapshots" / revision / "phonon-2.5-en.bps.tar.zst").write_bytes(b"packed")
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_text(revision)
+
+    def test_a_downloaded_phonon_guesses_the_text_of_every_qwen_dictation_at_one_length_of_ten_seconds(
+        self, tmp_path: Path,
+    ) -> None:
+        from skryb.transcription.openvino_parakeet_adapter import OpenVinoParakeetAdapter
+
+        self._download_phonon(tmp_path, get_model_info("phonon-2.5-english").revision)
+
+        drafter = self._qwen(tmp_path)._draft_engine
+
+        assert isinstance(drafter, OpenVinoParakeetAdapter) and not drafter.is_model_loaded()
+        assert drafter._lengths == (1024,)
+
+    def test_without_phonon_or_with_another_version_of_it_qwen_runs_alone(self, tmp_path: Path) -> None:
+        assert self._qwen(tmp_path)._draft_engine is None
+
+        self._download_phonon(tmp_path, "0" * 40)
+
+        assert self._qwen(tmp_path)._draft_engine is None
+
+
 _TRANSFORMERS_LAYOUT_PARAKEETS = ["parakeet-ultra"]
 
 

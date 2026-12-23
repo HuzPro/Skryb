@@ -10,6 +10,8 @@ import json
 import logging
 import shutil
 import stat
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -24,11 +26,13 @@ from transformers.models.qwen3_asr.modeling_qwen3_asr import _get_feat_extract_o
 
 from skryb.recording.audio_segment import AudioSegment  # noqa: E402
 from skryb.transcription import openvino_qwen3_asr_adapter as adapter_module  # noqa: E402
+from skryb.transcription.engine import TranscriptionEngine  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_adapter import PASS_WIDTH, OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
 from skryb.transcription.openvino_graph import Safetensors, opset, widen_bf16  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, WINDOW_FRAMES, build_audio, build_decoder, window_tokens,
 )
+from skryb.transcription.result import TranscriptionResult  # noqa: E402
 from skryb.transcription.speculative_draft import Draft  # noqa: E402
 from skryb.transcription.whisper_features import log_mel_features  # noqa: E402
 
@@ -175,7 +179,7 @@ def test_the_int8_text_decoder_gives_transformers_logits_through_its_cache(snaps
 
 
 def _greedy(decoder: _Decoder, prompt: np.ndarray, embed, budget: int) -> list[int]:
-    return decoder.decode(prompt, [], embed, budget, _EOS)
+    return decoder.decode(prompt, list, embed, budget, _EOS)
 
 
 def _edited(tokens: list[int], rng: np.random.Generator) -> list[int]:
@@ -206,7 +210,7 @@ def test_drafted_decoding_writes_exactly_what_plain_greedy_decoding_writes_whate
     drafts = [plain, _edited(plain, rng), rng.integers(0, _VOCAB - 3, 60).tolist(), plain[:5], plain * 2, []]
 
     assert len(plain) > 20
-    assert all(decoder.decode(prompt, draft, embed, 80, _EOS) == plain for draft in drafts)
+    assert all(decoder.decode(prompt, lambda: draft, embed, 80, _EOS) == plain for draft in drafts)
 
 
 def test_the_processor_scores_only_the_last_words_of_a_prompt_and_scores_them_the_same(snapshot, decoder_graph) -> None:
@@ -296,7 +300,36 @@ class _WithAnNpu:
         if device == "NPU" and name in self._flips:
             _flip_the_sign_of_the_output(model)
         own_names = {name: value for name, value in (options or {}).items() if name.startswith("CACHE_")}
-        return self._core.compile_model(model, "CPU", own_names)
+        compiled = self._core.compile_model(model, "CPU", own_names)
+        return _LikeNpuw(compiled) if (name, device) == (DECODER_FILENAME, "NPU") else compiled
+
+
+class _LikeNpuw:
+    """The decoder the way the NPU's text pipeline runs it: the first position fed says where its memory now ends."""
+
+    def __init__(self, compiled: object) -> None:
+        self._compiled = compiled
+        self.passes = 0
+
+    def output(self, name: str) -> object:
+        return self._compiled.output(name)
+
+    def create_infer_request(self) -> "_LikeNpuw":
+        self._request = self._compiled.create_infer_request()
+        return self
+
+    def reset_state(self) -> None:
+        self._request.reset_state()
+        self._end, self._kept = 0, np.zeros(0, np.int64)
+
+    def infer(self, inputs: dict) -> object:
+        start, fed = int(inputs["position_ids"][0, 0]), inputs["position_ids"].shape[1]
+        assert inputs["attention_mask"].tolist() == [[1] * (start + fed)]
+        if start < self._end:
+            self._kept[start - self._end:] = 0
+        self._kept, self._end = np.append(self._kept, np.ones(fed, np.int64)), start + fed
+        self.passes += 1
+        return self._request.infer({**inputs, "attention_mask": self._kept[None]})
 
 
 def _flip_the_sign_of_the_output(model: object) -> None:
@@ -313,10 +346,12 @@ def _flip_the_sign_of_the_output(model: object) -> None:
 @pytest.fixture
 def engine_with_npu(models_dir, tmp_path, monkeypatch):
     """The engine on such a computer, compiling everything afresh."""
-    def build(**npu: tuple[str, ...]) -> tuple[OpenVinoQwen3AsrAdapter, _WithAnNpu]:
+    def build(
+        draft_engine: TranscriptionEngine | None = None, language: str = "en", **npu: tuple[str, ...],
+    ) -> tuple[OpenVinoQwen3AsrAdapter, _WithAnNpu]:
         computer = _WithAnNpu(**npu)
         monkeypatch.setattr(adapter_module, "import_openvino", lambda: computer)
-        return OpenVinoQwen3AsrAdapter(models_dir, _REPO), computer
+        return OpenVinoQwen3AsrAdapter(models_dir, _REPO, language=language, draft_engine=draft_engine), computer
 
     monkeypatch.setattr(adapter_module, "CACHE_DIRECTORY_NAME", tmp_path.name)
     return build
@@ -391,6 +426,111 @@ def test_a_drafter_changes_no_word_of_the_transcript_even_when_it_is_wrong_or_fa
 
     assert texts == [plain] * 4
     assert "draft transcript failed" in caplog.text
+
+
+class _SmallEngine(TranscriptionEngine):
+    """An engine to draft with: up once *ready* is set, and it writes *text* for every clip."""
+
+    def __init__(self, text: str = "w1 w2 w3 w4 w5") -> None:
+        self.ready = threading.Event()
+        self.asked_to_load = threading.Event()
+        self.heard: list[float] = []
+        self.disposed = False
+        self._text = text
+
+    def load_model(self) -> None:
+        self.asked_to_load.set()
+        self.ready.wait(20)
+
+    def is_model_loaded(self) -> bool:
+        return self.ready.is_set()
+
+    def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
+        self.heard.append(audio.duration_seconds)
+        return TranscriptionResult(text=self._text, language="en", language_probability=0.0, transcription_seconds=0.0)
+
+    def dispose(self) -> None:
+        self.disposed = True
+
+
+def _eventually(condition, seconds: float = 10.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize(("guess", "passes_left"), [("all of it right", 0.25), ("all of it wrong", 1.0)])
+def test_a_smaller_engine_loads_behind_qwen_on_the_npu_and_its_guess_saves_passes_without_changing_a_word(
+    engine, engine_with_npu, guess, passes_left,
+) -> None:
+    clip = AudioSegment(_speechlike(6.0, seed=11), 16000)
+    plain = engine.transcribe(clip).text
+    small = _SmallEngine(plain) if guess == "all of it right" else _SmallEngine()
+    qwen, _ = engine_with_npu(draft_engine=small)
+    qwen.load_model()
+    decoder = qwen._decoder._compiled
+
+    def passes() -> int:
+        before = decoder.passes
+        assert qwen.transcribe(clip).text == plain != ""
+        return decoder.passes - before
+
+    without = passes()
+    assert small.asked_to_load.wait(10) and small.heard == [], "dictation doesn't wait for the smaller engine"
+    small.ready.set()
+    _eventually(lambda: qwen.drafter is not None)
+
+    assert passes() <= passes_left * without
+    assert small.heard == [6.0] and qwen.encoder_device == "NPU"
+    qwen.dispose()
+    assert small.disposed
+
+
+@pytest.mark.parametrize("why", ["a meeting set its own drafter", "Hindi", "the processor runs Qwen"])
+def test_the_smaller_engine_is_not_loaded_where_its_guess_would_not_be_used_or_not_save_time(engine_with_npu, why) -> None:
+    small = _SmallEngine()
+    qwen, _ = engine_with_npu(
+        draft_engine=small, language="hi" if why == "Hindi" else "en",
+        refuses=(DECODER_FILENAME,) if why == "the processor runs Qwen" else (),
+    )
+    if why == "a meeting set its own drafter":
+        qwen.drafter = lambda clip: "w1"
+
+    qwen.load_model()
+
+    assert not small.asked_to_load.wait(0.2)
+
+
+def test_the_smaller_engine_loads_with_the_first_english_clip_after_starting_in_hindi(engine_with_npu) -> None:
+    small = _SmallEngine()
+    qwen, _ = engine_with_npu(draft_engine=small, language="hi")
+    qwen.load_model()
+    clip = AudioSegment(_speechlike(2.0, seed=1), 16000)
+    qwen.transcribe_prompted(clip, None, "hi")
+    assert not small.asked_to_load.wait(0.2)
+
+    qwen.transcribe_prompted(clip, None, "en")
+
+    assert small.asked_to_load.wait(10)
+    small.ready.set()
+    _eventually(lambda: qwen.drafter is not None)
+
+
+def test_a_smaller_engine_that_cannot_load_leaves_dictation_as_it_was(engine_with_npu, caplog) -> None:
+    small = _SmallEngine()
+
+    def broken() -> None:
+        small.asked_to_load.set()
+        raise RuntimeError("no room on the NPU")
+
+    small.load_model = broken
+    qwen, _ = engine_with_npu(draft_engine=small)
+    with caplog.at_level(logging.WARNING):
+        qwen.load_model()
+        _eventually(lambda: "writes token by token" in caplog.text)
+
+    assert qwen.transcribe(AudioSegment(_speechlike(3.0, seed=2), 16000)).text and qwen.drafter is None
 
 
 def test_only_english_is_drafted_since_the_drafting_engine_writes_english(engine) -> None:

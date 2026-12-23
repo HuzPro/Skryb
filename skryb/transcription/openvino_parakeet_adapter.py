@@ -86,11 +86,15 @@ _ONE_LOAD_AT_A_TIME = threading.Lock()
 
 
 class OpenVinoParakeetAdapter(TranscriptionEngine):
-    """Parakeet TDT with the encoder on the NPU; for Phonon, its CPU engine stands in while the NPU compiles."""
+    """Parakeet TDT with the encoder on the NPU; for Phonon, its CPU engine stands in while the NPU compiles.
 
-    def __init__(self, model_dir: Path, repo_id: str) -> None:
+    *lengths* are the fixed lengths to bring up, the first of them always; each takes about 0.45 GB.
+    """
+
+    def __init__(self, model_dir: Path, repo_id: str, lengths: tuple[int, ...] = BUCKET_FRAMES) -> None:
         self._model_dir = model_dir
         self._repo_id = repo_id
+        self._lengths = lengths
         self._model: _NpuParakeet | None = None
         self._stand_in: TranscriptionEngine | None = None
         # Why dictation is not on the NPU, when it isn't: shown in Skryb rather than left to the log.
@@ -266,8 +270,8 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
     def _add_other_lengths(
         self, encoder: "CompiledEncoder", core: object, model: object, ir_path: Path, *, cold: bool,
     ) -> None:
-        rest = [frames for frames in BUCKET_FRAMES if frames != FIRST_BUCKET_FRAMES]
-        with ThreadPoolExecutor(1 if cold else len(rest)) as pool:
+        rest = [frames for frames in self._lengths if frames != FIRST_BUCKET_FRAMES]
+        with ThreadPoolExecutor(1 if cold or not rest else len(rest)) as pool:
             pending = {pool.submit(compile_length, core, model, ir_path, NPU, frames): frames for frames in rest}
             for future in as_completed(pending):
                 _add_length(encoder, pending[future], future)

@@ -485,7 +485,10 @@ def engine_on(tmp_path, monkeypatch):
     export_dir = tmp_path / ".openvino"
     export_dir.mkdir()
 
-    def build(core: _FakeCore, *, converted: bool = True, cpu_engine: bool = True, stand_in_seconds: float = 0.0):
+    def build(
+        core: _FakeCore, *, converted: bool = True, cpu_engine: bool = True, stand_in_seconds: float = 0.0,
+        lengths: tuple[int, ...] = BUCKET_FRAMES,
+    ):
         if converted:
             _graph_file(export_dir)
 
@@ -507,7 +510,7 @@ def engine_on(tmp_path, monkeypatch):
         monkeypatch.setattr(adapter, "_load_decoder", lambda openvino, path: _Decoder())
         monkeypatch.setattr(adapter, "bundled_tokenizer", _Tokenizer)
         monkeypatch.setattr(adapter, "set_numpy_blas_threads", lambda count: None)
-        engine = adapter.OpenVinoParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English")
+        engine = adapter.OpenVinoParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English", lengths)
         return engine, events, made
 
     return build
@@ -542,6 +545,16 @@ class TestStartingUp:
         assert core.compiled[0] == ("NPU", FIRST_BUCKET_FRAMES)
         assert sorted(frames for _, frames in core.compiled[1:]) == [512, 1536, 2048, 3072]
         assert core.most_at_once == 4
+
+    def test_an_engine_asked_for_one_length_brings_up_only_that_one_and_cuts_longer_audio_to_fit(self, engine_on) -> None:
+        core = _FakeCore({"NPU": "ok", "CPU": "ok"})
+        engine, _, _ = engine_on(core, lengths=(FIRST_BUCKET_FRAMES,))
+
+        engine.load_model()
+        _eventually(lambda: engine._npu_settled)
+
+        assert core.compiled == [("NPU", FIRST_BUCKET_FRAMES)] and engine.lengths_up == 1
+        assert engine.transcribe(_speech(25)).text.count("from openvino") >= 3
 
     def test_while_the_npu_compiles_from_scratch_the_cpu_engine_takes_dictation_then_hands_over(
         self, engine_on, quick_startup,
