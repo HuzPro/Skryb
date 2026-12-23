@@ -245,6 +245,10 @@ class SettingsService:
     def is_installed(self, name: str) -> bool:
         return self._install_cache.is_installed(name)
 
+    def installed_models(self) -> list[str]:
+        """The downloaded models that can be picked as things are: in the mode in use, on this PC."""
+        return [view.name for view in self.list_models() if view.installed]
+
     def selected_model(self) -> str:
         return self._config.get(
             "transcription.model_size",

@@ -71,6 +71,18 @@ class TestServiceModeFiltering:
             _PARAKEET, "phonon-2.5-english", "qwen3-asr-1.7b", "jais-asr",
         }
 
+    @pytest.mark.parametrize(("mode", "pickable"), [
+        ("batch", [_PARAKEET, "qwen3-asr-1.7b"]), ("streaming", [_PARAKEET, _NEMOTRON]),
+    ])
+    def test_the_installed_models_are_the_downloaded_ones_of_the_mode_in_use(self, mode, pickable):
+        service, *_ = _build_service(
+            models=ALL_MODELS, registry=build_engine_registry(),
+            installed={_PARAKEET: True, _NEMOTRON: True, "qwen3-asr-1.7b": True},
+            config_overrides={"transcription.mode": mode},
+        )
+
+        assert service.installed_models() == pickable
+
     def test_should_list_only_streaming_models_in_streaming_mode(self):
         service, *_ = _build_service(
             models=ALL_MODELS, registry=build_engine_registry(),

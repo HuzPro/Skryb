@@ -13,6 +13,7 @@ from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.transcription import FakeTranscriptionEngine
+from tests.settings.test_service import _build_service
 from skryb.bootstrap import (
     _build_output,
     _build_streaming_engine_for,
@@ -82,6 +83,8 @@ from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_install import make_engine_installer
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.license_policy import LicensePolicy
+from skryb.transcription.model_info import ALL_MODELS
+from skryb.ui.api_server import ApiError
 
 _HARDWARE = MagicMock()
 _REGISTRY = MagicMock()
@@ -1448,6 +1451,43 @@ class TestMicrophoneWiring:
         bootstrap._choose_microphone(config, "Microphone (Maono PD300X Microp")
 
         assert config.get("audio.input_device") == "Microphone (Maono PD300X Microp"
+
+
+class TestLanguageAndModelInTheTray:
+    def _service(self, **settings: object):
+        service, config, *_ = _build_service(
+            installed={"qwen3-asr-1.7b": True, "parakeet-ultra": True},
+            models=ALL_MODELS, registry=build_engine_registry(), config_overrides=settings,
+        )
+        return service, config
+
+    def test_the_tray_offers_what_is_downloaded_and_ticks_what_is_in_use(self):
+        service, config = self._service(**{"transcription.language": "ar", "transcription.model_size": "qwen3-asr-1.7b"})
+
+        assert bootstrap._language_menu(config, service) == ([("en", "English"), ("ar", "Arabic")], "ar")
+        assert bootstrap._model_menu(service) == (
+            [("parakeet-ultra", "Parakeet Ultra"), ("qwen3-asr-1.7b", "Qwen3-ASR 1.7B")], "qwen3-asr-1.7b",
+        )
+
+    @pytest.mark.parametrize("saved", [None, "", "auto", "fr", 7])
+    def test_a_saved_language_skryb_does_not_know_is_shown_as_english(self, saved):
+        service, config = self._service(**{"transcription.language": saved})
+
+        assert bootstrap._language_menu(config, service) == ([("en", "English"), ("ar", "Arabic")], "en")
+
+    def test_while_text_appears_as_you_talk_there_is_no_language_to_pick(self):
+        service, config = self._service(**{"transcription.mode": "streaming"})
+
+        assert bootstrap._language_menu(config, service) == ([("en", "English")], "en")
+        assert bootstrap._model_menu(service) == ([("parakeet-ultra", "Parakeet Ultra")], "parakeet-ultra")
+
+    def test_a_pick_that_cannot_be_saved_now_says_why(self):
+        api, told = MagicMock(), []
+        api.change_settings.side_effect = ApiError(409, "A model is still loading. Try again when it's done.")
+
+        bootstrap._save_choice(api, told.append, lambda draft: draft)
+
+        assert told == ["A model is still loading. Try again when it's done."]
 
 
 class TestStartupWiring:

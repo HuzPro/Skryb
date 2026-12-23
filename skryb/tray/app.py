@@ -7,7 +7,9 @@ from typing import Protocol
 
 from skryb.core.event_bus import EventBus
 from skryb.core.events import (
+    EngineLoadCompletedEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     ErrorOccurredEvent,
     MicrophoneConnectedEvent,
     MicrophoneMissingEvent,
@@ -137,6 +139,8 @@ class SystemTrayApp:
         self._error_sticky = False
         self._silence_reported = False
         self._meeting_recording = False
+        # A picked model is loading; until it's ready, dictations use the one before.
+        self._changing_model = False
 
         self._event_bus.subscribe(StateChangedEvent, self._handle_state_changed)
         self._event_bus.subscribe(ErrorOccurredEvent, self._handle_error)
@@ -144,6 +148,8 @@ class SystemTrayApp:
         self._event_bus.subscribe(
             EngineLoadFailedEvent, self._handle_engine_load_failed,
         )
+        self._event_bus.subscribe(EngineLoadStartedEvent, self._handle_model_change_started)
+        self._event_bus.subscribe(EngineLoadCompletedEvent, self._handle_model_change_completed)
         self._event_bus.subscribe(
             RecordingCappedEvent, self._handle_recording_capped,
         )
@@ -233,7 +239,7 @@ class SystemTrayApp:
             icon.update_state(AppState.IDLE, _STATE_LABELS[AppState.IDLE])
 
     def _current_state_label(self) -> str:
-        label = self._label_of(self._state_machine.state)
+        label = self._label_of(self._shown(self._state_machine.state))
         build = self._build_status()
         return f"{label}  ·  {build}" if build else label
 
@@ -241,6 +247,13 @@ class SystemTrayApp:
         if state is AppState.TRANSCRIBING and self._state_machine.is_loading():
             state = AppState.LOADING  # the text waits for the first model
         return _STATE_LABELS.get(state, "Unknown")
+
+    def _shown(self, state: AppState) -> AppState:
+        return AppState.LOADING if self._changing_model and state is AppState.IDLE else state
+
+    def _show(self, state: AppState) -> None:
+        shown = self._shown(state)
+        self._icon.update_state(shown, self._label_of(shown))
 
     def _handle_settings_clicked(self) -> None:
         if self._on_open_settings is None:
@@ -384,7 +397,19 @@ class SystemTrayApp:
     def _handle_session_changed(self, event: SessionChangedEvent) -> None:
         self._hotkey_listener.session_changed(event.change)
 
+    def _handle_model_change_started(self, _event: EngineLoadStartedEvent) -> None:
+        self._error_sticky = False
+        self._changing_model = True
+        if self._icon is not None:
+            self._show(self._state_machine.state)
+
+    def _handle_model_change_completed(self, _event: EngineLoadCompletedEvent) -> None:
+        self._changing_model = False
+        if self._icon is not None and not self._error_sticky:
+            self._show(self._state_machine.state)
+
     def _handle_engine_load_failed(self, event: EngineLoadFailedEvent) -> None:
+        self._changing_model = False
         message = f"The model didn't load. {event.error}"
         self._pending_engine_failure = message
         self._pending_engine_ready = False
@@ -419,7 +444,7 @@ class SystemTrayApp:
         )
         if self._error_sticky and new_state != AppState.ERROR:
             return
-        self._icon.update_state(new_state, self._label_of(new_state))
+        self._show(new_state)
 
     def _update_elapsed_tracking(
         self, *, old_state: AppState, new_state: AppState,

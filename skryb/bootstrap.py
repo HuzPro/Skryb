@@ -178,7 +178,8 @@ from skryb.settings.engine_hot_swap import (
 )
 from skryb.settings.model_installation_cache import ModelInstallationCache
 from skryb.settings.service import SettingsService
-from skryb.settings.settings_draft import ChangeSet
+from skryb.settings.settings_draft import ChangeSet, SettingsDraft
+from skryb.settings.speech_choices import languages_to_offer, models_to_offer, with_language, with_model
 from skryb.settings.win32_capture_bridge import Win32CaptureBridge
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_preload import EnginePreload
@@ -222,12 +223,12 @@ from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from skryb.translation.service import TranslationService
 from skryb.tray.app import SystemTrayApp
 from skryb.tray.shown_in_tray import keep_tray_icon_shown_in_background
-from skryb.tray.win32_tray_adapter import build_win32_tray_adapter
+from skryb.tray.win32_tray_adapter import ChoiceMenu, build_win32_tray_adapter
 from skryb.coach.coordinator import CoachCoordinator
 from skryb.coach.models import coach_settings_from
 from skryb.coach.secrets import SecretStore
 from skryb.ui.api_handlers import CoreApi, ShortcutCapture, app_version, open_with_shell
-from skryb.ui.api_server import ApiServer
+from skryb.ui.api_server import ApiError, ApiServer
 from skryb.ui.coach_handlers import CoachApi
 from skryb.ui.intelligence_handlers import IntelligenceApi, live_meeting_folder
 from skryb.ui.launcher import ShellLauncher
@@ -816,6 +817,25 @@ def _choose_microphone(config: JsonConfigAdapter, name: str) -> None:
     config.set("audio.input_device", name)
     config.save()
     _logger.info("Microphone set to %r.", name or "the Windows default")
+
+
+def _language_menu(config: JsonConfigAdapter, settings: SettingsService) -> tuple[list[tuple[str, str]], str]:
+    current = _dictation_language(config)
+    return languages_to_offer(settings.installed_models(), current), current
+
+
+def _model_menu(settings: SettingsService) -> tuple[list[tuple[str, str]], str]:
+    return models_to_offer(settings.installed_models()), settings.selected_model()
+
+
+def _save_choice(
+    api: CoreApi, tell: Callable[[str], None], change: Callable[[SettingsDraft], SettingsDraft],
+) -> None:
+    """Save what was picked in the menu by the clock, or say why it can't be saved now."""
+    try:
+        api.change_settings(change)
+    except ApiError as exc:
+        tell(exc.error)
 
 
 def _dictation_actions(use_case: RecordAndTranscribeUseCase) -> dict[str, Callable[[], None]]:
@@ -1926,6 +1946,10 @@ def build_app(
     )
     history_pruner.start_when_ready(event_bus)
 
+    def save_choice(change: Callable[[SettingsDraft], SettingsDraft]) -> None:
+        # Off the GUI thread, which must not wait behind a save in the window.
+        action_dispatcher.dispatch(functools.partial(_save_choice, api, app.notify, change))
+
     app = SystemTrayApp(
         use_case=record_and_transcribe_use_case,
         state_machine=state_machine,
@@ -1938,6 +1962,20 @@ def build_app(
             on_copy_last_clicked=record_and_transcribe_use_case.copy_last,
             list_microphones=functools.partial(_microphone_menu, config, microphones),
             on_microphone_chosen=functools.partial(_choose_microphone, config),
+            choice_menus=(
+                ChoiceMenu(
+                    "Language",
+                    functools.partial(_language_menu, config, settings_service),
+                    lambda language: save_choice(
+                        lambda draft: with_language(draft, language, settings_service.installed_models()),
+                    ),
+                ),
+                ChoiceMenu(
+                    "Model",
+                    functools.partial(_model_menu, settings_service),
+                    lambda name: save_choice(lambda draft: with_model(draft, name)),
+                ),
+            ),
             on_devices_changed=hot_plug.devices_changed,
             on_session_change=lambda change: event_bus.publish(SessionChangedEvent(change=change)),
             update_offer=updater.offered_version if updater is not None else None,

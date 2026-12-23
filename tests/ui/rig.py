@@ -170,7 +170,7 @@ class Rig:
         self.hub = EventHub(self.bus, heartbeat_seconds=heartbeat_seconds)
         self.server = ApiServer(self.hub, poll_seconds=0.02)
         self.server.start()
-        CoreApi(
+        self.api = CoreApi(
             self.service,
             self.hub,
             microphones=self.microphones,
@@ -208,7 +208,8 @@ class Rig:
             ),
             coach=coach(self.config, self.hub) if coach is not None else None,
             dictation=dictation or {},
-        ).serve_on(self.server)
+        )
+        self.api.serve_on(self.server)
 
     def _count_stop(self) -> None:
         self.stopped += 1

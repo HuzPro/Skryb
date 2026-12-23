@@ -60,7 +60,7 @@ from skryb.recording.microphone_trouble import (
 )
 from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.settings.service import EngineEventListener, SettingsService
-from skryb.settings.settings_draft import ChangeSet
+from skryb.settings.settings_draft import ChangeSet, SettingsDraft
 from skryb.settings.signal import Signal
 from skryb.settings.transcription_mode import TranscriptionMode
 from skryb.telemetry.events import TelemetryStore
@@ -486,6 +486,19 @@ class CoreApi:
         )
         if self._first_run and not self._service.any_model_installed():
             raise ApiError(400, "Download a model first.")
+        changes, reload = self._save(draft)
+        return ApiResponse(200, {"changes": asdict(changes), "engine_reload_started": reload})
+
+    def change_settings(self, change: Callable[[SettingsDraft], SettingsDraft]) -> None:
+        """Save what was picked outside the window, with everything a save in the window does.
+
+        Raises ``ApiError``, whose sentence is for the user, when it can't be saved now.
+        """
+        with self._lock:
+            self._save(change(self._service.current_draft()))
+
+    def _save(self, draft: SettingsDraft) -> tuple[ChangeSet, bool]:
+        """Save *draft* and put it into effect; the changes, and whether a model is loading for them."""
         _check_shortcuts(draft.hotkey_bindings)
         if not self._service.is_installed(draft.model_size):
             raise ApiError(400, f"{model_label(draft.model_size)} isn't downloaded yet. Download it first.")
@@ -494,16 +507,16 @@ class CoreApi:
         changes = self._service.apply_draft(draft)
         reload = self._put_into_effect(changes)
         self.publish_settings()
-        return ApiResponse(200, {"changes": asdict(changes), "engine_reload_started": reload})
+        return changes, reload
 
     def _refuse_while_busy(self) -> None:
         if not self._service.can_apply_now():
             raise ApiError(
                 409,
-                "Skryb is busy recording or writing. Save again when it's done.",
+                "Skryb is busy recording or writing. Try again when it's done.",
             )
         if self._service.is_engine_swapping():
-            raise ApiError(409, "A model is still loading. Save again when it's done.")
+            raise ApiError(409, "A model is still loading. Try again when it's done.")
 
     def _put_into_effect(self, changes: ChangeSet) -> bool:
         """Apply saved settings live, as Save & Apply did; True when a model reload started."""

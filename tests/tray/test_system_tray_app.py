@@ -8,7 +8,9 @@ from skryb.core.events import (
     MicrophoneConnectedEvent,
     MicrophoneMissingEvent,
     MicrophoneSilentEvent,
+    EngineLoadCompletedEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     ErrorOccurredEvent,
     RecordingCappedEvent,
     SessionChange,
@@ -601,6 +603,71 @@ class TestAShortcutPressedWhileSkrybWasStillBooting:
 
         assert app._use_case.on_hotkey_activated.call_count == starts
         app._use_case.on_hotkey_deactivated.assert_not_called()
+
+
+class TestChangingTheModel:
+    _LOADING = (AppState.LOADING, "Loading the model…")
+
+    def _build_app_with_icon(self):
+        icon = MagicMock()
+        icon.run.side_effect = lambda setup: setup(icon)
+        app = _build_app(tray_factory=lambda **_kwargs: icon)
+        app.run()
+        return app, app._event_bus.publish, lambda: icon.update_state.call_args.args
+
+    def test_the_icon_and_the_menu_say_loading_until_the_picked_model_is_ready(self):
+        app, publish, shown = self._build_app_with_icon()
+
+        publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+
+        assert shown() == self._LOADING
+        assert app._current_state_label() == "Loading the model…"
+
+        publish(EngineLoadCompletedEvent(model_name="qwen3-asr-1.7b"))
+
+        assert shown() == (AppState.IDLE, "Ready")
+        assert app._current_state_label() == "Ready"
+
+    def test_a_dictation_meanwhile_shows_as_always_and_then_it_is_loading_again(self):
+        app, publish, shown = self._build_app_with_icon()
+        publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+
+        app._state_machine.transition_to(AppState.RECORDING)
+        assert shown() == (AppState.RECORDING, "Recording…")
+        assert app._current_state_label() == "Recording…"
+
+        app._state_machine.transition_to(AppState.TRANSCRIBING)
+        app._state_machine.transition_to(AppState.IDLE)
+        assert shown() == self._LOADING
+
+    def test_a_model_that_does_not_load_shows_the_error_until_another_one_is_picked(self):
+        app, publish, shown = self._build_app_with_icon()
+        publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+
+        publish(EngineLoadFailedEvent(model_name="qwen3-asr-1.7b", error="Not enough graphics memory."))
+
+        assert shown() == (AppState.ERROR, "Something went wrong")
+        assert app._current_state_label() == "Ready"
+
+        publish(EngineLoadStartedEvent(model_name="parakeet-ultra"))
+        assert shown() == self._LOADING
+
+    def test_an_error_while_a_model_loads_stays_on_the_icon_when_the_model_is_ready(self):
+        _app, publish, shown = self._build_app_with_icon()
+        publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+        publish(ErrorOccurredEvent(error="Clipboard write failed."))
+
+        publish(EngineLoadCompletedEvent(model_name="qwen3-asr-1.7b"))
+
+        assert shown() == (AppState.ERROR, "Something went wrong")
+
+    def test_a_model_change_before_the_icon_is_up_is_no_problem(self):
+        app = _build_app()
+
+        app._event_bus.publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+        assert app._current_state_label() == "Loading the model…"
+        app._event_bus.publish(EngineLoadCompletedEvent(model_name="qwen3-asr-1.7b"))
+        assert app._current_state_label() == "Ready"
 
 
 class TestErrorIconStickiness:

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -26,6 +26,7 @@ from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.settings.settings_draft import SettingsDraft
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.people.terms import suggest
+from skryb.ui.api_server import ApiError
 from skryb.ui.shapes import draft_from_json
 
 _SETTINGS_KEYS = {
@@ -474,6 +475,43 @@ def test_a_model_that_is_not_installed_cannot_be_chosen(rig: Rig) -> None:
     assert rig.call("PUT", "/api/settings", settings) == (
         400, {"error": "Qwen3-ASR 1.7B isn't downloaded yet. Download it first."},
     )
+
+
+def test_a_choice_made_outside_the_window_loads_the_model_and_reaches_an_open_window(make_rig) -> None:
+    rig = make_rig(installed=(PARAKEET, QWEN))
+    stream = rig.events()
+
+    rig.api.change_settings(lambda draft: replace(draft, model_size=QWEN, language="ar"))
+
+    assert stream.until("engine")["state"] == "loading"
+    assert stream.until("engine") == {
+        "state": "ready", "loading": False, "ready": True, "error": None, "model": QWEN,
+    }
+    pushed = stream.until("settings")
+    stream.close()
+    assert (pushed["model_size"], pushed["language"]) == (QWEN, "ar")
+    assert [changes.engine_reload_required for changes in rig.saved] == [True]
+    assert rig.config.get("transcription.model_size") == QWEN
+
+
+def test_a_choice_made_outside_the_window_is_refused_when_a_save_in_it_would_be(make_rig, monkeypatch) -> None:
+    add_gated_model(monkeypatch)
+    rig = make_rig(installed=(PARAKEET, GATED))
+
+    def refusal(**change: object) -> str:
+        with pytest.raises(ApiError) as refused:
+            rig.api.change_settings(lambda draft: replace(draft, **change))
+        return refused.value.error
+
+    assert refusal(model_size=QWEN) == "Qwen3-ASR 1.7B isn't downloaded yet. Download it first."
+    assert "accept the licence" in refusal(model_size=GATED)
+    monkeypatch.setattr(rig.service, "is_engine_swapping", lambda: True)
+    assert refusal(language="ar") == "A model is still loading. Try again when it's done."
+    rig.state_machine.transition_to(AppState.RECORDING)
+    assert refusal(language="ar") == "Skryb is busy recording or writing. Try again when it's done."
+    assert rig.config.get("transcription.model_size") == PARAKEET
+    assert rig.config.get("transcription.language") == "en"
+    assert rig.saved == []
 
 
 def test_settings_export_and_import_round_trip_through_a_file_and_apply_at_once(

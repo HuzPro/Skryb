@@ -6,6 +6,7 @@ the orchestration is driven with a fake backend and a fake dispatcher;
 ``create_hicons`` is exercised against real GDI (this module is win32-only).
 """
 
+import functools
 import subprocess
 import sys
 from pathlib import Path
@@ -384,7 +385,7 @@ class TestMicrophoneMenu:
         backend._on_history_clicked = None
         backend._list_microphones = lambda: (connected, chosen)
         backend._on_microphone_chosen = chosen_log.append
-        backend._offered_microphones = []
+        backend._choices = []
         backend._dispatcher = SyncDispatcher()
         return tray, backend
 
@@ -433,8 +434,8 @@ class TestMicrophoneMenu:
         tray, backend = self._backend([("Mic A", "Mic A"), ("Mic B", "Mic B")], "", chosen)
         self._menu_items(tray, backend, monkeypatch)
 
-        backend._dispatch_menu_command(tray._ID_FIRST_MICROPHONE + 2)
-        backend._dispatch_menu_command(tray._ID_FIRST_MICROPHONE)
+        backend._dispatch_menu_command(tray._ID_FIRST_CHOICE + 2)
+        backend._dispatch_menu_command(tray._ID_FIRST_CHOICE)
 
         assert chosen == ["Mic B", ""]
 
@@ -447,6 +448,112 @@ class TestMicrophoneMenu:
         backend._list_microphones = broken
 
         assert self._menu_items(tray, backend, monkeypatch) == []
+
+
+class TestLanguageAndModelMenus:
+    _LANGUAGES = [("en", "English"), ("ar", "Arabic")]
+    _MODELS = [
+        ("phonon-2.5-english", "Phonon 2.5 English"), ("parakeet-ultra", "Parakeet Ultra"), ("jais-asr", "Jais-ASR"),
+    ]
+
+    def _backend(self, picked, languages=lambda: ([], "en"), models=lambda: ([], "parakeet-ultra")):
+        backend = mod.Win32TrayBackend.__new__(mod.Win32TrayBackend)
+        backend._get_state_label = lambda: "Ready"
+        backend._on_settings_clicked = lambda: picked.append("settings")
+        backend._on_quit_clicked = lambda: picked.append("quit")
+        backend._on_history_clicked = lambda: picked.append("history")
+        backend._on_paste_last_clicked = None
+        backend._on_copy_last_clicked = None
+        backend._list_microphones = lambda: ([("Mic A", "Mic A"), ("Mic Été", "Mic Été")], "")
+        backend._on_microphone_chosen = lambda name: picked.append(("microphone", name))
+        backend._choice_menus = (
+            mod.ChoiceMenu("Language", languages, lambda language: picked.append(("language", language))),
+            mod.ChoiceMenu("Model", models, lambda name: picked.append(("model", name))),
+        )
+        backend._hwnd = 0
+        backend._dispatcher = SyncDispatcher()
+        return backend
+
+    def _open(self, monkeypatch, backend, pick: str = "") -> tuple[list[str], dict[str, list[str]]]:
+        """Opens the menu and picks the entry *pick*; the menu's lines, and each list's with "✓" at the ticked one."""
+        lines: dict[int, list[tuple[int, int, str]]] = {}
+        user32 = MagicMock()
+
+        def new_menu() -> int:
+            lines[len(lines) + 1] = []
+            return len(lines)
+
+        def pick_by_label(*_args) -> int:
+            return next((item for menu in lines.values() for _flags, item, label in menu if label == pick), 0)
+
+        user32.CreatePopupMenu.side_effect = new_menu
+        user32.AppendMenuW.side_effect = lambda menu, flags, item, label: lines[menu].append((flags, item, label))
+        user32.TrackPopupMenu.side_effect = pick_by_label
+        monkeypatch.setattr(mod, "_user32", user32)
+        backend._show_context_menu()
+        return [label for _flags, _item, label in lines[1] if label], {
+            label: [("✓ " if ticked & mod._MF_CHECKED else "") + name for ticked, _item, name in lines[item]]
+            for flags, item, label in lines[1] if flags & mod._MF_POPUP
+        }
+
+    def test_the_languages_and_the_models_sit_below_the_microphones_with_a_tick_at_the_one_in_use(self, monkeypatch):
+        backend = self._backend([], lambda: (self._LANGUAGES, "ar"), lambda: (self._MODELS, "jais-asr"))
+
+        menu, lists = self._open(monkeypatch, backend)
+
+        assert menu == ["Ready", "History", "Microphone", "Language", "Model", "Settings", "Quit"]
+        assert lists == {
+            "Microphone": ["✓ Windows default", "Mic A", "Mic Été"],
+            "Language": ["English", "✓ Arabic"],
+            "Model": ["Phonon 2.5 English", "Parakeet Ultra", "✓ Jais-ASR"],
+        }
+
+    @pytest.mark.parametrize(("pick", "expected"), [
+        ("Windows default", ("microphone", "")),
+        ("Mic Été", ("microphone", "Mic Été")),
+        ("English", ("language", "en")),
+        ("Arabic", ("language", "ar")),
+        ("Phonon 2.5 English", ("model", "phonon-2.5-english")),
+        ("Jais-ASR", ("model", "jais-asr")),
+        ("Quit", "quit"),
+    ])
+    def test_a_pick_reaches_its_own_list_and_no_other(self, monkeypatch, pick, expected):
+        picked: list = []
+        backend = self._backend(picked, lambda: (self._LANGUAGES, "en"), lambda: (self._MODELS, "jais-asr"))
+
+        self._open(monkeypatch, backend, pick)
+
+        assert picked == [expected]
+
+    @pytest.mark.parametrize("languages", [[], [("en", "English")]])
+    def test_a_list_with_fewer_than_two_to_pick_from_stays_out(self, monkeypatch, languages):
+        backend = self._backend([], lambda: (languages, "en"), lambda: (self._MODELS[:2], "parakeet-ultra"))
+
+        menu, _lists = self._open(monkeypatch, backend)
+
+        assert menu == ["Ready", "History", "Microphone", "Model", "Settings", "Quit"]
+
+    def test_a_list_that_cannot_be_read_leaves_the_rest_of_the_menu(self, monkeypatch, app_caplog):
+        def broken():
+            raise OSError("The models folder is on a drive that is gone")
+
+        backend = self._backend([], broken, lambda: (self._MODELS, "parakeet-ultra"))
+
+        menu, _lists = self._open(monkeypatch, backend)
+
+        assert menu == ["Ready", "History", "Microphone", "Model", "Settings", "Quit"]
+        assert app_caplog.messages == ["Listing the choices for Language failed."]
+
+    def test_a_menu_opened_again_picks_from_what_is_there_now(self, monkeypatch):
+        picked: list = []
+        models = [self._MODELS]
+        backend = self._backend(picked, models=lambda: (models[0], "parakeet-ultra"))
+        self._open(monkeypatch, backend)
+        models[0] = self._MODELS[1:]
+
+        self._open(monkeypatch, backend, "Jais-ASR")
+
+        assert picked == [("model", "jais-asr")]
 
 
 class TestRepeatLastDictationMenu:
@@ -462,7 +569,6 @@ class TestRepeatLastDictationMenu:
         backend._on_copy_last_clicked = lambda: calls.append("copy last")
         backend._list_microphones = None
         backend._on_microphone_chosen = None
-        backend._offered_microphones = []
         backend._hwnd = 0
         backend._dispatcher = SyncDispatcher()
         return tray, backend
@@ -604,7 +710,10 @@ class TestWindowProcedureNeverRunsAppCode:
         backend._on_microphone_chosen = lambda name: calls.append(f"mic {name}")
         backend._on_devices_changed = lambda: calls.append("devices changed")
         backend._list_microphones = None
-        backend._offered_microphones = ["", "Microphone (Maono PD300X Microphone)", "Mic Été"]
+        backend._choices = [
+            functools.partial(backend._on_microphone_chosen, name)
+            for name in ("", "Microphone (Maono PD300X Microphone)", "Mic Été")
+        ]
         backend._hwnd = 0
         return backend
 
@@ -615,8 +724,8 @@ class TestWindowProcedureNeverRunsAppCode:
 
         for command in (
             mod._ID_SETTINGS, mod._ID_HISTORY, mod._ID_COPY_LAST,
-            mod._ID_FIRST_MICROPHONE + 2, mod._ID_FIRST_MICROPHONE, mod._ID_QUIT,
-            0, mod._ID_STATE, mod._ID_FIRST_MICROPHONE + 3,
+            mod._ID_FIRST_CHOICE + 2, mod._ID_FIRST_CHOICE, mod._ID_QUIT,
+            0, mod._ID_STATE, mod._ID_FIRST_CHOICE + 3,
         ):
             backend._dispatch_menu_command(command)
 
@@ -848,7 +957,6 @@ class TestMeetingRecording:
         backend._on_copy_last_clicked = None
         backend._list_microphones = None
         backend._on_microphone_chosen = None
-        backend._offered_microphones = []
         backend._hwnd = 0
         backend._dispatcher = SyncDispatcher()
         backend._meeting_recording = lambda: recording[0]

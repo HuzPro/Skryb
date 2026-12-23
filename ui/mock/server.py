@@ -1364,7 +1364,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(409, "This model needs its licence accepted.", license=LICENSE)
             return
         if core.app["state"] in ("recording", "transcribing"):
-            self._error(409, "Skryb is busy recording or writing. Save again when it's done.")
+            self._error(409, "Skryb is busy recording or writing. Try again when it's done.")
             return
         before = core.settings
         reload = any(before[key] != draft[key] for key in ("model_size", "engine", "device", "transcription_mode"))

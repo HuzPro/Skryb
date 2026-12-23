@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from skryb.core.events import SessionChange
@@ -98,13 +99,27 @@ _TASKBAR_CLASSES = frozenset({
     "NotifyIconOverflowWindow",
     "TopLevelWindowForOverflowXamlIsland",
 })
-# Microphone choices take one id each from here up.
-_ID_FIRST_MICROPHONE = 100
+# The microphones, languages and models on offer take one id each from here up.
+_ID_FIRST_CHOICE = 100
 _SYSTEM_DEFAULT_LABEL = "Windows default"
 
 # Returns the microphones to offer as (name, label) and the chosen name
 # ("" = the Windows default).
 MicrophoneLister = Callable[[], tuple[Sequence[tuple[str, str]], str]]
+
+
+@dataclass(frozen=True)
+class ChoiceMenu:
+    """A submenu to pick one of several things in, with a tick at the one in use.
+
+    ``offered`` gives them as (value, label), and the value in use. It is asked each time the
+    menu opens, and with fewer than two there is nothing to pick, so the submenu stays out.
+    """
+
+    title: str
+    offered: Callable[[], tuple[Sequence[tuple[str, str]], str]]
+    choose: Callable[[str], None]
+
 
 _LRESULT = ctypes.c_ssize_t
 _WNDPROC = ctypes.WINFUNCTYPE(_LRESULT, _wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM)
@@ -402,6 +417,7 @@ class Win32TrayBackend:
     _meeting_recording: Callable[[], bool] | None = None
     _on_meeting_clicked: Callable[[], None] | None = None
     _on_meetings_clicked: Callable[[], None] | None = None
+    _choice_menus: Sequence[ChoiceMenu] = ()
 
     def __init__(
         self,
@@ -422,6 +438,7 @@ class Win32TrayBackend:
         meeting_recording: Callable[[], bool] | None = None,
         on_meeting_clicked: Callable[[], None] | None = None,
         on_meetings_clicked: Callable[[], None] | None = None,
+        choice_menus: Sequence[ChoiceMenu] = (),
     ) -> None:
         self._dispatcher = dispatcher
         self._on_session_change = on_session_change
@@ -430,6 +447,7 @@ class Win32TrayBackend:
         self._meeting_recording = meeting_recording
         self._on_meeting_clicked = on_meeting_clicked
         self._on_meetings_clicked = on_meetings_clicked
+        self._choice_menus = choice_menus
         self._get_state_label = get_state_label
         self._on_settings_clicked = on_settings_clicked
         self._on_quit_clicked = on_quit_clicked
@@ -439,7 +457,7 @@ class Win32TrayBackend:
         self._list_microphones = list_microphones
         self._on_microphone_chosen = on_microphone_chosen
         self._on_devices_changed = on_devices_changed
-        self._offered_microphones: list[str] = []
+        self._choices: list[Callable[[], None]] = []
         self._added = False
         self._wndproc = _WNDPROC(self._window_proc)  # pinned: GC would crash us
         self._hwnd = self._create_tray_window()
@@ -592,7 +610,9 @@ class Win32TrayBackend:
             )
         if self._on_history_clicked is not None:
             _user32.AppendMenuW(menu, _MF_STRING, _ID_HISTORY, "History")
+        self._choices = []
         self._append_microphone_menu(menu)
+        self._append_choice_menus(menu)
         if self._on_settings_clicked is not None:
             _user32.AppendMenuW(menu, _MF_STRING, _ID_SETTINGS, "Settings")
             _user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
@@ -634,12 +654,27 @@ class Win32TrayBackend:
         # still shows what the user picked.
         if chosen and chosen not in dict(connected):
             entries.append((chosen, f"{chosen} (not connected)"))
-        self._offered_microphones = [name for name, _label in entries]
+        self._append_choices(menu, "Microphone", entries, chosen, self._on_microphone_chosen)
+
+    def _append_choice_menus(self, menu: int) -> None:
+        for choice in self._choice_menus:
+            try:
+                entries, chosen = choice.offered()
+            except Exception:  # one broken list must not lose the menu
+                _logger.exception("Listing the choices for %s failed.", choice.title)
+                continue
+            if len(entries) > 1:
+                self._append_choices(menu, choice.title, entries, chosen, choice.choose)
+
+    def _append_choices(
+        self, menu: int, title: str, entries: Sequence[tuple[str, str]], chosen: str, choose: Callable[[str], None],
+    ) -> None:
         submenu = _user32.CreatePopupMenu()
-        for offset, (name, label) in enumerate(entries):
-            flags = _MF_STRING | (_MF_CHECKED if name == chosen else 0)
-            _user32.AppendMenuW(submenu, flags, _ID_FIRST_MICROPHONE + offset, label)
-        _user32.AppendMenuW(menu, _MF_POPUP, submenu, "Microphone")
+        for value, label in entries:
+            flags = _MF_STRING | (_MF_CHECKED if value == chosen else 0)
+            _user32.AppendMenuW(submenu, flags, _ID_FIRST_CHOICE + len(self._choices), label)
+            self._choices.append(functools.partial(choose, value))
+        _user32.AppendMenuW(menu, _MF_POPUP, submenu, title)
 
     def _dispatch_menu_command(self, command: int, previous: int = 0) -> None:
         if command == _ID_PASTE_LAST and self._on_paste_last_clicked is not None:
@@ -650,9 +685,9 @@ class Win32TrayBackend:
             self._dispatcher.dispatch(action)
 
     def _menu_action(self, command: int) -> Callable[[], None] | None:
-        offset = command - _ID_FIRST_MICROPHONE
-        if 0 <= offset < len(self._offered_microphones):
-            return self._microphone_choice(self._offered_microphones[offset])
+        offset = command - _ID_FIRST_CHOICE
+        if 0 <= offset < len(self._choices):
+            return self._choices[offset]
         return {
             _ID_SETTINGS: self._on_settings_clicked,
             _ID_HISTORY: self._on_history_clicked,
@@ -662,12 +697,6 @@ class Win32TrayBackend:
             _ID_MEETINGS: self._on_meetings_clicked,
             _ID_QUIT: self._on_quit_clicked,
         }.get(command)
-
-    def _microphone_choice(self, name: str) -> Callable[[], None] | None:
-        choose = self._on_microphone_chosen
-        if choose is None:
-            return None
-        return lambda: choose(name)
 
     @staticmethod
     def _paste_last_into(previous: int, paste: Callable[[], None]) -> None:
@@ -716,6 +745,7 @@ class Win32TrayAdapter:
         meeting_recording: Callable[[], bool] | None = None,
         on_meeting_clicked: Callable[[], None] | None = None,
         on_meetings_clicked: Callable[[], None] | None = None,
+        choice_menus: Sequence[ChoiceMenu] = (),
     ) -> None:
         self._root = root
         self._dispatcher = dispatcher
@@ -741,6 +771,7 @@ class Win32TrayAdapter:
             meeting_recording=meeting_recording,
             on_meeting_clicked=on_meeting_clicked,
             on_meetings_clicked=on_meetings_clicked,
+            choice_menus=choice_menus,
         )
         self._apply_icon(initial_state)
         self._backend.set_tooltip(self._title)
@@ -886,6 +917,7 @@ def build_win32_tray_adapter(
     meeting_recording: Callable[[], bool] | None = None,
     on_meeting_clicked: Callable[[], None] | None = None,
     on_meetings_clicked: Callable[[], None] | None = None,
+    choice_menus: Sequence[ChoiceMenu] = (),
 ) -> Win32TrayAdapter:
     """Factory matching :data:`skryb.tray.app.TrayIconFactory`.
 
@@ -913,4 +945,5 @@ def build_win32_tray_adapter(
         meeting_recording=meeting_recording,
         on_meeting_clicked=on_meeting_clicked,
         on_meetings_clicked=on_meetings_clicked,
+        choice_menus=choice_menus,
     )
