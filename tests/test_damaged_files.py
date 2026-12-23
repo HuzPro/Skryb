@@ -210,11 +210,12 @@ def test_dictation_goes_on_without_words_and_names_that_cant_be_opened_just_now(
     assert load_people(folder / "people.json") == PeopleList()
 
 
+@pytest.mark.parametrize("words", [3, 5000])
 def test_a_file_is_whole_on_the_disk_before_it_takes_the_place_of_the_old_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, words: int,
 ) -> None:
     path, steps, swap = tmp_path / "Skryb" / "config.json", [], os.replace
-    text = "Größe 東京 " * 5000
+    text = "Größe 東京 " * words
 
     def swap_and_tell(source: Path, target: Path) -> None:
         steps.append(("swapped", Path(source).stat().st_size))
