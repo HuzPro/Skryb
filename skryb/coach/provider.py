@@ -6,8 +6,6 @@ import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
-import requests
-
 from skryb.coach.models import CoachReply, SummaryReply, TokenUsage, effort_for_model
 from skryb.coach.prompt import parse_coach_reply
 
@@ -77,7 +75,7 @@ class AnthropicApiProvider:
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url
-        self._session = requests.Session() if post is None else None
+        self._session = _new_session() if post is None else None
         self._post: PostFn = post or self._session.post  # type: ignore[union-attr]
 
     def check(
@@ -182,6 +180,8 @@ class AnthropicApiProvider:
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
         }
+        import requests
+
         try:
             response = self._post_request(headers, payload, timeout)
         except requests.Timeout as exc:
@@ -208,6 +208,12 @@ class AnthropicApiProvider:
             json=payload,
             timeout=timeout,
         )
+
+
+def _new_session() -> Any:
+    import requests
+
+    return requests.Session()
 
 
 def _with_cache_breakpoint(messages: list[dict[str, str]]) -> list[dict[str, object]]:

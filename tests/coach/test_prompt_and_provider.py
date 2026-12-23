@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -53,6 +55,13 @@ def _walk_schema(node: object) -> list[dict[str, object]]:
         for item in node:
             found.extend(_walk_schema(item))
     return found
+
+
+def test_opening_skryb_does_not_load_what_only_the_coachs_requests_need() -> None:
+    probe = "import sys, skryb.coach.coordinator, skryb.ui.coach_handlers; print('requests' in sys.modules)"
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+
+    assert result.stdout.strip() == "False"
 
 
 def test_coach_response_schema_omits_keywords_anthropic_structured_outputs_reject() -> None:
