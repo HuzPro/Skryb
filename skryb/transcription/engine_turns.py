@@ -17,6 +17,10 @@ class EngineTurns:
         self._busy = False
         self._dictations_waiting = 0
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
     @contextmanager
     def dictation(self) -> Iterator[None]:
         with self._changed:

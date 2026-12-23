@@ -1004,6 +1004,14 @@ class TestDispose:
         use_case._diagnostics.dispose.assert_called_once()
         engine.dispose.assert_called_once()
 
+    def test_quitting_leaves_the_engine_to_windows_while_it_is_still_reading(self):
+        use_case, _, engine, _, _, _ = _build_use_case()
+
+        with use_case.engine_turns.dictation():
+            use_case.dispose()
+
+        engine.dispose.assert_not_called()
+
 
 class TestPause:
     def test_pausing_stops_keeping_audio_but_stays_recording(self):

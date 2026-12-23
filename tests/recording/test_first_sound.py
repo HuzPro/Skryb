@@ -17,7 +17,7 @@ from skryb.core.events import (
     TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
 )
-from skryb.core.exceptions import MicrophoneError
+from skryb.core.exceptions import EngineSwapError, MicrophoneError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.recording.audio_segment import AudioSegment
@@ -166,6 +166,22 @@ class TestLettingGoBeforeTheFirstSound:
         assert microphone.is_recording()
         assert (microphone.start_calls, microphone.stop_calls) == (2, 1)
         assert len(dictation.bus.events_of(RecordingStartedEvent)) == 1
+
+    def test_another_model_can_not_take_over_while_the_microphone_still_opens(self) -> None:
+        microphone = SlowMicrophone(first_sound=0.5)
+        dictation = Dictation(microphone)
+
+        def another_model_is_ready() -> None:
+            with pytest.raises(EngineSwapError):
+                dictation.use_case.set_engine(FakeTranscriptionEngine())
+
+        microphone.meanwhile[0.3] = another_model_is_ready
+
+        dictation.use_case.on_hotkey_activated()
+        dictation.use_case.on_hotkey_deactivated()
+
+        assert microphone.meanwhile == {}
+        assert len(dictation.engine.transcribe_calls) == 1
 
     def test_letting_go_after_the_no_sound_yet_message_says_nothing_was_recorded(self) -> None:
         microphone = SlowMicrophone(first_sound=None)

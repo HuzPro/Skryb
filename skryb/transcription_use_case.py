@@ -556,7 +556,7 @@ class RecordAndTranscribeUseCase:
             old_engine.dispose()
 
     def _require_swappable_state(self) -> None:
-        if self._state_machine.state not in {AppState.IDLE, AppState.LOADING}:
+        if self._opening is not None or self._state_machine.state not in {AppState.IDLE, AppState.LOADING}:
             raise EngineSwapError("Can only swap engine when idle or loading")
 
     def set_output(self, output: TextOutputHandler) -> None:
@@ -567,7 +567,9 @@ class RecordAndTranscribeUseCase:
     def dispose(self) -> None:
         self._stop_working_ahead(wait=True)
         self._diagnostics.dispose()
-        self.dispose_current_engine()
+        # Taking the model away from a run still going crashes in the graphics driver. Windows frees it with the process.
+        if not self.engine_turns.busy:
+            self.dispose_current_engine()
         if self._streaming is not None:
             self._streaming.set_engine(None)
 
