@@ -524,6 +524,8 @@ class ReleaseUpdater:
             )
         if room := note.get("room"):
             return f"Skryb {version} needs {room} MB of room on drive {note.get('drive')}. Make some room there, then update again."
+        if note.get("another"):
+            return f"Skryb {version} didn't install because another Skryb setup is running. Finish or close that one, then update again."
         if self._came_back_from() == version:
             return self._could_not_start(version)
         return f"Skryb {version} didn't finish installing. What went wrong is in {log}."

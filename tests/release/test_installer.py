@@ -366,9 +366,10 @@ class TestTheSetupScript:
         opens_the_app = [shortcut for shortcut in shortcuts if "Uninstall" not in shortcut["Name"]]
 
         assert [shortcut["Name"] for shortcut in opens_the_app] == [r"{group}\{#AppName}", r"{autodesktop}\{#AppName}"]
+        assert r"Result := ExpandConstant('{app}\python\{#AppName}.exe');" in _code_between("function SkrybExe(", "{ [Run] starts")
         for shortcut in opens_the_app:
             # Through pythonw.exe, Windows lists the running app as "Python".
-            assert shortcut["Filename"] == r"{app}\python\{#AppName}.exe"
+            assert shortcut["Filename"] == "{code:SkrybExe}"
             assert "Parameters" not in shortcut
             assert shortcut["WorkingDir"] == "{app}"
             # The file Skryb repaints in the colour chosen in Settings.
@@ -383,7 +384,6 @@ class TestTheSetupScript:
         assert reopened[0]["WorkingDir"] == "{app}"
         # A silent in-app update must reopen Skryb, so this never gets skipifsilent.
         assert reopened[0]["Flags"].split() == ["nowait", "postinstall"]
-        assert reopened[0]["Check"] == "HasTakenOver"
 
     def test_nothing_setup_links_or_starts_runs_the_app_through_python(self):
         entries = _setup_script_section("Icons") + _setup_script_section("Run")
@@ -393,8 +393,8 @@ class TestTheSetupScript:
     def test_shortcuts_left_by_earlier_versions_are_pointed_at_skrybs_own_exe_on_every_install(self):
         code = _code()
 
-        # Only when Skryb.exe is there: an install that had to stop leaves them as they were.
-        _assert_in_this_order(code, ["if CurStep = ssDone then", "if TakenOver then", "PointOldShortcutsAtSkryb();"])
+        # Only when Skryb.exe is there: an install that had to stop never gets that far.
+        _assert_in_this_order(code, ["if CurStep = ssDone then", "PointOldShortcutsAtSkryb();"])
         # WScript.Shell reads a shortcut as empty when its path has a character outside the system
         # code page, so one named "Skryb ✓.lnk" would be skipped. Explorer's own object reads it.
         assert "CreateOleObject('Shell.Application')" in code
@@ -416,7 +416,7 @@ class TestTheSetupScript:
         assert "[InstallDelete]" not in script
         # Never a folder that is there already: a Skryb of the same version may be running from it, or another setup be at work.
         assert "while not CreateDir(VersionDir) and DirExists(VersionDir) do" in choosing
-        assert "ChooseVersionFolder();" in _code_between("function PrepareToInstall(", "end;")
+        assert "ChooseVersionFolder();" in _code_between("function PrepareToInstall(", "{ Setup run by hand asks")
 
     def test_skryb_is_only_asked_to_close_when_the_new_version_can_start(self):
         steps = _code_between("function HandOver(): Boolean;", "{ [Run] starts the new version.")
@@ -425,6 +425,33 @@ class TestTheSetupScript:
             "NewVersionCan('check')", "WaitForUpdatingCopy();", "WriteProgress('starting'",
             "WaitForOldSettingsWindows(True);", "CloseSkryb();", "NewVersionCan('take-over')",
         ])
+
+    def test_the_new_version_takes_over_before_the_first_shortcut_and_a_failure_takes_everything_back(self):
+        """What comes before Inno Setup takes back by itself, and it has shortcuts, the entry in Windows' list of apps and the
+        uninstaller still to make. A first install that failed left all of them, and an update the number of the new version."""
+        script, taking_over = _code(), _code_between("function SkrybExe(", "{ [Run] starts")
+
+        # Too late to cancel from there on: the new version would be the one that starts, without its shortcuts.
+        _assert_in_this_order(taking_over, ["if not TakenOver then", "CancelButton.Enabled := False;", "HandOver();", "if not TakenOver then", "Abort();"])
+        assert script.count("HandOver();") == 1
+        assert "AddBinToPath();" in script.split("if CurStep = ssPostInstall then", 1)[1]
+        assert "CurPageChanged(" not in script and "GetCustomSetupExitCode(" not in script
+
+    def test_a_second_setup_stops_before_it_closes_skryb_or_writes_a_file(self):
+        """One run by hand closed the Skryb whose meeting an update waited for, and then both put the same files in place."""
+        turn = _code_between("function IsItsTurn(): Boolean;", "function WhoseTurnItIs(")
+        preparing = _code_between("function PrepareToInstall(", "{ Setup run by hand asks")
+
+        _assert_in_this_order(turn, ["if Turn = 0 then", "NewMutex(", "ERROR_ALREADY_EXISTS", "CloseHandle(Turn);", "Turn := 0;"])
+        _assert_in_this_order(preparing, ["IsItsTurn();", "if NotItsTurn then", "WhoseTurnItIs(", "ChooseVersionFolder();"])
+        assert "IsItsTurn();" in _code_between("function InitializeUninstall(", "end;")
+        # Inno Setup's own would end an update before it can open the Skryb again that closed for it.
+        assert not [line for line in _setup_script_section("Setup") if line.startswith("SetupMutex")]
+
+    def test_what_setup_tells_skryb_is_in_utf_8(self):
+        """The path of the log is in it, so for somebody called Zoë the reason of a stop was lost."""
+        assert "SaveStringsToUTF8FileWithoutBOM(ProgressFile, Lines, False)" in _code_between("function WriteProgress(", "procedure ")
+        assert "SaveStringToFile(" not in _code()
 
     def test_a_skryb_that_stays_open_is_told_until_it_can_have_read_it_and_waited_for_however_long_a_meeting_takes(self):
         waiting = _code_between("procedure WaitForUpdatingCopy();", "{ Up to 0.35 the settings window")
@@ -441,7 +468,7 @@ class TestTheSetupScript:
         assert "OpenProcess(" not in _code_between("procedure WaitForUpdatingCopy();", "{ Up to 0.35 the settings window")
 
     def test_setup_run_by_hand_closes_a_running_skryb_before_it_copies_anything(self):
-        steps = _code_between("procedure CurStepChanged(", "procedure CurPageChanged(")
+        steps = _code_between("procedure CurStepChanged(", "function InitializeUninstall(")
         # ssInstall comes before the first file is copied, and Abort() still stops Setup there.
         before_copying = steps.split("if CurStep = ssPostInstall then", 1)[0]
         asked = _code_between("procedure RegisterExtraCloseApplicationsResources();", "{ Up to here")
@@ -472,13 +499,18 @@ class TestTheSetupScript:
         assert "{#AppName}.exe" in in_an_update and "cli" not in in_an_update
 
     def test_an_update_that_stops_leaves_nothing_behind_and_starts_the_skryb_it_closed(self):
-        when_setup_ends = _code_between("procedure DeinitializeSetup();", "function GetCustomSetupExitCode(")
+        when_setup_ends = _code_between("procedure DeinitializeSetup();", "{ --- step hooks")
         reopening = _code_between("procedure ReopenAfterStoppedUpdate();", "{ Setup ending")
 
         _assert_in_this_order(when_setup_ends, [
-            "if InstallFinished and not InstallFailed then", "WriteFailure();", "if not TakenOver", "DelTree(VersionDir",
-            "ReopenAfterStoppedUpdate();",
+            "if InstallFinished then", "WriteFailure();", "if not TakenOver", "DelTree(VersionDir", "if FirstInstall then",
+            r"DelTree(ExpandConstant('{app}\python')", "ReopenAfterStoppedUpdate();",
         ])
+        # Before Setup makes any folder. Later that one is no sign of a Skryb any more, which must never be deleted here.
+        _assert_in_this_order(_code_between("function PrepareToInstall(", "{ Setup run by hand asks"), [
+            r"FirstInstall := not DirExists(ExpandConstant('{app}\python'));", "ChooseVersionFolder();",
+        ])
+        assert _code().count("FirstInstall :=") == 1
         assert "UpdatingCopyPid() <= 0" in reopening
         assert r"ExpandConstant('{app}\python\{#AppName}.exe')" in reopening
 
@@ -525,7 +557,7 @@ class TestTheSetupScript:
 
     def test_a_silent_update_never_waits_on_a_message_nobody_sees(self):
         # But for the one that a Skryb up to 0.35 can't show itself. Nothing waits for that one: Skryb is open again.
-        the_last_thing = _code_between("procedure DeinitializeSetup();", "function GetCustomSetupExitCode")
+        the_last_thing = _code_between("procedure DeinitializeSetup();", "{ --- step hooks")
         _assert_in_this_order(the_last_thing, ["ReopenAfterStoppedUpdate();", "not UpdatingCopyKeepsRunning() then", " MsgBox(WhatItLacks("])
 
         assert _code().count("MsgBox(") - 1 == _code().count("SuppressibleMsgBox(") > 0

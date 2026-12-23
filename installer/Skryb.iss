@@ -81,15 +81,16 @@ Source: "{#PayloadDir}\bin\skryb.cmd"; DestDir: "{app}\bin"
 Source: "..\brand\skryb.ico"; DestDir: "{app}"; Flags: onlyifdoesntexist
 
 [Icons]
-; Skryb.exe runs whichever version is in use (native/host/skryb.c), and no update moves it. IconFilename
-; is {app}\skryb.ico, the file Skryb repaints in the colour chosen in Settings.
-Name: "{group}\{#AppName}"; Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"
+; Skryb.exe runs whichever version is in use (native/host/skryb.c), and no update moves it. Before the
+; first shortcut to it is made, the new version takes over (SkrybExe). IconFilename is {app}\skryb.ico,
+; the file Skryb repaints in the colour chosen in Settings.
+Name: "{group}\{#AppName}"; Filename: "{code:SkrybExe}"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{code:SkrybExe}"; WorkingDir: "{app}"; IconFilename: "{app}\skryb.ico"; Tasks: desktopicon
 
 [Run]
 ; No skipifsilent: after a silent in-app update this is what reopens Skryb.
-Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; Description: "Start {#AppName}"; Flags: nowait postinstall; Check: HasTakenOver
+Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; Description: "Start {#AppName}"; Flags: nowait postinstall
 
 [UninstallDelete]
 ; The versions Skryb was updated to since, and what the installs up to 0.35 downloaded, are in no list of setup's.
@@ -100,6 +101,7 @@ Type: filesandordirs; Name: "{localappdata}\com.skryb.ui"
 [Code]
 const
   EnvironmentKey = 'Environment';
+  ERROR_ALREADY_EXISTS = 183;
   SYNCHRONIZE = $00100000;
   WAIT_TIMEOUT = $102;
   WaitForExitMilliseconds = 60000;
@@ -113,13 +115,15 @@ const
 var
   ProgressFile: String;
   ShownPercent: Integer;
-  VersionDir: String;        { where this Setup unpacks the new version }
+  Turn: THandle;             { held while this Setup is the one at work }
+  VersionDir: String;        { where it unpacks the new version }
+  FirstInstall: Boolean;     { there was no Skryb in the folder }
   UpdatingCopy: THandle;     { the Skryb that started this Setup }
   TakenOver: Boolean;        { every start runs the new version from now on }
   InstallFinished: Boolean;
-  InstallFailed: Boolean;
   HeldFile: String;          { the file another program had open, when that stopped Setup }
   LacksRoom: Boolean;        { or the disk was too full }
+  NotItsTurn: Boolean;       { or another Setup was at work }
 
 function DriveLetter(): String;
 begin
@@ -131,17 +135,20 @@ end;
 { One small JSON object, rewritten at each step. The reader ignores a file
   it catches half written and keeps showing the step before. While somebody
   reads it Setup can't write, so every step is tried again but a percent,
-  which the next one makes up for. }
+  which the next one makes up for. In UTF-8, which SaveStringToFile isn't:
+  the path of the log has the user's name in it. }
 function WriteProgress(const Step: String; Percent: Integer; const Extra: String): Boolean;
 var
   Left: Integer;
+  Lines: TArrayOfString;
 begin
   Left := 1;
   if Step <> 'copying' then
     Left := WriteTimes;
+  SetArrayLength(Lines, 1);
+  Lines[0] := '{"step":"' + Step + '","percent":' + IntToStr(Percent) + ',"version":"{#AppVersion}"' + Extra + '}';
   repeat
-    Result := (ProgressFile = '') or SaveStringToFile(ProgressFile, '{"step":"' + Step + '","percent":'
-      + IntToStr(Percent) + ',"version":"{#AppVersion}"' + Extra + '}', False);
+    Result := (ProgressFile = '') or SaveStringsToUTF8FileWithoutBOM(ProgressFile, Lines, False);
     Left := Left - 1;
     if not Result and (Left > 0) then
       Sleep(BetweenWritesMilliseconds);
@@ -152,13 +159,14 @@ procedure WriteFailure();
 var
   Log, Why: String;
 begin
-  InstallFailed := True;
   Log := ExpandConstant('{log}');
   StringChangeEx(Log, '\', '\\', True);
   if HeldFile <> '' then
     Why := ',"held":"' + ExtractFileName(HeldFile) + '"'
   else if LacksRoom then
-    Why := ',"room":{#NeededMB},"drive":"' + DriveLetter() + '"';
+    Why := ',"room":{#NeededMB},"drive":"' + DriveLetter() + '"'
+  else if NotItsTurn then
+    Why := ',"another":true';
   WriteProgress('failed', 0, ',"log":"' + Log + '"' + Why);
 end;
 
@@ -166,13 +174,45 @@ procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
 var
   Percent: Integer;
 begin
-  if MaxProgress <= 0 then
+  if (MaxProgress <= 0) or TakenOver then
     Exit;
   Percent := Trunc(CurProgress * 100.0 / MaxProgress);
   if Percent = ShownPercent then
     Exit;
   ShownPercent := Percent;
   WriteProgress('copying', Percent, '');
+end;
+
+{ --- one Setup at a time ------------------------------------------------- }
+
+function NewMutex(Attributes: THandle; Owned: BOOL; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+{ Two would write the same files, and one run by hand would close the Skryb
+  whose meeting an update waits for. Not Inno Setup's own SetupMutex: it ends
+  Setup before that could say why or open the Skryb it was started by again.
+  Someone who went back a page still has the turn. Windows takes it back when
+  Setup ends, however that happens. }
+function IsItsTurn(): Boolean;
+begin
+  if Turn = 0 then
+  begin
+    Turn := NewMutex(0, False, 'Local\{#AppName}-Setup');
+    if DLLGetLastError() = ERROR_ALREADY_EXISTS then
+    begin
+      CloseHandle(Turn);
+      Turn := 0;
+    end;
+  end;
+  Result := Turn <> 0;
+end;
+
+function WhoseTurnItIs(const ThenDo: String): String;
+begin
+  Result := 'Another {#AppName} setup is running. It may be an update that waits for your meeting to end. '
+    + ThenDo + ' once it is done.';
 end;
 
 { --- the folder of the new version --------------------------------------- }
@@ -211,11 +251,6 @@ begin
   Result := Exec(VersionDir + '\python.exe', '-I -m skryb.core.installed_versions ' + Step, VersionDir,
     SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
   Log(Format('%s: %d', [Step, ResultCode]));
-end;
-
-function HasTakenOver(): Boolean;
-begin
-  Result := TakenOver;
 end;
 
 { --- a Skryb that is running ------------------------------------------- }
@@ -555,11 +590,17 @@ var
   Free, Total: Int64;
 begin
   Result := '';
-  LacksRoom := GetSpaceOnDisk64(DriveLetter() + ':\', Free, Total) and (Free < {#NeededMB} * 1000000);
-  if LacksRoom then
+  NotItsTurn := not IsItsTurn();
+  LacksRoom := not NotItsTurn and GetSpaceOnDisk64(DriveLetter() + ':\', Free, Total) and (Free < {#NeededMB} * 1000000);
+  if NotItsTurn then
+    Result := WhoseTurnItIs('Run this one again')
+  else if LacksRoom then
     Result := WhatItLacks('run setup again')
   else
+  begin
+    FirstInstall := not DirExists(ExpandConstant('{app}\python'));
     ChooseVersionFolder();
+  end;
 end;
 
 { Setup run by hand asks before it closes Skryb. None of the files it copies is
@@ -597,6 +638,24 @@ begin
   end;
 end;
 
+{ What the shortcuts start. All files are there when Setup makes the first
+  one, so it is the moment for the new version to take over. When it can't,
+  Abort has Setup take back everything it did: a first install that failed
+  leaves no shortcut and no entry in Windows' list of apps, and after an
+  update that failed that list still names the version that is there. }
+function SkrybExe(Param: String): String;
+begin
+  if not TakenOver then
+  begin
+    WizardForm.CancelButton.Enabled := False;
+    WizardForm.StatusLabel.Caption := 'Checking that {#AppName} can start...';
+    TakenOver := HandOver();
+    if not TakenOver then
+      Abort();
+  end;
+  Result := ExpandConstant('{app}\python\{#AppName}.exe');
+end;
+
 { [Run] starts the new version. An update that stopped after Skryb closed
   starts the version that is still there. }
 procedure ReopenAfterStoppedUpdate();
@@ -621,24 +680,23 @@ end;
   still says so, or Skryb and its window would wait forever. }
 procedure DeinitializeSetup();
 begin
-  if InstallFinished and not InstallFailed then
+  if InstallFinished then
     Exit;
-  if not InstallFailed then
-    WriteFailure();
+  WriteFailure();
   if not TakenOver and (VersionDir <> '') then
   begin
     DelTree(VersionDir, True, True, True);
+    if FirstInstall then
+    begin
+      DelTree(ExpandConstant('{app}\python'), True, True, True);
+      DeleteFile(ExpandConstant('{app}\starts.txt'));
+    end;
     RemoveDir(ExpandConstant('{app}'));  { unless there is something in it }
   end;
   ReopenAfterStoppedUpdate();
   { A Skryb up to 0.35 only knows that something went wrong, and where the log is. }
   if LacksRoom and (UpdatingCopyPid() > 0) and not UpdatingCopyKeepsRunning() then
     MsgBox(WhatItLacks('update again'), mbError, MB_OK);
-end;
-
-function GetCustomSetupExitCode(): Integer;
-begin
-  Result := Ord(InstallFailed);
 end;
 
 { --- step hooks --------------------------------------------------------- }
@@ -651,25 +709,20 @@ begin
   if CurStep = ssPostInstall then
   begin
     AddBinToPath();
-    TakenOver := HandOver();
-    if not TakenOver then
-      WriteFailure();
+    CloseHandle(Turn);  { the last page can stay open for hours }
   end;
   if CurStep = ssDone then
   begin
-    InstallFinished := True;
-    if TakenOver then
-      PointOldShortcutsAtSkryb();
+    InstallFinished := TakenOver;
+    PointOldShortcutsAtSkryb();
   end;
 end;
 
-procedure CurPageChanged(CurPageID: Integer);
+function InitializeUninstall(): Boolean;
 begin
-  if (CurPageID = wpFinished) and InstallFailed then
-  begin
-    WizardForm.FinishedHeadingLabel.Caption := 'Skryb wasn''t installed';
-    WizardForm.FinishedLabel.Caption := 'If you had Skryb before, that version still works.';
-  end;
+  Result := IsItsTurn();
+  if not Result then
+    SuppressibleMsgBox(WhoseTurnItIs('Uninstall {#AppName}'), mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

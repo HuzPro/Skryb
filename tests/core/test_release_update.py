@@ -967,6 +967,10 @@ class TestAfterAnUpdate:
                 '{"step":"failed","percent":0,"version":"0.2.0","log":"a.log","room":281,"drive":"D"}',
                 "Skryb 0.2.0 needs 281 MB of room on drive D. Make some room there, then update again.",
             ),
+            (
+                '{"step":"failed","percent":0,"version":"0.2.0","log":"a.log","another":true}\r\n',
+                "Skryb 0.2.0 didn't install because another Skryb setup is running. Finish or close that one, then update again.",
+            ),
             ('{"step":"failed","percent":0,"version":"0.2.0","log":"a.log"}', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
             ('{"step":"copying","percent":40,"version":"0.2.0"}', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
             ('{"step":"fai', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
