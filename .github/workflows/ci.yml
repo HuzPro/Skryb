@@ -537,6 +537,120 @@ jobs:
           path: dist/*.exe
           if-no-files-found: error
 
+      # The same Skryb with a higher number, for the walk below to update to.
+      - name: Build it once more, as version 99.0.0
+        shell: pwsh
+        run: |
+          (Get-Content pyproject.toml -Raw) -replace '(?m)^version = ".*?"', 'version = "99.0.0"' | Set-Content pyproject.toml -NoNewline
+          python build_installer.py --python-dir "${{ steps.cpython.outputs.dir }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skryb-Setup-newer
+          path: dist/Skryb-Setup-99.0.0.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  # That installer, walked through as a person would on a new PC, with nothing replaced: the
+  # real setup, window and models, real key presses, and a sound cable for a microphone.
+  # tests/walk/ is the list of what is walked. Any error that Skryb logs, answers or shows on
+  # the way is a red step, and leaves a picture, the log and the settings as an artifact.
+  # It doesn't hold up a release yet: once ten runs in a row were right, take
+  # continue-on-error away and add `walk` to what `publish` needs.
+  walk:
+    name: The installed app (${{ matrix.about }})
+    needs: installer
+    runs-on: windows-2025 # is to programs what Windows 11 is, unlike 2022
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - about: dictating
+            parts: 2_dictating 7_damaged_settings 8_quit_and_uninstall
+          - about: settings and update
+            parts: 3_pages_and_switches 4_history_and_words 6_update
+          - about: meetings
+            parts: 5_meetings
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q sounddevice==0.5.6 numpy==2.5.5 pillow==13.0.0 playwright==1.66.1 pycaw==20260927 trustme==1.2.1
+
+      # Two of VB-Audio's sound cables: what is played into the first comes out of Skryb's
+      # microphone, and the second is the loudspeaker.
+      - name: A microphone
+        uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # 2026-11-30
+      - name: A loudspeaker and a screen of the usual size
+        shell: pwsh
+        timeout-minutes: 3 # its setup waits for ever when Windows has a question
+        env:
+          CABLE: https://download.vb-audio.com/Download_CABLE/HiFiCableAsioBridgeSetup_v1007.zip
+          CABLE_SHA256: 3ecf204bfd8579d36bb918f9856eb1eaddd49c75146f5e8a8f59dcb8375ae89a
+        run: |
+          Invoke-WebRequest $env:CABLE -OutFile cable.zip
+          $digest = (Get-FileHash cable.zip -Algorithm SHA256).Hash
+          if ($digest -ne $env:CABLE_SHA256) { throw "The cable's SHA-256 is $digest, not the one expected." }
+          Expand-Archive cable.zip cable
+          # Signed with the same certificate as the first one, which Windows would ask about.
+          certutil -addstore TrustedPublisher (Get-ChildItem "$env:RUNNER_WORKSPACE\..\_actions\LABSN" -Recurse -Filter vbcable.cer).FullName
+          Start-Process (Get-ChildItem cable -Filter *.exe).FullName '-i -h' -Wait
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      # Skryb downloads its models for real. But at times Hugging Face sends one of GitHub's
+      # machines nothing for minutes on end, and that is no fault of Skryb's. Such a machine
+      # takes the files that an earlier run on main has kept. Without refs/ they are to Skryb
+      # what an interrupted download left: its setup comes up as on a new PC, and "Download"
+      # finds every file complete.
+      - id: hugging-face
+        shell: pwsh
+        run: |
+          curl.exe --silent --fail --location --max-time 20 --range 0-999999 --output NUL https://huggingface.co/FermionResearch/Phonon-2.5-English/resolve/main/phonon-2.5-en.bps.tar.zst
+          $silent = $LASTEXITCODE -ne 0
+          $silent ? "Hugging Face sends this machine nothing." : "Hugging Face answers."
+          "silent=$silent" >> $env:GITHUB_OUTPUT
+          exit 0
+      - id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Roaming\Skryb\models\models--*\snapshots\*\[!.]*
+          key: walk-${{ matrix.about == 'meetings' && 'meetings' || 'dictation' }}-${{ hashFiles('skryb/transcription/model_info.py', 'skryb/meetings/models.py') }}
+          lookup-only: ${{ steps.hugging-face.outputs.silent == 'False' }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Skryb-Setup*
+          path: walk-out/setup
+      - name: Walk
+        shell: pwsh
+        timeout-minutes: 15 # five to eight as a rule
+        run: |
+          python tests/walk/1_first_start.py
+          if ($LASTEXITCODE) { exit 1 }
+          $red = 0
+          foreach ($part in -split "${{ matrix.parts }}") {
+            python "tests/walk/$part.py"
+            if ($LASTEXITCODE) { $red = 1 }
+          }
+          exit $red
+      # Only main keeps any, as each branch would take 4 GB of its own, out of the 10 GB that
+      # GitHub gives a repository. And turning every switch fetches a model for translating, too.
+      - if: github.ref == 'refs/heads/main' && matrix.about != 'settings and update' && steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Roaming\Skryb\models\models--*\snapshots\*\[!.]*
+          key: ${{ steps.kept.outputs.cache-primary-key }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: What went wrong, ${{ matrix.about }}
+          path: |
+            walk-out
+            !walk-out/setup
+
   publish:
     name: Publish GitHub Release
     needs: [gate, test, test-windows, calls, engine-tests, installer]

@@ -1,0 +1,66 @@
+"""4. What was said is kept and found again, and the names and replacements I add are used at once."""
+
+from tools import (
+    assert_same_words, clipboard, close_the_window, dictate, go_to, notepad, open_skryb, put_on_the_clipboard, step, text_that_lands,
+    what_the_loudspeaker_plays,
+)
+
+BOAT = "The boat leaves the island at noon and comes back before dark."
+SOUP = "Grandmother cooks a big pot of lentil soup every Thursday."
+
+with step("History keeps my dictations once I tell it to"):
+    open_skryb()
+    page = go_to("History", "Dictation")
+    page.get_by_role("button", name="History settings").click()
+    page.get_by_role("switch", name="Save my dictations").click()
+    page.get_by_role("dialog").get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("dialog").wait_for(state="hidden")
+    close_the_window()
+    for words in (BOAT, SOUP):
+        box = notepad()
+        dictate(words)
+        assert_same_words(text_that_lands(box), words)
+
+with step("Both are in the list, and a search finds the one"):
+    open_skryb()
+    page = go_to("History", "Dictation")
+    listed = page.get_by_role("listbox", name="Dictations").get_by_role("option")
+    listed.filter(has_text="island").wait_for()
+    listed.filter(has_text="soup").wait_for()
+    page.get_by_role("textbox", name="Search history").fill("island")
+    listed.filter(has_text="soup").wait_for(state="detached")
+    assert listed.count() == 1 and "island" in listed.inner_text(), f"The search for “island” found {listed.all_inner_texts()}"
+
+with step("Play plays it, and Copy copies it"):
+    page.get_by_role("button", name="Play", exact=True).click()
+    loudest = what_the_loudspeaker_plays(3)
+    assert loudest > 0.02, f"The loudspeaker stayed silent, {loudest:.4f} at most"
+    page.get_by_role("button", name="Stop", exact=True).or_(page.get_by_role("button", name="Play", exact=True)).click()
+    put_on_the_clipboard("nothing yet")
+    page.get_by_role("button", name="Copy", exact=True).click()
+    page.get_by_text("Copied.").wait_for()
+    assert_same_words(clipboard(), BOAT)
+
+# The window asks for it once more when it is already gone.
+with step("Delete takes it away for good", expects=("GET /api/history/",)):
+    page.get_by_role("button", name="Delete", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True).click()
+    page.get_by_role("textbox", name="Search history").fill("")
+    listed.filter(has_text="soup").wait_for()
+    assert not listed.filter(has_text="island").count(), f"It is still in the list: {listed.all_inner_texts()}"
+
+with step("A name and a replacement I add are used in the next dictation"):
+    go_to("Dictionary")
+    page.get_by_role("textbox", name="Right spelling").fill("Brightwater")
+    page.get_by_role("textbox", name="Comes out as").fill("bright water")
+    page.get_by_role("textbox", name="Right spelling").press("Enter")
+    page.get_by_text("Brightwater", exact=True).wait_for()
+    page.get_by_role("textbox", name="When I say").fill("the usual address")
+    page.get_by_role("textbox", name="Type this").fill("12 Harbour Lane, Fernhill")
+    page.get_by_role("textbox", name="When I say").press("Enter")
+    page.get_by_text("12 Harbour Lane, Fernhill", exact=True).wait_for()
+    close_the_window()
+    box = notepad()
+    dictate("We meet at bright water on Friday, so please send the boxes to the usual address.")
+    text = text_that_lands(box)
+    assert "Brightwater" in text and "12 Harbour Lane, Fernhill" in text, f"The text is “{text}”"
