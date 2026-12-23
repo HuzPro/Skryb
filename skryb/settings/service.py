@@ -81,6 +81,7 @@ from skryb.transcription.model_info import (
 
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.pytorch_files import can_run_pytorch
+from skryb.transcription.torch_hardware_detector import pytorch_runs_on
 
 
 class DownloadEventListener(ABC):
@@ -222,7 +223,15 @@ class SettingsService:
     def _is_streaming_model(self, info: ModelInfo) -> bool:
         if self._registry is None:
             return False
-        return _model_supports_streaming(info, self._registry.all_descriptors())
+        return _model_supports_streaming(info, self._registry.all_descriptors()) and (info.needs_pytorch or self._can_stream_as_it_is())
+
+    def _can_stream_as_it_is(self) -> bool:
+        """Whether a model that brings no PyTorch along can write while you talk.
+
+        On a card that came after Skryb was installed, that takes the PyTorch another model brings along.
+        """
+        hardware = self.detected_hardware()
+        return hardware is None or pytorch_runs_on(hardware) or not can_run_pytorch(hardware)
 
     def _can_run_here(self, info: ModelInfo) -> bool:
         """False only once the hardware is known and no engine for *info* can run on it."""

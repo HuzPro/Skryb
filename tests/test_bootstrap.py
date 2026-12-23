@@ -744,6 +744,7 @@ class TestLicenceGateAtStartupLoad:
             lambda model_info, paths: engine,
         )
         monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: True)
         config = FakeConfig(
             {"transcription.model_size": "nemotron-speech-streaming-en-0.6b"},
         )
@@ -1197,6 +1198,19 @@ class TestTextWhileYouTalkOnACardThatCannot:
             _load_streaming_engine(
                 config, SimpleNamespace(models_dir=tmp_path), FakeHardwareDetector(hardware),
                 _ALLOW_ALL_LICENCES, MagicMock(spec=SessionDiagnostics),
+            )
+
+
+    def test_on_a_card_that_came_after_skryb_was_installed_it_says_which_model_brings_what_is_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(bootstrap, "_build_streaming_engine_for", lambda *_args: pytest.fail("it loaded"))
+        monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: False)
+        card = HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89")
+
+        with pytest.raises(ConfigurationError, match="Download Nemotron Streaming on the Model page"):
+            _load_streaming_engine(
+                FakeConfig({"transcription.model_size": "parakeet-ultra"}), SimpleNamespace(models_dir=tmp_path),
+                FakeHardwareDetector(card), _ALLOW_ALL_LICENCES, MagicMock(spec=SessionDiagnostics),
             )
 
 

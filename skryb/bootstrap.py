@@ -228,7 +228,7 @@ from skryb.transcription.streaming.live_streaming_controller import (
 from skryb.transcription.streaming.streaming_engine import (
     StreamingTranscriptionEngine,
 )
-from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
+from skryb.transcription.torch_hardware_detector import TorchHardwareDetector, pytorch_runs_on
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from skryb.translation.service import TranslationService
 from skryb.tray.app import SystemTrayApp
@@ -945,6 +945,10 @@ _NO_CARD_FOR_STREAMING = (
     "Text while you talk needs an NVIDIA RTX or GTX 16 card, or an AMD RX 7000 card or newer. "
     "Choose \"When you stop\" on the Model page."
 )
+_CARD_CAME_LATER = (
+    "Text while you talk can't run on this graphics card yet. "
+    "Download Nemotron Streaming on the Model page, or choose \"When you stop\" there."
+)
 
 
 def _load_streaming_engine(
@@ -968,6 +972,8 @@ def _load_streaming_engine(
         hardware = hardware_detector.detect()
         if not can_run_pytorch(hardware):
             raise ConfigurationError(hardware.problem or _NO_CARD_FOR_STREAMING)
+        if not pytorch_runs_on(hardware):  # Nemotron brings one that does
+            raise ConfigurationError(_CARD_CAME_LATER)
         engine = _build_streaming_engine_for(model_info, paths)
         engine.load_model()
         milestone("model-loaded")
