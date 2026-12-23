@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skryb"
-version = "0.32.1"
+version = "0.32.2"
 description = "Dictation and meeting transcription for Windows that runs on your own PC"
 readme = "README.md"
 license = "Apache-2.0"

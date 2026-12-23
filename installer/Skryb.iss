@@ -421,10 +421,14 @@ begin
 end;
 
 { The answer on the page that lists the programs in the way. A silent Setup
-  shows no page, and its answer is yes. }
+  shows no page, and its answer is yes. Uninstalling has no such page: whoever
+  confirmed it wants Skryb gone. }
 function MayCloseWhatIsInTheWay(): Boolean;
 begin
-  Result := WizardForm.PreparingYesRadio.Checked and not WasStartedWith('/NOCLOSEAPPLICATIONS');
+  if IsUninstaller() then
+    Result := True
+  else
+    Result := WizardForm.PreparingYesRadio.Checked and not WasStartedWith('/NOCLOSEAPPLICATIONS');
 end;
 
 { Setup asks Windows to close Skryb only after CurStepChanged(ssInstall), too
@@ -830,5 +834,10 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
+    { Windows deletes no file of a running program, and Inno Setup's
+      uninstaller doesn't close any. }
+    WaitForHeldFiles();
     RemoveBinFromPath();
+  end;
 end;
