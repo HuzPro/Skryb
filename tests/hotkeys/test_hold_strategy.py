@@ -78,7 +78,7 @@ class TestHoldMatchesHookVkEvents:
 
 
 class TestModifiersInAnyOrder:
-    @pytest.mark.parametrize("order", itertools.permutations((CTRL, ALT, SHIFT)))
+    @pytest.mark.parametrize("order", list(itertools.permutations((CTRL, ALT, SHIFT))))
     def test_the_shortcut_fires_whichever_modifier_goes_down_first(self, order):
         strategy, on_activate, on_deactivate = _make_strategy(CTRL, ALT, SHIFT, M)
 
