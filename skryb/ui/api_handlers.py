@@ -72,6 +72,7 @@ from skryb.ui.event_hub import EventHub, Json
 from skryb.ui.intelligence_handlers import IntelligenceApi
 from skryb.ui.meeting_handlers import MeetingApi
 from skryb.ui.telemetry_handlers import TelemetryApi
+from skryb.ui.pytorch_handlers import PytorchApi
 from skryb.ui.translation_handlers import TranslationApi
 from skryb.ui.shapes import (
     Fields,
@@ -312,6 +313,7 @@ class CoreApi:
         meetings: MeetingApi | None = None,
         engine_device: Callable[[], tuple[str | None, str | None]] = _no_device,
         translation: TranslationApi | None = None,
+        pytorch: PytorchApi | None = None,
         telemetry: TelemetryStore | None = None,
         intelligence: IntelligenceApi | None = None,
         coach: CoachApi | None = None,
@@ -329,6 +331,7 @@ class CoreApi:
         self._memory_bytes = memory_bytes
         self._free_bytes = free_bytes
         self._translation = translation
+        self._pytorch = pytorch
         self._telemetry = (
             TelemetryApi(telemetry, context=self._telemetry_context) if telemetry is not None else None
         )
@@ -415,7 +418,7 @@ class CoreApi:
             for method, path, handler in table
         ] + trying + (self._meetings.routes() if self._meetings is not None else []) + (
             self._translation.routes() if self._translation is not None else []
-        ) + (self._telemetry.routes() if self._telemetry is not None else []) + (
+        ) + (self._pytorch.routes() if self._pytorch is not None else []) + (self._telemetry.routes() if self._telemetry is not None else []) + (
             self._intelligence.routes() if self._intelligence is not None else []
         ) + (self._coach.routes() if self._coach is not None else [])
 
@@ -799,6 +802,7 @@ class CoreApi:
                 for candidate in self._service.engine_candidates_for(model)
             ],
             "hardware": self._hardware(),
+            "pytorch": self._pytorch.offer() if self._pytorch is not None else None,
         })
 
     def _hardware(self) -> Json:

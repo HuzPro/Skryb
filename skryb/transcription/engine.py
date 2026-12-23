@@ -16,6 +16,8 @@ class TranscriptionEngine(ABC):
 
     # Why this engine runs and not the one this PC's graphics card should, in a sentence; None when nothing went wrong.
     fell_back: str | None = None
+    # Whether PyTorch, which this PC doesn't have, could use that card where Skryb's own engine couldn't.
+    pytorch_could_help: bool = False
 
     @abstractmethod
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:

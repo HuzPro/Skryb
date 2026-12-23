@@ -70,15 +70,16 @@ export function reduceEvent(snapshot: Snapshot, name: string, data: unknown): Re
     case "engine": {
       if (!snapshot.app) return { snapshot, refetch: ["app"] };
       const engine = engineInfo(data as EngineEvent, snapshot.app.engine);
-      return { snapshot: { ...snapshot, app: { ...snapshot.app, engine } }, refetch: [] };
+      // Whichever way the model runs from now on, and whether PyTorch could put it back on the graphics card.
+      return { snapshot: { ...snapshot, app: { ...snapshot.app, engine } }, refetch: engine.loading ? [] : ["engines"] };
     }
     case "download": {
       const event = data as DownloadEvent;
       const known = snapshot.models?.some((model) => model.name === event.name) ?? false;
-      if (!snapshot.models || !known) return { snapshot, refetch: ["models"] };
+      if (!snapshot.models || !known) return { snapshot, refetch: ["models", "engines"] }; // PyTorch is in the second
       const models = applyDownload(snapshot.models, event);
       const finished = event.state === "completed" || event.state === "cancelled" || event.state === "deleted";
-      return { snapshot: { ...snapshot, models }, refetch: finished ? ["models"] : [] };
+      return { snapshot: { ...snapshot, models }, refetch: finished ? ["models", "engines"] : [] };
     }
     case "settings":
       return { snapshot: { ...snapshot, settings: data as Settings }, refetch: [] };

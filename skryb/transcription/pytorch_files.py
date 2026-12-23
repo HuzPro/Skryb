@@ -22,6 +22,7 @@ from skryb.transcription.hf_model_manager import delete_whole
 from skryb.transcription.model_info import ALL_MODELS, ModelInfo
 from skryb.transcription.torch_hardware_detector import pytorch_runs_on, skrybs_pytorch_runs_on
 
+PYTORCH = "pytorch"
 FILES = Path(__file__).with_name("pytorch_files.json")
 _LANDMARK = "torch/__init__.py"
 # AMD's compiler, 1.7 GB. PyTorch builds the kernels it still needs with amd_comgr.dll.
@@ -46,7 +47,7 @@ def pytorch_job(models_dir: Path, hardware: HardwareProfile | None, downloader: 
         return None
     files = json.loads(FILES.read_text(encoding="utf-8"))[hardware.kind]
     return ArchivesJob(
-        "pytorch", tuple(Archive(**file) for file in files), folder, _LANDMARK, downloader, _NOT_NEEDED,
+        PYTORCH, tuple(Archive(**file) for file in files), folder, _LANDMARK, downloader, _NOT_NEEDED,
         then=functools.partial(use_downloaded_pytorch, models_dir, hardware),
     )
 

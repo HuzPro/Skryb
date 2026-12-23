@@ -66,6 +66,11 @@ MODELS = [
      "needs": "a graphics card with 6 GB free, or an Intel NPU"},
 ]
 
+# What the Model page offers where the card can't run Skryb's own engine (--card-failed).
+PYTORCH = {"name": "pytorch", "label": "PyTorch (slower)", "display_size": "2.0 GB", "size": 1_985_000_000,
+           "description": "This is a slower way to use your graphics card. Skryb's own way didn't work on it.", "installed": False,
+           "supports_batch": False, "supports_streaming": False, "license_id": None, "tier": None, "needs": None, "download": None}
+
 BROKEN_MICROPHONE = "Microphone Array (Realtek(R) A"
 GB = 1_000_000_000
 # What setup keeps free on the models drive after a download.
@@ -648,6 +653,8 @@ class Core:
                     "update": {"state": "up_to_date", "version": "", "bytes_done": 0, "bytes_total": 0, "error": ""},
                     "meeting_recording": False}
         self.live_model = self.app["engine"]["model"]
+        self.pytorch = dict(PYTORCH)
+        self.card_failed = False
         self.gpu = gpu
         self.first_run = first_run
         self.free_bytes = int(86.4 * GB)
@@ -731,7 +738,7 @@ class Core:
         timer.start()
 
     def model(self, name: str):
-        return next((model for model in self.models if model["name"] == name), None)
+        return next((model for model in [*self.models, self.pytorch] if model["name"] == name), None)
 
     def public_models(self):
         return [{**{key: value for key, value in model.items() if key != "size"}, **self.fit(model)} for model in self.models]
@@ -809,7 +816,7 @@ class Core:
                 self._advance_downloads()
 
     def _advance_downloads(self) -> None:
-        for model in self.models + self.meeting_models + [self.translation]:
+        for model in self.models + self.meeting_models + [self.translation, self.pytorch]:
             download = model["download"]
             if not download or download["state"] != "downloading":
                 continue
@@ -1435,7 +1442,8 @@ class Handler(BaseHTTPRequestHandler):
             {"id": engine_id, "label": label, "recommended": index == 0, "reason": reason}
             for index, (engine_id, label, reason) in enumerate(ENGINES.get(name, []))
         ]
-        self._send(200, {"candidates": candidates, "hardware": self.core.hardware})
+        offer = self.core.pytorch if self.core.card_failed and not self.core.pytorch["installed"] else None
+        self._send(200, {"candidates": candidates, "hardware": self.core.hardware, "pytorch": offer})
 
     def _hardware(self, method, rest, query) -> None:
         self.core.probe_hardware()
@@ -2048,6 +2056,7 @@ def main() -> None:
     parser.add_argument("--token", default="dev")
     parser.add_argument("--first-run", action="store_true", help="no model installed, as on a fresh install")
     parser.add_argument("--gpu", action="store_true", help="the hardware probe finds a GPU, so Live is available")
+    parser.add_argument("--card-failed", action="store_true", help="Skryb's own engine can't use the graphics card, so the processor took over")
     parser.add_argument("--free-gb", type=float, default=86.4, help="free space on the models drive, as setup's system check finds it")
     parser.add_argument("--try", dest="try_as", choices=sorted(TRIES), default="ok", help="what setup's try-it step finds")
     parser.add_argument("--blocked-microphone", action="store_true", help="Windows' privacy settings keep Skryb from the microphone")
@@ -2060,6 +2069,10 @@ def main() -> None:
     core.updates_dir, core.shell_exe, core.port, core.token = args.updates_dir, args.shell_exe, args.port, args.token
     core.free_bytes, core.try_as, core.update_fails = int(args.free_gb * GB), args.try_as, args.update_fails
     core.microphone_blocked = args.blocked_microphone
+    core.card_failed = args.card_failed
+    if core.card_failed:
+        core.app["engine"] |= {"device": "CPU", "device_note": "Your processor took over. The Model page has a slower way to use your graphics card, "
+                               "as a download. What went wrong is in Skryb's logs. You can open them in Settings."}
     if core.updates_dir is not None:
         core.updates_dir.mkdir(parents=True, exist_ok=True)
     for work in (core.tick, core.meter, core.heartbeat, core.hot_plug):

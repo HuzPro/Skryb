@@ -28,6 +28,7 @@ from skryb.core.event_bus import EventBus, SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
     DictationBroughtBackEvent,
+    DownloadCompletedEvent,
     EngineLoadFailedEvent,
     EngineLoadStartedEvent,
     MicrophoneMissingEvent,
@@ -59,8 +60,9 @@ from skryb.core.stay_awake import SYSTEM, StayAwake, stay_awake_while_dictating
 from skryb.core.timestamps import utc_now
 from skryb.diagnostics.session import SessionDiagnostics, content_recording_enabled
 from skryb.diagnostics.jsonl import JsonlWriter
+from skryb.downloads.archives import ArchivesJob
 from skryb.downloads.download_manager import DownloadManager
-from skryb.downloads.failure import in_words
+from skryb.downloads.failure import graphics_memory_is_full, in_words
 from skryb.downloads.requests_http_client import chunked_downloader
 from skryb.edit_capture.delivery_recording_decorator import (
     DeliveryRecordingDecorator,
@@ -226,7 +228,9 @@ from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
 from skryb.transcription.placeholder_engine import PlaceholderEngine
 from skryb.transcription.openvino_files import delete_unneeded_openvino, openvino_is_needed
-from skryb.transcription.pytorch_files import FOR_THE_CARD, can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed
+from skryb.transcription.pytorch_files import (
+    FOR_THE_CARD, PYTORCH, can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed, pytorch_job,
+)
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
@@ -252,6 +256,7 @@ from skryb.ui.launcher import ShellLauncher
 from skryb.ui.meeting_handlers import MeetingApi
 from skryb.telemetry.events import FILE_NAME as TELEMETRY_FILE
 from skryb.telemetry.events import TelemetryStore
+from skryb.ui.pytorch_handlers import PytorchApi
 from skryb.ui.translation_handlers import TranslationApi
 
 if TYPE_CHECKING:
@@ -917,6 +922,7 @@ def _load_engine_with_fallback(
             engine, device = _load_next_engine_down(
                 exc, config, paths, registry, hardware_detector, license_policy,
             )
+            engine.pytorch_could_help = _pytorch_could_help(exc, config, registry, hardware_detector.peek())
             engine.fell_back = _fallback_note(exc, engine, config)
         _remember_whether_the_card_needs_pytorch(config, engine, device, hardware_detector.peek())
     except Exception as exc:
@@ -965,9 +971,35 @@ def _remember_whether_the_card_needs_pytorch(
         config.save()
 
 
+def _pytorch_could_help(
+    failed: Exception, config: JsonConfigAdapter, registry: EngineRegistry, hardware: HardwareProfile | None,
+) -> bool:
+    """Whether a download of PyTorch could use the card that Skryb's own engine failed on. A full card is only full for now."""
+    if hardware is None or not isinstance(failed, GpuEngineError) or graphics_memory_is_full(failed):
+        return False
+    model = get_model_info(config.get("transcription.model_size", DEFAULT_MODEL))
+    runs_the_model_there = any(
+        engine.requires_torch and engine.engine_id in model.compatible_engines and hardware.kind in engine.supported_hardware
+        for engine in registry.all_descriptors()
+    )
+    return runs_the_model_there and can_run_pytorch(hardware) and not pytorch_runs_on(hardware)
+
+
+def _pytorch_for_the_card(engine: TranscriptionEngine, models_dir: Path, hardware: HardwareProfile | None) -> ArchivesJob | None:
+    job = pytorch_job(models_dir, hardware, chunked_downloader()) if engine.pytorch_could_help else None
+    return None if job is None or job.done else job
+
+
+def _keep_pytorch_for_the_card(config: JsonConfigAdapter) -> None:
+    config.set(FOR_THE_CARD, True)
+    config.save()
+
+
 def _fallback_note(failed: Exception, engine: TranscriptionEngine, config: JsonConfigAdapter) -> str:
     if getattr(engine, "encoder_device", None) == "GPU":
         return f"Skryb switched to a slower way of using your graphics card. {in_words(failed)}"
+    if engine.pytorch_could_help:
+        return f"Your processor took over. The Model page has a slower way to use your graphics card, as a download. {in_words(failed)}"
     return f"Your processor took over. {_best_on_the_processor(config)} {in_words(failed)}"
 
 
@@ -1960,6 +1992,12 @@ def build_app(
         preview_sound=cue_player.preview,
         meetings=meeting_api,
         translation=TranslationApi(translation, api_server.hub, enabled=functools.partial(show_english, config)),
+        pytorch=PytorchApi(
+            lambda: _pytorch_for_the_card(
+                record_and_transcribe_use_case.current_engine(), paths.models_dir, hardware_detector.peek(),
+            ),
+            download_manager, api_server.hub, wanted=functools.partial(_keep_pytorch_for_the_card, config),
+        ),
         telemetry=TelemetryStore(
             paths.diagnostics_dir / TELEMETRY_FILE,
             enabled=lambda: config.get("telemetry.enabled", False) is True,
@@ -1977,6 +2015,12 @@ def build_app(
         ),
         dictation=_dictation_actions(record_and_transcribe_use_case),
     )
+
+    def put_dictation_on_pytorch(event: DownloadCompletedEvent) -> None:
+        if event.job_id == PYTORCH:
+            settings_service.trigger_engine_swap()
+
+    event_bus.subscribe(DownloadCompletedEvent, put_dictation_on_pytorch)
     # For `skryb dictate` and `skryb transcribe`, which reach this copy; removed on quit.
     app_address = AppAddress(address_path())
 

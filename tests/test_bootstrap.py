@@ -392,6 +392,43 @@ class TestTheWayDownFromAFailedEngine:
         assert native.dispose_called
         card.forget_trial.assert_called_once_with()
 
+    _TAKEN_OVER = "Your processor took over. The Model page has a slower way to use your graphics card, as a download. "
+
+    @pytest.mark.parametrize(("settings", "card", "failure", "offered"), [
+        ({}, _ROCM_DETECTOR.peek(), _SELF_CHECK, True),
+        ({"transcription.model_size": "qwen3-asr-1.7b"}, HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89"), _SELF_CHECK, True),
+        ({"transcription.model_size": "jais-asr"}, _ROCM_DETECTOR.peek(), _SELF_CHECK, False),  # PyTorch doesn't run that model
+        ({}, HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032"), _SELF_CHECK, False),  # nor anything on that card
+        ({}, _ROCM_DETECTOR.peek(), GpuEngineError("Parakeet stopped with an error. hipMalloc(&p, bytes): out of memory"), False),  # a game's
+        ({}, _ROCM_DETECTOR.peek(), OSError("model.safetensors is damaged"), False),
+    ])
+    def test_a_download_of_pytorch_is_offered_only_where_it_could_use_the_card_that_failed(self, monkeypatch, settings, card, failure, offered):
+        monkeypatch.setattr("skryb.transcription.pytorch_files.FOR_THIS_PYTHON", True)
+        monkeypatch.setattr(sys.modules[__name__], "_REGISTRY", build_engine_registry())
+        for module in ("skryb.bootstrap", "skryb.transcription.pytorch_files"):
+            monkeypatch.setattr(f"{module}.pytorch_runs_on", lambda _hardware: False)  # there is none yet
+
+        loaded, _tried, device = self._load(
+            monkeypatch, [self._engine("GPU", failure), self._engine("CPU")], pytorch_for_the_card=False,
+            hardware=FakeHardwareDetector(card), settings=settings,
+        )
+
+        assert device == "cpu"
+        assert (loaded.pytorch_could_help, loaded.fell_back.startswith(self._TAKEN_OVER)) == (offered, offered)
+
+    def test_the_offer_is_over_once_pytorch_is_here(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("skryb.transcription.pytorch_files.FOR_THIS_PYTHON", True)
+        monkeypatch.setattr("skryb.transcription.pytorch_files.pytorch_runs_on", lambda _hardware: False)
+        engine, card = FakeTranscriptionEngine(), _ROCM_DETECTOR.peek()
+        assert bootstrap._pytorch_for_the_card(engine, tmp_path, card) is None
+        engine.pytorch_could_help = True
+        assert bootstrap._pytorch_for_the_card(engine, tmp_path, card).total_bytes > 1_900_000_000
+
+        (tmp_path / "pytorch" / "amd_rocm" / "torch").mkdir(parents=True)
+        (tmp_path / "pytorch" / "amd_rocm" / "torch" / "__init__.py").touch()
+
+        assert bootstrap._pytorch_for_the_card(engine, tmp_path, card) is None
+
     def test_skryb_remembers_that_this_card_needs_pytorch_until_its_own_engine_runs_there_again(self, monkeypatch):
         config = FakeConfig()
         monkeypatch.setattr(sys.modules[__name__], "FakeConfig", lambda _settings: config)

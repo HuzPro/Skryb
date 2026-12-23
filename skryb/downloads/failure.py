@@ -21,6 +21,11 @@ def disk_is_full(exc: BaseException | None) -> bool:
     return isinstance(exc, OSError) and exc.errno == errno.ENOSPC
 
 
+def graphics_memory_is_full(exc: BaseException | None) -> bool:
+    """PyTorch and Skryb's own engines only say it in their text."""
+    return isinstance(exc, RuntimeError) and _says(exc, "out of memory")
+
+
 def could_not_connect(exc: BaseException | None) -> bool:
     """Whether *exc*, or what caused it, is a failure to reach the network at all.
 
@@ -115,15 +120,12 @@ _KINDS: tuple[tuple[Callable[[BaseException], bool], str], ...] = (
         "Windows won't let Skryb use that file or folder. Close any program that has it open, or pick another folder.",
     ),
     (
-        # PyTorch, the native engines and the reader of model files only say it in their text.
+        # The reader of model files only says it in its text.
         lambda error: isinstance(error, MemoryError) or _windows_said(8, 14, 1455)(error)
         or _says(error, "not enough memory", "bad allocation", "os error 1455"),
         "There isn't enough memory. Close a few programs, then try again.",
     ),
-    (
-        lambda error: isinstance(error, RuntimeError) and _says(error, "out of memory"),
-        "There isn't enough graphics memory. Close a game or another program that uses it, then try again.",
-    ),
+    (graphics_memory_is_full, "There isn't enough graphics memory. Close a game or another program that uses it, then try again."),
     (_took_too_long, "The server took too long to answer. Try again in a moment."),
     (
         lambda error: type(error).__name__.startswith("SSL"),

@@ -137,7 +137,7 @@ export function TranscriptionPage() {
             <Switch aria-label="More question marks" checked={draft.question_marks} onCheckedChange={(on) => editSettings((current) => ({ ...current, question_marks: on }))} />
           </Row>
         </Rows>
-        <Disclosure label="Advanced" defaultOpen={draft.engine !== "auto"}>
+        <Disclosure label="Advanced" defaultOpen={draft.engine !== "auto" || Boolean(engines?.pytorch)}>
           <Rows>
             <Row title="Runs on" description={candidates[0]?.reason ?? ""}>
               <Select
@@ -149,6 +149,11 @@ export function TranscriptionPage() {
               />
             </Row>
           </Rows>
+          {engines?.pytorch ? (
+            <div className="mt-3">
+              <ModelCard model={engines.pytorch} selected={false} onSelect={() => undefined} />
+            </div>
+          ) : null}
         </Disclosure>
       </Section>
       </div>

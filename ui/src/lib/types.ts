@@ -343,6 +343,8 @@ export interface License {
 export interface Engines {
   candidates: EngineCandidate[];
   hardware: Hardware;
+  /** PyTorch as a download, in the shape of a model, while it could put dictation back on the graphics card. */
+  pytorch: Model | null;
 }
 
 /** One line of a meeting. `key` is `them:N` for the Nth voice on the speakers, `me:0` for the microphone. */

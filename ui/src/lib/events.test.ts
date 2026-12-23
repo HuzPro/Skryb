@@ -52,7 +52,7 @@ describe("server events", () => {
       name: "qwen3-asr-1.7b", state: "completed", bytes_done: 1630, bytes_total: 1630, error: "",
     });
     expect(snapshot.models?.[1]).toMatchObject({ installed: true, download: null });
-    expect(refetch).toEqual(["models"]);
+    expect(refetch).toEqual(["models", "engines"]); // it can bring what another way to run needs
   });
 
   it("clears the bar of a cancelled download and keeps a failed one with its reason", () => {
@@ -65,18 +65,23 @@ describe("server events", () => {
   it("marks a deleted model not installed and asks for a fresh list", () => {
     const { snapshot, refetch } = reduceEvent({ models }, "download", { name: "parakeet-tdt-0.6b-v3", state: "deleted", bytes_done: 0, bytes_total: 0, error: "" });
     expect(snapshot.models?.[0]).toMatchObject({ installed: false, download: null });
-    expect(refetch).toEqual(["models"]);
+    expect(refetch).toEqual(["models", "engines"]);
   });
 
   it("refetches the microphones when one is plugged in", () => {
     expect(reduceEvent({ models }, "microphones", { name: "USB Microphone (Røde NT-USB Mini)", will_be_used: true })).toEqual({ snapshot: { models }, refetch: ["microphones"] });
   });
 
-  it("refetches the list when a download names a model it does not know", () => {
-    const { snapshot, refetch } = reduceEvent({ models }, "download", { name: "new-model", state: "downloading", bytes_done: 1, bytes_total: 2, error: "" });
+  it("asks again when a download names no model it knows, as PyTorch's does", () => {
+    const { snapshot, refetch } = reduceEvent({ models }, "download", { name: "pytorch", state: "downloading", bytes_done: 1, bytes_total: 2, error: "" });
     expect(snapshot.models).toBe(models);
-    expect(refetch).toEqual(["models"]);
-    expect(reduceEvent({}, "download", { name: "x", state: "downloading", bytes_done: 1, bytes_total: 2, error: "" }).refetch).toEqual(["models"]);
+    expect(refetch).toEqual(["models", "engines"]);
+    expect(reduceEvent({}, "download", { name: "x", state: "downloading", bytes_done: 1, bytes_total: 2, error: "" }).refetch).toEqual(["models", "engines"]);
+  });
+
+  it("asks which ways to run there are once a model has loaded or failed", () => {
+    const after = (state: string) => reduceEvent({ app }, "engine", { state, error: null, model: "qwen3-asr-1.7b" }).refetch;
+    expect([after("loading"), after("ready"), after("failed")]).toEqual([[], ["engines"], ["engines"]]);
   });
 
   it("ends on the last of a thousand progress events", () => {

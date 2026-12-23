@@ -118,6 +118,7 @@ class Rig:
         updates: Any = None,
         engine_device: Callable[[], tuple[str | None, str | None]] = lambda: (None, None),
         coach: Callable[[Any, EventHub], Any] | None = None,
+        pytorch: Callable[[Any, EventHub], Any] | None = None,
         models_dir: Path | None = None,
         free_bytes: int = 500_000_000_000,
         memory_bytes: int | None = 32_000_000_000,
@@ -207,6 +208,7 @@ class Rig:
                 enabled=lambda: self.config.get("telemetry.enabled", False) is True,
             ),
             coach=coach(self.config, self.hub) if coach is not None else None,
+            pytorch=pytorch(self.bus, self.hub) if pytorch is not None else None,
             dictation=dictation or {},
         )
         self.api.serve_on(self.server)
