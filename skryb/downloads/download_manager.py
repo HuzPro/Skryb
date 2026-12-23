@@ -171,8 +171,11 @@ class DownloadManager:
             active = self._jobs.get(job_id)
             if active is None or active.state != DownloadState.PAUSED:
                 return
+            active.state = DownloadState.QUEUED  # or a second click would start it twice
             active.pause_event.clear()
             active.speed_samples = []  # the pause would count as a slow line
+        self._publish_state(active, DownloadState.QUEUED)
+        with self._lock:
             active.future = self._pool.submit(self._run_job, active)
 
     def cancel(self, job_id: str) -> None:

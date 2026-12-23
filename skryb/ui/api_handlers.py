@@ -364,7 +364,6 @@ class CoreApi:
             ("PUT", "/api/settings", self._put_settings),
             ("POST", "/api/license/accept", self._accept_license),
             ("GET", "/api/models", self._list_models),
-            ("POST", "/api/models/{name}/download", self._download_model),
             ("POST", "/api/models/{name}/pause", self._pause_download),
             ("POST", "/api/models/{name}/resume", self._resume_download),
             ("POST", "/api/models/{name}/cancel", self._cancel_download),
@@ -403,9 +402,10 @@ class CoreApi:
         ]
         # Meetings and translation keep their own order: stopping a meeting waits for its last lines, and a
         # translation for the model, neither of which may hold up settings. Telemetry arrives all the time
-        # and must never wait behind a save. Setup's try-it take waits for its model in the same way, and
-        # someone who starts to dictate is already talking.
+        # and must never wait behind a save. Setup's try-it take waits for its model in the same way, a
+        # download for the internet, and someone who starts to dictate is already talking.
         trying: list[Route] = [("POST", "/api/setup/try", self._try_dictation)] if self._trial is not None else []
+        trying.append(("POST", "/api/models/{name}/download", self._download_model))
         trying.append(("POST", "/api/dictation/{action}", self._dictate))
         return [
             (method, path, handler if method == "GET" else self._one_at_a_time(handler))
@@ -753,7 +753,7 @@ class CoreApi:
         return _ACCEPTED
 
     def _pause_download(self, request: ApiRequest) -> ApiResponse:
-        _ignoring_missing_download(self._service.pause_download, _model_named(request))
+        self._service.pause_download(_model_named(request))
         return _ACCEPTED
 
     def _resume_download(self, request: ApiRequest) -> ApiResponse:
@@ -761,7 +761,7 @@ class CoreApi:
         return _ACCEPTED
 
     def _cancel_download(self, request: ApiRequest) -> ApiResponse:
-        _ignoring_missing_download(self._service.cancel_download, _model_named(request))
+        self._service.cancel_download(_model_named(request))
         return _ACCEPTED
 
     def _delete_model(self, request: ApiRequest) -> ApiResponse:
@@ -1119,13 +1119,6 @@ def _try_request(body: object) -> tuple[str, bool, str]:
 def _meter_request(body: object) -> tuple[str, bool]:
     fields = Fields(body, "body")
     return fields.text("device"), fields.flag("on")
-
-
-def _ignoring_missing_download(command: Callable[[str], None], name: str) -> None:
-    try:
-        command(name)
-    except LookupError:
-        _logger.info("No download of '%s' to change.", name)
 
 
 def _device_json(device: str | None, note: str | None) -> Json:

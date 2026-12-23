@@ -6,11 +6,20 @@ from skryb.transcription.model_manager import ModelManager
 
 
 class _FakeDownloadHandle:
-    """Minimal DownloadHandle stub - no-op pause/resume/cancel."""
+    """Minimal DownloadHandle stub - notes each pause/resume/cancel, and does nothing."""
 
-    def pause(self) -> None: ...
-    def resume(self) -> None: ...
-    def cancel(self) -> None: ...
+    def __init__(self, name: str, commands: list[tuple[str, str]]) -> None:
+        self._name = name
+        self._commands = commands
+
+    def pause(self) -> None:
+        self._commands.append(("pause", self._name))
+
+    def resume(self) -> None:
+        self._commands.append(("resume", self._name))
+
+    def cancel(self) -> None:
+        self._commands.append(("cancel", self._name))
 
 
 class FakeModelManager(ModelManager):
@@ -30,6 +39,7 @@ class FakeModelManager(ModelManager):
         self._installed: dict[str, bool] = dict(installed or {})
         self._models = ALL_MODELS if models is None else models
         self.download_calls: list[str] = []
+        self.download_commands: list[tuple[str, str]] = []
         self.delete_calls: list[str] = []
 
     def list_models(self) -> list[ModelInfo]:
@@ -43,7 +53,10 @@ class FakeModelManager(ModelManager):
 
     def download(self, name: str) -> DownloadHandle:
         self.download_calls.append(name)
-        return _FakeDownloadHandle()  # type: ignore[return-value]
+        return self.download_handle(name)
+
+    def download_handle(self, name: str) -> DownloadHandle:
+        return _FakeDownloadHandle(name, self.download_commands)  # type: ignore[return-value]
 
     def delete(self, name: str) -> None:
         self.delete_calls.append(name)

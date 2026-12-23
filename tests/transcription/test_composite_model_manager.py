@@ -40,6 +40,9 @@ class _FakeManager(ModelManager):
         self.download_calls.append(name)
         return MagicMock()
 
+    def download_handle(self, name: str):  # type: ignore[override]
+        return (self, name)
+
     def delete(self, name: str) -> None:
         self.delete_calls.append(name)
 
@@ -99,6 +102,7 @@ class TestCompositeModelManager:
 
         assert owner.download_calls == [info.name]
         assert owner.delete_calls == [info.name]
+        assert composite.download_handle(info.name) == (owner, info.name)
         assert active.download_calls == []
 
     def test_should_prefer_active_owner_when_both_own_model(self) -> None:

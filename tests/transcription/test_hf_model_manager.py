@@ -2,7 +2,7 @@ import json
 import stat
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -381,6 +381,18 @@ class TestHuggingFaceModelManagerOperations:
         assert job.others_to_come() is download_manager.others_to_come.return_value
         download_manager.others_to_come.assert_called_once_with(_NEMO_MODEL.name)
         assert handle is expected_handle
+
+    def test_a_download_can_be_paused_resumed_and_cancelled_by_a_manager_that_did_not_start_it(self, tmp_path: Path) -> None:
+        download_manager = MagicMock()
+
+        handle = _make_manager(tmp_path, download_manager=download_manager).download_handle(_NEMO_MODEL.name)
+        handle.pause()
+        handle.resume()
+        handle.cancel()
+
+        assert download_manager.method_calls == [
+            call.pause(_NEMO_MODEL.name), call.resume(_NEMO_MODEL.name), call.cancel(_NEMO_MODEL.name),
+        ]
 
     def test_download_should_request_the_models_pinned_revision(
         self, tmp_path: Path,

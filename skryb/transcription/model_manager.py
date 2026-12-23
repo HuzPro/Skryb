@@ -25,6 +25,11 @@ class ModelManager(ABC):
         pass
 
     @abstractmethod
+    def download_handle(self, name: str) -> DownloadHandle:
+        """Pauses, resumes or cancels the download of *name*, whoever started it; does nothing when there is none."""
+        pass
+
+    @abstractmethod
     def delete(self, name: str) -> None:
         pass
 

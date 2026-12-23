@@ -703,7 +703,8 @@ def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(m
     assert rig.call("POST", f"/api/models/{NEMOTRON}/resume")[0] == 202
     assert rig.call("POST", f"/api/models/{NEMOTRON}/cancel")[0] == 202
     assert rig.call("POST", f"/api/models/{QWEN}/cancel")[0] == 202
-    assert rig.manager.download_calls == [NEMOTRON, NEMOTRON]
+    assert rig.manager.download_calls == [NEMOTRON]
+    assert rig.manager.download_commands == [("pause", NEMOTRON), ("resume", NEMOTRON), ("cancel", NEMOTRON), ("cancel", QWEN)]
 
     status, refused = rig.call("POST", f"/api/models/{GATED}/download")
     assert status == 409 and refused["license"]["id"] == GATED_LICENCE
@@ -716,6 +717,28 @@ def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(m
     }
     stream.close()
     assert rig.manager.delete_calls == [NEMOTRON]
+
+
+def test_a_download_still_looking_for_its_files_on_the_internet_holds_up_no_save(rig: Rig, monkeypatch) -> None:
+    looking, found = threading.Event(), threading.Event()
+
+    def on_a_slow_line(name: str) -> None:
+        looking.set()
+        found.wait(10)
+
+    monkeypatch.setattr(rig.manager, "download", on_a_slow_line)
+    draft = rig.call("GET", "/api/settings")[1]
+    click = threading.Thread(target=rig.call, args=("POST", f"/api/models/{NEMOTRON}/download"))
+    click.start()
+    try:
+        assert looking.wait(5)
+        saving = threading.Thread(target=rig.call, args=("PUT", "/api/settings", draft))
+        saving.start()
+        saving.join(3)
+        assert not saving.is_alive()
+    finally:
+        found.set()
+        click.join(5)
 
 
 def test_deleting_a_model_that_is_helping_the_running_one_says_so_instead_of_failing(make_rig, monkeypatch) -> None:

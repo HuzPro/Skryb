@@ -31,6 +31,9 @@ class _FakeModelManager(ModelManager):
     def download(self, name):
         raise NotImplementedError
 
+    def download_handle(self, name):
+        raise NotImplementedError
+
     def delete(self, name: str) -> None:
         self._installed.pop(name, None)
 

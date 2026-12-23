@@ -506,6 +506,32 @@ class TestDownloadsPastTheLimitWaitTheirTurn:
             second_gate.set()
             manager.shutdown()
 
+    def test_a_second_click_on_resume_while_it_waits_its_turn_does_not_start_it_twice(self):
+        bus = SimpleEventBus()
+        states: list[str] = []
+        bus.subscribe(DownloadStateChangedEvent, lambda event: event.job_id == "paused" and states.append(event.state))
+        gate, busy, started = threading.Event(), threading.Event(), []
+        manager = DownloadManager(event_bus=bus, max_concurrent_downloads=1)
+        try:
+            handle = manager.enqueue(_GatedJob("paused", gate, started))
+            _wait_for(lambda: started == ["paused"])
+            handle.pause()
+            gate.set()
+            _wait_for(lambda: handle.state() is DownloadState.PAUSED)
+            manager.enqueue(_GatedJob("running", busy, started))
+
+            handle.resume()
+            handle.resume()
+
+            assert handle.state() is DownloadState.QUEUED
+            busy.set()
+            _wait_for(lambda: handle.state() is DownloadState.COMPLETED)
+            assert started == ["paused", "running", "paused"]
+            assert states == ["queued", "downloading", "paused", "queued", "downloading", "completed"]
+        finally:
+            busy.set()
+            manager.shutdown()
+
     def test_cancelling_a_queued_download_never_starts_it(self):
         bus = SimpleEventBus()
         states: list[str] = []

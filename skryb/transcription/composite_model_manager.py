@@ -67,6 +67,9 @@ class CompositeModelManager(ModelManager):
     def download(self, name: str) -> DownloadHandle:
         return self._owning_child(name).download(name)
 
+    def download_handle(self, name: str) -> DownloadHandle:
+        return self._owning_child(name).download_handle(name)
+
     def delete(self, name: str) -> None:
         self._owning_child(name).delete(name)
 

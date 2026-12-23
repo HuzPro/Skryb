@@ -239,6 +239,9 @@ class HuggingFaceModelManager(ModelManager):
             job.post_install = self._post_install[name]
         return self._download_manager.enqueue(job)
 
+    def download_handle(self, name: str) -> DownloadHandle:
+        return DownloadHandle(name, self._download_manager)
+
     # ------------------------------------------------------------------
     # Deletion
     # ------------------------------------------------------------------

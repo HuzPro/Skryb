@@ -1,100 +1,23 @@
-import pytest
-from unittest.mock import MagicMock
-
 from skryb.settings.download_coordinator import DownloadCoordinator
+from tests.fakes.model_manager import FakeModelManager
 
 
-def _make_coordinator(model_manager=None):
-    return DownloadCoordinator(model_manager or MagicMock())
+def test_starting_a_download_asks_the_model_manager_for_it() -> None:
+    manager = FakeModelManager()
+
+    DownloadCoordinator(manager).start("parakeet-ultra")
+
+    assert manager.download_calls == ["parakeet-ultra"]
 
 
-class TestDownloadCoordinatorStart:
-    def test_should_enqueue_via_model_manager(self):
-        manager = MagicMock()
-        handle = MagicMock()
-        manager.download.return_value = handle
-        coord = _make_coordinator(manager)
+def test_a_download_begun_in_the_first_setup_can_be_paused_resumed_and_cancelled_in_the_settings_window() -> None:
+    manager = FakeModelManager()
+    DownloadCoordinator(manager).start("parakeet-ultra")
+    settings_window = DownloadCoordinator(manager)
 
-        coord.start("parakeet-ultra")
+    settings_window.pause("parakeet-ultra")
+    settings_window.resume("parakeet-ultra")
+    settings_window.cancel("parakeet-ultra")
 
-        manager.download.assert_called_once_with("parakeet-ultra")
-
-    def test_should_track_handle_for_later_pause(self):
-        manager = MagicMock()
-        handle = MagicMock()
-        manager.download.return_value = handle
-        coord = _make_coordinator(manager)
-
-        coord.start("parakeet-ultra")
-        coord.pause("parakeet-ultra")
-
-        handle.pause.assert_called_once()
-
-    def test_should_replace_handle_when_started_twice(self):
-        manager = MagicMock()
-        first = MagicMock()
-        second = MagicMock()
-        manager.download.side_effect = [first, second]
-        coord = _make_coordinator(manager)
-
-        coord.start("parakeet-ultra")
-        coord.start("parakeet-ultra")  # resume scenario - re-enqueue
-        coord.cancel("parakeet-ultra")
-
-        first.cancel.assert_not_called()
-        second.cancel.assert_called_once()
-
-
-class TestDownloadCoordinatorPause:
-    def test_should_raise_lookup_error_when_no_active_download(self):
-        coord = _make_coordinator()
-
-        with pytest.raises(LookupError):
-            coord.pause("parakeet-ultra")
-
-    def test_should_forward_pause_to_handle(self):
-        manager = MagicMock()
-        handle = MagicMock()
-        manager.download.return_value = handle
-        coord = _make_coordinator(manager)
-
-        coord.start("parakeet-ultra")
-        coord.pause("parakeet-ultra")
-
-        handle.pause.assert_called_once()
-
-
-class TestDownloadCoordinatorResume:
-    def test_should_re_enqueue_via_model_manager(self):
-        manager = MagicMock()
-        manager.download.return_value = MagicMock()
-        coord = _make_coordinator(manager)
-
-        coord.start("parakeet-ultra")
-        coord.resume("parakeet-ultra")
-
-        assert manager.download.call_count == 2
-        assert manager.download.call_args_list[0].args == ("parakeet-ultra",)
-        assert manager.download.call_args_list[1].args == ("parakeet-ultra",)
-
-
-class TestDownloadCoordinatorCancel:
-    def test_should_raise_lookup_error_when_no_active_download(self):
-        coord = _make_coordinator()
-
-        with pytest.raises(LookupError):
-            coord.cancel("parakeet-ultra")
-
-    def test_should_forward_cancel_and_drop_handle(self):
-        manager = MagicMock()
-        handle = MagicMock()
-        manager.download.return_value = handle
-        coord = _make_coordinator(manager)
-
-        coord.start("parakeet-ultra")
-        coord.cancel("parakeet-ultra")
-
-        handle.cancel.assert_called_once()
-        # After cancel, the handle should be gone - second cancel is a LookupError.
-        with pytest.raises(LookupError):
-            coord.cancel("parakeet-ultra")
+    assert manager.download_commands == [("pause", "parakeet-ultra"), ("resume", "parakeet-ultra"), ("cancel", "parakeet-ultra")]
+    assert manager.download_calls == ["parakeet-ultra"]  # resuming looks nothing up on the internet
