@@ -476,7 +476,7 @@ class TestHuggingFaceModelManagerOperations:
 
     @pytest.mark.parametrize("next_step", ["delete", "download"])
     def test_what_a_virus_scanner_holds_does_not_stop_a_delete_and_goes_with_the_next_delete_or_download(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, next_step: str,
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture, next_step: str,
     ) -> None:
         resolver = MagicMock()
         resolver.resolve.return_value = ResolvedRepo(requested_revision="", canonical_commit="abc123", files=[])
@@ -491,7 +491,7 @@ class TestHuggingFaceModelManagerOperations:
                 _write_nemo_snapshot(tmp_path)
                 manager.delete(_NEMO_MODEL.name)
         assert not _model_dir(tmp_path).exists() and len(list(tmp_path.iterdir())) == 2
-        assert "Could not delete all of" in caplog.text
+        assert "Could not delete all of" in app_caplog.text
 
         getattr(manager, next_step)(_NEMO_MODEL.name)
 
