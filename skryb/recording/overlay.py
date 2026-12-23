@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from functools import cache
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     import tkinter
@@ -50,12 +50,15 @@ from skryb.recording.pill import (
     glaze_pill,
     hit_test,
     is_settled_label,
+    is_settled_recording,
     pill_origin,
     pill_position,
+    recording_bars,
     render,
     settled_label_frame,
     shimmer_position,
     shimmered,
+    still_pill,
     target_size,
     without_glass,
 )
@@ -198,6 +201,20 @@ def premultiplied_array(image: Image.Image) -> numpy.ndarray:
     scaled = (rgba[:, :, :3].astype(numpy.uint16) * alpha[:, :, None]) // 255
     bgra = numpy.dstack((scaled[:, :, ::-1].astype(numpy.uint8), alpha))
     return numpy.ascontiguousarray(bgra)
+
+
+@functools.lru_cache(maxsize=16)
+def _still_pixels(*key: Any) -> numpy.ndarray:
+    return premultiplied_array(still_pill(*key).image)
+
+
+def recording_pixels(frame: Frame, screen_scale: float, skin: PillSkin) -> numpy.ndarray:
+    """``render`` for the recording pill at rest, redrawing only its bars."""
+    key = (frame.hovered, frame.paused, frame.countdown, screen_scale, skin)
+    part, (x0, y0, x1, y1) = recording_bars(frame, still_pill(*key), skin)
+    pixels = _still_pixels(*key).copy()
+    pixels[y0:y1, x0:x1] = premultiplied_array(part)
+    return pixels
 
 
 def premultiplied_bgra(image: Image.Image) -> bytes:
@@ -1041,6 +1058,8 @@ class RecordingOverlay:
             if self._settled_label is None:
                 self._settled_label = self._settled_label_pixels()
             base = self._settled_label
+        elif is_settled_recording(self._frame):
+            base = recording_pixels(self._frame, display_scale(), self._skin)
         else:
             base = premultiplied_array(render(self._frame, display_scale(), self._skin))
         behind = self._window_api.backdrop() if self._skin.glass else None

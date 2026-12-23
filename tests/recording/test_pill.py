@@ -1,6 +1,7 @@
 import itertools
 import math
 import sys
+from dataclasses import replace
 
 import numpy
 import pytest
@@ -24,6 +25,7 @@ from skryb.recording.pill import (
     countdown_text,
     hit_test,
     is_settled_label,
+    is_settled_recording,
     notice_layout,
     oklch_rgb,
     pill_box,
@@ -169,6 +171,29 @@ class TestShimmer:
         assert not is_settled_label(Frame(width + 2, height, 1.0, 0.0, 1.0))
         assert not is_settled_label(Frame(width, height, 0.9, 0.0, 1.0))
         assert not is_settled_label(Frame(width, height, 1.0, 0.2, 1.0))
+
+
+class TestBarsOnlyRedraw:
+    @pytest.mark.parametrize("theme", ["default", "glass", "material", "paper"])
+    @pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
+    @pytest.mark.parametrize("state", [{}, {"hovered": Button.PAUSE, "paused": True}, {"countdown": "0:30"}])
+    def test_redrawing_only_the_bars_looks_like_drawing_the_whole_pill(self, theme, scale, state):
+        from skryb.recording.overlay import premultiplied_array, recording_pixels
+
+        skin = pill_skin(theme, True)
+        frame = _recording_frame(levels=tuple(i % 5 / 4 for i in range(14)), scroll=0.4, **state)
+
+        whole = premultiplied_array(render(frame, scale, skin)).astype(int)
+        assert numpy.abs(recording_pixels(frame, scale, skin) - whole).max() <= 2
+
+    def test_a_pill_that_is_moving_fading_or_naming_a_silent_microphone_is_drawn_whole(self):
+        frame = _recording_frame()
+
+        assert is_settled_recording(frame)
+        assert not is_settled_recording(replace(frame, width=frame.width + 2))
+        assert not is_settled_recording(replace(frame, opacity=0.9))
+        assert not is_settled_recording(replace(frame, label=0.2))
+        assert not is_settled_recording(replace(frame, silent_microphone="Desk microphone"))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows fonts")

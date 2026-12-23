@@ -604,6 +604,77 @@ def is_settled_label(frame: Frame) -> bool:
     )
 
 
+def is_settled_recording(frame: Frame) -> bool:
+    width, height = _RECORDING_SIZE
+    return (
+        abs(frame.width - width) < 0.05
+        and abs(frame.height - height) < 0.05
+        and frame.opacity > 0.999
+        and frame.controls > 0.999
+        and frame.label < 0.001
+        and not frame.silent_microphone
+    )
+
+
+@dataclass(frozen=True)
+class StillPill:
+    """The recording pill at rest without its bars: drawn once, then only the bars are redrawn."""
+
+    image: Image.Image  # the whole pill, on screen pixels
+    behind_bars: Image.Image  # the supersampled body under the bars and a margin around them
+    corner: tuple[int, int]  # where that sits, in canvas pixels
+    source_box: tuple[float, float, float, float]  # the part of it one redraw covers
+    screen_box: tuple[int, int, int, int]  # the same part, in screen pixels
+
+
+@lru_cache(maxsize=16)
+def still_pill(
+    hovered: Button | None, paused: bool, countdown: str, screen_scale: float, skin: PillSkin,
+) -> StillPill:
+    _ensure_imaging()
+    scale = _SUPERSAMPLE
+    width, height = _RECORDING_SIZE
+    frame = Frame(width, height, 1.0, 1.0, 0.0, paused=paused, hovered=hovered, countdown=countdown)
+    size = (CANVAS_WIDTH * scale, CANVAS_HEIGHT * scale)
+    whole = Image.new("RGBA", size, (0, 0, 0, 0))
+    _draw_pill(whole, frame, skin)  # no levels, so no bars
+    screen = scaled_size(CANVAS_WIDTH, CANVAS_HEIGHT, screen_scale)
+    # Shrinking blends in up to 3 screen pixels around each one, so what the bars change, and what that
+    # needs to be drawn from, each reach a little further out.
+    reach = math.ceil(4 / screen_scale) + 1
+    left, right, middle, tallest = _wave_reach(frame)
+    x0, x1 = math.floor(left) - reach, math.ceil(right) + reach
+    y0, y1 = math.floor(middle - tallest / 2) - reach, math.ceil(middle + tallest / 2) + reach
+    across, down = size[0] / screen[0], size[1] / screen[1]
+    box = (math.floor(x0 * screen_scale), math.floor(y0 * screen_scale),
+           math.ceil(x1 * screen_scale), math.ceil(y1 * screen_scale))
+    corner = (x0 - reach, y0 - reach)
+    behind = whole.crop((corner[0] * scale, corner[1] * scale, (x1 + reach) * scale, (y1 + reach) * scale))
+    source_box = (box[0] * across - corner[0] * scale, box[1] * down - corner[1] * scale,
+                  box[2] * across - corner[0] * scale, box[3] * down - corner[1] * scale)
+    return StillPill(whole.resize(screen, Image.Resampling.LANCZOS), behind, corner, source_box, box)
+
+
+def _wave_reach(frame: Frame) -> tuple[float, float, float, float]:
+    """The bars' left and right ends with a slot to slide in on each side, their middle and their tallest."""
+    centres = button_centres(frame)
+    radius = centres[Button.CANCEL][2]
+    left, right = centres[Button.CANCEL][0] + radius, centres[Button.PAUSE][0] - radius
+    return left, right, centres[Button.CANCEL][1], max(frame.height - 2 * (_PADDING + 6), _BAR_MIN_HEIGHT)
+
+
+def recording_bars(
+    frame: Frame, still: StillPill, skin: PillSkin,
+) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    """The part of the settled recording pill its bars are in, and where that goes on screen."""
+    bars = _blank(still.behind_bars)
+    _draw_middle(ImageDraw.Draw(bars), frame, button_centres(frame), skin, still.corner, bars_only=True)
+    part = still.behind_bars.copy()
+    part.alpha_composite(bars)
+    x0, y0, x1, y1 = still.screen_box
+    return part.resize((x1 - x0, y1 - y0), Image.Resampling.LANCZOS, box=still.source_box), still.screen_box
+
+
 def render(frame: Frame, screen_scale: float = 1.0, skin: PillSkin = DEFAULT_SKIN) -> Image.Image:
     """The canvas with ``frame`` drawn on it in ``skin``, ``screen_scale`` screen pixels to each of the design's."""
     _ensure_imaging()
@@ -896,6 +967,8 @@ def _draw_middle(
     frame: Frame,
     centres: dict[Button, tuple[float, float, float]],
     skin: PillSkin,
+    corner: tuple[int, int] = (0, 0),
+    bars_only: bool = False,
 ) -> None:
     cancel_x, middle, radius = centres[Button.CANCEL]
     pause_x = centres[Button.PAUSE][0]
@@ -913,10 +986,15 @@ def _draw_middle(
     end = pause_x - radius - _WAVE_MARGIN
     count = _BAR_COUNT
     if frame.countdown:
-        start += _draw_text(draw, frame.countdown, _COUNTDOWN_SIZE, start, middle, "lm", skin.warning)
+        if bars_only:
+            start += _font(_COUNTDOWN_SIZE * _SUPERSAMPLE).getlength(frame.countdown) / _SUPERSAMPLE
+        else:
+            start += _draw_text(draw, frame.countdown, _COUNTDOWN_SIZE, start, middle, "lm", skin.warning)
         start += _COUNTDOWN_GAP
         count = _COUNTDOWN_BAR_COUNT
-    _draw_waveform(draw, frame, start, end, middle, count, skin.wave)
+    _draw_waveform(
+        draw, frame, start - corner[0], end - corner[0], middle - corner[1], count, skin.wave,
+    )
 
 
 def _draw_silence_notice(
