@@ -11,6 +11,7 @@ import { api, errorText } from "../lib/api";
 import { useDictionaryStore, useSyncedDraft, type DictionarySave } from "../lib/store";
 import type { Dictionary, DictionaryRule, LiteralRule, Suggestion, Term } from "../lib/types";
 import { cn } from "../lib/utils";
+import { count } from "./home";
 
 // The master switch above these turns them all off together. A row each of words, then punctuation, then commands.
 const OPTIONS: { key: keyof Dictionary["options"]; title: string; description: string }[] = [
@@ -120,6 +121,18 @@ export function termFrom(editor: TermEditor): Term {
   return { written, note: editor.note.trim().replace(/\s+/g, " "), heard_as, phonetic: editor.phonetic };
 }
 
+/** The entries of a pasted list, one a line, with a table's columns in the order of the boxes. Null when it is a single entry. */
+export function pastedTerms(text: string): Term[] | null {
+  const lines = text.split(/[\r\n]+/).filter((line) => line.trim());
+  // One comma can belong to a name, like “Acme, Inc.”.
+  const rows = lines.length === 1 && text.split(",").length > 2 ? text.split(",") : lines;
+  const terms = rows
+    .map((row) => row.split("\t"))
+    .map(([written = "", note = "", heard = ""]) => termFrom({ written, note, heard, phonetic: false }))
+    .filter((term) => term.written);
+  return terms.length > 1 ? terms : null;
+}
+
 /** Optimistically apply an accepted suggestion, matching the core: add to the entry's heard-as, or create a new entry. */
 export function applyAcceptedSuggestion(people: Term[], suggestion: Suggestion): Term[] {
   const target = suggestion.written.toLowerCase();
@@ -183,11 +196,22 @@ function RuleEditor({ editor, onChange, children }: { editor: Editor; onChange: 
   );
 }
 
-function TermFields({ editor, onChange, children }: { editor: TermEditor; onChange: (editor: TermEditor) => void; children: ReactNode }) {
+function TermFields({ editor, onChange, onPasteList, children }: { editor: TermEditor; onChange: (editor: TermEditor) => void; onPasteList?: (terms: Term[]) => void; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2">
-        <Input aria-label="Right spelling" placeholder="Right spelling, e.g. Skryb" value={editor.written} onChange={(event) => onChange({ ...editor, written: event.target.value })} />
+        <Input
+          aria-label="Right spelling"
+          placeholder="Right spelling, e.g. Skryb"
+          value={editor.written}
+          onChange={(event) => onChange({ ...editor, written: event.target.value })}
+          onPaste={(event) => {
+            const list = onPasteList && pastedTerms(event.clipboardData.getData("text"));
+            if (!list) return;
+            event.preventDefault();
+            onPasteList(list);
+          }}
+        />
         <Input aria-label="What it is" placeholder="What it is, e.g. my app" value={editor.note} onChange={(event) => onChange({ ...editor, note: event.target.value })} />
         <Input aria-label="Comes out as" placeholder="Comes out as, e.g. scribe" value={editor.heard} onChange={(event) => onChange({ ...editor, heard: event.target.value })} />
       </div>
@@ -374,6 +398,20 @@ export function DictionaryPage() {
     setTermError(problem);
     return !problem;
   };
+  const addTerms = async (pasted: Term[]) => {
+    const people = [...draft.people];
+    const problems = pasted.map((term) => {
+      const problem = termProblem(people, term, -1);
+      if (!problem) people.push(term);
+      return problem;
+    }).filter(Boolean);
+    const added = new Set(people.slice(draft.people.length));
+    const refused = added.size ? await saveNow(() => editTerms((current) => [...current, ...added])) : "";
+    setTermError(refused || (problems.length ? `Left out ${problems.length}. ${problems[0]}` : ""));
+    if (added.size && !refused) {
+      setUndo({ label: `Added ${count(added.size, "name", "names")}`, restore: () => editTerms((current) => current.filter((term) => !added.has(term))) });
+    }
+  };
   const deleteTerm = (term: Term) => {
     const index = draft.people.indexOf(term);
     if (editingTerm?.target === term) setEditingTerm(null);
@@ -499,7 +537,7 @@ export function DictionaryPage() {
       <TwoColumnGrid>
       <Section
         title="Names and spellings"
-        note="Names and words Skryb should spell right. If one comes out wrong in your text, select it and say it again."
+        note="Names and words Skryb should spell right. Paste a list to add many at once. If one comes out wrong in your text, select it and say it again."
       >
         {/* Clipped, so a tinted first or last row keeps the card's round corners. Each row draws its own line above it, so the line folds away with the row. */}
         <Card className="overflow-hidden">
@@ -513,7 +551,7 @@ export function DictionaryPage() {
               if (await placeTerm(addingTerm, draft.people.length)) setAddingTerm(EMPTY_TERM);
             }}
           >
-            <TermFields editor={addingTerm} onChange={setAddingTerm}>
+            <TermFields editor={addingTerm} onChange={setAddingTerm} onPasteList={(terms) => void addTerms(terms)}>
               <Button type="submit" size="sm" disabled={!addingTerm.written.trim()}>
                 <Plus />
                 Add

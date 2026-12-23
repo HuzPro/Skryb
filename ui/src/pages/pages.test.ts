@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
 import type { HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
-import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
+import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, partName, rolled } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
@@ -167,6 +167,19 @@ describe("people and terms", () => {
     expect(termProblem(people, people[0]!, 0)).toBe("");
     const many = Array.from({ length: 1000 }, (_, at) => ({ written: `Name ${at}`, note: "", heard_as: [`Nayme ${at}`], phonetic: false }));
     expect(termProblem(many, { written: "Name 1000", note: "", heard_as: ["Nayme 1000"], phonetic: false }, -1)).toBe("");
+  });
+
+  it("turns a pasted list into an entry a line, a table's columns into its boxes, and leaves one name alone", () => {
+    const written = (text: string) => pastedTerms(text)?.map((term) => term.written) ?? null;
+    expect(written("Odile\r\n\r\n  Łódź \r\nNgozi Adébáyọ̀\r\n")).toEqual(["Odile", "Łódź", "Ngozi Adébáyọ̀"]);
+    expect(written("Odile, Priya , ,東京,")).toEqual(["Odile", "Priya", "東京"]);
+    expect(written("Acme, Inc.\nSmith, Jones & Co\n")).toEqual(["Acme, Inc.", "Smith, Jones & Co"]);
+    for (const single of ["Acme, Inc.", "Priya\n", "  ", "", ",,,", "Odile\tthe designer"]) expect(pastedTerms(single)).toBeNull();
+    expect(pastedTerms("Odile\tthe designer\tOdeel, audile\nPriya")).toEqual([
+      { written: "Odile", note: "the designer", heard_as: ["Odeel", "audile"], phonetic: false },
+      { written: "Priya", note: "", heard_as: [], phonetic: false },
+    ]);
+    expect(pastedTerms(Array.from({ length: 3000 }, (_, at) => `Name ${at}`).join("\n"))).toHaveLength(3000);
   });
 
   it("applies accepted suggestions by updating an existing entry or creating a new one", () => {
