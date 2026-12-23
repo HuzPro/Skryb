@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from skryb.core.paths import AppPaths
-from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON, read_transcript
+from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON, read_transcript, recorded_seconds
 
 NOTES_MD = "notes.md"
 SUMMARY_MD = "summary.md"
@@ -151,6 +151,8 @@ class Meeting:
     notes: tuple[Note, ...]
     has_notes: bool
     has_summary: bool
+    # Seconds of sound, as the transcript notes them; 0 where it doesn't.
+    recorded: float = 0.0
 
     @property
     def title(self) -> str:
@@ -158,7 +160,7 @@ class Meeting:
 
     @property
     def seconds(self) -> float:
-        return max((line.end for line in self.lines), default=0.0)
+        return max(0.0, self.recorded, *(line.end for line in self.lines))
 
     @property
     def speakers(self) -> tuple[str, ...]:
@@ -210,6 +212,7 @@ def read_meeting(folder: Path) -> Meeting:
         notes=parse_notes(notes_text or ""),
         has_notes=notes_text is not None,
         has_summary=(folder / SUMMARY_MD).is_file(),
+        recorded=recorded_seconds(data),
     )
 
 

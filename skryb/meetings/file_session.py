@@ -91,7 +91,7 @@ class FileSession:
     def close_quickly(self) -> None:
         self._cancel.set()
         self._thread.join(_QUIT_WAIT_SECONDS)
-        self.transcript.finish()
+        self.transcript.finish(self._read_seconds)
 
     def state(self) -> dict[str, object]:
         return {
@@ -112,6 +112,7 @@ class FileSession:
         self._publish({
             "type": "status", "status": self.status, "folder": str(self.folder), "device": self.device,
             "warning": self.warning, "source": self.source.name, "progress": self.progress,
+            "seconds": self.transcript.seconds,
         })
 
     def _run(self) -> None:
@@ -123,7 +124,7 @@ class FileSession:
             _log.exception("Transcribing %s failed", self.source)
             self.warning = f"Skryb stopped partway through the file. {in_words(exc)}"
         finally:
-            self.transcript.finish()
+            self.transcript.finish(self._read_seconds)
             self._models.release()
             self._thumbnail.join(_THUMBNAIL_WAIT_SECONDS)
             if self._cancel.is_set() and not self.warning:

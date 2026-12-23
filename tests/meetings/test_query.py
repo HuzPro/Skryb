@@ -146,6 +146,13 @@ def test_meetings_are_listed_newest_first_with_their_length_speakers_counts_note
     }
 
 
+def test_a_meeting_is_listed_as_long_as_it_was_recorded_not_up_to_its_last_line(root: Path, library: MeetingLibrary) -> None:
+    transcript = _planning(root) / "transcript.json"
+    transcript.write_text(json.dumps({**json.loads(transcript.read_text(encoding="utf-8")), "seconds": 1805.25}), encoding="utf-8")
+
+    assert [meeting.summary_json()["seconds"] for meeting in library.meetings()] == [1805.2]
+
+
 def test_folders_that_are_not_readable_meetings_and_lines_that_are_not_lines_are_skipped(
     root: Path, library: MeetingLibrary,
 ) -> None:

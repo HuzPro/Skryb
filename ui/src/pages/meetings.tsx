@@ -804,7 +804,7 @@ export function MeetingHomePage() {
     </div>
   );
 
-  const transcript: MeetingTranscript = live ?? { folder: "", started: "", names: {}, entries: [] };
+  const transcript: MeetingTranscript = live ?? { folder: "", started: "", seconds: 0, names: {}, entries: [] };
   return (
     <MeetingLayout
       header={header}
@@ -845,7 +845,7 @@ export function MeetingHomePage() {
             <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Details</h2>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
               {live ? <Detail term="Started">{when(live.started)}</Detail> : null}
-              {live ? <Detail term="Length">{formatDuration(running && !file ? elapsed : Math.max(0, ...live.entries.map((entry) => entry.end)))}</Detail> : null}
+              {live ? <Detail term="Length">{formatDuration(running && !file ? elapsed : live.seconds)}</Detail> : null}
               {file ? (
                 <Detail term="File">{live?.source}</Detail>
               ) : (
@@ -949,7 +949,6 @@ export function SavedMeetingPage() {
   const [focusKey, setFocusKey] = useState<{ key: string; at: number } | null>(null);
   const meeting = useQuery({ queryKey: ["meeting", id], queryFn: () => api.get<MeetingTranscript>(`/api/meetings/${encodeURIComponent(id)}`) });
   const transcript = meeting.data;
-  const seconds = transcript ? Math.max(0, ...transcript.entries.map((entry) => entry.end)) : 0;
   const words = transcript ? transcript.entries.reduce((sum, entry) => sum + entry.text.split(/\s+/).filter(Boolean).length, 0) : 0;
   const header = (
     <div className="mb-1 flex min-h-10 items-center pr-[17px]">
@@ -989,7 +988,7 @@ export function SavedMeetingPage() {
             <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Details</h2>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
               <Detail term="Started">{when(transcript.started)}</Detail>
-              <Detail term="Length">{formatDuration(seconds)}</Detail>
+              <Detail term="Length">{formatDuration(transcript.seconds)}</Detail>
               <Detail term="Lines">{transcript.entries.length.toLocaleString()}</Detail>
               <Detail term="Words">{words.toLocaleString()}</Detail>
               <Detail term="Saved in">

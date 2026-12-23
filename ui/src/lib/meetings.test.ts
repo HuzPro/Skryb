@@ -18,6 +18,7 @@ const live = (entries: MeetingEntry[] = []): LiveMeeting => ({
   warning: null,
   folder: "D:\\Meetings\\2026-10-29 14-05",
   started: "2026-10-29T14:05:00",
+  seconds: 0,
   names: {},
   entries,
 });
@@ -125,16 +126,25 @@ describe("the live meeting's events", () => {
     let meeting = applyMeetingEvent(live(), { type: "names", id: "2026-10-29 14-05", names: { "them:0": "Marta Lindgren" } });
     meeting = applyMeetingEvent(meeting, {
       type: "status", id: "2026-10-29 14-05", status: "Recording", folder: "D:\\Meetings\\2026-10-29 14-05",
-      device: "Speakers (Realtek(R) Audio)", warning: "No microphone found: recording the speakers only.",
+      device: "Speakers (Realtek(R) Audio)", warning: "No microphone found: recording the speakers only.", seconds: 0,
     });
     expect(meeting?.names).toEqual({ "them:0": "Marta Lindgren" });
     expect(meeting?.device).toBe("Speakers (Realtek(R) Audio)");
     meeting = applyMeetingEvent(meeting, {
-      type: "status", id: "2026-10-29 14-05", status: "Finishing", folder: "D:\\Meetings\\2026-10-29 14-05", device: null, warning: null,
+      type: "status", id: "2026-10-29 14-05", status: "Finishing", folder: "D:\\Meetings\\2026-10-29 14-05", device: null, warning: null, seconds: 24,
     });
     expect([meeting?.recording, meeting?.status]).toEqual([false, "Finishing"]);
     meeting = applyMeetingEvent(meeting, { type: "saved", id: "2026-10-29 14-05" });
     expect([meeting?.recording, meeting?.status]).toEqual([false, "Saved"]);
+  });
+
+  it("is as long as its recording from the moment it is stopped, not as its last line", () => {
+    let meeting: LiveMeeting | null = live([line(0, "them:0", 20, 24, "That was all.")]);
+    for (const [status, seconds] of [["Finishing", 57.1], ["Saved", 57.3]] as const) {
+      meeting = applyMeetingEvent(meeting, { type: "status", id: "2026-10-29 14-05", status, folder: "D:\\Meetings\\2026-10-29 14-05", device: null, warning: null, seconds });
+      expect(meeting?.seconds).toBe(seconds);
+    }
+    expect(applyMeetingEvent(meeting, { type: "saved", id: "2026-10-29 14-05" })?.seconds).toBe(57.3);
   });
 
   it("moves to the new folder when the meeting takes a name given while it recorded", () => {
@@ -165,7 +175,7 @@ describe("a dropped file", () => {
     const { recording: _recording, ...started } = live();
     let meeting = applyMeetingEvent(null, { type: "started", ...started, source: "Weekly sync.mp4", progress: 0 });
     meeting = applyMeetingEvent(meeting, {
-      type: "status", id: started.id, status: "Transcribing", folder: started.folder, device: null, warning: null, progress: 0.42,
+      type: "status", id: started.id, status: "Transcribing", folder: started.folder, device: null, warning: null, seconds: 31.5, progress: 0.42,
     });
     expect([meeting?.source, meeting?.progress, meeting?.recording]).toEqual(["Weekly sync.mp4", 0.42, true]);
     meeting = applyMeetingEvent(meeting, { type: "saved", id: started.id });

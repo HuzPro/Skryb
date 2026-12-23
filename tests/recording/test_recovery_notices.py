@@ -133,6 +133,8 @@ def test_an_app_that_shows_no_text_box_can_be_pasted_into_from_now_on() -> None:
     ("no_text_field", "explorer.exe"),
     ("no_text_field", "lockapp.exe"),  # the PC was locked in the middle of the dictation
     ("no_text_field", "applicationframehost.exe"),  # what every Store app is called
+    ("no_text_field", "skryb.exe"),  # Skryb's own window, where the text goes once a box is chosen
+    ("no_text_field", "skryb-ui.exe"),
     ("paste_failed", "terminal.exe"),
     ("clipboard_busy", "terminal.exe"),
     ("admin_window", "terminal.exe"),

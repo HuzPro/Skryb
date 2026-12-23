@@ -347,6 +347,37 @@ def test_a_meeting_cut_short_by_a_crash_opens_with_every_line_and_gets_its_files
     assert sorted(path.name for path in folder.iterdir()) == ["transcript.json", "transcript.md"]
 
 
+def _cut_short(rig: MeetingRig) -> Path:
+    """A meeting that a crash ended: its last line stops after 24 seconds, and its files were never completed."""
+    folder = rig.root / "2026-12-01 10-00"
+    folder.mkdir(parents=True)
+    Transcript(folder, datetime(2026, 12, 1, 10, 0), running=True).add("them", Segment(20.0, 24.0, 0), "That was all.")
+    return folder
+
+
+def test_a_meeting_cut_short_by_a_crash_is_as_long_as_its_sound_and_the_list_is_read_again(rig: MeetingRig) -> None:
+    folder = _cut_short(rig)
+    _write_track(folder, "me", np.zeros(57 * _RATE, np.float32))
+    _write_track(folder, "them", np.zeros(56 * _RATE, np.float32))
+    stream = rig.events()
+
+    assert rig.call("GET", f"/api/meetings/{folder.name}")[1]["seconds"] == 57.0
+
+    assert stream.until("meeting") == {"type": "saved", "id": folder.name}
+    assert [meeting["seconds"] for meeting in rig.call("GET", "/api/meetings")[1]["meetings"]] == [57.0]
+
+
+@pytest.mark.parametrize("sound", [None, b"", b"not a flac at all"], ids=["gone", "empty", "unreadable"])
+def test_a_meeting_cut_short_whose_sound_cant_be_read_opens_all_the_same(rig: MeetingRig, sound: bytes | None) -> None:
+    folder = _cut_short(rig)
+    if sound is not None:
+        (folder / "them.flac").write_bytes(sound)
+
+    status, meeting = rig.call("GET", f"/api/meetings/{folder.name}")
+
+    assert (status, meeting["seconds"], len(meeting["entries"])) == (200, 24.0, 1)
+
+
 def test_a_saved_transcript_that_cannot_be_read_is_explained(rig: MeetingRig) -> None:
     folder = rig.root / "Dana call"
     folder.mkdir(parents=True)
@@ -779,6 +810,16 @@ def test_a_recording_a_crash_cut_off_plays_up_to_where_it_stopped(rig: MeetingRi
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Media Foundation is part of Windows")
+def test_a_meeting_a_crash_cut_off_mid_recording_is_as_long_as_what_plays_of_it(rig: MeetingRig) -> None:
+    folder = _cut_short(rig)
+    _cut_off_by_a_crash(folder / "them.flac", 57)
+
+    seconds = rig.call("GET", f"/api/meetings/{folder.name}")[1]["seconds"]
+
+    assert 56 < seconds <= 57 and len(_wav(rig.sound(folder.name)[2])) == pytest.approx(seconds * _RATE, abs=_RATE / 100)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Media Foundation is part of Windows")
 def test_a_recording_a_crash_left_without_any_sound_says_it_cant_be_played(rig: MeetingRig) -> None:
     folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
     _cut_off_by_a_crash(folder / "them.flac", 0)
@@ -936,7 +977,7 @@ def test_correcting_a_line_answers_with_the_whole_transcript_and_saves_it(rig: M
 
     status, view = rig.call("POST", _at("lines/0/text"), {"text": "  Morning all, shall we start with the Quick numbers?  "})
 
-    assert status == 200 and set(view) == {"folder", "started", "names", "entries", "undoable"}
+    assert status == 200 and set(view) == {"folder", "started", "seconds", "names", "entries", "undoable"}
     assert view["undoable"] == 1
     line = view["entries"][0]
     assert {key: line[key] for key in ("text", "heard", "edited", "speaker_key", "key")} == {

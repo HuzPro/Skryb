@@ -30,7 +30,7 @@ describe("Show English in the shell", () => {
 
   it("replaces a re-sent line by its id and leaves the rest of a long meeting alone", () => {
     const entries = Array.from({ length: 3000 }, (_, id) => line(id, "زين"));
-    const transcript: MeetingTranscript = { folder: "D:\\Meetings\\x", started: "2026-11-01T10:00:00", names: {}, entries };
+    const transcript: MeetingTranscript = { folder: "D:\\Meetings\\x", started: "2026-11-01T10:00:00", seconds: 12_000, names: {}, entries };
     const updated = withEntry(transcript, line(1500, "زين", "Fine"));
     expect(updated.entries[1500]?.english).toBe("Fine");
     expect(updated.entries.filter((entry) => entry.english)).toHaveLength(1);

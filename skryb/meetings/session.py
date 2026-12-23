@@ -59,6 +59,10 @@ class _Audio:
             self._pieces.append((self._length, audio))
             self._length += len(audio)
 
+    @property
+    def seconds(self) -> float:
+        return self._length / RATE
+
     def cut(self, segments: list[Segment], needed_since: float) -> list[np.ndarray]:
         """Each segment's audio; what comes before *needed_since* is then let go of."""
         with self._lock:
@@ -171,7 +175,7 @@ class Session:
         self._stopping.set()
         for thread in self._threads:
             thread.join()
-        self.transcript.finish()
+        self.transcript.finish(self._recorded_seconds())
         self._set_status("Saved")
 
     def close_quickly(self) -> None:
@@ -179,12 +183,15 @@ class Session:
         self._stopping.set()
         if self._threads:
             self._threads[0].join(_QUIT_WAIT_SECONDS)
-        self.transcript.finish()
+        self.transcript.finish(self._recorded_seconds())
+
+    def _recorded_seconds(self) -> float:
+        return max(track.seconds for track in self._audio.values())
 
     def state(self) -> dict[str, object]:
         return {
             "id": self.folder.name, "status": self.status, "device": self.device, "warning": self.warning,
-            **self.transcript.view(),
+            **self.transcript.view(), "seconds": self._recorded_seconds(),
         }
 
     def _open_files(self) -> None:
@@ -203,7 +210,7 @@ class Session:
             self.warning = warning
         self._publish({
             "type": "status", "status": self.status, "folder": str(self.folder),
-            "device": self.device, "warning": self.warning,
+            "device": self.device, "warning": self.warning, "seconds": self._recorded_seconds(),
         })
 
     def _record(self) -> None:

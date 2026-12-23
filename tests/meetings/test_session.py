@@ -85,6 +85,17 @@ def test_both_tracks_are_saved_as_16k_flac_as_long_as_the_meeting(tmp_path: Path
     assert abs(them[RATE] - 0.2) < 1e-3
 
 
+def test_a_meeting_is_as_long_as_its_recording_with_the_quiet_after_the_last_line(tmp_path: Path) -> None:
+    capture = FakeCapture(np.concatenate([voice(0, 2), silence(9)]), silence(12))
+
+    session, events = _run(tmp_path, capture, FakeModels())
+
+    assert max(entry.end for entry in session.transcript.entries) < 3
+    assert _saved(session)["seconds"] == 12.0  # the longer of its two tracks
+    stopped = [event["seconds"] for event in events if event["type"] == "status" and event["status"] in ("Finishing", "Saved")]
+    assert len(stopped) >= 2 and {*stopped, session.state()["seconds"]} == {12.0}
+
+
 def test_the_window_hears_the_status_change_from_loading_to_recording_to_saved(tmp_path: Path) -> None:
     _session, events = _run(tmp_path, _call(), FakeModels())
 
@@ -264,6 +275,8 @@ def test_quitting_mid_meeting_leaves_both_files_with_every_line_so_far(tmp_path:
     markdown = (session.folder / "transcript.md").read_text(encoding="utf-8")
     assert [line for line in markdown.splitlines() if line in PHRASES] == lines
     assert not list(session.folder.glob("*.jsonl"))
+    recorded = soundfile.info(session.folder / "them.flac").duration
+    assert _saved(session)["seconds"] == pytest.approx(recorded, abs=1.0)  # a second a read, and quitting waits for one
 
 
 def test_every_line_of_a_meeting_is_on_the_disk_itself_before_the_next_is_transcribed(

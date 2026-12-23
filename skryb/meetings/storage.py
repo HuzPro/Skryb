@@ -152,7 +152,7 @@ def _summary_for_folder(
     return MeetingSummary(
         id=meeting_id,
         started=transcript.started.isoformat(timespec="seconds"),
-        seconds=max((e.end for e in entries), default=0.0),
+        seconds=transcript.seconds,
         speakers=len({e.key for e in entries}),
         lines=len(entries),
         words=sum(len(e.text.split()) for e in entries),

@@ -10,6 +10,7 @@ Standard library only: ``query.py`` reads meetings through this with the app clo
 
 import contextlib
 import json
+import math
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -60,6 +61,12 @@ def read_transcript(folder: Path) -> object:
     if isinstance(data, dict) and isinstance(held := data.get("journal"), int):
         data["entries"] = _changed(data.get("entries"), _changes(journal[held:]))
     return data
+
+
+def recorded_seconds(transcript: dict[str, object]) -> float:
+    """How long the meeting was recorded, as its transcript notes it once it is over; 0 in one that doesn't say."""
+    noted = transcript.get("seconds")
+    return float(noted) if isinstance(noted, int | float) and math.isfinite(noted) else 0.0
 
 
 def _read(folder: Path) -> bytes:

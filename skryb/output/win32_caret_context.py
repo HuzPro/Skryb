@@ -136,12 +136,13 @@ def read_ui_automation_context() -> CaretContext:
         return NO_CONTEXT
 
 
-def text_field_focused() -> bool:
+def text_field_focused(*, in_skryb: bool = False) -> bool:
     """Whether the keyboard focus is somewhere text can be pasted. Never raises.
 
     A system caret answers first and cheaply. Otherwise UI Automation is
     asked what the focused element is. When neither can answer, the paste
     goes ahead as it always did: an unreadable app must not lose dictation.
+    *in_skryb* says that Skryb's own window is in front.
     """
     try:
         if foreground_has_caret():
@@ -149,14 +150,17 @@ def text_field_focused() -> bool:
     except OSError:
         _logger.debug("The foreground thread has no GUI state to read.")
     try:
-        return focused_element_takes_text()
+        return focused_element_takes_text(in_skryb=in_skryb)
     except Exception:
         _logger.debug("UI Automation could not describe the focus.", exc_info=True)
         return True
 
 
-def focused_element_takes_text() -> bool:
+def focused_element_takes_text(*, in_skryb: bool = False) -> bool:
     """Whether the focused element is an edit field or document, or holds a value.
+
+    Any other program's document may be one to write in. The one in Skryb's
+    window is only the page, which has the focus until a box is clicked.
 
     A blank web view pane with no focused element found inside counts as
     one too: the page inside is not described yet. So does a Java window,
@@ -165,6 +169,9 @@ def focused_element_takes_text() -> bool:
     """
     uia = _uia()
     element = _focused_element(_automation())
+    if in_skryb and not _is_blank_web_view(element):
+        _logger.debug("The focus in Skryb's own window (%s).", _described(element))
+        return element.CurrentControlType in (uia.UIA_EditControlTypeId, uia.UIA_SpinnerControlTypeId)
     if element.CurrentControlType in (
         uia.UIA_EditControlTypeId, uia.UIA_DocumentControlTypeId,
     ):

@@ -72,6 +72,8 @@ def test_a_file_with_two_voices_becomes_a_meeting_with_a_line_per_turn(tmp_path:
     ]
     sound, rate = soundfile.read(rig.session.folder / "them.flac")
     assert rate == RATE and len(sound) == 12 * RATE
+    assert saved.seconds == 12.0 and saved.entries[-1].end < 12.0
+    assert rig.events[-1]["seconds"] == 12.0
     assert rig.session.status == "Saved" and rig.session.warning is None
     assert rig.models.finished  # the labeller may look far ahead: all of the sound is there
     assert rig.models.released == 1
@@ -154,8 +156,9 @@ def test_cancelling_keeps_the_lines_so_far_and_says_so(tmp_path: Path) -> None:
     rig.models.transcribe = slow
     rig.run()
 
-    lines = Transcript.load(rig.session.folder).entries
-    assert 5 <= len(lines) < 400
+    saved = Transcript.load(rig.session.folder)
+    assert 5 <= len(saved.entries) < 400
+    assert saved.seconds == 1200.0  # all of the file's sound was read by then, and it plays
     assert rig.session.status == "Saved"
     assert rig.session.warning == "You cancelled this. Everything written so far is saved."
     assert rig.models.released == 1
