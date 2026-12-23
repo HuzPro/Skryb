@@ -39,6 +39,10 @@ struct AttnArgs {
     float* part_ml = nullptr;
 };
 
+// A pass over several texts at once: row r is the next token of a text of its own, at position pos[r] of it, and that
+// text's keys and values start at k[r] and v[r].
+struct Rows { bf16 *k[8], *v[8]; int pos[8]; };
+
 // 4-bit weights (the speculative draft, and the main weights of a model packed in 4 bits): per row, groups of
 // 32 along K, nibble = q + 8, fp16 scale.
 struct Q4 { const uint4* q; const f16* s; };
@@ -71,11 +75,16 @@ void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc,
                   int rows, int pos0, const float* inv_freq, int q_heads = 16, int kv_heads = 8,
                   const int* pos_ptr = nullptr);
+// The same for rows of several texts.
+void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, const Rows& at, int rows,
+                  const float* inv_freq, int q_heads, int kv_heads);
 void attention(hipStream_t s, const AttnArgs& a, int head_dim);
 // Split-key causal decode attention (16 splits, shared KV across rows) for M <= 8, head_dim = 128.
 // Uses a.part_o ([16][heads][M][128]) and a.part_ml ([16][heads][M][2]); reads pos from (*pos_ptr + pos_off).
 constexpr int kDecSplits = 16;
 void decode_attention(hipStream_t s, const AttnArgs& a, int rows, const int* pos_ptr = nullptr);
+// The same for rows of several texts, each comes out bit for bit as it would alone. a.k and a.v aren't used.
+void decode_attention(hipStream_t s, const AttnArgs& a, const Rows& at, int rows);
 // Merges split-key partials for rows [0, rows) into a.o.
 void attention_combine(hipStream_t s, const AttnArgs& a, int rows, int splits, int head_dim = 128);
 void quantize_q4(hipStream_t s, const bf16* w, int N, int K, uint4* q, f16* scale);

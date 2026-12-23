@@ -381,8 +381,8 @@ def test_the_stand_in_has_every_windows_call_the_card_engines_make():
     code = "\n".join(line.partition("//")[0] for path in files for line in path.read_text(encoding="utf-8").splitlines())
     called = set(re.findall(r"\b(?:[A-Z][a-z]+[A-Z]\w*(?=\()|CP_\w+)", code)) - set(re.findall(r"\b(?:struct|class) (\w+)", code))
 
-    assert {"CreateFileW", "ReadFile", "VirtualAlloc"} <= called
-    assert called <= set(re.findall(r"\w+", (check_nvidia.STAND_IN / "windows.h").read_text(encoding="utf-8")))
+    assert {"CreateFileW", "ReadFile", "VirtualAlloc", "QueryVideoMemoryInfo"} <= called
+    assert called <= {word for path in check_nvidia.STAND_IN.glob("*.h") for word in re.findall(r"\w+", path.read_text(encoding="utf-8"))}
 
 
 _PROBE = """

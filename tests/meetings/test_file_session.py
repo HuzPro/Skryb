@@ -1,6 +1,7 @@
 """A video or audio file transcribed as a meeting, with fake decoding and fake models: no Windows, no GPU."""
 
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -146,6 +147,84 @@ def test_the_first_line_is_written_while_the_file_is_still_being_read(tmp_path: 
 
     assert seen_in_time == [True]
     assert [e.text for e in Transcript.load(rig.session.folder).entries] == [PHRASES[0], PHRASES[1]] * 3
+
+
+class _ToldAhead(FakeModels):
+    """A model that writes several lines at once: each line it is asked for has to be the one it was told comes next."""
+
+    def __init__(self, ahead: int = 15) -> None:
+        super().__init__(ahead=ahead)
+        self._next: np.ndarray | None = None
+
+    def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+        assert self._next is None or audio is self._next
+        self._next = self._expected[0] if self._expected else None
+        return super().transcribe(audio, context)
+
+
+def test_a_model_that_writes_several_lines_at_once_knows_what_follows_and_the_lines_stay_in_order(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, _two_people(1200), models=_ToldAhead(15))
+
+    rig.run(wait=120)
+
+    assert [entry.text for entry in Transcript.load(rig.session.folder).entries] == [PHRASES[0], PHRASES[1]] * 600
+    assert rig.models.known == [0, 2, 4, 6, 8, 10, 12, 14] + [15] * (1200 - 8 - 15) + list(range(14, -1, -1))
+    transcribing = [progress for status, progress in rig.statuses() if status == "Transcribing"]
+    assert transcribing == sorted(transcribing) and transcribing[-1] == 1.0
+
+
+def test_the_first_text_waits_for_no_other_line_even_with_a_model_that_writes_several_at_once(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, np.zeros(0, np.float32), models=_ToldAhead())
+    first_shown = threading.Event()
+    shown_in_time: list[bool] = []
+    rig.session.transcript.add = lambda *line, add=rig.session.transcript.add: (add(*line), first_shown.set())
+
+    def decode(_path: Path, **_callbacks: object) -> Iterator[np.ndarray]:
+        yield _two_people(2)
+        yield silence(1)
+        shown_in_time.append(first_shown.wait(_WAIT_SECONDS))
+        yield _two_people(2)
+
+    rig.session._decode = decode
+    rig.run()
+
+    assert shown_in_time == [True] and rig.models.known[0] == 0
+
+
+def test_lines_that_could_wait_for_more_are_written_while_the_rest_of_the_file_is_still_being_read(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, np.zeros(0, np.float32), models=_ToldAhead())
+    written: list[int] = []
+
+    def decode(_path: Path, **_callbacks: object) -> Iterator[np.ndarray]:
+        yield _two_people(6)
+        yield silence(1)
+        deadline = time.monotonic() + _WAIT_SECONDS
+        while len(rig.models.known) < 5 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        written.append(len(rig.models.known))
+        yield _two_people(2)
+
+    rig.session._decode = decode
+    rig.run()
+
+    assert written[0] >= 5
+    assert [entry.text for entry in Transcript.load(rig.session.folder).entries][:6] == [PHRASES[0], PHRASES[1]] * 3
+
+
+def test_cancelling_while_only_lines_already_heard_are_left_ends_with_the_line_under_way(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, _two_people(12), models=_ToldAhead())
+    transcribe = rig.models.transcribe
+
+    def cancelled_at_the_sixth(audio: np.ndarray, context: str | None) -> str:
+        if len(rig.models.known) == 5:
+            rig.session._cancel.set()
+        return transcribe(audio, context)
+
+    rig.models.transcribe = cancelled_at_the_sixth
+    rig.run()
+
+    assert len(Transcript.load(rig.session.folder).entries) == 6
+    assert rig.session.warning == "You cancelled this. Everything written so far is saved."
 
 
 def test_an_hour_long_file_publishes_progress_in_steps_not_for_every_block(tmp_path: Path) -> None:

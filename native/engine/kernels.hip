@@ -586,21 +586,35 @@ __global__ __launch_bounds__(256) void rms_norm_kernel(const bf16* __restrict__ 
     }
 }
 
+// Where decoder rows belong: behind each other in one text, or each in a text of its own.
+struct InTurn {
+    bf16 *kc, *vc;
+    int pos0;
+    const int* pos_ptr;
+    __device__ int pos(int r) const { return (pos_ptr ? (*pos_ptr + pos0) : pos0) + r; }
+    __device__ bf16* k(int) const { return kc; }
+    __device__ bf16* v(int) const { return vc; }
+};
+struct Apart {
+    Rows at;
+    __device__ int pos(int r) const { return at.pos[r]; }
+    __device__ bf16* k(int r) const { return at.k[r]; }
+    __device__ bf16* v(int r) const { return at.v[r]; }
+};
+
 // grid (rows, qh + 2 kvh): query heads, then key heads, then value heads; block 128 = head_dim. Each row of
 // qkv is [qh][128] [kvh][128] [kvh][128]; keys and values land in the caches. NORM: a per-head RMSNorm first.
 // The norm is a template switch, not a runtime branch: as a branch it changed the code Qwen3-ASR runs, and 3 of
 // 24 clips transcribed differently.
-template <bool NORM>
+template <bool NORM, class AT>
 __global__ __launch_bounds__(128) void qk_norm_rope_kernel(bf16* qkv, const bf16* __restrict__ qn, const bf16* __restrict__ kn,
-                                                           bf16* kc, bf16* vc, int pos0, const int* __restrict__ pos_ptr,
-                                                           const float* __restrict__ inv_freq, int qh, int kvh) {
+                                                           AT at, const float* __restrict__ inv_freq, int qh, int kvh) {
     __shared__ float red[4], ys[128];
-    const int base_pos = pos_ptr ? (*pos_ptr + pos0) : pos0;
-    const int r = blockIdx.x, slot = blockIdx.y, d = threadIdx.x, pos = base_pos + r, kvw = kvh * 128;
+    const int r = blockIdx.x, slot = blockIdx.y, d = threadIdx.x, pos = at.pos(r), kvw = kvh * 128;
     bf16* row = qkv + (size_t)r * (qh + 2 * kvh) * 128;
     if (slot >= qh + kvh) {
         const int h = slot - qh - kvh;
-        vc[(size_t)pos * kvw + h * 128 + d] = row[(qh + kvh) * 128 + h * 128 + d];
+        at.v(r)[(size_t)pos * kvw + h * 128 + d] = row[(qh + kvh) * 128 + h * 128 + d];
         return;
     }
     const float x = f(row[slot * 128 + d]);
@@ -616,7 +630,7 @@ __global__ __launch_bounds__(128) void qk_norm_rope_kernel(bf16* qkv, const bf16
     const float c = f(b(cosf(fr))), s = f(b(sinf(fr)));
     const bf16 out = b(f(b(y * c)) + f(b(partner * s)));
     if (slot < qh) row[slot * 128 + d] = out;
-    else kc[(size_t)pos * kvw + (slot - qh) * 128 + d] = out;
+    else at.k(r)[(size_t)pos * kvw + (slot - qh) * 128 + d] = out;
 }
 
 // ---- attention: one wave per (16 query rows, head), online softmax over 16-key tiles ----
@@ -715,6 +729,20 @@ __global__ __launch_bounds__(D) void attn_combine_kernel(AttnArgs a, int splits)
     a.o[(size_t)r * a.o_rs + h * a.o_hs + d] = b(osum * inv);
 }
 
+// One key of a split for one row: the softmax so far, as its highest score m, the sum l of exp(score - m) and the
+// output o weighted with them.
+__device__ __forceinline__ void take_key(float dot, uint2 vv, float& m, float& l, float& o0, float& o1, float& o2, float& o3) {
+    const float mn = fmaxf(m, dot);
+    const float alpha = (m == NEG_INF) ? 0.f : expf(m - mn);
+    const float p = expf(dot - mn);
+    l = l * alpha + p;
+    m = mn;
+    o0 = fmaf(p, lo(vv.x), o0 * alpha);
+    o1 = fmaf(p, hi(vv.x), o1 * alpha);
+    o2 = fmaf(p, lo(vv.y), o2 * alpha);
+    o3 = fmaf(p, hi(vv.y), o3 * alpha);
+}
+
 // Split-key causal decode attention for head_dim = 128: grid (kDecSplits, q_heads), 1 wave (32 lanes)/block.
 // All M <= 8 query rows share every K and V load, giving 256 blocks across all CUs for any sequence length
 // and working inside one static HIP/CUDA graph via device-resident *pos_ptr.
@@ -742,21 +770,59 @@ __global__ __launch_bounds__(32) void decode_attn_split_kernel(AttnArgs a, int r
         const uint2 kv = *(const uint2*)(Kp + (size_t)k * a.k_rs + d0);
         const uint2 vv = *(const uint2*)(Vp + (size_t)k * a.v_rs + d0);
         const float k0 = lo(kv.x), k1 = hi(kv.x), k2 = lo(kv.y), k3 = hi(kv.y);
-        const float v0 = lo(vv.x), v1 = hi(vv.x), v2 = lo(vv.y), v3 = hi(vv.y);
         #pragma unroll
         for (int r = 0; r < MR; r++) {
             if (r >= rows || k > pos0 + r) continue;
-            float dot = fmaf(q0[r], k0, fmaf(q1[r], k1, fmaf(q2[r], k2, q3[r] * k3)));
-            dot = wave_sum(dot);
-            const float mn = fmaxf(m[r], dot);
-            const float alpha = (m[r] == NEG_INF) ? 0.f : expf(m[r] - mn);
-            const float p = expf(dot - mn);
-            l[r] = l[r] * alpha + p;
-            m[r] = mn;
-            o0[r] = fmaf(p, v0, o0[r] * alpha);
-            o1[r] = fmaf(p, v1, o1[r] * alpha);
-            o2[r] = fmaf(p, v2, o2[r] * alpha);
-            o3[r] = fmaf(p, v3, o3[r] * alpha);
+            const float dot = fmaf(q0[r], k0, fmaf(q1[r], k1, fmaf(q2[r], k2, q3[r] * k3)));
+            take_key(wave_sum(dot), vv, m[r], l[r], o0[r], o1[r], o2[r], o3[r]);
+        }
+    }
+    for (int r = 0; r < MR && r < rows; r++) {
+        const size_t slot = ((size_t)sp * a.n_heads + h) * rows + r;
+        float* po = a.part_o + slot * 128 + d0;
+        po[0] = o0[r]; po[1] = o1[r]; po[2] = o2[r]; po[3] = o3[r];
+        if (lane == 0) {
+            a.part_ml[slot * 2] = m[r];
+            a.part_ml[slot * 2 + 1] = l[r];
+        }
+    }
+}
+
+// The same for rows of several texts: every row reads keys and values of its own. All loads of a step come first, so
+// that the card waits once for them, and past the end of a shorter text a row reads its last key again and drops it.
+template <int MR>
+__global__ __launch_bounds__(32) void decode_attn_apart_kernel(AttnArgs a, Rows at, int rows) {
+    const int lane = threadIdx.x, sp = blockIdx.x, h = blockIdx.y, kvh = h / a.group;
+    const int d0 = lane * 4;
+    float q0[MR], q1[MR], q2[MR], q3[MR];
+    float o0[MR], o1[MR], o2[MR], o3[MR];
+    float m[MR], l[MR];
+    int last = 0;
+    #pragma unroll
+    for (int r = 0; r < MR; r++) {
+        const int rr = r < rows ? r : 0;
+        const uint2 qv = *(const uint2*)(a.q + (size_t)rr * a.q_rs + h * a.q_hs + d0);
+        q0[r] = lo(qv.x) * a.scale; q1[r] = hi(qv.x) * a.scale;
+        q2[r] = lo(qv.y) * a.scale; q3[r] = hi(qv.y) * a.scale;
+        o0[r] = o1[r] = o2[r] = o3[r] = 0.f;
+        m[r] = NEG_INF; l[r] = 0.f;
+        last = max(last, at.pos[rr]);
+    }
+    for (int k = sp; k <= last; k += kDecSplits) {
+        uint2 kv[MR], vv[MR];
+        #pragma unroll
+        for (int r = 0; r < MR; r++) {
+            const int rr = r < rows ? r : 0;
+            const size_t from = (size_t)min(k, at.pos[rr]);
+            kv[r] = *(const uint2*)(at.k[rr] + from * a.k_rs + kvh * a.k_hs + d0);
+            vv[r] = *(const uint2*)(at.v[rr] + from * a.v_rs + kvh * a.v_hs + d0);
+        }
+        #pragma unroll
+        for (int r = 0; r < MR; r++) {
+            if (r >= rows || k > at.pos[r]) continue;
+            const float k0 = lo(kv[r].x), k1 = hi(kv[r].x), k2 = lo(kv[r].y), k3 = hi(kv[r].y);
+            const float dot = fmaf(q0[r], k0, fmaf(q1[r], k1, fmaf(q2[r], k2, q3[r] * k3)));
+            take_key(wave_sum(dot), vv[r], m[r], l[r], o0[r], o1[r], o2[r], o3[r]);
         }
     }
     for (int r = 0; r < MR && r < rows; r++) {
@@ -1123,8 +1189,16 @@ void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc, int rows, int pos0,
                   const float* inv_freq, int q_heads, int kv_heads, const int* pos_ptr) {
     const dim3 grid(rows, q_heads + 2 * kv_heads);
-    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, kc, vc, pos0, pos_ptr, inv_freq, q_heads, kv_heads);
-    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, kc, vc, pos0, pos_ptr, inv_freq, q_heads, kv_heads);
+    const InTurn at{kc, vc, pos0, pos_ptr};
+    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
+    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
+}
+
+void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, const Rows& at, int rows,
+                  const float* inv_freq, int q_heads, int kv_heads) {
+    const dim3 grid(rows, q_heads + 2 * kv_heads);
+    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, Apart{at}, inv_freq, q_heads, kv_heads);
+    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, Apart{at}, inv_freq, q_heads, kv_heads);
 }
 
 void attention(hipStream_t s, const AttnArgs& a, int head_dim) {
@@ -1139,6 +1213,14 @@ void decode_attention(hipStream_t s, const AttnArgs& a, int rows, const int* pos
     else if (rows == 2) decode_attn_split_kernel<2><<<g, 32, 0, s>>>(a, rows, pos_ptr);
     else if (rows <= 4) decode_attn_split_kernel<4><<<g, 32, 0, s>>>(a, rows, pos_ptr);
     else decode_attn_split_kernel<8><<<g, 32, 0, s>>>(a, rows, pos_ptr);
+    decode_attn_combine_kernel<<<dim3(rows, a.n_heads), 128, 0, s>>>(a, rows);
+}
+
+void decode_attention(hipStream_t s, const AttnArgs& a, const Rows& at, int rows) {
+    dim3 g(kDecSplits, a.n_heads);
+    if (rows <= 2) decode_attn_apart_kernel<2><<<g, 32, 0, s>>>(a, at, rows);
+    else if (rows <= 4) decode_attn_apart_kernel<4><<<g, 32, 0, s>>>(a, at, rows);
+    else decode_attn_apart_kernel<8><<<g, 32, 0, s>>>(a, at, rows);
     decode_attn_combine_kernel<<<dim3(rows, a.n_heads), 128, 0, s>>>(a, rows);
 }
 
@@ -1430,39 +1512,49 @@ float q8_error(DeviceScratch& dev, int M, int N, int K) {
     return err;
 }
 
-float decode_attention_error(DeviceScratch& dev, int rows, int keys = 73) {
+// *apart*: every row belongs to a text of its own, with other keys and values, and each text is shorter than the one before.
+float decode_attention_error(DeviceScratch& dev, int rows, int keys = 73, bool apart = false) {
     const int D = 128, heads = 4, group = 2, pos0 = keys - rows;
-    const Bf16Data q = random_bf16((size_t)rows * heads * D, 41 + rows + keys),
-                   k = random_bf16((size_t)keys * (heads / group) * D, 42 + rows + keys),
-                   v = random_bf16((size_t)keys * (heads / group) * D, 43 + rows + keys);
+    const Bf16Data q = random_bf16((size_t)rows * heads * D, 41 + rows + keys);
+    std::vector<Bf16Data> k, v;
+    Rows at{};
+    for (int r = 0; r < (apart ? rows : 1); r++) {
+        k.push_back(random_bf16((size_t)keys * (heads / group) * D, 42 + rows + keys + 100 * r));
+        v.push_back(random_bf16((size_t)keys * (heads / group) * D, 43 + rows + keys + 100 * r));
+        at.k[r] = (bf16*)dev.upload(k[r].bits);
+        at.v[r] = (bf16*)dev.upload(v[r].bits);
+    }
+    for (int r = 0; r < rows; r++) at.pos[r] = apart ? keys - 1 - 9 * r : pos0 + r;
     AttnArgs a{};
     a.q = (const bf16*)dev.upload(q.bits); a.q_rs = heads * D; a.q_hs = D;
-    a.k = (const bf16*)dev.upload(k.bits); a.k_rs = (heads / group) * D; a.k_hs = D;
-    a.v = (const bf16*)dev.upload(v.bits); a.v_rs = (heads / group) * D; a.v_hs = D;
+    a.k = at.k[0]; a.k_rs = (heads / group) * D; a.k_hs = D;
+    a.v = at.v[0]; a.v_rs = (heads / group) * D; a.v_hs = D;
     a.o = dev.zeros<bf16>((size_t)rows * heads * D); a.o_rs = heads * D; a.o_hs = D;
     a.part_o = dev.zeros<float>((size_t)kDecSplits * heads * rows * D);
     a.part_ml = dev.zeros<float>((size_t)kDecSplits * heads * rows * 2);
     a.group = group; a.n_heads = heads; a.causal = 1; a.pos_off = 2;
     a.scale = 1.f / std::sqrt((float)D);
     const int* pos_d = dev.upload(std::vector<int>{pos0 - 2});
-    decode_attention(dev.s, a, rows, pos_d);
+    if (apart) decode_attention(dev.s, a, at, rows);
+    else decode_attention(dev.s, a, rows, pos_d);
     std::vector<double> ref((size_t)rows * heads * D);
     for (int h = 0; h < heads; h++)
         for (int r = 0; r < rows; r++) {
-            const int kvh = h / group, last = pos0 + r;
+            const int kvh = h / group, last = at.pos[r];
+            const std::vector<float>&keys_of_r = k[apart ? r : 0].values, &values_of_r = v[apart ? r : 0].values;
             std::vector<double> p(last + 1);
             double mx = -1e300, sum = 0;
             for (int j = 0; j <= last; j++) {
                 double dot = 0;
                 for (int d = 0; d < D; d++)
-                    dot += (double)q.values[(size_t)r * a.q_rs + h * D + d] * k.values[(size_t)j * a.k_rs + kvh * D + d];
+                    dot += (double)q.values[(size_t)r * a.q_rs + h * D + d] * keys_of_r[(size_t)j * a.k_rs + kvh * D + d];
                 p[j] = dot * a.scale;
                 mx = std::max(mx, p[j]);
             }
             for (double& x : p) sum += (x = std::exp(x - mx));
             for (int d = 0; d < D; d++) {
                 double o = 0;
-                for (int j = 0; j <= last; j++) o += p[j] * v.values[(size_t)j * a.v_rs + kvh * D + d];
+                for (int j = 0; j <= last; j++) o += p[j] * values_of_r[(size_t)j * a.v_rs + kvh * D + d];
                 ref[(size_t)r * a.o_rs + h * D + d] = o / sum;
             }
         }
@@ -1506,6 +1598,7 @@ std::string run_self_checks(hipStream_t s) {
     expect("decode_attention 1", decode_attention_error(dev, 1, 73), 2e-2f);
     expect("decode_attention 1 short", decode_attention_error(dev, 1, 7), 2e-2f);
     expect("decode_attention 8", decode_attention_error(dev, 8, 73), 2e-2f);
+    expect("decode_attention 8 apart", decode_attention_error(dev, 8, 73, true), 2e-2f);
     expect("q4 50x256", q4_error(dev, 50, 256), 1e-2f);
     expect("q4 50x2048", q4_error(dev, 50, 2048), 1e-2f);
     expect("grouped rms_norm", grouped_rms_error(dev), 1e-2f);

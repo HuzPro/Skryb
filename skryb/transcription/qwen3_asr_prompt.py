@@ -5,6 +5,7 @@ force the language. Without a forced language the model writes
 ``language <Name><asr_text>`` itself, and the text after the marker is kept.
 """
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from skryb.recording.audio_segment import AudioSegment
@@ -40,3 +41,16 @@ class PromptedTranscriber(Protocol):
     def transcribe_prompted(
         self, audio: AudioSegment, context: str | None, language: str | None, so_far: "TextSoFar | None" = None,
     ) -> TranscriptionResult: ...
+
+
+# What ``transcribe_prompted`` will be asked for: the sound, the names and terms, and the language.
+ExpectedLine = tuple[AudioSegment, str | None, str | None]
+
+
+class LinesTranscriber(PromptedTranscriber, Protocol):
+    """One that writes several lines of a recording at once when it knows them ahead."""
+
+    lines_ahead: int  # how many it wants to know of, besides the one it is asked for
+
+    def expect(self, lines: Sequence[ExpectedLine]) -> None:
+        """These come next, in this order, and nothing else that was expected before."""

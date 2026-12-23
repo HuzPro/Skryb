@@ -6,6 +6,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <dxgi1_4.h>
+#pragma comment(lib, "dxgi.lib")
 
 #include "stream_load.h"
 
@@ -40,10 +42,30 @@ constexpr int kSplitKeys = 64;    // keys per split in decode attention
 constexpr int kMaxSplits = 512;   // 32768 positions
 constexpr int kPrefillRows = 2048;  // prefill runs in row chunks: scratch stays flat for any length
 constexpr size_t kKvKeepBytes = 512ull << 20;  // a cache grown past this is freed after the call
+constexpr int kLineRoom = 832;    // positions in the cache of one of several lines: 95 MB for Qwen3-ASR
+constexpr int kLineOwn = 632;     // of them for the line itself: 351 for 27 s of sound, and up to 10 a second for the words
 
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 int cdiv(int a, int b) { return (a + b - 1) / b; }
+
+// Whether Windows lets Skryb use that much more of the card's memory now. Beyond its share, Windows moves some of it to the
+// PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs on the card.
+bool card_has_room_for(size_t bytes) {
+    hipDeviceProp_t card{};
+    LUID id;
+    IDXGIFactory4* factory = nullptr;
+    IDXGIAdapter3* adapter = nullptr;
+    DXGI_QUERY_VIDEO_MEMORY_INFO share{};
+    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return false;
+    std::memcpy(&id, card.luid, sizeof id);
+    const bool known = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+                       SUCCEEDED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter))) &&
+                       SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &share));
+    if (adapter) adapter->Release();
+    if (factory) factory->Release();
+    return known && share.CurrentUsage + bytes <= share.Budget;
+}
 
 struct Entry { uint64_t off, bytes; uint32_t host; };
 
@@ -262,7 +284,8 @@ struct QasrEngine {
         HIP_OK(hipEventRecord(ev, s));
         prof_marks.push_back({tag, ev});
     }  // last call's speculative rounds and drafts kept
-    size_t kv_pos = 0;  // positions the KV cache holds per layer
+    bf16* kv = nullptr;  // the cache the next pass reads and fills: [layer][keys, then values][kv_pos][kv_w]
+    size_t kv_pos = 0;
     // Speculative tokens per round, 0 = plain greedy steps.
     int draft_len = 6;
     float *part_o = nullptr, *part_ml = nullptr;
@@ -291,10 +314,27 @@ struct QasrEngine {
     int dot_id = -1, question_id = -1, comma_id = -1;
     float* pair = nullptr;           // device [kMaxRows][2] for (".", "?")
     float* comma_pair = nullptr;     // device [kMaxRows][2] for (",", ".")
-    float question_probability = -1.f;  // -1 when the transcript does not end in "." or "?"
     struct RawMark { size_t token_idx; char ch; float p_dot, p_question, p_comma; };
-    std::vector<RawMark> raw_marks;
+    // What one recording has come out as so far.
+    struct Writing {
+        int max_new = 0;
+        std::vector<int> out;
+        std::vector<RawMark> raw_marks;
+        float question_probability = -1.f;  // -1 when it does not end in "." or "?"
+    } written;  // by the last call
     std::string punctuation_marks = "[]";
+    // Several lines of a finished recording at once. Each has a cache of its own, so a pass writes the next token of
+    // every one, and they stay as they are while another recording is transcribed between two passes.
+    struct Line {
+        bf16* kv = nullptr;
+        int number = -1;  // the caller's; -1: this place is free
+        int pos = 0;      // where its last token goes in the cache
+        bool ended = false;
+        Writing w;
+    };
+    std::vector<Line> lines;
+    int line_room = 0;  // positions in the cache of each
+    int line_passes = 0;
     // For a recording that is read again while the speaker goes on: the token ids it came out as a moment ago, with
     // the end token. generate() checks them kMaxRows a pass instead of drafting. The text stays the same, because the
     // passes run on the drafted rounds' kernels, where a row depends on its own input and the keys before it only.
@@ -336,8 +376,19 @@ struct QasrEngine {
     void load(const char* path);
     std::string transcribe(const float* pcm, int n) { return transcribe(pcm, n, prefix, suffix); }
     std::string transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf);
+    int begin_line(int number, const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf);
+    int next_line(const volatile int* until, int& number, std::string& text);
+    void free_lines();
 
    private:
+    struct Read { int audio_tokens, length, max_new; const bf16* last_row; double ms[3]; };
+    Read read_in(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf, const Line* line = nullptr);
+    std::string finish(Writing&& w);
+    bool ends(const Writing& w, int t) const;
+    void keep(Writing& w, int t, const float* logits, const float* comma_logits);
+    int make_room_for_lines(int prompt);
+    void write_lines(int rows);
+    Rows line_rows(int layer);
     void read_host(HANDLE f, const Entry& e, void* dst);
     void read_config(HANDLE f);
     Q4 packed_q4(const std::string& name);
@@ -351,13 +402,13 @@ struct QasrEngine {
     void encoder(int T, const AttnTile* tiles, int n_tiles);
     void prepare_decoder();
     void decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft = false,
-                        const int* pos_ptr = nullptr);
+                        const int* pos_ptr = nullptr, bool of_lines = false);
     void logits_argmax(const bf16* x, int M, int* ids, bool draft = false);
     void emit_decode_round(bf16* dx, int k, const int* pos_ptr, int pos_val);
     void ensure_round_graph(bf16* dx, int k);
-    std::vector<int> generate(const bf16* last_row, int L, int max_new);
+    void generate(const bf16* last_row, int L, Writing& w);
     std::string detokenize(const std::vector<int>& ids);
-    void build_punctuation_marks(const std::vector<int>& out, const std::string& text);
+    void build_punctuation_marks(const Writing& w, const std::string& text);
 };
 
 void QasrEngine::read_host(HANDLE f, const Entry& e, void* dst) {
@@ -743,7 +794,8 @@ void QasrEngine::prepare_decoder() {
     }
 }
 
-void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft, const int* pos_ptr) {
+void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft, const int* pos_ptr,
+                                bool of_lines) {
     const int D = cfg.dec_d, QKV = cfg.qkv_w(), QW = cfg.q_w(), KVW = cfg.kv_w(), FF = cfg.dec_ffn;
     bf16* x = buf<bf16>("dx", (size_t)M * D);
     bf16* h = buf<bf16>("dh", (size_t)M * D);
@@ -751,7 +803,6 @@ void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_ti
     bf16* at = buf<bf16>("dattn", (size_t)M * QW);
     bf16* gu = buf<bf16>("dgu", (size_t)M * 2 * FF);
     bf16* act = buf<bf16>("dact", (size_t)M * FF);
-    bf16* kv = (bf16*)scratch.at("kv").first;
     const size_t layer_kv = kv_pos * KVW;  // elements per K (or V) plane
     const bool dec = M <= kMaxRows;
     auto ptag = [&](const char* op_p, const char* op_d, const char* op_v) {
@@ -776,14 +827,17 @@ void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_ti
         e.out = qkv; e.ldo = QKV;
         mm(h, D, Ly.qkv, Ly.q_qkv, Ly.q8_qkv, QKV, D, e);
         ptag("p.qkv", "d.qkv", "v.qkv");
-        qk_norm_rope(s, qkv, Ly.qn, Ly.kn, kc, vc, M, pos0, inv_freq, cfg.q_heads, cfg.kv_heads, pos_ptr);
+        const Rows rows = of_lines ? line_rows(l) : Rows{};
+        if (of_lines) qk_norm_rope(s, qkv, Ly.qn, Ly.kn, rows, M, inv_freq, cfg.q_heads, cfg.kv_heads);
+        else qk_norm_rope(s, qkv, Ly.qn, Ly.kn, kc, vc, M, pos0, inv_freq, cfg.q_heads, cfg.kv_heads, pos_ptr);
         ptag("p.rope", "d.rope", "v.rope");
         AttnArgs a{qkv, QKV, 128, kc, KVW, 128, vc, KVW, 128, at, QW, 128, cfg.q_heads / cfg.kv_heads, tiles, n_tiles,
                    cfg.q_heads, 1, pos0, 0.08838834764831845f};
         if (dec) {
             a.part_o = part_o;
             a.part_ml = part_ml;
-            decode_attention(s, a, M, pos_ptr);
+            if (of_lines) decode_attention(s, a, rows, M);
+            else decode_attention(s, a, M, pos_ptr);
         } else {
             attention(s, a, 128);
         }
@@ -851,7 +905,7 @@ void QasrEngine::emit_decode_round(bf16* dx, int k, const int* pos_ptr, int pos_
 
 void QasrEngine::ensure_round_graph(bf16* dx, int k) {
     GraphKey want{
-        scratch.at("kv").first, dx, scratch.at("dh").first, scratch.at("dqkv").first,
+        kv, dx, scratch.at("dh").first, scratch.at("dqkv").first,
         scratch.at("dattn").first, scratch.at("dgu").first, scratch.at("dact").first, kv_pos, k,
     };
     if (round_graph && want == graph_key) return;
@@ -868,14 +922,40 @@ void QasrEngine::ensure_round_graph(bf16* dx, int k) {
     graph_key = want;
 }
 
+// Whether a recording is over with token t, which then isn't part of it.
+bool QasrEngine::ends(const Writing& w, int t) const {
+    return t == cfg.eos1 || t == cfg.eos2 || (int)w.out.size() >= w.max_new || is_looping(w.out, w.max_new);
+}
+
+// Each kept token records per-mark odds when it is "." or "?" and updates the final-mark odds.
+void QasrEngine::keep(Writing& w, int t, const float* logits, const float* comma_logits) {
+    const size_t idx = w.out.size();
+    w.out.push_back(t);
+    if (dot_id < 0 || question_id < 0 || (t != dot_id && t != question_id)) {
+        w.question_probability = -1.f;
+        return;
+    }
+    const float l_dot = logits[0], l_q = logits[1];
+    w.question_probability = 1.f / (1.f + std::exp(l_dot - l_q));
+    const bool comma = comma_id >= 0;
+    const float l_comma = comma ? comma_logits[0] : 0.f;
+    float mx = std::max(l_dot, l_q);
+    if (comma) mx = std::max(mx, l_comma);
+    const float e_dot = std::exp(l_dot - mx);
+    const float e_q = std::exp(l_q - mx);
+    const float e_comma = comma ? std::exp(l_comma - mx) : 0.f;
+    const float sum = e_dot + e_q + e_comma;
+    if (std::isfinite(sum) && sum > 0.f)
+        w.raw_marks.push_back({idx, t == dot_id ? '.' : '?', e_dot / sum, e_q / sum, e_comma / sum});
+}
+
 // Greedy decoding after the prefill. With a draft, each round guesses draft_len tokens with the
 // 4-bit copy, then one verify pass over [last, drafts...] checks them all.
-std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) {
+void QasrEngine::generate(const bf16* last_row, int L, Writing& w) {
     bf16* dx = buf<bf16>("dx", (size_t)kMaxRows * cfg.dec_d);
-    std::vector<int> out;
+    const std::vector<int>& out = w.out;
+    const int max_new = w.max_new;
     rounds = accepted = guess_passes = 0;
-    question_probability = -1.f;
-    raw_marks.clear();
     HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
     logits_argmax(last_row, 1, ids_round);
     int pos = L;
@@ -900,31 +980,10 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         at_guess = std::min(at_guess + 1, guess.size());
         streak = 0;
     };
-    auto finished = [&](int t) { return t == cfg.eos1 || t == cfg.eos2 || (int)out.size() >= max_new || is_looping(out, max_new); };
-    // Each kept token records per-mark odds when it is "." or "?" and updates the final-mark odds.
-    auto keep = [&](int t, const float* logits, const float* comma_logits) {
-        const size_t idx = out.size();
-        out.push_back(t);
-        if (dot_id >= 0 && question_id >= 0 && (t == dot_id || t == question_id)) {
-            const float l_dot = logits[0], l_q = logits[1];
-            question_probability = 1.f / (1.f + std::exp(l_dot - l_q));
-            const float l_comma = comma_logits ? comma_logits[0] : 0.f;
-            float mx = std::max(l_dot, l_q);
-            if (comma_logits) mx = std::max(mx, l_comma);
-            const float e_dot = std::exp(l_dot - mx);
-            const float e_q = std::exp(l_q - mx);
-            const float e_comma = comma_logits ? std::exp(l_comma - mx) : 0.f;
-            const float sum = e_dot + e_q + e_comma;
-            if (std::isfinite(sum) && sum > 0.f)
-                raw_marks.push_back({idx, t == dot_id ? '.' : '?', e_dot / sum, e_q / sum, e_comma / sum});
-        } else {
-            question_probability = -1.f;
-        }
-        follow(t);
-    };
     int next_seed = round_io.ids_round[0];
-    if (finished(next_seed)) return out;
-    keep(next_seed, round_io.pairs, comma_id >= 0 ? round_io.comma_pairs : nullptr);
+    if (ends(w, next_seed)) return;
+    keep(w, next_seed, round_io.pairs, round_io.comma_pairs);
+    follow(next_seed);
     constexpr int kChain = 4;  // guess passes queued per wait
     std::vector<int> gin, gout;
     std::vector<float> gp, gc;
@@ -964,8 +1023,9 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
             for (int r = 0; r < valid; r++) {
                 if (r && gin[r] != next_seed) break;  // the guess was wrong here, and so is every row after it
                 const int t = gout[r];
-                if (finished(t)) return out;
-                keep(t, gp.data() + 2 * r, comma_id >= 0 ? gc.data() + 2 * r : nullptr);
+                if (ends(w, t)) return;
+                keep(w, t, gp.data() + 2 * r, gc.data() + 2 * r);
+                follow(t);
                 next_seed = t;
                 pos++;
             }
@@ -997,13 +1057,13 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         // Drafts 1..a equal the verified tokens; the verified token after them comes free.
         for (int i = 0; i <= a; i++) {
             const int t = round_io.ids_ver[i];
-            if (finished(t)) return out;
-            keep(t, round_io.pairs + 2 * i, comma_id >= 0 ? round_io.comma_pairs + 2 * i : nullptr);
+            if (ends(w, t)) return;
+            keep(w, t, round_io.pairs + 2 * i, round_io.comma_pairs + 2 * i);
+            follow(t);
         }
         pos += a + 1;
         next_seed = round_io.ids_ver[a];
     }
-    return out;
 }
 
 std::string QasrEngine::detokenize(const std::vector<int>& ids) {
@@ -1020,9 +1080,10 @@ std::string QasrEngine::detokenize(const std::vector<int>& ids) {
     return utf8_encode(strip(text));
 }
 
-void QasrEngine::build_punctuation_marks(const std::vector<int>& out, const std::string& text) {
+void QasrEngine::build_punctuation_marks(const Writing& w, const std::string& text) {
+    const std::vector<int>& out = w.out;
     punctuation_marks = "[]";
-    if (raw_marks.empty() || text.empty()) return;
+    if (w.raw_marks.empty() || text.empty()) return;
 
     std::string raw;
     std::vector<size_t> tok_byte(out.size());
@@ -1061,7 +1122,7 @@ void QasrEngine::build_punctuation_marks(const std::vector<int>& out, const std:
     std::string json = "[";
     bool first = true;
     size_t scan = content_start, seen_dots = 0, seen_qs = 0;
-    for (const RawMark& m : raw_marks) {
+    for (const RawMark& m : w.raw_marks) {
         if (m.token_idx >= tok_byte.size()) continue;
         const size_t rb = tok_byte[m.token_idx];
         if (rb < content_start || rb >= content_end) continue;
@@ -1093,11 +1154,18 @@ void QasrEngine::build_punctuation_marks(const std::vector<int>& out, const std:
     punctuation_marks = std::move(json);
 }
 
-std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf) {
-    const auto t0 = Clock::now();
-    punctuation_marks = "[]";
-    raw_marks.clear();
-    tokens.clear();
+// The text of a recording that has ended. Its tokens, marks and odds are the ones the caller can ask for next.
+std::string QasrEngine::finish(Writing&& w) {
+    written = std::move(w);
+    const std::string text = detokenize(written.out);
+    build_punctuation_marks(written, text);
+    return text;
+}
+
+// Reads a recording in, up to its first word: into the cache of *line*, or into one that is large enough for the whole
+// call. No last_row: too long for that line.
+QasrEngine::Read QasrEngine::read_in(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf,
+                                     const Line* line) {
     prof_marks.clear();
     prof_used = 0;
     const int n_eff = std::max(n, 8000);
@@ -1120,6 +1188,7 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     }
     const int n_enc_tiles = (int)tiles.size();
     const int L = (int)pre.size() + T + (int)suf.size();
+    if (line && L + 64 > line_room) return Read{T, L};
     // Prefill tiles per row chunk, query rows relative to the chunk; causal masking uses pos_off.
     std::vector<int> chunk_tiles;
     for (int r0 = 0; r0 < L; r0 += kPrefillRows) {
@@ -1155,10 +1224,15 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     const int kv_room = kMaxSplits * kSplitKeys - L - kMaxRows - 1;
     if (kv_room < 64) throw std::runtime_error("audio too long");
     const int max_new = std::min(want_new, kv_room);
-    // Sized once for the whole call: growing it mid-decode needs old and new copies at once, and when
-    // VRAM is short Windows places the new one in system memory, which halves decode speed.
-    buf<bf16>("kv", ((size_t)L + max_new + kMaxRows + 1) * KVW * 2 * cfg.dec_layers);
-    kv_pos = scratch.at("kv").second / (2 * (size_t)cfg.dec_layers * KVW * sizeof(bf16));
+    if (line) {
+        kv = line->kv;
+        kv_pos = line_room;
+    } else {
+        // Sized once for the whole call: growing it mid-decode needs old and new copies at once, and when
+        // VRAM is short Windows places the new one in system memory, which halves decode speed.
+        kv = buf<bf16>("kv", ((size_t)L + max_new + kMaxRows + 1) * KVW * 2 * cfg.dec_layers);
+        kv_pos = scratch.at("kv").second / (2 * (size_t)cfg.dec_layers * KVW * sizeof(bf16));
+    }
     for (const char* name : {"eh", "eattn"}) buf<bf16>(name, (size_t)T * ED);
     buf<bf16>("eqkv", (size_t)T * 3 * ED);
     buf<bf16>("ef", (size_t)T * cfg.enc_ffn);
@@ -1176,7 +1250,7 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     HIP_OK(hipMemcpyAsync(ids_d, ids.data(), ids.size() * 4, hipMemcpyHostToDevice, s));
 
     // Phase boundaries sync the stream: a few microseconds each, and the times are then exact.
-    Clock::time_point mark[5];
+    Clock::time_point mark[4];
     auto phase = [&](int i) { HIP_OK(hipStreamSynchronize(s)); mark[i] = Clock::now(); };
     phase(0);
     log_mel(s, pcm_d, n_eff, frames, fpad, tables, filters, mel_scratch, gmax, melT);
@@ -1205,12 +1279,23 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
         else decoder_layers(last_rows, r0, tiles_d + chunk_tiles[c], cdiv(last_rows, 16));
     }
     phase(3);
-    const std::vector<int> out = generate(dx + (size_t)(last_rows - 1) * DD, L, max_new);
-    phase(4);
-    tokens.insert(tokens.begin(), out.begin(), out.end());
-    double part[4];
-    for (int i = 0; i < 4; i++) part[i] = std::chrono::duration<double, std::milli>(mark[i + 1] - mark[i]).count();
+    Read r{T, L, max_new, dx + (size_t)(last_rows - 1) * DD};
+    for (int i = 0; i < 3; i++) r.ms[i] = std::chrono::duration<double, std::milli>(mark[i + 1] - mark[i]).count();
+    return r;
+}
 
+std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf) {
+    const auto t0 = Clock::now();
+    punctuation_marks = "[]";
+    written = {};
+    tokens.clear();
+    const Read r = read_in(pcm, n, pre, suf);
+    const auto t_write = Clock::now();
+    Writing w{r.max_new};
+    generate(r.last_row, r.length, w);
+    HIP_OK(hipStreamSynchronize(s));
+    const double write_ms = ms_since(t_write);
+    tokens.insert(tokens.begin(), w.out.begin(), w.out.end());
     if (scratch.at("kv").second > kKvKeepBytes) {
         if (round_graph) {
             (void)hipGraphExecDestroy(round_graph);
@@ -1218,15 +1303,14 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
         }
         HIP_OK(hipFree(scratch.at("kv").first));
         scratch.erase("kv");
-        kv_pos = 0;
     }
-    const std::string text = detokenize(out);
-    build_punctuation_marks(out, text);
+    const std::string text = finish(std::move(w));
     char msg[320];
     std::snprintf(msg, sizeof msg,
                   "{\"stem_ms\":%.2f,\"encoder_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,\"total_ms\":%.2f,"
                   "\"audio_tokens\":%d,\"tokens\":%zu,\"rounds\":%d,\"accepted\":%d,\"guess_passes\":%d}",
-                  part[0], part[1], part[2], part[3], ms_since(t0), T, out.size(), rounds, accepted, guess_passes);
+                  r.ms[0], r.ms[1], r.ms[2], write_ms, ms_since(t0), r.audio_tokens, written.out.size(), rounds, accepted,
+                  guess_passes);
     stats = msg;
     if (profile && prof_marks.size() > 1) {
         std::vector<std::pair<std::string, double>> totals;
@@ -1245,6 +1329,125 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
         stats += "}";
     }
     return text;
+}
+
+// Where the rows of a pass over the lines keep their keys and values in one layer. A row without a line writes to a
+// place nobody reads.
+Rows QasrEngine::line_rows(int layer) {
+    const size_t KVW = cfg.kv_w(), plane = (size_t)line_room * KVW;
+    bf16* nowhere = buf<bf16>("nowhere", 2 * KVW);
+    Rows at{};
+    for (int r = 0; r < kMaxRows; r++) {
+        const bool live = r < (int)lines.size() && lines[r].number >= 0;
+        at.k[r] = live ? lines[r].kv + 2 * layer * plane : nowhere;
+        at.v[r] = at.k[r] + (live ? plane : KVW);
+        at.pos[r] = live ? lines[r].pos : 0;
+    }
+    return at;
+}
+
+// A cache for each of kMaxRows lines, or, when a long names list is in the *prompt*, for fewer lines with more positions
+// each in the same memory. In blocks of their own: one of over 1 GB ends up in the PC's memory on AMD.
+// 1: they are there. 0: the lines in shorter ones have to end first. -2: there is no memory for more than one line.
+int QasrEngine::make_room_for_lines(int prompt) {
+    const int room = std::max(kLineRoom, prompt + kLineOwn), places = kMaxRows * kLineRoom / room;
+    if (places < 2) return -2;
+    if (!lines.empty() && room <= line_room) return 1;
+    for (const Line& line : lines)
+        if (line.number >= 0) return 0;
+    free_lines();
+    const size_t bytes = (size_t)room * cfg.kv_w() * 2 * cfg.dec_layers * sizeof(bf16);
+    if (!card_has_room_for(places * bytes)) return -2;
+    for (int r = 0; r < places; r++) {
+        void* p = nullptr;
+        if (hipMalloc(&p, bytes) != hipSuccess) {
+            free_lines();
+            return -2;
+        }
+        lines.push_back(Line{(bf16*)p});
+    }
+    line_room = room;
+    HIP_OK(hipMemsetAsync(buf<int>("line_ids", kMaxRows), 0, kMaxRows * 4, s));  // a pass reads them all
+    return 1;
+}
+
+// Reads one more line in beside the others. 1: done. 0: there is no place for it until others have ended. -2: it has to
+// be transcribed on its own, because it is too long or the card has no memory for it.
+int QasrEngine::begin_line(int number, const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf) {
+    if (cfg.q4) return -2;
+    if (const int there = make_room_for_lines((int)(pre.size() + suf.size())); there != 1) return there;
+    size_t i = 0;
+    while (i < lines.size() && lines[i].number >= 0) i++;
+    if (i == lines.size()) return 0;
+    Line& line = lines[i];
+    const Read r = read_in(pcm, n, pre, suf, &line);
+    if (!r.last_row) return -2;
+    int* ids = buf<int>("line_ids", kMaxRows);
+    HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
+    logits_argmax(r.last_row, 1, ids + i);
+    HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids + i, 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(round_io.pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipStreamSynchronize(s));
+    line.number = number;
+    line.pos = r.length;
+    line.w = Writing{r.max_new};
+    line.ended = ends(line.w, round_io.ids_ver[0]);
+    if (!line.ended) keep(line.w, round_io.ids_ver[0], round_io.pairs, round_io.comma_pairs);
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "{\"stem_ms\":%.2f,\"encoder_ms\":%.2f,\"prefill_ms\":%.2f,\"audio_tokens\":%d}", r.ms[0],
+                  r.ms[1], r.ms[2], r.audio_tokens);
+    stats = msg;
+    return 1;
+}
+
+// One pass: the next token of every line in the first *rows* places. The check passes' kernels write it, which take two
+// rows and up, so a line comes out as it does alone.
+void QasrEngine::write_lines(int rows) {
+    bf16* dx = buf<bf16>("dx", (size_t)kMaxRows * cfg.dec_d);
+    int* ids = buf<int>("line_ids", kMaxRows);
+    embed_rows(ids, nullptr, 0, dx, rows);
+    decoder_layers(rows, 0, nullptr, 0, false, nullptr, true);
+    logits_argmax(dx, rows, ids);
+    HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids, rows * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(round_io.pairs, pair, rows * 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, rows * 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipStreamSynchronize(s));
+    line_passes++;
+    for (int r = 0; r < rows && r < (int)lines.size(); r++) {
+        Line& line = lines[r];
+        if (line.number < 0) continue;
+        line.pos++;
+        line.ended = ends(line.w, round_io.ids_ver[r]);
+        if (!line.ended) keep(line.w, round_io.ids_ver[r], round_io.pairs + 2 * r, round_io.comma_pairs + 2 * r);
+    }
+}
+
+// Goes on until a line ends. 1: its number and text. -2: its number, but it outgrew its cache and has to be transcribed
+// on its own. 0: no line is left, or *until* isn't 0 any more.
+int QasrEngine::next_line(const volatile int* until, int& number, std::string& text) {
+    for (;;) {
+        int rows = 0;
+        for (Line& line : lines) {
+            if (line.number < 0) continue;
+            if (line.ended || line.pos == line_room) {
+                number = std::exchange(line.number, -1);
+                if (!line.ended) return -2;
+                text = finish(std::move(line.w));
+                stats = "{\"tokens\":" + std::to_string(written.out.size()) + ",\"passes\":" + std::to_string(line_passes) + "}";
+                return 1;
+            }
+            rows = (int)(&line - lines.data()) + 1;
+        }
+        if (!rows || (until && *until)) return 0;
+        write_lines(std::max(rows, 2));
+    }
+}
+
+void QasrEngine::free_lines() {
+    HIP_OK(hipStreamSynchronize(s));
+    for (Line& line : lines) HIP_OK(hipFree(line.kv));
+    lines.clear();
 }
 
 extern "C" {
@@ -1302,9 +1505,40 @@ QASR_API int qasr_transcribe_guess(QasrEngine* e, const float* pcm, int samples,
     return n;
 }
 
+QASR_API int qasr_line_begin(QasrEngine* e, int number, const float* pcm, int samples, const int* prefix, int prefix_len,
+                             const int* suffix, int suffix_len, char* err, int err_len) {
+    try {
+        return e->begin_line(number, pcm, samples, {prefix, prefix + prefix_len}, {suffix, suffix + suffix_len});
+    } catch (const std::exception& x) {
+        std::snprintf(err, err_len, "%s", x.what());
+        return -1;
+    }
+}
+
+QASR_API int qasr_line_next(QasrEngine* e, const int* until, int* number, char* text, int text_len) {
+    try {
+        std::string t;
+        *number = -1;
+        if (e->next_line(until, *number, t) < 0) return -2;
+        if ((int)t.size() >= text_len) throw std::runtime_error("text buffer too small");
+        std::memcpy(text, t.c_str(), t.size() + 1);
+        return (int)t.size();
+    } catch (const std::exception& x) {
+        std::snprintf(text, text_len, "%s", x.what());
+        return -1;
+    }
+}
+
+QASR_API void qasr_lines_free(QasrEngine* e) {
+    try {
+        e->free_lines();
+    } catch (const std::exception&) {
+    }
+}
+
 QASR_API const char* qasr_stats(QasrEngine* e) { return e->stats.c_str(); }
 
-QASR_API float qasr_question_probability(QasrEngine* e) { return e->question_probability; }
+QASR_API float qasr_question_probability(QasrEngine* e) { return e->written.question_probability; }
 
 QASR_API const char* qasr_punctuation_marks(QasrEngine* e) { return e ? e->punctuation_marks.c_str() : "[]"; }
 
@@ -1314,6 +1548,7 @@ QASR_API void qasr_free(QasrEngine* e) {
     if (e->round_graph) (void)hipGraphExecDestroy(e->round_graph);
     for (hipEvent_t ev : e->prof_pool) if (ev) (void)hipEventDestroy(ev);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
+    for (auto& line : e->lines) (void)hipFree(line.kv);
     for (void* p : e->q4_mem) (void)hipFree(p);
     if (e->fixed_mem) (void)hipFree(e->fixed_mem);
     if (e->s) (void)hipStreamDestroy(e->s);

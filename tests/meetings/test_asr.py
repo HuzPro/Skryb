@@ -2,7 +2,7 @@
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -336,6 +336,80 @@ def test_a_dictation_gets_the_shared_model_in_the_middle_of_a_meetings_line_whic
 
     assert models.transcribe(_CLIP, None) == "Let's look at the numbers."
     assert log == ["a step of the line", "dictated", "a step of the line"]
+
+
+class _LinesQwen(_SteppingQwen):
+    """Like the native engine, too: it hears which lines of a file come next."""
+
+    lines_ahead = 15
+
+    def __init__(self, text: str = "Let's begin.") -> None:
+        super().__init__(text)
+        self.expected: list[list[tuple[float, str | None, str | None]]] = []
+
+    def expect(self, lines: Sequence[tuple[AudioSegment, str | None, str | None]]) -> None:
+        self.expected.append([(audio.duration_seconds, context, language) for audio, context, language in lines])
+
+
+def test_an_engine_that_writes_several_lines_at_once_hears_of_those_that_follow_with_the_names_from_two_seconds_up() -> None:
+    dictation, hint = _LinesQwen(), "Names and terms that may come up: Northwind, Ngozi Adébáyọ̀."
+    models, _ = _models(dictation)
+    assert models.lines_ahead() == 15
+
+    models.expect([np.full(16000, 0.2, np.float32), np.full(32000, 0.2, np.float32)])
+    models.transcribe(_CLIP, hint)
+
+    assert dictation.expected == [[(3.0, hint, "en"), (1.0, None, "en"), (2.0, hint, "en")]]
+
+
+@pytest.mark.parametrize(("dictation", "language"), [(FakeQwen(), "en"), (_LinesQwen(), "ur"), (_LinesQwen(), "auto")])
+def test_lines_wait_for_no_others_with_an_engine_that_writes_one_at_a_time_or_when_urdu_is_tried_first(
+    dictation: FakeQwen, language: str,
+) -> None:
+    assert _models(dictation, language=language)[0].lines_ahead() == 0
+
+
+def test_after_a_file_dictations_engine_keeps_none_of_its_lines_nor_their_memory() -> None:
+    turns = EngineTurns()
+    dictation = _LinesQwen()
+    models, _ = _models(dictation, turns=turns)
+    models.expect([_CLIP])
+    models.transcribe(_CLIP, None)
+    expect = dictation.expect
+    dictation.expect = lambda lines: expect(lines) if turns._busy else pytest.fail("outside the meeting's turn")
+
+    models.release()
+
+    assert dictation.expected[-1] == [] and not dictation.disposed
+
+
+def test_a_live_meeting_asks_for_no_turn_on_the_shared_model_once_it_has_ended() -> None:
+    turns = EngineTurns()
+    models, _ = _models(_LinesQwen(), turns=turns)
+    models.transcribe(_CLIP, None)
+    turns.close()
+
+    models.release()  # would wait for ever
+
+
+def test_a_model_picked_for_dictation_in_the_middle_of_a_file_hears_of_every_line_that_waits() -> None:
+    engines: list[TranscriptionEngine] = [_LinesQwen("from the first"), FakeParakeet(), _LinesQwen("from the third")]
+    own = _LinesQwen("from the meeting's own")
+    models = MeetingModels(
+        language="en", dictation_engine=lambda: engines[0], turn=EngineTurns().meeting, build_asr=lambda: own,
+        diarizer_snapshot=lambda: Path("snapshot"), roman_urdu_snapshot=lambda: Path("apex"),
+    )
+    third, texts = engines[2], []
+    for behind in (2, 1, 0):
+        models.expect([_CLIP] * behind)
+        texts.append(models.transcribe(_CLIP, None))
+        engines.pop(0)
+        engines.append(third)
+
+    assert texts == ["from the first", "from the meeting's own", "from the third"]
+    assert [len(lines) for lines in (own.expected[-1], third.expected[-1])] == [2, 1]
+    models.release()
+    assert own.disposed and not third.disposed
 
 
 class _FakeProcessorDiarizer(LevelLabeller, asr.CpuDiarizer):
