@@ -101,6 +101,7 @@ class Session:
         self._files: dict[str, Any] = {}  # soundfile.SoundFile, imported when a meeting starts
         self._inbox: queue.Queue[tuple[str, object]] = queue.Queue()
         self._stopping = threading.Event()
+        self._all_heard = False  # nothing more comes from the inbox
         # The microphone's speech detector loads once the speaker models have: two threads
         # importing torch at once can deadlock. Until then the audio waits in the tracks.
         self._models_loaded = threading.Event()
@@ -213,7 +214,10 @@ class Session:
             self._run_models()
         except Exception as exc:
             _log.exception("Meeting transcription failed")
-            self._set_status(warning=f"Skryb stopped writing this meeting down, but it's still recording the sound. {exc}")
+            self._set_status(warning=(
+                f"Skryb couldn't write down the end of this meeting. {exc}" if self._all_heard or self._stopping.is_set() else
+                f"Skryb stopped writing this meeting down, but it's still recording the sound. {exc}"
+            ))
             self._models_loaded.set()
             self._drain_until_stop()
         finally:
@@ -221,7 +225,7 @@ class Session:
             self._models.release()
 
     def _drain_until_stop(self) -> None:
-        while self._inbox.get()[0] != "stop":
+        while not self._all_heard and self._inbox.get()[0] != "stop":
             pass
 
     def _run_models(self) -> None:
@@ -231,9 +235,8 @@ class Session:
         self._set_status("Finishing" if self._stopping.is_set() else "Recording", warning)
         theirs = Segmenter(labeller.frame_seconds)
         jobs: list[Job] = []
-        done = False
-        while not done or jobs:
-            for kind, payload in self._drain(block=not jobs and not done):
+        while not self._all_heard or jobs:
+            for kind, payload in self._drain(block=not jobs and not self._all_heard):
                 if kind == "diarize":
                     assert isinstance(payload, np.ndarray)
                     jobs += self._jobs("them", theirs.push(labeller.push(payload)), theirs)
@@ -241,9 +244,9 @@ class Session:
                     assert isinstance(payload, tuple)
                     jobs.append(payload)
                 elif kind == "stop":
+                    self._all_heard = True
                     jobs += self._jobs("them", theirs.push(labeller.push(np.zeros(0, np.float32), last=True)), theirs)
                     jobs += self._jobs("them", theirs.flush(), theirs)
-                    done = True
             if jobs:
                 self._transcribe_one(*jobs.pop(0))
 

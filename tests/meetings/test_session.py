@@ -1,6 +1,7 @@
 """A whole meeting through the real session, on fake devices and fake models."""
 
 import json
+import threading
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -132,6 +133,34 @@ def test_when_speech_to_text_fails_the_audio_is_still_saved_and_the_window_is_to
     assert warnings and "out of GPU memory" in str(warnings[-1]) and "it's still recording the sound" in str(warnings[-1])
     assert models.released == 1
     assert session.transcript.entries == []
+
+
+@pytest.mark.parametrize("after_it", [[], [silence(2.5), voice(0, 3)]])
+def test_an_error_in_a_line_still_to_write_when_the_meeting_is_stopped_ends_it_all_the_same(
+    tmp_path: Path, after_it: list[np.ndarray],
+) -> None:
+    class FailsOnceStopped(FakeModels):
+        def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+            if self.contexts:
+                assert session._stopping.wait(_WAIT_SECONDS)
+                raise RuntimeError("The graphics driver was reset.")
+            return super().transcribe(audio, context)
+
+    # With nothing after it, the second voice's line is only cut when the meeting is stopped.
+    capture = FakeCapture(np.concatenate([voice(0, 3), silence(2.5), voice(1, 2.5), *after_it]))
+    session = Session(
+        tmp_path / "2026-10-29 14-05", STARTED, capture=capture, models=FailsOnceStopped(), people=tmp_path / "people.json",
+        publish=lambda _event: None, record_microphone=False,
+    )
+    session.start()
+    assert capture.them.done.wait(_WAIT_SECONDS)
+    stopping = threading.Thread(target=session.stop, daemon=True)
+    stopping.start()
+    stopping.join(_WAIT_SECONDS)
+
+    assert not stopping.is_alive()
+    assert [e.text for e in session.transcript.entries] == [PHRASES[0]]
+    assert session.warning == "Skryb couldn't write down the end of this meeting. The graphics driver was reset."
 
 
 def test_a_warning_from_the_models_reaches_the_window(tmp_path: Path) -> None:
