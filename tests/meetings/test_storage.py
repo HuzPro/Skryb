@@ -18,6 +18,7 @@ from skryb.meetings.storage import (
 )
 from skryb.meetings.transcript import Transcript
 from tests.fakes.config import FakeConfig
+from tests.fakes.locked_files import scan_new_files
 
 
 def _meeting(root: Path, name: str, started: datetime, lines: list[tuple[str, int, float, str]]) -> Path:
@@ -251,6 +252,17 @@ def test_renaming_a_meeting_keeps_its_date_and_time_and_moves_its_files(tmp_path
     assert not folder.exists()
     assert (renamed / "them.flac").read_bytes() == b"fLaC"
     assert [m.id for m in list_meetings(tmp_path)] == [new]
+
+
+def test_a_virus_scanner_that_still_looks_at_a_meetings_new_files_doesnt_cost_it_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = _meeting(tmp_path, "2026-10-16 20-20", _STARTED, _LINES)
+    scan_new_files(monkeypatch, *folder.iterdir())
+
+    assert rename_meeting(folder, "Retro – ٹیم").name == "2026-10-16 20-20 Retro – ٹیم"
+
+    assert [m.id for m in list_meetings(tmp_path)] == ["2026-10-16 20-20 Retro – ٹیم"]
 
 
 def test_a_name_another_meeting_has_gets_the_next_free_number_even_among_a_thousand(tmp_path: Path) -> None:

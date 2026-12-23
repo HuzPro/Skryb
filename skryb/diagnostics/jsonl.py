@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from skryb.core.text_file import replace_patiently
+from skryb.core.text_file import open_patiently, replace_patiently
 
 # One lock per file, shared by every writer in the process: history
 # deletion rewrites the session log the diagnostics writer is still
@@ -46,7 +46,7 @@ class JsonlWriter:
         )
         if not lines:
             return
-        with self._lock, self._path.open("a", encoding="utf-8") as stream:
+        with self._lock, open_patiently(self._path, "a", encoding="utf-8") as stream:
             stream.write(lines)
 
     def rewrite(self, edit: Callable[[list[bytes]], list[bytes]]) -> None:

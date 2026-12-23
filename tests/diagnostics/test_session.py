@@ -9,6 +9,7 @@ import soundfile
 
 from tests.fakes.config import FakeConfig
 from tests.fakes.installs import gpu_install_registry
+from tests.fakes.locked_files import scan_new_files
 from tests.fakes.hardware import FakeHardwareDetector
 from skryb.core.paths import AppPaths
 from skryb.core.startup_log import SESSION_MARKER
@@ -333,6 +334,20 @@ class TestTranscriptionArtifacts:
 
         assert saved == (paths.session_dir / "audio" / "0001.flac" if is_saved else None)
         assert saved is None or saved.is_file()
+
+    def test_a_virus_scanner_that_looks_at_the_log_costs_no_dictation_its_place_in_history(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        paths = _session_paths(tmp_path)
+        diagnostics = SessionDiagnostics(paths, FakeConfig({"diagnostics.capture_content": True}), _REGISTRY, _HARDWARE)
+        scan_new_files(monkeypatch, paths.session_dir / "session.jsonl")
+
+        for text in ("First.", "Second.", "Third."):
+            result = TranscriptionResult(text=text, language="en", language_probability=1.0, transcription_seconds=0.25)
+            diagnostics.transcription_finished(_audio(), result, datetime.now(UTC))
+
+        said = [event["text"] for event in _events(paths) if event["event"] == "transcription"]
+        assert said == ["First.", "Second.", "Third."]
 
     def test_what_was_said_into_a_password_box_is_not_kept(self, tmp_path: Path) -> None:
         paths = _session_paths(tmp_path)

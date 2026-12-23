@@ -45,12 +45,30 @@ def replace_patiently(source: Path, target: Path) -> None:
     _patiently(functools.partial(os.replace, source, target))
 
 
+def rename_patiently(source: Path, target: Path) -> None:
+    """*source* can be a folder, which Windows renames only while no program has a file in it open."""
+    _patiently(functools.partial(source.rename, target))
+
+
 def delete_patiently(path: Path) -> None:
     _patiently(functools.partial(path.unlink, missing_ok=True))
 
 
+def delete_folder_patiently(folder: Path) -> None:
+    """Delete *folder* and all that is in it, but for a file another program keeps open for longer than that."""
+    import shutil
+
+    with contextlib.suppress(OSError):
+        _patiently(functools.partial(shutil.rmtree, folder))
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def read_patiently(path: Path) -> bytes:
     return _patiently(path.read_bytes)
+
+
+def open_patiently(path: Path, mode: str, **options: Any) -> IO[Any]:
+    return _patiently(functools.partial(path.open, mode, **options))
 
 
 def _patiently(step: Callable[[], _Result]) -> _Result:

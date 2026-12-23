@@ -10,12 +10,14 @@ from pathlib import Path
 import pytest
 
 from skryb.core import text_file
+from skryb.meetings import journal as journal_module
 from skryb.meetings import transcript as transcript_module
 from skryb.meetings.journal import JOURNAL
 from skryb.meetings.query import read_meeting
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.transcript import Entry, Transcript
 from skryb.translation.translator import Translation
+from tests.fakes.locked_files import scan_new_files
 
 STARTED = datetime(2026, 12, 1, 10, 0, 7)
 ARABIC = "وبالكتاب نبدأ الدرس الثالث اليوم"
@@ -152,6 +154,7 @@ def test_a_journal_another_program_keeps_open_never_undoes_a_later_correction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(Path, "unlink", _refuse(errno.EACCES))
+    monkeypatch.setattr(text_file, "_RETRY_SECONDS", 0)
     meeting = _running(tmp_path)
     for step in _steps(meeting):
         step()
@@ -205,6 +208,7 @@ def test_a_file_in_use_while_the_meeting_runs_holds_up_no_line(tmp_path: Path, m
     meeting.add("them", Segment(0.0, 1.0, 0), "First.")
     with monkeypatch.context() as in_use:
         in_use.setattr(os, "replace", _refuse(errno.EACCES))
+        in_use.setattr(text_file.time, "sleep", lambda _seconds: pytest.fail("the line waited for the file"))
         meeting.add("them", Segment(5.0, 6.0, 0), "Said while another program read the file.")
     assert _texts(tmp_path) == ["First.", "Said while another program read the file."]
 
@@ -234,6 +238,66 @@ def test_a_file_in_use_for_a_moment_when_the_meeting_ends_still_gets_every_line(
 
     assert "Last." in (tmp_path / "transcript.md").read_text(encoding="utf-8")
     assert not (tmp_path / JOURNAL).exists()
+
+
+@pytest.mark.parametrize("files_every", [_NEVER, _EVERY_LINE])
+def test_a_virus_scanner_that_looks_at_every_file_just_written_changes_nothing_about_a_meeting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files_every: float,
+) -> None:
+    monkeypatch.setattr(transcript_module, "_FILES_EVERY_SECONDS", files_every)
+    undisturbed, meeting = _running(tmp_path / "undisturbed"), _running(tmp_path / "scanned")
+    for step in _steps(undisturbed):
+        step()
+    undisturbed.finish()
+
+    scan_new_files(monkeypatch)
+    for step in _steps(meeting):
+        step()
+        assert Transcript.load(meeting.folder).entries == meeting.entries
+    meeting.finish()
+
+    assert sorted(path.name for path in meeting.folder.iterdir()) == ["transcript.json", "transcript.md"]
+    for name in ("transcript.json", "transcript.md"):
+        assert (meeting.folder / name).read_bytes() == (undisturbed.folder / name).read_bytes()
+
+
+def test_a_journal_that_cant_be_put_on_the_disk_itself_just_now_stops_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    meeting = _running(tmp_path)
+    for step in _steps(meeting):
+        step()
+    with monkeypatch.context() as in_use:
+        in_use.setattr(text_file, "_RETRY_SECONDS", 0)
+        in_use.setattr(Path, "open", _refuse(errno.EACCES))
+        journal_module.flush(tmp_path)
+
+    assert Transcript.load(tmp_path).entries == meeting.entries
+
+
+@pytest.mark.parametrize("held", ["transcript.json", "transcript.md"])
+def test_a_name_that_cant_be_saved_while_the_meeting_runs_isnt_kept_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str,
+) -> None:
+    meeting = _running(tmp_path)
+    meeting.add("them", Segment(0.0, 1.0, 0), "First.")
+    replace = os.replace
+
+    def refuse_that_one(source: Path, target: Path) -> None:
+        if target.name == held:
+            raise PermissionError(errno.EACCES, "The file is in use")
+        replace(source, target)
+
+    with monkeypatch.context() as in_use, pytest.raises(PermissionError):
+        in_use.setattr(text_file, "_RETRY_SECONDS", 0)
+        in_use.setattr(os, "replace", refuse_that_one)
+        meeting.rename("them:0", "Omar")
+    assert meeting.names == {}
+    meeting.add("them", Segment(5.0, 6.0, 0), "Second.")
+    meeting.finish()
+
+    assert _saved(tmp_path)["names"] == {"them:0": "Speaker 1"}
+    assert _texts(tmp_path) == ["First.", "Second."]
 
 
 def test_a_name_with_half_an_emoji_doesnt_keep_a_meeting_from_being_saved(tmp_path: Path) -> None:

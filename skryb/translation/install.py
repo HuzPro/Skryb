@@ -9,6 +9,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+from skryb.core.text_file import delete_folder_patiently, delete_patiently
 from skryb.downloads.archives import ArchivesJob, FileDownloader, JobsInOrder, has_size
 from skryb.downloads.download_manager import DownloadJob
 from skryb.downloads.hf_repo_resolver import ResolvedFile
@@ -69,7 +70,9 @@ class InstallJob(JobsInOrder):
     def discard(self) -> None:
         super().discard()
         if not model_installed(self._models_dir, self._path.model):  # the program is no use without it
-            shutil.rmtree(runtime_exe(self._models_dir, self._path).parent, ignore_errors=True)
+            program = runtime_exe(self._models_dir, self._path)
+            delete_patiently(program)  # first, so that half of it never passes for a whole one
+            delete_folder_patiently(program.parent)
 
 
 def delete_other_builds(models_dir: Path, path: TranslationPath) -> None:

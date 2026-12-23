@@ -19,6 +19,7 @@ from skryb.core import text_file
 from skryb.recording import unfinished
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.unfinished import UnfinishedRecording, bring_back, delete_unfinished, unfinished_file
+from tests.fakes.locked_files import scan_new_files
 
 RATE = 16000
 BLOCK = 1024
@@ -341,6 +342,21 @@ def test_a_recording_another_skryb_still_writes_stays_with_it_and_comes_back_onc
     assert not path.exists() and len(history.entries) == 1
 
 
+@pytest.mark.parametrize("already_as_skryb_starts", [False, True])
+def test_a_virus_scanner_that_looks_at_a_recording_or_at_its_copy_in_history_costs_no_notice_and_brings_nothing_back_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, already_as_skryb_starts: bool,
+) -> None:
+    history = History(tmp_path)
+    path = _left_behind(tmp_path, _sound(42.0), datetime(2026, 12, 22, 18, 0, tzinfo=UTC))
+    scan_new_files(monkeypatch, *([path] if already_as_skryb_starts else []))
+
+    assert bring_back(tmp_path, THIS_START, history.save) == (tmp_path / "0001.flac", 42.0)
+
+    assert not path.exists()
+    assert bring_back(tmp_path, "20261224T080000Z-the-next", history.save) is None
+    assert len(history.entries) == 1
+
+
 def test_one_that_history_has_no_room_for_stays_for_the_next_start(tmp_path: Path) -> None:
     history = History(tmp_path)
     history.has_room = False
@@ -357,9 +373,12 @@ def test_one_that_history_has_no_room_for_stays_for_the_next_start(tmp_path: Pat
 @pytest.mark.parametrize("sound", [
     np.empty(0, np.float32), _sound(0.3), np.zeros(12 * RATE, np.float32), np.full(12 * RATE, 2 / 32768, np.float32),
 ], ids=["an empty file", "a brush of the shortcut", "digital silence", "a muted microphone"])
-def test_a_recording_with_nothing_in_it_is_deleted_and_never_mentioned(tmp_path: Path, sound: np.ndarray) -> None:
+def test_a_recording_with_nothing_in_it_is_deleted_and_never_mentioned_even_while_a_virus_scanner_looks_at_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sound: np.ndarray,
+) -> None:
     history = History(tmp_path)
     path = _left_behind(tmp_path, sound, datetime(2026, 12, 22, 18, 0, tzinfo=UTC))
+    scan_new_files(monkeypatch, path)
 
     assert bring_back(tmp_path, THIS_START, history.save) is None
 

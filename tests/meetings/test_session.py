@@ -15,6 +15,7 @@ from skryb.meetings.capture import RATE
 from skryb.meetings.session import Session
 from skryb.meetings.transcript import Event
 from skryb.people.terms import Term, update_people
+from tests.fakes.locked_files import scan_new_files
 from tests.meetings.fakes import PHRASES, FakeCapture, FakeModels, silence, talk, voice
 
 _WAIT_SECONDS = 10.0
@@ -58,6 +59,17 @@ def test_a_meeting_writes_each_voice_as_its_own_speaker_and_the_microphone_as_me
     markdown = (session.folder / "transcript.md").read_text(encoding="utf-8")
     assert markdown.startswith("# Meeting 2026-10-29 14:05")
     assert "**Me** [00:00:03]" in markdown
+
+
+def test_a_virus_scanner_that_looks_at_every_file_just_written_doesnt_stop_a_meeting_from_being_written_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan_new_files(monkeypatch)
+
+    session, _events = _run(tmp_path, _call(), FakeModels())
+
+    assert session.warning is None
+    assert [e["text"] for e in _saved(session)["entries"]] == [PHRASES[0], PHRASES[2], PHRASES[1]]  # type: ignore[index]
 
 
 def test_when_both_sides_talk_on_without_a_pause_each_is_cut_where_they_draw_breath(tmp_path: Path) -> None:
