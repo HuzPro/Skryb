@@ -4,15 +4,24 @@ from skryb.output.paste_method import (
     PasteMethod,
     normalized_process_name,
     paste_method_for,
+    paste_rule_for,
     utf16_chunks,
+    with_rule_to_paste_in,
 )
 
 
-def test_mintty_gets_shift_insert_and_everything_else_ctrl_v_by_default() -> None:
+def test_mintty_and_putty_get_shift_insert_and_everything_else_ctrl_v_by_default() -> None:
     assert paste_method_for("mintty.exe", {}) is PasteMethod.SHIFT_INSERT
     assert paste_method_for("MINTTY.EXE", None) is PasteMethod.SHIFT_INSERT
+    assert paste_method_for("putty.exe", {}) is PasteMethod.SHIFT_INSERT
     assert paste_method_for("chrome.exe", {}) is PasteMethod.CTRL_V
     assert paste_method_for("", {}) is PasteMethod.CTRL_V
+
+
+@pytest.mark.parametrize("process", ["alacritty.exe", "Alacritty-v0.17.0-portable.exe", "wezterm-gui.exe"])
+def test_terminals_that_show_no_text_box_are_pasted_into_with_the_keys_they_use(process: str) -> None:
+    assert paste_rule_for(process, {}) is PasteMethod.CTRL_SHIFT_V
+    assert paste_rule_for(process, {process: "shift_insert"}) is PasteMethod.SHIFT_INSERT
 
 
 def test_a_per_app_override_beats_the_automatic_rule() -> None:
@@ -33,6 +42,23 @@ def test_unknown_apps_and_broken_overrides_fall_back_to_ctrl_v(process: str) -> 
     }
 
     assert paste_method_for(process, overrides) is PasteMethod.CTRL_V
+
+
+def test_only_an_app_someone_has_named_has_a_rule_even_when_that_is_ctrl_v() -> None:
+    overrides = {"Alpha": "ctrl_v", "beta.exe": "shout"}
+
+    assert paste_rule_for("alpha.exe", overrides) is PasteMethod.CTRL_V
+    assert paste_rule_for("mintty.exe", overrides) is PasteMethod.SHIFT_INSERT
+    assert [paste_rule_for(process, overrides) for process in ("beta.exe", "notepad.exe", "")] == [None, None, None]
+
+
+def test_a_new_rule_joins_the_ones_already_there() -> None:
+    overrides = {"mintty": "ctrl_shift_v", "文字.exe": "type", "broken.exe": "shout"}
+
+    assert with_rule_to_paste_in("Alpha.EXE", overrides) == {
+        "mintty.exe": "ctrl_shift_v", "文字.exe": "type", "alpha.exe": "ctrl_v",
+    }
+    assert with_rule_to_paste_in("alpha.exe", None) == {"alpha.exe": "ctrl_v"}
 
 
 @pytest.mark.parametrize("configured", [None, "ctrl_v", ["mintty.exe"], 7])

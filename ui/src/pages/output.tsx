@@ -72,7 +72,7 @@ export function OutputPage() {
       <TwoColumnGrid>
       <Section
         title="Apps that paste differently"
-        note="If an app doesn't paste with Ctrl+V, add it here."
+        note="If Skryb doesn't paste into an app, add it here."
       >
         {/* Every row shares one set of columns, the last wide enough for Add, so the selects line up and the right-hand buttons share an edge. */}
         <Card className="divide-y">

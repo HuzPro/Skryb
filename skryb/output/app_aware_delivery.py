@@ -32,6 +32,8 @@ class DeliveryHooks:
     last_dictation: LastDictation
     paste_method: Callable[[], PasteMethod]
     on_failed: OnDeliveryFailed
+    # Whether someone has said how to paste into the app in front, which also says that text can go there.
+    has_paste_rule: Callable[[], bool] = lambda: False
     on_pasted: Callable[[], None] = lambda: None
     # Both are settings, asked at every paste.
     reliable_paste: Callable[[], bool] = lambda: False

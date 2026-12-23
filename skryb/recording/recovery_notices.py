@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
@@ -25,6 +26,10 @@ _NOT_PASTED = {
     ),
 }
 
+# No text ever goes into the desktop or the taskbar. The other one is the window around every Store app,
+# so a rule for it would count for all of them.
+_NO_RULE_FOR = ("", "explorer.exe", "applicationframehost.exe")
+
 
 class NoticeDisplay(Protocol):
     def show(
@@ -47,12 +52,14 @@ class RecoveryNotices:
         *,
         retry: Callable[[], None],
         paste_again: Callable[[], None],
+        always_paste_in: Callable[[str], None],
         open_history: Callable[[], None],
     ) -> None:
         self._notice = notice
         self._schedule = schedule
         self._retry = retry
         self._paste_again = paste_again
+        self._always_paste_in = always_paste_in
         self._open_history = open_history
         event_bus.subscribe(TranscriptionFailedEvent, self._on_transcription_failed)
         event_bus.subscribe(DeliveryFailedEvent, self._on_delivery_failed)
@@ -70,8 +77,12 @@ class RecoveryNotices:
     def _on_delivery_failed(self, event: DomainEvent) -> None:
         if not isinstance(event, DeliveryFailedEvent):
             return
-        message, button = _NOT_PASTED[DeliveryFailure(event.reason)]
-        self._show(message, [(button, self._paste_again)] if button else [], warning=True)
+        failure = DeliveryFailure(event.reason)
+        message, button = _NOT_PASTED[failure]
+        buttons: list[NoticeAction] = [(button, self._paste_again)] if button else []
+        if failure is DeliveryFailure.NO_TEXT_FIELD and event.process not in _NO_RULE_FOR:
+            buttons.append(("Always paste here", functools.partial(self._always_paste_in, event.process)))
+        self._show(message, buttons, warning=True)
 
     def _on_recording_cancelled(self, event: DomainEvent) -> None:
         if isinstance(event, RecordingCancelledEvent) and event.recoverable:

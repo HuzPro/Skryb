@@ -33,7 +33,13 @@ from skryb.bootstrap import (
     migrate_output_mode,
 )
 from skryb.core.event_bus import SimpleEventBus
-from skryb.core.events import EngineLoadFailedEvent, SessionChange, SessionChangedEvent, StateChangedEvent
+from skryb.core.events import (
+    DeliveryFailedEvent,
+    EngineLoadFailedEvent,
+    SessionChange,
+    SessionChangedEvent,
+    StateChangedEvent,
+)
 from skryb.core.exceptions import (
     EngineDependencyMissingError,
     EngineWarmupError,
@@ -49,6 +55,7 @@ from skryb.hotkeys.actions import HotkeyActions
 from skryb.edit_capture.delivery_recording_decorator import (
     DeliveryRecordingDecorator,
 )
+from skryb.output.app_aware_delivery import DeliveryFailure
 from skryb.output.caps_lock_uppercase_decorator import (
     CapsLockUppercaseDecorator,
 )
@@ -65,6 +72,7 @@ from skryb.output.last_dictation import UndoOutcome
 from skryb.output.output_mode import OutputMode
 from skryb.output.paste_and_clipboard_adapter import PasteAndClipboardAdapter
 from skryb.output.paste_memory import PasteMemory
+from skryb.output.paste_method import PasteMethod
 from skryb.output.receipt_paste import PasteReceipts
 from skryb.output.text_filter_decorator import TextFilterDecorator
 from skryb.output.text_pipeline import PipelineMode
@@ -1787,14 +1795,52 @@ class TestAppAwareOutputChain:
     ) -> None:
         failures: list = []
         windows.keys_refused.return_value = True
+        hooks = replace(self._hooks(failures), has_paste_rule=lambda: True)
 
-        output = _build_output(mode, windows.dispatcher, hooks=self._hooks(failures))
+        output = _build_output(mode, windows.dispatcher, hooks=hooks)
         output.output("Meeting moved to Thursday.")
 
         windows.clipboard.set_text.assert_called_once_with("Meeting moved to Thursday. ")
         windows.keys.send_paste.assert_not_called()
         windows.preserver.restore.assert_not_called()
         assert [reason for reason, _ in failures] == reported
+
+    def test_an_app_with_a_paste_rule_is_pasted_into_without_looking_for_a_text_box(
+        self, windows: SimpleNamespace,
+    ) -> None:
+        failures: list = []
+        hooks = replace(
+            self._hooks(failures, method=lambda: PasteMethod.SHIFT_INSERT), has_paste_rule=lambda: True,
+        )
+        windows.text_field_focused.return_value = False
+
+        _build_output(OutputMode.DIRECT_PASTE, windows.dispatcher, hooks=hooks).output("git status")
+
+        windows.keys.send_paste.assert_called_once_with(PasteMethod.SHIFT_INSERT, "git status")
+        assert failures == []
+
+    def test_an_app_told_to_always_be_pasted_into_still_is_after_a_restart(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.json"
+        config = JsonConfigAdapter(path)
+        config.load()
+        config.set("output.paste_method_overrides", {"vmconnect.exe": "type"})
+        assert bootstrap._foreground_has_paste_rule(config) is False
+
+        bootstrap._always_paste_in(config, "notepad.exe")
+
+        restarted = JsonConfigAdapter(path)
+        restarted.load()
+        assert bootstrap._foreground_has_paste_rule(restarted) is True
+        assert restarted.get("output.paste_method_overrides") == {"vmconnect.exe": "type", "notepad.exe": "ctrl_v"}
+
+    def test_a_failed_paste_is_reported_with_the_app_it_was_meant_for(self) -> None:
+        bus = SimpleEventBus()
+        reported: list[DeliveryFailedEvent] = []
+        bus.subscribe(DeliveryFailedEvent, reported.append)
+
+        bootstrap._publish_delivery_failure(bus, DeliveryFailure.NO_TEXT_FIELD, "Buy milk. ")
+
+        assert [(event.reason, event.process) for event in reported] == [("no_text_field", "notepad.exe")]
 
     @pytest.mark.parametrize("mode", list(OutputMode))
     def test_a_clipboard_that_stays_busy_is_reported_in_every_mode_and_the_dictation_can_be_pasted_later(

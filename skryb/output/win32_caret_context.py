@@ -43,6 +43,8 @@ _WEB_VIEW_HOST_CLASSES = frozenset({
     "Chrome_RenderWidgetHostHWND",
     "Microsoft.UI.Xaml.Controls.WebView2",
 })
+# How the names of Java's windows start: SunAwtFrame, SunAwtDialog.
+_JAVA_WINDOW_CLASSES = "SunAwt"
 
 
 class _TextRange(Protocol):
@@ -153,8 +155,9 @@ def focused_element_takes_text() -> bool:
     """Whether the focused element is an edit field or document, or holds a value.
 
     A blank web view pane with no focused element found inside counts as
-    one too: the page inside is not described yet. Raises when UI
-    Automation cannot answer.
+    one too: the page inside is not described yet. So does a Java window,
+    which never describes what is inside: PyCharm's editor reads as the
+    window around it. Raises when UI Automation cannot answer.
     """
     uia = _uia()
     element = _focused_element(_automation())
@@ -169,6 +172,9 @@ def focused_element_takes_text() -> bool:
         return True
     if _is_blank_web_view(element):
         _logger.debug("The focus is a web view not described yet (%s).", _described(element))
+        return True
+    if (element.CurrentClassName or "").startswith(_JAVA_WINDOW_CLASSES):
+        _logger.debug("The focus is somewhere in a Java window (%s).", _described(element))
         return True
     _logger.debug("The focus takes no text (%s).", _described(element))
     return False

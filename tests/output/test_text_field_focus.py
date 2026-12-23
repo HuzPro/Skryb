@@ -10,8 +10,8 @@ import pytest
 
 from skryb.output import win32_caret_context as module
 
-_EDIT, _DOCUMENT, _BUTTON, _MENU_ITEM, _LIST_ITEM, _PANE = (
-    50004, 50030, 50000, 50011, 50007, 50033,
+_EDIT, _DOCUMENT, _BUTTON, _MENU_ITEM, _LIST_ITEM, _PANE, _WINDOW = (
+    50004, 50030, 50000, 50011, 50007, 50033, 50032,
 )
 _TEXT_PATTERN, _VALUE_PATTERN = 10014, 10002
 
@@ -168,6 +168,15 @@ def test_real_non_text_controls_in_or_near_web_views_are_still_not_pasted_into(
 ) -> None:
     _focus(monkeypatch, element)
 
+    assert module.text_field_focused() is False
+
+
+@pytest.mark.parametrize("window", ["SunAwtFrame", "SunAwtDialog"])
+def test_a_java_window_is_pasted_into_because_it_never_describes_its_boxes(monkeypatch, window: str) -> None:
+    _focus(monkeypatch, FakeElement(_WINDOW, class_name=window))
+    assert module.text_field_focused() is True
+
+    _focus(monkeypatch, FakeElement(_WINDOW, class_name="CalcFrame"))
     assert module.text_field_focused() is False
 
 

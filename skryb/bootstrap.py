@@ -105,7 +105,12 @@ from skryb.output.paste_memory import (
     read_or_remember,
     read_twice,
 )
-from skryb.output.paste_method import PasteMethod, paste_method_for
+from skryb.output.paste_method import (
+    PasteMethod,
+    paste_method_for,
+    paste_rule_for,
+    with_rule_to_paste_in,
+)
 from skryb.output.text_filter_decorator import (
     TextFilterDecorator,
     load_dictionary,
@@ -656,7 +661,7 @@ def _deliver_with_hooks(
         gui=gui_dispatcher,
         on_failed=hooks.on_failed,
         keys_refused=window_in_front_refuses_keys if app_aware else lambda: False,
-        text_field_focused=text_field_focused if app_aware else lambda: True,
+        text_field_focused=(lambda: hooks.has_paste_rule() or text_field_focused()) if app_aware else lambda: True,
         forget_paste=_paste_memory.take_last_paste,
     )
     hooks.last_dictation.route(
@@ -671,10 +676,19 @@ def _deliver_with_hooks(
 
 
 def _foreground_paste_method(config: JsonConfigAdapter) -> PasteMethod:
-    return paste_method_for(
-        foreground_window().process,
-        config.get("output.paste_method_overrides", {}),
+    return paste_method_for(_foreground_process(), config.get("output.paste_method_overrides", {}))
+
+
+def _foreground_has_paste_rule(config: JsonConfigAdapter) -> bool:
+    return paste_rule_for(_foreground_process(), config.get("output.paste_method_overrides", {})) is not None
+
+
+def _always_paste_in(config: JsonConfigAdapter, process: str) -> None:
+    config.set(
+        "output.paste_method_overrides",
+        with_rule_to_paste_in(process, config.get("output.paste_method_overrides", {})),
     )
+    config.save()
 
 
 def _no_paste_report() -> None:
@@ -684,7 +698,7 @@ def _no_paste_report() -> None:
 def _publish_delivery_failure(
     event_bus: EventBus, failure: DeliveryFailure, text: str,
 ) -> None:
-    event_bus.publish(DeliveryFailedEvent(reason=failure.value, text=text))
+    event_bus.publish(DeliveryFailedEvent(reason=failure.value, text=text, process=_foreground_process()))
 
 
 def _resolve_output_mode(config: JsonConfigAdapter) -> OutputMode:
@@ -1571,6 +1585,7 @@ def build_app(
     delivery_hooks = DeliveryHooks(
         last_dictation=last_dictation,
         paste_method=functools.partial(_foreground_paste_method, config),
+        has_paste_rule=functools.partial(_foreground_has_paste_rule, config),
         on_failed=functools.partial(_publish_delivery_failure, event_bus),
         on_pasted=lambda: event_bus.publish(TextPastedEvent()),
         reliable_paste=lambda: config.get("output.reliable_paste", False) is True,
@@ -1857,12 +1872,19 @@ def build_app(
         skin=functools.partial(load_pill_skin, config),
     )
     event_bus.subscribe(SessionChangedEvent, functools.partial(_hold_notices_while_locked, notice))
+
+    def always_paste_in(process: str) -> None:
+        _always_paste_in(config, process)
+        api.publish_settings()
+        record_and_transcribe_use_case.paste_last()
+
     RecoveryNotices(
         event_bus,
         notice,
         gui_dispatcher.dispatch,
         retry=record_and_transcribe_use_case.retry_last_recording,
         paste_again=record_and_transcribe_use_case.paste_last,
+        always_paste_in=always_paste_in,
         open_history=functools.partial(show_page, "history"),
     )
     MicrophoneNotices(

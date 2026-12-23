@@ -208,12 +208,14 @@ class DeliveryFailedEvent(DomainEvent):
     """Dictated text did not reach a text field; ``reason`` says why.
 
     ``reason`` is a :class:`skryb.output.app_aware_delivery.DeliveryFailure`
-    value. Published on the GUI thread, once the text is on the clipboard or
-    could not be put there either (``clipboard_busy``).
+    value, and ``process`` the app in front, such as ``"notepad.exe"``, or ""
+    when Windows won't say. Published on the GUI thread, once the text is on
+    the clipboard or could not be put there either (``clipboard_busy``).
     """
 
     reason: str = ""
     text: str = ""
+    process: str = ""
 
 
 @dataclass(frozen=True)

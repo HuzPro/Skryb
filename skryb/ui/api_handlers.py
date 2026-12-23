@@ -493,7 +493,7 @@ class CoreApi:
         self._refuse_while_busy()
         changes = self._service.apply_draft(draft)
         reload = self._put_into_effect(changes)
-        self._publish_settings()
+        self.publish_settings()
         return ApiResponse(200, {"changes": asdict(changes), "engine_reload_started": reload})
 
     def _refuse_while_busy(self) -> None:
@@ -539,7 +539,8 @@ class CoreApi:
             self._service.unsubscribe_engine(waiter)
             raise
 
-    def _publish_settings(self) -> None:
+    def publish_settings(self) -> None:
+        """Tell an open window, whose next save would otherwise put back what it last saw."""
         self._hub.publish("settings", settings_json(self._service.current_draft()))
         if self._coach is not None:
             self._coach.publish_status()
@@ -571,7 +572,7 @@ class CoreApi:
         changes = ChangeSet.between(before, self._service.current_draft())
         # The file's words and names are not part of the draft, and they work from the next dictation on.
         self._put_into_effect(replace(changes, output_changed=True))
-        self._publish_settings()
+        self.publish_settings()
         return _NO_CONTENT
 
     def _reset_pill_position(self, _request: ApiRequest) -> ApiResponse:

@@ -43,6 +43,7 @@ class Setup:
             self.scheduled.append,
             retry=lambda: self.calls.append("retry"),
             paste_again=lambda: self.calls.append("paste"),
+            always_paste_in=lambda process: self.calls.append(f"always paste in {process}"),
             open_history=lambda: self.calls.append("history"),
         )
 
@@ -89,6 +90,32 @@ def test_text_that_was_not_pasted_says_where_it_is_and_can_be_pasted_again(
     assert setup.notice.shown[0][0] == message
     assert setup.notice.labels() == [button]
     assert setup.calls == ["paste"]
+
+
+def test_an_app_that_shows_no_text_box_can_be_pasted_into_from_now_on() -> None:
+    setup = Setup()
+
+    setup.publish_on_worker(DeliveryFailedEvent(reason="no_text_field", text="Hi — ✓", process="terminal.exe"))
+    setup.notice.press("Always paste here")
+
+    assert setup.notice.labels() == ["Paste again", "Always paste here"]
+    assert setup.calls == ["always paste in terminal.exe"]
+
+
+@pytest.mark.parametrize(("reason", "process"), [
+    ("no_text_field", ""),  # Windows wouldn't say which app it is
+    ("no_text_field", "explorer.exe"),
+    ("no_text_field", "applicationframehost.exe"),  # what every Store app is called
+    ("paste_failed", "terminal.exe"),
+    ("clipboard_busy", "terminal.exe"),
+    ("admin_window", "terminal.exe"),
+])
+def test_always_pasting_is_not_offered_where_it_would_not_help(reason: str, process: str) -> None:
+    setup = Setup()
+
+    setup.publish_on_worker(DeliveryFailedEvent(reason=reason, text="Hi — ✓", process=process))
+
+    assert "Always paste here" not in setup.notice.labels()
 
 
 def test_an_administrator_window_is_named_and_no_button_offers_what_would_fail_again() -> None:

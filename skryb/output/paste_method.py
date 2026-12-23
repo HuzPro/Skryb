@@ -13,8 +13,14 @@ class PasteMethod(Enum):
 
 _BY_VALUE = {method.value: method for method in PasteMethod}
 
-# mintty (Git Bash, MSYS2, Cygwin) sends Ctrl+V to the shell as a raw ^V.
-_AUTOMATIC = {"mintty.exe": PasteMethod.SHIFT_INSERT}
+# Terminals that send Ctrl+V to the shell as a raw ^V, by how their name starts: Alacritty's
+# portable download has its version in it. mintty is Git Bash, MSYS2 and Cygwin.
+_AUTOMATIC = {
+    "mintty": PasteMethod.SHIFT_INSERT,
+    "putty": PasteMethod.SHIFT_INSERT,
+    "alacritty": PasteMethod.CTRL_SHIFT_V,
+    "wezterm-gui": PasteMethod.CTRL_SHIFT_V,
+}
 
 # SendInput takes a batch at a time; smaller batches let other input
 # interleave instead of freezing the queue behind a long dictation.
@@ -41,11 +47,22 @@ def paste_method_overrides(configured: object) -> dict[str, PasteMethod]:
     return overrides
 
 
-def paste_method_for(process: str, configured_overrides: object) -> PasteMethod:
-    """The user's choice for *process*, else the automatic rule, else Ctrl+V."""
+def paste_rule_for(process: str, configured_overrides: object) -> PasteMethod | None:
+    """The user's choice for *process*, else the automatic rule, else none."""
     name = normalized_process_name(process)
-    overrides = paste_method_overrides(configured_overrides)
-    return overrides.get(name) or _AUTOMATIC.get(name, PasteMethod.CTRL_V)
+    chosen = paste_method_overrides(configured_overrides).get(name)
+    return chosen or next((method for start, method in _AUTOMATIC.items() if name.startswith(start)), None)
+
+
+def paste_method_for(process: str, configured_overrides: object) -> PasteMethod:
+    return paste_rule_for(process, configured_overrides) or PasteMethod.CTRL_V
+
+
+def with_rule_to_paste_in(process: str, configured_overrides: object) -> dict[str, str]:
+    """``output.paste_method_overrides`` with *process* pasted into with Ctrl+V."""
+    rules = paste_method_overrides(configured_overrides)
+    rules[normalized_process_name(process)] = PasteMethod.CTRL_V
+    return {name: method.value for name, method in rules.items()}
 
 
 def utf16_chunks(text: str, max_units: int = TYPE_CHUNK_UNITS) -> list[list[int]]:
