@@ -1026,7 +1026,7 @@ export function MeetingMicrophonePage() {
       {draft ? (
         <Section title="Recording" note="Skryb always records what your PC plays.">
           <Rows>
-            <Row title="Record my microphone too" description="Skryb uses the same microphone as Windows, and labels what you say as Me.">
+            <Row title="Record my microphone too" description="Skryb uses the same microphone as for dictation, and labels what you say as Me.">
               <Switch aria-label="Record my microphone too" checked={draft.record_microphone} onCheckedChange={(on) => edit({ record_microphone: on })} />
             </Row>
           </Rows>

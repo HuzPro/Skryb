@@ -201,72 +201,471 @@ def test_nothing_playing_keeps_the_current_device() -> None:
     assert pick_output([], None, None, None) is None
 
 
-class FakeAudio:
-    """PyAudio on a PC with speakers, and a microphone that refuses to open with ``refusal``."""
+SPEAKERS, HEADPHONES = "Lautsprecher (Büro ✓)", "Headset (Contoso 40)"
+DESK, HEADSET, WEBCAM = "{0.0.1.00000000}.{desk}", "{0.0.1.00000000}.{headset}", "{0.0.1.00000000}.{webcam}"
+IN_USE = OSError(-9985, "Device unavailable")
 
-    def __init__(self, refusal: OSError | None) -> None:
-        self.refusal = refusal
-        self.opened: list[str] = []
+
+class FakeStream:
+    """One PyAudio opened: it ends with its device, for good, and a closed one can't even say so."""
+
+    def __init__(self, pc: "FakePC", device: str) -> None:
+        self._pc = pc
+        self.device = device
+        self.running = False
+        self.closed = False
+
+    def start_stream(self) -> None:
+        self.running = True
+        self._pc.most_recorded = max(self._pc.most_recorded, len(self._pc.recorded))
+
+    def is_active(self) -> bool:
+        if self.closed:
+            raise OSError("Stream not open")
+        return self.running
+
+    def stop_stream(self) -> None:
+        self.running = False
+
+    def close(self) -> None:
+        self.running, self.closed = False, True
+
+
+class FakePC:
+    """A PC whose devices come and go, and a PyAudio that lists only what was there when it started."""
+
+    def __init__(self) -> None:
+        self.loudspeakers = [SPEAKERS, HEADPHONES]
+        self.windows_plays_on = SPEAKERS
+        self.playing: list[str] = []  # where another program plays something
+        self.microphones = {DESK: "Mikrofon (Büro ✓)", HEADSET: HEADPHONES}  # in Windows' order; a headset has one name for both its ends
+        self.windows_own = DESK
+        self.picked: str | None = None
+        self.refusals: dict[str, OSError] = {}
+        self.unlisted: set[str] = set()  # Windows has it, and PyAudio couldn't read it
+        self.audios: list[FakeAudio] = []
+        self.failing_starts = 0  # of PyAudio, from now on
+        self.most_recorded = 0  # at any moment
+
+    def to_record(self) -> list[str]:
+        """What a dictation begun now would record, and else the one Windows uses."""
+        windows_own = self.windows_own if self.microphones else ""
+        return list(dict.fromkeys([self.picked if self.picked in self.microphones else windows_own, windows_own]))
+
+    def start_audio(self) -> "FakeAudio":
+        assert all(audio.ended for audio in self.audios), "PyAudio looks again only once every one of it has ended"
+        if self.failing_starts:
+            self.failing_starts -= 1
+            raise OSError(-9986, "Internal PortAudio error")
+        self.audios.append(FakeAudio(self))
+        return self.audios[-1]
+
+    def end_streams_of(self, device: str) -> None:
+        for stream in self.audios[-1].streams:
+            if stream.device == device:
+                stream.running = False
+
+    def unplug(self, microphone: str) -> str:
+        self.end_streams_of(microphone)
+        return self.microphones.pop(microphone)
+
+    @property
+    def recorded(self) -> list[str]:
+        """What plays, by its name, and then the microphone, by Windows' id."""
+        return sorted(stream.device for audio in self.audios for stream in audio.streams if stream.running)
+
+
+class FakeAudio:
+    def __init__(self, pc: FakePC) -> None:
+        self._pc = pc
+        self.streams: list[FakeStream] = []
+        self.ended = False
+        listed = [(one, name) for one, name in pc.microphones.items() if one not in pc.unlisted]
+        loudspeakers = [name for name in pc.loudspeakers if name not in pc.unlisted]
+        self._default = next((number for number, (one, _) in enumerate(listed, len(loudspeakers)) if one == pc.windows_own), -1)
+        self._plays_on = pc.windows_plays_on
+        # As PortAudio has them: what plays, the microphones, and what plays once more to be recorded.
+        self._devices = [(name, name, 0, False) for name in loudspeakers]
+        self._devices += [(one, name.encode()[:127].decode(errors="ignore"), 1, False) for one, name in listed]
+        self._devices += [(name, f"{name} [Loopback]", 2, True) for name in loudspeakers]
+
+    def _info(self, number: int) -> dict:
+        if self.ended:
+            raise OSError(-10000, "PortAudio not initialized")
+        _, name, channels, loopback = self._devices[number]
+        return {"name": name, "index": number, "defaultSampleRate": 48000.0, "maxInputChannels": channels, "isLoopbackDevice": loopback}
+
+    def get_device_info_generator_by_host_api(self, *, host_api_type: int) -> list[dict]:
+        assert host_api_type == 13
+        return [self._info(number) for number in range(len(self._devices))]
 
     def get_loopback_device_info_generator(self) -> list[dict]:
-        return []
+        return [info for info in map(self._info, range(len(self._devices))) if info["isLoopbackDevice"]]
 
     def get_default_wasapi_loopback(self) -> dict:
-        return {"name": "Lautsprecher (Büro) [Loopback]", "index": 1, "defaultSampleRate": 48000.0, "maxInputChannels": 2}
+        return next(info for info in self.get_loopback_device_info_generator() if self._plays_on in info["name"])
 
     def get_default_wasapi_device(self, *, d_in: bool) -> dict:
-        return {"name": "Mikrofon (Büro)", "index": 2, "defaultSampleRate": 44100.0, "maxInputChannels": 1}
+        if self._default < 0:
+            raise OSError(-9996, "Invalid device")
+        return self._info(self._default)
 
-    def open(self, *, input_device_index: int, **_format: object) -> SimpleNamespace:
-        if input_device_index == 2 and self.refusal is not None:
-            raise self.refusal
-        self.opened.append("microphone" if input_device_index == 2 else "speakers")
-        return SimpleNamespace(is_active=lambda: True, stop_stream=lambda: None, close=lambda: None)
+    def open(self, *, input_device_index: int, start: bool = True, **_format: object) -> FakeStream:
+        if self.ended:
+            raise OSError(-10000, "PortAudio not initialized")
+        device = self._devices[input_device_index][0]
+        if device in self._pc.refusals:
+            raise self._pc.refusals[device]
+        if device not in {*self._pc.microphones, *self._pc.loudspeakers}:
+            raise OSError(-9992, "Insufficient memory")  # what PortAudio says of one that's unplugged
+        self.streams.append(FakeStream(self._pc, device))
+        if start:
+            self.streams[-1].start_stream()
+        return self.streams[-1]
 
     def terminate(self) -> None:
-        pass
+        for stream in self.streams:
+            stream.close()
+        self.ended = True
 
 
 @pytest.fixture
-def start_meeting(monkeypatch):
-    def start(refusal: OSError | None) -> tuple[Capture, FakeAudio]:
-        audio = FakeAudio(refusal)
-        monkeypatch.setitem(
-            sys.modules, "pyaudiowpatch", SimpleNamespace(PyAudio=lambda: audio, paFloat32=1, paContinue=0),
-        )
-        capture = Capture()
-        capture.start()
-        capture.stop()
-        return capture, audio
-
-    monkeypatch.setattr("skryb.meetings.capture._output_state", lambda: ([], None, None))
-    monkeypatch.setattr("skryb.recording.input_devices._windows_inputs", lambda: None)
+def pc(monkeypatch) -> FakePC:
+    pc = FakePC()
+    monkeypatch.setitem(
+        sys.modules, "pyaudiowpatch", SimpleNamespace(PyAudio=pc.start_audio, paFloat32=1, paContinue=0, paWASAPI=13),
+    )
+    monkeypatch.setattr(
+        "skryb.meetings.capture._output_state", lambda: (pc.playing, pc.windows_plays_on, pc.windows_plays_on, pc.loudspeakers),
+    )
+    monkeypatch.setattr(
+        "skryb.meetings.capture._devices", lambda _kind: [SimpleNamespace(id=one, FriendlyName=name) for one, name in pc.microphones.items()],
+    )
+    monkeypatch.setattr("skryb.recording.input_devices._windows_inputs", lambda: (0, list(pc.microphones.values())))
     monkeypatch.setattr("skryb.recording.microphone_trouble.is_blocked_by_windows", lambda: False)
+    monkeypatch.setattr("skryb.meetings.capture._POLL_SECONDS", 3600.0)  # the tests say when two seconds are over
     monkeypatch.setitem(
         sys.modules, "comtypes", SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None),
     )
-    return start
+    return pc
 
 
-def test_a_meeting_whose_microphone_opens_has_nothing_to_warn_about(start_meeting) -> None:
-    capture, audio = start_meeting(None)
+@pytest.fixture
+def start_meeting(pc: FakePC):
+    meetings: list[Capture] = []
 
-    assert audio.opened == ["speakers", "microphone"]
-    assert capture.warning is None
+    def start() -> Capture:
+        meetings.append(Capture(pc.to_record))
+        meetings[-1].start()
+        return meetings[-1]
+
+    yield start
+    for meeting in meetings:
+        meeting.stop()
+    assert pc.recorded == []
+    assert pc.most_recorded <= 2, "Two microphones ran at once, so the recording has what was said twice"
 
 
-def test_a_meeting_goes_on_without_a_busy_microphone_and_says_why(start_meeting) -> None:
-    capture, audio = start_meeting(OSError(-9985, "Device unavailable"))
-
-    assert audio.opened == ["speakers"]
-    assert capture.warning == "Another app is using the microphone. Only what your PC plays is being recorded."
+def two_seconds_later(meeting: Capture) -> None:
+    meeting._check_streams()
 
 
-def test_a_meeting_says_when_windows_blocks_the_microphone(start_meeting, monkeypatch) -> None:
+def test_a_meeting_whose_microphone_opens_has_nothing_to_warn_about(start_meeting, pc: FakePC) -> None:
+    meeting = start_meeting()
+
+    assert pc.recorded == [SPEAKERS, DESK]
+    assert meeting.warning is None
+
+
+def test_a_meeting_goes_on_without_a_busy_microphone_and_says_why(start_meeting, pc: FakePC) -> None:
+    pc.refusals[DESK] = IN_USE
+
+    meeting = start_meeting()
+
+    assert pc.recorded == [SPEAKERS]
+    assert meeting.warning == "Another app is using the microphone. Only what your PC plays is being recorded."
+
+
+def test_a_meeting_says_when_windows_blocks_the_microphone(start_meeting, pc: FakePC, monkeypatch) -> None:
     monkeypatch.setattr("skryb.recording.microphone_trouble.is_blocked_by_windows", lambda: True)
+    pc.refusals[DESK] = OSError(-9999, "Unanticipated host error")
 
-    capture, _audio = start_meeting(OSError(-9999, "Unanticipated host error"))
-
-    assert capture.warning == (
+    assert start_meeting().warning == (
         "Windows is blocking the microphone for Skryb. Only what your PC plays is being recorded."
     )
+
+
+def test_a_meeting_without_any_microphone_says_so_and_records_the_first_one_plugged_in(start_meeting, pc: FakePC) -> None:
+    pc.microphones, headset = {}, pc.microphones[HEADSET]
+
+    meeting = start_meeting()
+    two_seconds_later(meeting)
+
+    assert meeting.warning == "No microphone found. Only what your PC plays is being recorded."
+    assert pc.recorded == [SPEAKERS]
+    assert len(pc.audios) == 1
+
+    pc.microphones[HEADSET], pc.windows_own = headset, HEADSET
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+    assert meeting.warning == "Your microphone works now, so it's being recorded too."
+
+
+def test_the_last_microphone_unplugged_in_the_middle_never_cuts_the_others_off(start_meeting, pc: FakePC) -> None:
+    del pc.microphones[HEADSET]
+    meeting = start_meeting()
+
+    pc.unplug(DESK)
+    for _ in range(30):
+        two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS]
+    assert len(pc.audios) == 1
+
+
+def test_a_meeting_starts_even_if_windows_cannot_list_its_microphones_at_that_moment(start_meeting, pc: FakePC, monkeypatch) -> None:
+    def refuses(_kind: str) -> list:
+        raise RuntimeError("The audio service is just starting")
+
+    monkeypatch.setattr("skryb.meetings.capture._devices", refuses)
+
+    meeting = start_meeting()
+
+    assert meeting.warning == "Couldn't open the microphone. Only what your PC plays is being recorded."
+
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+
+
+def test_a_meeting_records_the_picked_microphone_and_not_the_one_windows_uses(start_meeting, pc: FakePC) -> None:
+    pc.picked = HEADSET
+
+    start_meeting()
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+
+
+def test_of_two_microphones_with_one_name_it_records_the_picked_one(start_meeting, pc: FakePC) -> None:
+    pc.microphones = {DESK: "Microphone (USB Audio Device)", WEBCAM: "Microphone (USB Audio Device)", HEADSET: "Microphone (USB Audio Device)"}
+
+    for picked in (WEBCAM, HEADSET, DESK):
+        pc.picked = picked
+        meeting = start_meeting()
+        assert pc.recorded == [SPEAKERS, picked]
+        meeting.stop()
+
+
+def test_a_name_too_long_for_pyaudio_is_no_obstacle(start_meeting, pc: FakePC) -> None:
+    pc.microphones[HEADSET] = "Συστοιχία μικροφώνων (Τεχνολογία έξυπνου ήχου Contoso® για ψηφιακά μικρόφωνα)"
+    pc.picked = HEADSET
+
+    start_meeting()
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+
+
+def test_while_the_picked_microphone_refuses_it_records_the_one_windows_uses(start_meeting, pc: FakePC) -> None:
+    pc.picked, pc.refusals[HEADSET] = HEADSET, IN_USE
+
+    meeting = start_meeting()
+
+    assert pc.recorded == [SPEAKERS, DESK]
+    assert meeting.warning is None
+
+    del pc.refusals[HEADSET]
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+
+
+def test_a_microphone_that_refuses_for_an_hour_never_interrupts_what_is_recorded(start_meeting, pc: FakePC) -> None:
+    pc.picked, pc.refusals[HEADSET] = HEADSET, IN_USE
+    meeting = start_meeting()
+    recording = list(pc.audios[0].streams)
+
+    for _ in range(1800):
+        two_seconds_later(meeting)
+
+    assert pc.audios[0].streams == recording
+    assert [stream.running for stream in recording] == [True, True]
+
+
+def test_unplugged_in_the_middle_it_gives_way_to_the_one_windows_uses_and_is_recorded_again_once_it_is_back(start_meeting, pc: FakePC) -> None:
+    pc.picked = HEADSET
+    meeting = start_meeting()
+
+    name = pc.unplug(HEADSET)
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+
+    pc.microphones[HEADSET] = name
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+    assert len(pc.audios) == 1, "The others were cut off for it"
+
+
+def test_plugged_in_after_the_start_it_is_recorded_and_so_are_the_others(start_meeting, pc: FakePC) -> None:
+    pc.picked, name = HEADSET, pc.microphones.pop(HEADSET)
+    meeting = start_meeting()
+
+    assert pc.recorded == [SPEAKERS, DESK]
+
+    pc.microphones[HEADSET] = name
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+
+
+def test_when_pyaudio_does_not_start_again_for_it_both_sides_are_back_two_seconds_later(start_meeting, pc: FakePC) -> None:
+    name = pc.microphones.pop(HEADSET)
+    pc.picked = HEADSET
+    meeting = start_meeting()
+
+    pc.microphones[HEADSET], pc.failing_starts = name, 1
+    two_seconds_later(meeting)
+    pc.unplug(HEADSET)
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+
+
+def test_it_follows_a_microphone_picked_in_the_middle_and_one_made_windows_own(start_meeting, pc: FakePC) -> None:
+    meeting = start_meeting()
+
+    pc.windows_own = HEADSET
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, HEADSET]
+
+    pc.picked = DESK
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+
+
+def test_one_that_pyaudio_cannot_list_cuts_the_others_off_no_more_than_once(start_meeting, pc: FakePC) -> None:
+    meeting = start_meeting()
+    pc.microphones[WEBCAM], pc.picked = "Kamera (Contoso)", WEBCAM
+    pc.unlisted.add(WEBCAM)
+
+    for _ in range(100):
+        two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+    assert len(pc.audios) == 2
+
+
+def test_a_headset_plugged_in_after_the_start_is_recorded_once_the_meeting_plays_there(start_meeting, pc: FakePC) -> None:
+    pc.loudspeakers, pc.playing = [SPEAKERS], [SPEAKERS]
+    meeting = start_meeting()
+
+    pc.loudspeakers, pc.playing = [SPEAKERS, HEADPHONES], [HEADPHONES]
+    two_seconds_later(meeting)
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [HEADPHONES, DESK]
+    assert meeting.output_name == HEADPHONES
+
+
+def test_the_others_are_recorded_where_windows_plays_after_a_headset_is_unplugged_and_on_it_once_it_is_back(start_meeting, pc: FakePC) -> None:
+    pc.windows_plays_on, pc.playing = HEADPHONES, [HEADPHONES]
+    meeting = start_meeting()
+
+    pc.end_streams_of(HEADPHONES)
+    pc.loudspeakers, pc.windows_plays_on, pc.playing = [SPEAKERS], SPEAKERS, []
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+
+    pc.loudspeakers, pc.windows_plays_on, pc.playing = [SPEAKERS, HEADPHONES], HEADPHONES, [HEADPHONES]
+    two_seconds_later(meeting)
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [HEADPHONES, DESK]
+    assert len(pc.audios) == 1, "The microphone was cut off for it"
+
+
+def test_a_loudspeaker_another_program_keeps_to_itself_for_a_minute_is_recorded_again_after_it(start_meeting, pc: FakePC) -> None:
+    meeting = start_meeting()
+
+    pc.end_streams_of(SPEAKERS)
+    pc.refusals[SPEAKERS] = IN_USE
+    for _ in range(30):
+        two_seconds_later(meeting)
+
+    assert pc.recorded == [DESK]
+
+    del pc.refusals[SPEAKERS]
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+    assert len(pc.audios) == 1, "The microphone was cut off for it"
+
+
+def test_when_pyaudio_does_not_start_again_for_a_headset_both_sides_are_back_two_seconds_later(start_meeting, pc: FakePC) -> None:
+    pc.loudspeakers, pc.playing = [SPEAKERS], [SPEAKERS]
+    meeting = start_meeting()
+
+    pc.loudspeakers, pc.playing, pc.failing_starts = [SPEAKERS, HEADPHONES], [HEADPHONES], 1
+    for _ in range(3):
+        two_seconds_later(meeting)
+
+    assert pc.recorded == [HEADPHONES, DESK]
+
+
+def test_a_loudspeaker_that_pyaudio_cannot_list_cuts_the_microphone_off_no_more_than_once(start_meeting, pc: FakePC) -> None:
+    meeting = start_meeting()
+    pc.unlisted.add("Fernseher (Contoso)")
+    pc.loudspeakers, pc.playing = [SPEAKERS, "Fernseher (Contoso)"], ["Fernseher (Contoso)"]
+
+    for _ in range(100):
+        two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS, DESK]
+    assert len(pc.audios) == 2
+
+
+def test_a_meeting_told_to_leave_the_microphone_out_never_opens_one(start_meeting, pc: FakePC) -> None:
+    pc.to_record = list
+
+    meeting = start_meeting()
+    two_seconds_later(meeting)
+
+    assert pc.recorded == [SPEAKERS]
+    assert meeting.warning is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pycaw is only there on Windows")
+def test_of_a_device_with_seventy_properties_only_the_name_is_read(monkeypatch) -> None:
+    from comtypes import GUID, COMError
+    from pycaw.api.mmdeviceapi import PROPERTYKEY
+
+    from skryb.meetings.capture import _devices
+
+    asked, given_back = [], []
+
+    def device(one: str, name: str | None) -> SimpleNamespace:
+        def read(key: PROPERTYKEY) -> SimpleNamespace:
+            asked.append((one, key.pid))
+            if name is None:
+                raise COMError(-2147023728, "Element not found", (None, None, None, 0, None))
+            return SimpleNamespace(GetValue=lambda: name if key.pid == 14 else "", clear=lambda: given_back.append(one))
+
+        properties = SimpleNamespace(
+            GetCount=lambda: 70, GetAt=lambda number: PROPERTYKEY(GUID("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), number), GetValue=read,
+        )
+        return SimpleNamespace(GetId=lambda: one, GetState=lambda: 1, OpenPropertyStore=lambda _access: properties)
+
+    devices = [device("{speakers}", SPEAKERS), device("{headphones}", HEADPHONES), device("{nameless}", None)]
+    found = SimpleNamespace(GetCount=lambda: len(devices), Item=devices.__getitem__)
+    monkeypatch.setattr("comtypes.CoCreateInstance", lambda *_args: SimpleNamespace(EnumAudioEndpoints=lambda *_which: found))
+
+    listed = _devices("eRender")
+
+    assert [(one.id, one.FriendlyName) for one in listed] == [("{speakers}", SPEAKERS), ("{headphones}", HEADPHONES), ("{nameless}", None)]
+    assert asked == [("{speakers}", 14), ("{headphones}", 14), ("{nameless}", 14)]
+    assert given_back == ["{speakers}", "{headphones}"]

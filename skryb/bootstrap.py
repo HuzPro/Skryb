@@ -152,8 +152,8 @@ from skryb.people.terms import import_vocabulary, load_terms
 from skryb.history.service import HistoryService, play_audio
 from skryb.recording.audio_ducking import AudioDucking, core_audio_sessions
 from skryb.recording.audio_segment import AudioSegment
-from skryb.recording.hot_plug import MicrophoneHotPlug
-from skryb.recording.input_devices import Microphones, stop_playing
+from skryb.recording.hot_plug import MicrophoneHotPlug, microphone_in_use
+from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones, stop_playing, windows_endpoint
 from skryb.recording.microphone_notices import MicrophoneNotices
 from skryb.recording.microphone_trouble import is_muted_in_windows
 from skryb.recording.notice import Notice
@@ -754,6 +754,15 @@ def _chosen_microphone(config: JsonConfigAdapter) -> str:
     return str(config.get("audio.input_device", "") or "")
 
 
+def _meeting_microphones(config: JsonConfigAdapter, microphones: Microphones) -> list[str]:
+    """What a dictation begun now would record, by Windows' ids: the microphone in use, then Windows'
+    default, for when that one refuses."""
+    connected = microphones.connected_now()
+    preferred = RecordingPreferences.from_config(config).preferred_devices
+    in_use = microphone_in_use(preferred, _chosen_microphone(config), list(connected), connected)
+    return list(dict.fromkeys(map(windows_endpoint, (in_use, SYSTEM_DEFAULT))))
+
+
 def _wake_after_idle_seconds(
     config: JsonConfigAdapter, diagnostics: SessionDiagnostics,
 ) -> float:
@@ -1309,6 +1318,7 @@ def _build_meetings(
     settings_service: SettingsService,
     use_case: RecordAndTranscribeUseCase,
     *,
+    microphones: Callable[[], list[str]],
     kept_urdu: KeptUrduModel,
     publish: Callable[[dict[str, object]], None],
     on_change: Callable[[bool], None],
@@ -1359,7 +1369,7 @@ def _build_meetings(
     def make_capture(record_microphone: bool) -> object:
         from skryb.meetings.capture import Capture
 
-        return Capture(record_microphone)
+        return Capture(microphones if record_microphone else list)
 
     recorder = MeetingRecorder(
         settings=functools.partial(meeting_settings_from, config),
@@ -1837,6 +1847,7 @@ def build_app(
     meetings, meeting_files = _build_meetings(
         config, paths, registry, hardware_detector, license_policy, download_manager,
         settings_service, record_and_transcribe_use_case,
+        microphones=functools.partial(_meeting_microphones, config, microphones),
         kept_urdu=kept_urdu,
         publish=publish_meeting_event,
         on_change=meeting_changed,
