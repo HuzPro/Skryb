@@ -994,8 +994,24 @@ class TestAfterAnUpdate:
 
         assert rig.updater.status() == UpdateStatus(
             state="failed", version="0.2.0",
-            error="Skryb 0.2.0 couldn't start on this PC, so you have 0.1.0 again. Try the update again, or wait for the next one.",
+            error="Skryb 0.2.0 couldn't start on this PC, so you have 0.1.0 again and keep it until the next version is out.",
         )
+
+    def test_a_version_that_did_not_come_up_is_not_offered_again_and_the_reason_stays_until_a_newer_one_is_out(self, tmp_path):
+        rig = _Rig(tmp_path, running="0.1.0", latest=_github("0.2.0"))
+        rig.came_back_from = "0.2.0"
+        rig.updater._report_unfinished_update()  # after a setup run by hand, which leaves no marker
+        why = rig.updater.status()
+        assert (why.state, why.version) == ("failed", "0.2.0") and why.error.startswith("Skryb 0.2.0 couldn't start on this PC")
+
+        for _ in range(100):
+            rig.updater.check_once()
+        assert (rig.updater.status(), rig.offers, rig.downloader.plans) == (why, [], [])
+
+        rig.latest = _github("0.2.1")
+        rig.updater.check_once()
+        assert rig.updater.status() == UpdateStatus(state="ready", version="0.2.1")
+        assert rig.offers == ["0.2.1"]
 
     def test_starting_keeps_the_logs_of_the_last_three_updates_only(self, tmp_path):
         rig = _Rig(tmp_path, running="0.2.0")

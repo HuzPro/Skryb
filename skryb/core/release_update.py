@@ -303,7 +303,7 @@ class ReleaseUpdater:
             if manual or self._enabled():
                 self.check_once()
             elif self.status().state not in ("ready", "installing"):
-                self._set(UpdateStatus(state="off"))
+                self._set(self._unless_the_last_one_did_not_come_up(UpdateStatus(state="off")))
             self._wake.wait(CHECK_EVERY_SECONDS)
 
     def check_once(self) -> None:
@@ -329,8 +329,10 @@ class ReleaseUpdater:
         return "" if release is None else self._fetch(release)
 
     def _newer_release(self) -> Release | None:
+        """Newer than what is here, and than one that has been here and didn't come up: that one would not the next time either."""
         release = release_from_github(self._fetch_latest())
-        if release is None or not is_newer(release.version, self.offered_version() or self._running_version):
+        known = (self._running_version, self.offered_version(), self._came_back_from())
+        if release is None or not all(is_newer(release.version, version) for version in known if version):
             return None
         return release
 
@@ -355,7 +357,7 @@ class ReleaseUpdater:
         elif error:
             self._set(UpdateStatus(state="failed", error=error))
         else:
-            self._set(UpdateStatus(state="up_to_date"))
+            self._set(self._unless_the_last_one_did_not_come_up(UpdateStatus(state="up_to_date")))
         if ready is not None and first_offer:
             self._offer(ready.version)
 
@@ -495,6 +497,7 @@ class ReleaseUpdater:
                 (self._updates_dir / marker).unlink()
 
     def _report_unfinished_update(self) -> None:
+        self._set(self._unless_the_last_one_did_not_come_up(self.status()))
         marker = self._updates_dir / _PENDING_FILE
         if not marker.is_file():
             return
@@ -522,8 +525,16 @@ class ReleaseUpdater:
         if room := note.get("room"):
             return f"Skryb {version} needs {room} MB of room on drive {note.get('drive')}. Make some room there, then update again."
         if self._came_back_from() == version:
-            return f"Skryb {version} couldn't start on this PC, so you have {self._running_version} again. Try the update again, or wait for the next one."
+            return self._could_not_start(version)
         return f"Skryb {version} didn't finish installing. What went wrong is in {log}."
+
+    def _could_not_start(self, version: str) -> str:
+        return f"Skryb {version} couldn't start on this PC, so you have {self._running_version} again and keep it until the next version is out."
+
+    def _unless_the_last_one_did_not_come_up(self, status: UpdateStatus) -> UpdateStatus:
+        """That stays said until there is a newer one, for whoever opens Settings a day later or has run setup by hand."""
+        version = self._came_back_from()
+        return UpdateStatus(state="failed", version=version, error=self._could_not_start(version)) if version else status
 
     def _setups_note(self) -> dict[str, object]:
         """The step setup is at, as it wrote it, or nothing."""
