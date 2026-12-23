@@ -16,6 +16,8 @@ from skryb.meetings.file_session import FileSession
 from skryb.meetings.media_file import MediaFileError
 from skryb.meetings.thumbnail import THUMBNAIL_JPG, Grab
 from skryb.meetings.transcript import Event, Transcript
+from skryb.transcription.native_qwen3_asr_adapter import _LONG_CLIP_PIECE_SECONDS
+from skryb.transcription.openvino_qwen3_asr_adapter import HINDI_PIECE_SECONDS
 from tests.meetings.fakes import PHRASES, FakeModels, no_thumbnail, silence, talk, video_frame, voice
 
 _WAIT_SECONDS = 10.0
@@ -78,7 +80,7 @@ def test_a_file_with_two_voices_becomes_a_meeting_with_a_line_per_turn(tmp_path:
 
 
 def test_a_talk_without_a_pause_is_cut_where_the_speaker_draws_breath_and_all_of_it_is_heard_once(tmp_path: Path) -> None:
-    sound = talk(1, 40, breaths=(15.3, 29.9))
+    sound = talk(1, 60, breaths=(24.3, 48.9))
     rig = Rig(tmp_path, sound)
     heard: list[np.ndarray] = []
     rig.models.transcribe = lambda audio, _context: heard.append(audio) or PHRASES[1]
@@ -86,8 +88,24 @@ def test_a_talk_without_a_pause_is_cut_where_the_speaker_draws_breath_and_all_of
     rig.run()
 
     ends = np.cumsum([len(audio) for audio in heard]) / RATE
-    assert len(ends) == 3 and 15.3 < ends[0] <= 15.5 and 29.9 < ends[1] <= 30.1
+    assert len(ends) == 3 and 24.3 < ends[0] <= 24.5 and 48.9 < ends[1] <= 49.1
     np.testing.assert_array_equal(np.concatenate(heard), sound)
+
+
+def test_a_speaker_is_heard_in_whole_lines_with_the_short_pauses_between_their_sentences(tmp_path: Path) -> None:
+    sentence = np.concatenate([voice(0, 5), silence(1.2)])
+    rig = Rig(tmp_path, np.concatenate([sentence, sentence, sentence, silence(1), sentence, sentence]))
+    heard: list[float] = []
+    rig.models.transcribe = lambda audio, _context: heard.append(round(len(audio) / RATE, 2)) or PHRASES[0]
+
+    rig.run()
+
+    assert heard == [17.4, 11.2]
+    assert [(e.start, e.end) for e in Transcript.load(rig.session.folder).entries] == [(0.0, 17.4), (19.6, 30.8)]
+
+
+def test_every_engine_takes_a_files_longest_line_in_one_piece() -> None:
+    assert file_session._LONGEST_LINE_SECONDS < min(HINDI_PIECE_SECONDS, _LONG_CLIP_PIECE_SECONDS)
 
 
 def test_progress_goes_from_reading_through_transcribing_to_saved(tmp_path: Path) -> None:
@@ -115,17 +133,17 @@ def test_the_first_line_is_written_while_the_file_is_still_being_read(tmp_path: 
         return transcribe(audio, context)
 
     def decode(_path: Path, **_callbacks: object) -> Iterator[np.ndarray]:
-        yield _two_people(1)
-        yield _two_people(1)
+        yield _two_people(2)
+        yield _two_people(2)
         seen_in_time.append(line_written.wait(_WAIT_SECONDS))
-        yield _two_people(1)
+        yield _two_people(2)
 
     rig.models.transcribe = heard
     rig.session._decode = decode
     rig.run()
 
     assert seen_in_time == [True]
-    assert [e.text for e in Transcript.load(rig.session.folder).entries] == [" ".join([PHRASES[0]] * 3)]
+    assert [e.text for e in Transcript.load(rig.session.folder).entries] == [PHRASES[0], PHRASES[1]] * 3
 
 
 def test_an_hour_long_file_publishes_progress_in_steps_not_for_every_block(tmp_path: Path) -> None:

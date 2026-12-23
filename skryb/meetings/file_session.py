@@ -18,12 +18,15 @@ from skryb.meetings.media_file import MediaFileError, decode_pieces
 from skryb.meetings.segmenter import Segment, Segmenter
 from skryb.meetings.session import LineWriter, Models, _Audio
 from skryb.meetings.thumbnail import Grab, grab_shell_thumbnail, save_thumbnail
-from skryb.meetings.transcript import Publish, Transcript
+from skryb.meetings.transcript import _MERGE_GAP_SECONDS, Publish, Transcript
 
 # Quitting keeps every line already saved without waiting for the rest.
 _QUIT_WAIT_SECONDS = 1.0
 # The thumbnail is made beside the transcription; "Saved" waits at most this long for one still coming.
 _THUMBNAIL_WAIT_SECONDS = 2.0
+# Nobody waits for the next line of a file, so the model hears it whole: up to a pause at which the transcript starts a
+# new line, and no longer than every engine takes in one piece.
+_LONGEST_LINE_SECONDS = 27.0
 # Progress is published in steps of a percent, not for every block read.
 _PROGRESS_STEP = 0.01
 _log = logging.getLogger(__name__)
@@ -170,7 +173,10 @@ class FileSession:
         labeller, warning = self._models.speaker_labeller(finished=True)
         self._set_status("Transcribing", warning, progress=0.0)
         sound = _Audio()
-        segmenter = Segmenter(labeller.frame_seconds, cut_at=sound.quietest)
+        segmenter = Segmenter(
+            labeller.frame_seconds, min_silence=_MERGE_GAP_SECONDS, soft_length=20.0, max_length=_LONGEST_LINE_SECONDS,
+            cut_at=sound.quietest,
+        )
         while piece is not None:
             sound.append(piece)
             following = self._pieces.get()
