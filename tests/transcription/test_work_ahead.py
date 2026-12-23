@@ -178,6 +178,31 @@ def test_the_stop_key_waits_until_the_last_word_has_rung_out() -> None:
     assert dictation.stop()[1] == "18 blocks"
 
 
+def test_a_word_that_had_not_arrived_from_the_microphone_at_the_stop_key_is_kept() -> None:
+    dictation = Dictation(Engine(), tail=60.0)
+    dictation.hear(VOICE, 15)
+    dictation.hear(ROOM, KEPT)
+
+    stopping = threading.Thread(target=dictation.ahead.finish)
+    stopping.start()
+    stopping.join(timeout=0.2)
+    assert stopping.is_alive()
+    dictation.hear(VOICE, 2)
+    dictation.hear(ROOM, KEPT)
+    stopping.join(timeout=10)
+
+    assert not stopping.is_alive()
+    assert dictation.stop()[1] == "21 blocks"
+
+
+def test_a_microphone_that_sends_nothing_more_holds_the_stop_key_up_for_the_tail_and_no_longer() -> None:
+    dictation = Dictation(Engine(), tail=0.05)
+    dictation.hear(VOICE, 15)
+    dictation.hear(ROOM, KEPT)
+
+    assert dictation.stop()[1] == "17 blocks"
+
+
 def test_cancelling_drops_the_run_under_way_and_waits_for_its_end_only_when_the_engine_is_about_to_go() -> None:
     engine = Engine()
     engine.held = True
