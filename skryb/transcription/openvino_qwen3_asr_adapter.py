@@ -31,7 +31,7 @@ from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.openvino_devices import CPU, NPU, called, same_output, saved_as, trusted
 from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory, import_openvino, split_at_pauses
-from skryb.transcription.openvino_graph import open_checkpoint, widen_bf16
+from skryb.transcription.openvino_graph import open_checkpoint, opset, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import (
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
 )
@@ -101,6 +101,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self._device: str | None = None
         self._note: str | None = None
         self._core: object = None
+        self._ops: object = None
         # What each device that wouldn't do said, by graph file and device.
         self._refused: dict[tuple[str, str], str] = {}
         self._comparing = threading.Lock()
@@ -124,7 +125,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             build_started = time.monotonic()
             build(openvino, snapshot, files)
             _logger.info("Built in %.1fs", time.monotonic() - build_started)
-        self._core, self._refused = openvino.Core(), {}
+        self._core, self._ops, self._refused = openvino.Core(), opset(openvino), {}
         self._embedding = _load_embedding(snapshot)
         with ThreadPoolExecutor(1) as beside:
             tokenizer = beside.submit(_tokenizer, snapshot)
@@ -160,8 +161,10 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _compiled_on(
         self, device: str, path: Path, config: dict, answer: Callable[[object, str], np.ndarray],
     ) -> object:
-        options, saved = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config)
-        compiled = self._core.compile_model(str(path), device, options)
+        graph = self._graph_for(device, path)
+        changed = None if isinstance(graph, str) else f"scores the last {PASS_WIDTH}"
+        options, saved = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config, changed)
+        compiled = self._core.compile_model(graph, device, options)
         if device != CPU and not trusted(saved, lambda: same_output(answer(compiled, device), self._on_cpu(path, answer))):
             raise RuntimeError("Its results were wrong.")
         return compiled
@@ -169,7 +172,15 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _on_cpu(self, path: Path, answer: Callable[[object, str], np.ndarray]) -> np.ndarray:
         """*answer* from a copy of the graph on the CPU, one at a time: the decoder's takes 2 GB while it lasts."""
         with self._comparing:
-            return answer(self._core.compile_model(str(path), CPU), CPU)
+            return answer(self._core.compile_model(self._graph_for(CPU, path), CPU), CPU)
+
+    def _graph_for(self, device: str, path: Path) -> object:
+        """The file as it is, except the decoder on anything but the NPU, whose own pipeline trims the scores itself."""
+        if device == NPU or path.name != DECODER_FILENAME:
+            return str(path)
+        decoder = self._core.read_model(str(path))
+        score_last_rows_only(self._ops, decoder)
+        return decoder
 
     def _word_scores(self, decoder: object, device: str) -> np.ndarray:
         """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used."""
@@ -340,6 +351,18 @@ def _load_embedding(snapshot: Path) -> np.ndarray:
 def devices(core: object) -> list[str]:
     """Where to try a graph, best first."""
     return [*(device for device in core.available_devices if device == NPU), CPU]
+
+
+def score_last_rows_only(ops: object, decoder: object) -> None:
+    """Word scores for the last PASS_WIDTH tokens fed instead of for the whole prompt.
+
+    Only the last row of a prompt is read, and every row costs a pass over the 311 M value word table.
+    """
+    head = decoder.output("logits").get_node().input_value(0).get_node()
+    row = lambda at: ops.constant(np.array([at], np.int64))
+    kept = ops.slice(head.input_value(0), row(-PASS_WIDTH), row(np.iinfo(np.int64).max), row(1), row(1))
+    head.input(0).replace_source_output(kept.output(0))
+    decoder.validate_nodes_and_infer_types()
 
 
 def _delete_graph(path: Path) -> None:

@@ -22,13 +22,14 @@ NPU, CPU = "NPU", "CPU"
 _ALIKE = 0.9
 
 
-def saved_as(folder: Path, graph: Path, device: str, config: dict, frames: int = 0) -> tuple[dict, Path]:
+def saved_as(folder: Path, graph: Path, device: str, config: dict, changed: object = None) -> tuple[dict, Path]:
     """The options that make OpenVINO keep *graph*, compiled like this, under a name of ours in *folder*; and that file.
 
-    OpenVINO still checks its own version when it opens the file, and compiles again when it refuses it.
+    *changed* says what the engine changed in the graph after reading it, such as its fixed length. OpenVINO still
+    checks its own version when it opens the file, and compiles again when it refuses it.
     """
     weights = graph.with_suffix(".bin").stat()
-    made_from = repr((graph.name, weights.st_size, weights.st_mtime_ns, device, frames, sorted(config.items())))
+    made_from = repr((graph.name, weights.st_size, weights.st_mtime_ns, device, changed, sorted(config.items())))
     # Seven bytes: OpenVINO's Python layer refuses a number of 2**63 or more.
     name = int.from_bytes(hashlib.blake2b(made_from.encode(), digest_size=7).digest(), "little")
     return {**config, "CACHE_DIR": str(folder), "CACHE_BLOB_ID": name}, folder / f"{name}.blob"

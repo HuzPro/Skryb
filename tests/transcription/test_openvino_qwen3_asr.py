@@ -10,7 +10,6 @@ import json
 import logging
 import shutil
 import stat
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -25,8 +24,8 @@ from transformers.models.qwen3_asr.modeling_qwen3_asr import _get_feat_extract_o
 
 from skryb.recording.audio_segment import AudioSegment  # noqa: E402
 from skryb.transcription import openvino_qwen3_asr_adapter as adapter_module  # noqa: E402
-from skryb.transcription.openvino_qwen3_asr_adapter import OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
-from skryb.transcription.openvino_graph import Safetensors, widen_bf16  # noqa: E402
+from skryb.transcription.openvino_qwen3_asr_adapter import PASS_WIDTH, OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
+from skryb.transcription.openvino_graph import Safetensors, opset, widen_bf16  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, WINDOW_FRAMES, build_audio, build_decoder, window_tokens,
 )
@@ -210,6 +209,21 @@ def test_drafted_decoding_writes_exactly_what_plain_greedy_decoding_writes_whate
     assert all(decoder.decode(prompt, draft, embed, 80, _EOS) == plain for draft in drafts)
 
 
+def test_the_processor_scores_only_the_last_words_of_a_prompt_and_scores_them_the_same(snapshot, decoder_graph) -> None:
+    config = json.loads((snapshot / "config.json").read_text())
+    trimmed = build_decoder(openvino, Safetensors(snapshot / "model.safetensors"), config["text_config"])
+    adapter_module.score_last_rows_only(opset(openvino), trimmed)
+    trimmed = _Decoder(openvino.Core().compile_model(trimmed, "CPU", {"INFERENCE_PRECISION_HINT": "f32"}), on_npu=False)
+    whole = _Decoder(decoder_graph, on_npu=False)
+    prompt = np.random.default_rng(2).normal(0, 1, (150, 64)).astype(np.float32)
+
+    every, last = whole.scores(prompt, 0), trimmed.scores(prompt, 0)
+
+    assert every.shape == (150, _VOCAB) and last.shape == (PASS_WIDTH, _VOCAB)
+    np.testing.assert_allclose(last, every[-PASS_WIDTH:], atol=1e-4)
+    assert trimmed.scores(prompt[:1], 150).shape == (1, _VOCAB)
+
+
 def test_rejected_words_leave_no_trace_in_the_scores_of_what_follows(snapshot, decoder_graph) -> None:
     embedding = widen_bf16(Safetensors(snapshot / "model.safetensors").bf16_rows(EMBEDDING))
     ids = np.random.default_rng(5).integers(0, _VOCAB - 3, (12, 16))
@@ -268,13 +282,16 @@ class _WithAnNpu:
     def Core(self) -> "_WithAnNpu":  # noqa: N802 (OpenVINO's name)
         return self
 
-    def compile_model(self, path: str, device: str, options: dict | None = None) -> object:
-        graph = Path(path).name
-        self.compiled.append((graph, device))
-        if device == "NPU" and graph in self._refuses:
+    def read_model(self, path: str) -> object:
+        return self._core.read_model(path)
+
+    def compile_model(self, graph: object, device: str, options: dict | None = None) -> object:
+        model = self.read_model(graph) if isinstance(graph, str) else graph
+        name = ENCODER_FILENAME if model.get_friendly_name() == "qwen3-asr-audio" else DECODER_FILENAME
+        self.compiled.append((name, device))
+        if device == "NPU" and name in self._refuses:
             raise RuntimeError("ZE_RESULT_ERROR_UNSUPPORTED")
-        model = self._core.read_model(path)
-        if device == "NPU" and graph in self._flips:
+        if device == "NPU" and name in self._flips:
             _flip_the_sign_of_the_output(model)
         own_names = {name: value for name, value in (options or {}).items() if name.startswith("CACHE_")}
         return self._core.compile_model(model, "CPU", own_names)
