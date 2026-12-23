@@ -3,6 +3,8 @@ import re
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+import pytest
+
 from skryb.core.debug_logger import SkrybConsoleHandler
 from skryb.core.startup_log import (
     begin_startup_timing,
@@ -62,6 +64,23 @@ class TestStartupLog:
             for handler in handlers:
                 logger.removeHandler(handler)
                 handler.close()
+
+    @pytest.mark.parametrize(("unused_because", "line"), [
+        ("", "started from modules.bin"),
+        ("greeting.py has changed", "not started from modules.bin: greeting.py has changed"),
+    ])
+    def test_every_log_says_once_whether_skryb_started_from_its_one_file_and_if_not_why(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_because: str, line: str,
+    ) -> None:
+        monkeypatch.setattr("skryb._bundle.unused_because", unused_because)
+        try:
+            text = (initialize_session_log(tmp_path) / "session.log").read_text(encoding="utf-8")
+        finally:
+            for handler in _file_handlers():
+                logging.getLogger("skryb").removeHandler(handler)
+                handler.close()
+
+        assert [found.split("skryb: ")[1] for found in text.splitlines() if "modules.bin" in found] == [line]
 
     def test_should_not_duplicate_handlers_on_reinitialization(
         self, tmp_path,

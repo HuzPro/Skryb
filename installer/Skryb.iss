@@ -91,6 +91,8 @@ Name: "desktopicon"; Description: "Put Skryb on the desktop"; GroupDescription: 
 ; Up to 0.30 every update left its wheel behind, and pip left what it couldn't delete at the time.
 Type: files; Name: "{app}\wheels\*.whl"
 Type: filesandordirs; Name: "{app}\python\Lib\site-packages\~*"
+; Made from the version that goes; WriteStartupFile makes it again.
+Type: files; Name: "{app}\python\Lib\site-packages\skryb\modules.bin"
 
 [Files]
 ; Skryb's own files first: an update that keeps the bundled Python never has to unpack it.
@@ -527,6 +529,15 @@ begin
     'Installing Skryb...', 'app');
 end;
 
+{ Best effort: without this file, which the wheel can't bring, Skryb only starts
+  more slowly. Isolated, so it finds the libraries that were just installed and
+  not those of another Python on this PC. }
+procedure WriteStartupFile();
+begin
+  RunPython('-I "' + ExpandConstant('{app}\tools\release\startup_file.py') + '"', '',
+    'Making Skryb start faster...', 'app');
+end;
+
 { Best effort: a failed notices pass must not fail the whole install. }
 procedure WriteNotices();
 begin
@@ -537,6 +548,8 @@ end;
 function InstallDependencies(): Boolean;
 begin
   Result := (KeepsPackages or InstallPackages()) and InstallApp();
+  if Result then
+    WriteStartupFile();
   if Result and not KeepsPackages then
   begin
     WriteNotices();

@@ -28,9 +28,9 @@ from release.build_target import BuildTarget
 from release.errors import InstallerBuildError
 
 
-# Only these modules of the build-time ``release`` package are shipped, so
-# the bundled Python can regenerate THIRD-PARTY-NOTICES.txt post-install.
-_NOTICES_TOOL_MODULES = ("__init__.py", "notices.py")
+# Only these modules of the build-time ``release`` package are shipped. Setup runs them in the Python
+# it installed, to write THIRD-PARTY-NOTICES.txt and the file Skryb starts from.
+_INSTALLED_TOOLS = ("__init__.py", "notices.py", "startup_file.py")
 
 # Where ISCC is usually installed, searched when no path is given. Covers
 # the standard machine install and the per-user winget install.
@@ -167,7 +167,7 @@ def stage_payload(repo_root: Path, payload_dir: Path, python_dir: Path, version:
     build_app_exes(repo_root, payload_dir / "python", version)
     _drop_developer_files(payload_dir / "python")
     _copy_requirements(repo_root, payload_dir / "requirements")
-    _copy_notices_tool(repo_root, payload_dir / "tools" / "release")
+    _copy_installed_tools(repo_root, payload_dir / "tools" / "release")
     _copy_license(repo_root, payload_dir / "LICENSE.txt")
     _write_text(payload_dir / "NOTICE.txt", notice_text(version))
     _write_text(payload_dir / "bin" / "skryb.cmd", cmd_shim_text())
@@ -442,9 +442,9 @@ def _copy_required_file(repo_root: Path, name: str, destination: Path) -> None:
     shutil.copyfile(source, destination / name)
 
 
-def _copy_notices_tool(repo_root: Path, destination: Path) -> None:
+def _copy_installed_tools(repo_root: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
-    for module in _NOTICES_TOOL_MODULES:
+    for module in _INSTALLED_TOOLS:
         shutil.copyfile(repo_root / "release" / module, destination / module)
 
 

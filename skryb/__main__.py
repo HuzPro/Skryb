@@ -204,7 +204,7 @@ def _refuse_to_start_without_old_settings(error: OSError) -> None:
 # second thread importing them cannot deadlock against the main thread's
 # imports (Python 3.12 raises that as an error). sounddevice stays out
 # because importing it starts PortAudio on the importing thread.
-_PREWARM_LIBRARIES = (
+PREWARM_LIBRARIES = (
     "numpy",
     "tkinter",
     "PIL.Image",
@@ -227,14 +227,14 @@ def _start_library_prewarm() -> None:
     import threading
 
     threading.Thread(
-        target=_import_libraries,
-        args=(_PREWARM_LIBRARIES,),
+        target=import_libraries,
+        args=(PREWARM_LIBRARIES,),
         daemon=True,
         name="library-prewarm",
     ).start()
 
 
-def _import_libraries(names: tuple[str, ...]) -> None:
+def import_libraries(names: tuple[str, ...]) -> None:
     import contextlib
     import importlib
 

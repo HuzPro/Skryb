@@ -97,7 +97,12 @@ auto-detected from the default install location when omitted.
    window has closed. Shortcuts an earlier version left pointing at
    `pythonw.exe -m skryb` (a taskbar pin, a copy on the desktop or in
    Startup) are pointed at `Skryb.exe` on install.
-4. Writes `THIRD-PARTY-NOTICES.txt` for the installed packages; uninstall
+4. Writes `skryb\modules.bin`, the one file Skryb starts from
+   (`release/startup_file.py`), on every install and update. A start uses it
+   only while every source it was made from is still the one on disk
+   (`skryb/_bundle.py`), so changing a file of an installed Skryb by hand
+   takes effect at once and only makes the next starts slower.
+5. Writes `THIRD-PARTY-NOTICES.txt` for the installed packages; uninstall
    removes everything, including the pip-installed files.
 
 ## Silent / unattended install

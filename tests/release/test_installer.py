@@ -18,6 +18,7 @@ import pytest
 
 from release.errors import InstallerBuildError
 from release.installer import (
+    _INSTALLED_TOOLS,
     _NATIVE_CPU_BUILDS,
     _UI_SHELL_IN_WHEEL,
     _drop_developer_files,
@@ -481,8 +482,22 @@ class TestTheSetupScript:
         cleared = {_entry(line)["Name"] for line in _setup_script_section("InstallDelete")}
         wheels = next(_entry(line) for line in _setup_script_section("Files") if "wheels" in line)
 
-        assert cleared == {r"{app}\wheels\*.whl", r"{app}\python\Lib\site-packages\~*"}
+        assert {r"{app}\wheels\*.whl", r"{app}\python\Lib\site-packages\~*"} <= cleared
         assert "deleteafterinstall" in wheels["Flags"].split()
+
+    def test_every_install_and_update_writes_the_file_skryb_starts_from_once_the_new_version_is_there(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        installing = code.split("function InstallDependencies(", 1)[1].split("{ ---", 1)[0]
+        writing = code.split("procedure WriteStartupFile();", 1)[1].split("end;", 1)[0]
+        cleared = {_entry(line)["Name"] for line in _setup_script_section("InstallDelete")}
+
+        # An update that keeps the packages brings a new Skryb all the same.
+        in_order = ["InstallApp()", "WriteStartupFile();", "not KeepsPackages then"]
+        assert [installing.index(step) for step in in_order] == sorted(installing.index(step) for step in in_order)
+        # Isolated, or it could take in libraries of a Python 3.12 the user has installed.
+        assert r"""'-I "' + ExpandConstant('{app}\tools\release\startup_file.py')""" in writing
+        assert "startup_file.py" in _INSTALLED_TOOLS
+        assert r"{app}\python\Lib\site-packages\skryb\modules.bin" in cleared
 
     def test_an_old_settings_window_is_found_whichever_program_it_runs_as(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]

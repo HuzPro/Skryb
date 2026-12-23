@@ -79,8 +79,13 @@ def initialize_session_log(
         logger.addHandler(console_handler)
     logger.propagate = False
     logger.info("session-start id=%s", _session_id)
+    from skryb._bundle import unused_because
     from skryb.core.host_bridge import early_tray_ms
 
+    if unused_because:
+        logger.info("not started from modules.bin: %s", unused_because)
+    else:
+        logger.info("started from modules.bin")
     early_ms = early_tray_ms()
     if early_ms is not None:
         logger.info("milestone=early-tray-visible elapsed_ms=%d session=%s", round(early_ms), _session_id)
