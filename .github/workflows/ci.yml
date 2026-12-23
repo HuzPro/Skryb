@@ -173,6 +173,10 @@ jobs:
       - name: Run tests
         env:
           SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
+          # Some of these machines have a Xeon 8573C, whose matrix units (AMX) OpenVINO finds
+          # but Windows here doesn't switch on: it then ends in an illegal instruction. No PC
+          # with an Intel NPU has those units.
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
         run: python -m pytest -q -n auto --dist worksteal
 
   # Whether every call and hook fits what it calls, also where the tests have a stand-in for
