@@ -893,6 +893,79 @@ details {
   }
 }
 
+/*
+ * A Windows contrast theme wins over all four themes: its own colours and no others, nothing see-through, no shadows,
+ * and a line round whatever is chosen or has the keyboard. Left to itself the browser drops every background here, and
+ * with them the switches, the bars and the heatmap.
+ */
+@media (forced-colors: active) {
+  :root {
+    forced-color-adjust: none;
+    --app-bg: Canvas !important;
+    --background: Canvas !important;
+    --sidebar: Canvas !important;
+    --panel: Canvas !important;
+    --card: Canvas !important;
+    --popover: Canvas !important;
+    --foreground: CanvasText !important;
+    --muted: color-mix(in srgb, CanvasText 15%, Canvas) !important;
+    --muted-foreground: CanvasText !important;
+    --border: CanvasText !important;
+    --edge: CanvasText !important;
+    --sidebar-edge: CanvasText !important;
+    --input: CanvasText !important;
+    --ring: Highlight !important;
+    --primary: Highlight !important;
+    --primary-foreground: HighlightText !important;
+    --accent: color-mix(in srgb, Highlight 12%, Canvas) !important;
+    --selected: color-mix(in srgb, Highlight 20%, Canvas) !important;
+    --nav-active: var(--selected) !important;
+    --thumb-seg: var(--selected) !important;
+    --destructive: CanvasText !important;
+    --success: CanvasText !important;
+    --warning: CanvasText !important;
+    --speaker-0: CanvasText !important;
+    --speaker-1: CanvasText !important;
+    --speaker-2: CanvasText !important;
+    --speaker-3: CanvasText !important;
+    --speaker-4: CanvasText !important;
+    --speaker-5: CanvasText !important;
+    --speaker-6: CanvasText !important;
+    --speaker-7: CanvasText !important;
+    --speaker-me: CanvasText !important;
+    --track-off: Canvas !important;
+    --track-line: CanvasText !important;
+    --thumb: CanvasText !important;
+    --thumb-on: HighlightText !important;
+    --surface-filter: none !important;
+    --panel-shadow: none !important;
+    --sh-xs: 0 0 #0000 !important;
+    --sh-card: 0 0 #0000 !important;
+    --sh-lg: 0 0 #0000 !important;
+    --sh-2xl: 0 0 #0000 !important;
+    --pill-ring: 0 0 #0000 !important;
+    --chip-ring: 0 0 #0000 !important;
+    --dot-glow: 0 0 #0000 !important;
+    --thumb-shadow: 0 0 #0000 !important;
+  }
+  [role="option"][aria-selected="true"],
+  [aria-current]:not([aria-current="false"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 1px;
+  }
+  /* A list clips what reaches past its rows, and a card what reaches past its list. */
+  :is([role="listbox"], [role="option"], [role="menuitem"]):focus-visible {
+    outline-offset: -2px;
+  }
+  .text-primary {
+    color: LinkText;
+  }
+}
+
 @layer base {
   * {
     border-color: var(--border);
