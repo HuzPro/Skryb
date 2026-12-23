@@ -10,12 +10,14 @@ Each program is made to match the Python program it stands in for: the same stac
 manifest, both read from the bundled runtime, so a new CPython build cannot leave them behind.
 """
 
+import contextlib
 import importlib.util
 import json
 import re
 import struct
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path, PurePath
 
 from release import APP_NAME
@@ -46,6 +48,7 @@ _HOST_LINKER_FLAGS = (
 )
 _LARGEST_VERSION_PART = 65535
 _STARTS_IN_SECONDS = 60
+_AN_UPDATE = "999.0.0"
 # Win32: LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE, RT_MANIFEST, and an exe's own manifest.
 _LOAD_AS_DATA = 0x2 | 0x20
 _MANIFEST_RESOURCE = 24
@@ -213,14 +216,48 @@ def _require_no_installed_dlls(exe: Path, python_dir: Path, dumpbin: Path, envir
 
 
 def check_they_run(app: Path, version_folder: str) -> None:
-    """Start both programs in *app*, laid out as Setup leaves it, and see that they run the Python of *version_folder*."""
-    starts = app / "starts.txt"
+    """Start both programs in *app*, laid out as Setup leaves it, and see that they run the Python of *version_folder*.
+
+    Then as after an update that was started once: the update while it comes up, and that version after it didn't, though a
+    Skryb is running then. It is that version, which was started in its place.
+    """
+    import _winapi
+
+    starts, update = app / "starts.txt", app / _AN_UPDATE
     starts.write_text(f"{version_folder}\n", encoding="ascii")
     try:
-        for exe_name, interpreter, *_ in _PROGRAMS:
-            _check_it_starts_python(app / "python" / exe_name, app / version_folder / interpreter)
+        _check_both_start(app, version_folder)
+        _winapi.CreateJunction(str(app / version_folder), str(update))
+        (update / "tried").touch()
+        starts.write_text(f"{_AN_UPDATE}\n{version_folder}\n", encoding="ascii")
+        with _mutex(f"Local\\Skryb-coming-up-{_AN_UPDATE}"):
+            _check_both_start(app, _AN_UPDATE)
+        with _mutex("Local\\Skryb"):
+            _check_both_start(app, version_folder)
     finally:
         starts.unlink()
+        (app / version_folder / "tried").unlink(missing_ok=True)
+        if update.exists():
+            update.rmdir()
+
+
+@contextlib.contextmanager
+def _mutex(name: str) -> Iterator[None]:
+    """As a program that is running has made it."""
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    made = ctypes.c_void_p(kernel.CreateMutexW(None, False, name))
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(made)
+
+
+def _check_both_start(app: Path, version_folder: str) -> None:
+    for exe_name, interpreter, *_ in _PROGRAMS:
+        _check_it_starts_python(app / "python" / exe_name, app / version_folder / interpreter)
 
 
 def _check_it_starts_python(exe: Path, interpreter: Path) -> None:

@@ -97,27 +97,36 @@ static void read_starts(wchar_t names[2][LONGEST_NAME])
     }
 }
 
+/* Whether a program that is running has made this mutex. */
+static int is_made(const wchar_t *mutex)
+{
+    HANDLE made = OpenMutexW(SYNCHRONIZE, FALSE, mutex);
+
+    if (made != NULL)
+        CloseHandle(made);
+    return made != NULL;
+}
+
 /* Whether the newest version was started before and didn't come up. `starts` when this is such a start: a copy that is
- * running only gets a knock on the door, and a command in a terminal says nothing about the app. */
+ * running only gets a knock on the door, and a command in a terminal says nothing about the app.
+ *
+ * The program that starts it has made a mutex with its name, so until that one ends it may still come up. The mutex of every
+ * running Skryb doesn't tell: it can be the version before, which was started in its place. */
 static int never_came_up(const wchar_t *newest, int starts)
 {
-    HANDLE running;
-    int tried;
+    wchar_t coming_up[LONGEST_REST] = L"Local\\Skryb-coming-up-";
+    HANDLE mark;
 
-    if (exists(newest, L"\\works"))
-        return 0;
-    running = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\Skryb");
-    if (running != NULL) {
-        CloseHandle(running);
-        return 0;
-    }
-    tried = exists(newest, L"\\tried");
-    if (!tried && starts) {
-        HANDLE mark = CreateFileW(in_folder(newest, L"\\tried"), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    wcscat(coming_up, newest);
+    if (exists(newest, L"\\tried"))
+        return !is_made(coming_up) && !exists(newest, L"\\works");
+    if (starts && !is_made(L"Local\\Skryb")) {
+        CreateMutexW(NULL, FALSE, coming_up); /* before the mark is there, and until this program ends */
+        mark = CreateFileW(in_folder(newest, L"\\tried"), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (mark != INVALID_HANDLE_VALUE)
             CloseHandle(mark);
     }
-    return tried;
+    return 0;
 }
 
 /* Its DLLs come from its own folder, not from this one, which may still hold those of 0.35. */
