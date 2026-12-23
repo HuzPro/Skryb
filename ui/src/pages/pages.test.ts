@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
 import { downloadLine, timeLeft } from "../components/models";
 import { busiestHour, movedOnHeatmap, type WeekHour } from "../components/parts";
-import type { Download, HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
+import type { Binding, Download, HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, partName, rolled } from "../lib/utils";
@@ -10,7 +10,7 @@ import { count, dictationPace, reliability, streakNote, timeSaved } from "./home
 import { microphoneNote, microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
-import { setOptionalKeys } from "./shortcuts";
+import { setOptionalKeys, shortcutProblem } from "./shortcuts";
 import { byTier, fitLanguageToModel, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
 
@@ -246,6 +246,15 @@ describe("a model that's downloading", () => {
     ]);
   });
 
+  it("says so while nothing comes from the server, however far it has got, and is back at its numbers with the next piece", () => {
+    const nothing = "Nothing is coming from the server right now, but Skryb keeps trying.";
+
+    expect(downloadLine(download({ silent: true }))).toBe(nothing);
+    expect(downloadLine(download({ silent: true, bytes_done: 0 }))).toBe(nothing);
+    expect(downloadLine(download({ silent: true, bytes_done: 0, bytes_total: 0 }))).toBe(nothing);
+    expect(downloadLine(download({ silent: false, minutes_left: 3 }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB), about 3 minutes left");
+  });
+
   it("gives no time for one that is paused", () => {
     expect(downloadLine(download({ state: "paused", minutes_left: 3 }))).toBe("Paused at 45% (1.8 GB of 4.1 GB)");
   });
@@ -301,6 +310,19 @@ describe("settings helpers", () => {
   it("keeps one paste method per app, sorted, when an app is added twice", () => {
     const once = withOverride([["zed.exe", "ctrl_v"]], "code.exe", "type");
     expect(withOverride(once, "code.exe", "shift_insert")).toEqual([["code.exe", "shift_insert"], ["zed.exe", "ctrl_v"]]);
+  });
+
+  it("finds nothing wrong with a shortcut whose keys are still going down, and says what is wrong once they are let go", () => {
+    const dictate = (keys: string): Binding => ({ keys, mode: "toggle", action: "dictate" });
+    const alone = [dictate("ctrl+cmd"), dictate(""), dictate("ctrl")];
+    const inTheWay = [dictate("ctrl+alt+d"), dictate("ctrl+alt")];
+
+    expect(shortcutProblem(alone, true)).toBeNull();
+    expect(shortcutProblem(inTheWay, true)).toBeNull();
+    expect(shortcutProblem(alone, false)).toEqual({ message: "Ctrl needs another key with it. On its own it would go off every time you press it.", index: 2 });
+    expect(shortcutProblem(inTheWay, false)).toMatchObject({ index: 0 });
+    expect(shortcutProblem([dictate(""), { keys: "ctrl+alt+v", mode: "press", action: "paste_last" }], false)).toMatchObject({ index: -1 });
+    expect(shortcutProblem([dictate("ctrl+cmd"), dictate("")], false)).toBeNull();
   });
 
   it("adds, changes and removes an optional shortcut without touching dictation ones", () => {
@@ -673,6 +695,15 @@ describe("first-run setup", () => {
         );
         expect(missingModelNote([model("Qwen3-ASR 1.7B", "downloading")], where)).toBe("Qwen3-ASR 1.7B is downloading. You can finish setup when it's done.");
       }
+    });
+
+    it("says on every step when nothing comes from the server", () => {
+      const silent = model("Phonon 2.5 English", "downloading", 3);
+      silent.download!.silent = true;
+
+      expect(missingModelNote([silent], " on step 2")).toBe(
+        "Phonon 2.5 English is downloading, but nothing is coming from the server right now. You can finish setup when it's done.",
+      );
     });
 
     it("names the one that is downloading, not the one waiting for it or one that stopped", () => {

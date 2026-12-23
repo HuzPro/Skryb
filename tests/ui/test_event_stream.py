@@ -81,7 +81,7 @@ def test_a_download_is_followed_from_progress_to_its_end(rig: Rig) -> None:
         (QWEN, "queued"), (QWEN, "downloading"), (QWEN, "paused"), (QWEN, "failed"), (NEMOTRON, "completed"),
     ]
     assert states[3] == {
-        "name": QWEN, "state": "failed", "bytes_done": 10, "bytes_total": 100, "minutes_left": None,
+        "name": QWEN, "state": "failed", "bytes_done": 10, "bytes_total": 100, "minutes_left": None, "silent": False,
         "error": "HTTP 503 from huggingface.co",
     }
 
@@ -139,6 +139,27 @@ def test_the_minutes_left_go_with_a_pause_and_start_afresh_after_it() -> None:
         seen.append(hub.download_of(QWEN)["minutes_left"])
 
     assert seen == [None, 4, 4, None, None, None, None, 3]
+
+
+def test_no_minutes_are_left_while_the_server_is_silent_and_they_start_afresh_when_it_goes_on() -> None:
+    now = 0.0
+    bus = SimpleEventBus()
+    hub = EventHub(bus, clock=lambda: now)
+    window = hub.connect()
+
+    for event in (
+        _progress(240.0),
+        DownloadProgressEvent(job_id=QWEN, bytes_done=1_000, bytes_total=4_080_000_000, silent=True),
+        _progress(None), _progress(660.0),
+        DownloadStateChangedEvent(job_id=QWEN, state="paused"),
+    ):
+        now += 1.0
+        bus.publish(event)
+    told = [window.get_nowait() for _ in range(window.qsize())]
+
+    assert [(data["state"], data["silent"], data["minutes_left"]) for _name, data in told] == [
+        ("downloading", False, 4), ("downloading", True, None), ("downloading", False, None), ("downloading", False, 11), ("paused", False, None),
+    ]
 
 
 def test_thousands_of_progress_reports_reach_the_shell_as_a_few_updates(rig: Rig) -> None:

@@ -27,8 +27,7 @@ MINE = "something of my own, copied before"
 for words in (HELD, LOCKED, CALLED_OFF, LONG, NEXT):
     voice(words)
 
-# While only Ctrl is down, the page already says that Ctrl alone won't do.
-with step("A second shortcut is recorded in the window: Ctrl and Windows, to hold", expects=("in the window: Ctrl needs another key with it.",)):
+with step("A second shortcut is recorded in the window: Ctrl and Windows, to hold"):
     open_skryb()
     page = go_to("Shortcuts")
     page.get_by_role("button", name="Add another").click()

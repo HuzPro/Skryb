@@ -1,7 +1,10 @@
 
 
+from types import SimpleNamespace
+
 import pytest
 
+from skryb.downloads import requests_http_client
 from skryb.downloads.requests_http_client import RequestsHttpClient
 
 
@@ -107,3 +110,31 @@ class TestRequestsHttpClientStreamRange:
 
         with pytest.raises(RuntimeError, match=said):
             RequestsHttpClient(session=session).stream_range("https://example.com/file", 0, 1023)
+
+    @pytest.mark.parametrize(("bytes_a_second", "longest_wait", "pieces"), [
+        (8_000, 9, 16), (20_000, 4, 16), (100_000, 2, 8), (12_000_000, 1, 4), (300_000_000, 1, 4),
+    ])
+    def test_what_has_come_is_passed_on_soon_on_a_slow_line_and_in_large_pieces_on_a_fast_one(
+        self, monkeypatch, bytes_a_second: int, longest_wait: float, pieces: int,
+    ) -> None:
+        now = 100.0
+        body = bytes(i % 251 for i in range(1_000_003))
+
+        class _Line(_FakeResponse):
+            def iter_content(self, chunk_size):
+                nonlocal now
+                for at in range(0, len(body), chunk_size):
+                    part = body[at:at + chunk_size]
+                    now += len(part) / bytes_a_second
+                    yield part
+
+        monkeypatch.setattr(requests_http_client, "time", SimpleNamespace(monotonic=lambda: now), raising=False)
+        session = _FakeSession()
+        session.get_response = _Line(status_code=206)
+
+        came = [(now, piece) for piece in RequestsHttpClient(session=session).stream_range("u", 0, len(body) - 1)]
+
+        times = [100.0] + [at for at, _piece in came]
+        assert b"".join(piece for _at, piece in came) == body
+        assert max(later - earlier for earlier, later in zip(times, times[1:])) < longest_wait
+        assert len(came) == pytest.approx(pieces, abs=1)

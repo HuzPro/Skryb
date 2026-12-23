@@ -167,6 +167,7 @@ class DownloadProgressEvent(DomainEvent):
     bytes_total: int = 0
     speed_bps: float = 0.0
     eta_seconds: float | None = None
+    silent: bool = False  # the server has sent nothing for about fifteen seconds
 
 
 @dataclass(frozen=True)

@@ -33,6 +33,8 @@ _IGNORE_PATTERNS = (
 _HF_RESOLVE_URL = "https://huggingface.co/{repo_id}/resolve/{sha}/{filename}"
 
 _FULL_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+# Left to itself, the client waits for ever for a server that says nothing.
+_LONGEST_WAIT_SECONDS = 15.0
 
 
 class RevisionMismatchError(Exception):
@@ -78,7 +80,7 @@ class _RepoInfo(Protocol):
 
 class HfApiProtocol(Protocol):
     def repo_info(
-        self, repo_id: str, revision: str | None, files_metadata: bool,
+        self, repo_id: str, revision: str | None, files_metadata: bool, timeout: float,
     ) -> _RepoInfo: ...
 
 
@@ -95,7 +97,7 @@ class HfRepoResolver:
         # HuggingFace reads ``None`` as "default branch"; an empty string
         # would select the ``/revision/`` endpoint and fail to resolve.
         info = self._api.repo_info(
-            repo_id, revision=revision or None, files_metadata=True,
+            repo_id, revision=revision or None, files_metadata=True, timeout=_LONGEST_WAIT_SECONDS,
         )
         canonical_commit = info.sha
         self._assert_pin_honoured(repo_id, revision, canonical_commit)

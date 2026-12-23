@@ -5,12 +5,12 @@ import shutil
 import winreg
 from pathlib import Path
 
-from tools import APP, DATA, OUT, START_MENU, processes, quit_skryb, shortcut_to, open_as_a_person, step, until
+from tools import APP, DATA, OUT, START_MENU, open_as_a_person, open_skryb, processes, quit_skryb, shortcut_to, start_skryb, step, until
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
-# My settings, models and logs, for the day I install it again; what belongs to this PC alone; and what WebView2 keeps for the window.
-STAYS = {DATA, LOCAL / "Skryb", LOCAL / "com.skryb.ui"}
+# My settings, models and logs, for the day I install it again, and what belongs to this PC alone.
+STAYS = {DATA, LOCAL / "Skryb"}
 
 
 def in_windows_list() -> list[str]:
@@ -23,7 +23,9 @@ with step("Quit leaves nothing running"):
     quit_skryb()
     until(lambda: not processes("Skryb.exe") and not processes("msedgewebview2.exe"), 10, "No Skryb and no WebView2 left")
 
-with step("Uninstalled, only my own things stay"):
+with step("Uninstalled while its window is open, it closes, and only my own things stay"):
+    start_skryb()
+    open_skryb()
     shutil.copytree(DATA / "diagnostics", OUT / "logs-before-the-uninstall", dirs_exist_ok=True)
     assert in_windows_list(), "Skryb isn't in Windows' list of programs"
     open_as_a_person(shortcut_to(APP / "unins000.exe", "/SILENT /SUPPRESSMSGBOXES"))

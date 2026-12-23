@@ -114,6 +114,8 @@ export interface Download {
   bytes_total: number;
   /** Whole minutes still to go, 0 for less than one; missing until the core can tell. */
   minutes_left?: number | null;
+  /** Nothing has come from the server for about fifteen seconds. */
+  silent?: boolean;
   error: string;
 }
 

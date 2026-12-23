@@ -39,6 +39,14 @@ describe("server events", () => {
     expect(refetch).toEqual([]);
   });
 
+  it("tells when the server sends nothing, and forgets it with the next piece", () => {
+    const at = (silent: boolean) => ({ name: "qwen3-asr-1.7b", state: "downloading", bytes_done: 500, bytes_total: 1630, minutes_left: null, silent, error: "" });
+    const waiting = reduceEvent({ models }, "download", at(true)).snapshot;
+
+    expect(waiting.models?.[1]?.download).toMatchObject({ state: "downloading", bytes_done: 500, silent: true });
+    expect(reduceEvent(waiting, "download", at(false)).snapshot.models?.[1]?.download).toMatchObject({ silent: false });
+  });
+
   it("marks a finished download installed and asks for a fresh model list", () => {
     const { snapshot, refetch } = reduceEvent({ models }, "download", {
       name: "qwen3-asr-1.7b", state: "completed", bytes_done: 1630, bytes_total: 1630, error: "",

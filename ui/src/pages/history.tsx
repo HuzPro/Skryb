@@ -295,9 +295,11 @@ export function HistoryPage() {
 
   // The newest dictation shows until another is picked, and when the picked one is no longer listed.
   const listedSelected = entries.find((entry) => entry.id === selectedId) ?? entries[0] ?? null;
+  // A deleted one is on the page until the list comes back without it, but there is nothing left to ask for.
+  const deleted = useRef("");
   const detail = useQuery({
     ...queries.historyEntry(listedSelected?.id ?? ""),
-    enabled: Boolean(listedSelected?.id),
+    enabled: () => Boolean(listedSelected?.id) && listedSelected?.id !== deleted.current,
   }).data;
   const selected = detail && detail.id === listedSelected?.id ? detail : listedSelected;
   const retry = selected ? retries[selected.id] : undefined;
@@ -379,7 +381,11 @@ export function HistoryPage() {
     remove: () =>
       act(async () => {
         if (!(await confirm("Delete this dictation?", "The text and the sound both go. You can't undo it.", "Delete"))) return "";
-        await api.del(`/api/history/${encodeURIComponent(selected.id)}`);
+        deleted.current = selected.id;
+        await api.del(`/api/history/${encodeURIComponent(selected.id)}`).catch((error: unknown) => {
+          deleted.current = "";
+          throw error;
+        });
         const next = entries[entries.indexOf(selected) + 1] ?? entries[entries.indexOf(selected) - 1];
         select(next?.id ?? null);
         await client.invalidateQueries({ queryKey: ["history"] });

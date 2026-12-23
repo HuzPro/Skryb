@@ -12,8 +12,8 @@ IN_THE_LOGS = "What went wrong is in Skryb's logs. You can open them in Settings
 # What Skryb goes online with, and what that calls a connection that failed or broke. By name, so none of it is imported here.
 _NETWORK = ("requests", "httpx", "httpx2", "socket")
 _UNREACHABLE = (
-    "ConnectError", "ConnectionError", "ConnectTimeout", "ProxyError", "ChunkedEncodingError", "RemoteProtocolError",
-    "ReadError", "WriteError", "gaierror",
+    "ConnectError", "ConnectionError", "ProxyError", "ChunkedEncodingError", "RemoteProtocolError", "ReadError", "WriteError",
+    "gaierror",
 )
 
 
@@ -26,7 +26,9 @@ def could_not_connect(exc: BaseException | None) -> bool:
 
     Python's own TimeoutError and ConnectionError don't say so: a wait or a pipe on this PC raises them too.
     """
-    return any(_package(error) in _NETWORK and type(error).__name__ in _UNREACHABLE for error in _with_causes(exc))
+    return any(
+        _package(error) in _NETWORK and type(error).__name__ in _UNREACHABLE and not _took_too_long(error) for error in _with_causes(exc)
+    )
 
 
 def in_words(exc: BaseException) -> str:
@@ -69,6 +71,13 @@ def _own_sentence(error: BaseException) -> str:
     # An error that passes on what another one said has a colon before it. No sentence for people has one.
     is_a_sentence = text.endswith(".") and ": " not in text and "\n" not in text
     return text if is_a_sentence and not from_a_library and not from_the_system else ""
+
+
+def _took_too_long(error: BaseException) -> bool:
+    """Whether the server was silent for too long. To ``requests``, one that stops in the middle of its answer is a
+    ConnectionError, made from the timeout."""
+    timed_out = type(error).__name__ in ("ReadTimeout", "ConnectTimeout")
+    return timed_out or any(type(inner).__name__ == "ReadTimeoutError" for inner in error.args)
 
 
 def _windows_said(*codes: int) -> Callable[[BaseException], bool]:
@@ -115,7 +124,7 @@ _KINDS: tuple[tuple[Callable[[BaseException], bool], str], ...] = (
         lambda error: isinstance(error, RuntimeError) and _says(error, "out of memory"),
         "There isn't enough graphics memory. Close a game or another program that uses it, then try again.",
     ),
-    (lambda error: type(error).__name__ == "ReadTimeout", "The server took too long to answer. Try again in a moment."),
+    (_took_too_long, "The server took too long to answer. Try again in a moment."),
     (
         lambda error: type(error).__name__.startswith("SSL"),
         "Skryb couldn't make a secure connection. Check your PC's clock and antivirus, or try another network.",

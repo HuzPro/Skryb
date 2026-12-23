@@ -131,10 +131,11 @@ _PIECE_BYTES = 256 * 1024
 class _Line:
     """A downloader on a line of ``speed`` bytes a second: eight connections, each with a piece at nearly the same time."""
 
-    def __init__(self, speed: float, kept_from_before: int = 0) -> None:
+    def __init__(self, speed: float, kept_from_before: int = 0, silent_at: int = 0) -> None:
         self.now = 1_000.0
         self._speed = speed
         self._kept = kept_from_before
+        self._silent_at = silent_at
 
     def download(self, plan, on_progress, cancel_event, pause_event):
         plan.target.parent.mkdir(parents=True, exist_ok=True)
@@ -144,6 +145,11 @@ class _Line:
         left = plan.expected_size - self._kept
         round_seconds = 8 * _PIECE_BYTES / self._speed
         while left > 0:
+            if self._silent_at and left <= self._silent_at:
+                self._silent_at = 0
+                for _ in range(12):
+                    self.now += 2.0
+                    on_progress(0)
             self.now += round_seconds * 0.8
             for _ in range(8):
                 if pause_event.is_set():
@@ -186,6 +192,12 @@ class TestTimeLeft:
 
         first = next((left, true) for _at, left, true in seen if left is not None)
         assert first[0] == pytest.approx(first[1], rel=0.35)
+
+    def test_a_silent_server_does_not_count_as_a_slow_line_once_it_goes_on(self, tmp_path, monkeypatch):
+        seen = _estimates(tmp_path, monkeypatch, _Line(2_000_000, silent_at=_MODEL_BYTES // 2), 2_000_000)
+
+        given = [(left, true) for at, left, true in seen if left is not None and at > 330]
+        assert given and all(left == pytest.approx(true, rel=0.35) for left, true in given if true > 5)
 
     def test_a_pause_does_not_count_as_a_slow_line(self, tmp_path, monkeypatch):
         line = _Line(12_000_000)

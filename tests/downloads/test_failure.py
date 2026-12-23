@@ -8,15 +8,20 @@ import struct
 import sys
 import tarfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 
 import pytest
 import requests
+from huggingface_hub import HfApi
 from huggingface_hub.utils import get_session
+from urllib3.exceptions import ReadTimeoutError
 
 from skryb.core.exceptions import ConfigurationError, EngineDependencyMissingError, GpuEngineError
+from skryb.downloads import hf_repo_resolver
 from skryb.downloads.chunked_file_downloader import FileDownloadError
 from skryb.downloads.failure import IN_THE_LOGS, could_not_connect, disk_is_full, in_words
+from skryb.downloads.hf_repo_resolver import HfRepoResolver
 from skryb.downloads.model_download_job import ModelDownloadError
 
 OFFLINE = "Skryb couldn't reach the internet. Check your connection, then try again."
@@ -75,6 +80,8 @@ def caused_by(error: Exception, cause: BaseException) -> Exception:
         (requests.exceptions.ChunkedEncodingError("('Connection broken: IncompleteRead(4096 bytes read, 8192 more expected)')"), True),
         (socket.gaierror(11001, "getaddrinfo failed"), True),
         (requests.ReadTimeout("HTTPSConnectionPool(host='example.com', port=443): Read timed out. (read timeout=15)"), False),
+        (requests.ConnectTimeout("Connection to example.com timed out. (connect timeout=15)"), False),
+        (requests.ConnectionError(ReadTimeoutError(None, "/model.safetensors", "Read timed out.")), False),
         # What a wait in Skryb, another program on the same PC, a pipe and a damaged file raise.
         (TimeoutError("no answer within 10 seconds"), False),
         (ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host"), False),
@@ -91,14 +98,15 @@ def test_only_a_failure_to_reach_the_network_counts_as_no_connection(error: Base
 
 
 @contextlib.contextmanager
-def server_that_breaks_off(after: bytes, *, reset: bool) -> Iterator[str]:
-    """The address of a server on this PC that takes one request, sends *after* of its answer and is gone."""
+def server_that_breaks_off(after: bytes, *, reset: bool = False, silent_seconds: float = 0) -> Iterator[str]:
+    """The address of a server on this PC that takes one request, sends *after* of its answer, says nothing for a while and is gone."""
     with socket.create_server(("127.0.0.1", 0)) as server:
         def serve() -> None:
             connection, _address = server.accept()
             with connection:
                 connection.recv(65536)
                 connection.sendall(after)
+                time.sleep(silent_seconds)
                 if reset:
                     at_once = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
                     connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, at_once)
@@ -118,6 +126,24 @@ def test_a_connection_that_really_breaks_is_no_connection_in_whichever_client_it
         ask(url)
 
     assert could_not_connect(broken.value) and in_words(broken.value) == OFFLINE
+
+
+@pytest.mark.parametrize("ask", [
+    lambda url: requests.get(url, timeout=0.3),
+    lambda url: get_session().get(url, timeout=0.3),
+    lambda url: HfRepoResolver(HfApi(endpoint=url.partition("/api/")[0])).resolve("example"),
+], ids=["requests", "the model hub's client", "the list of a model's files"])
+@pytest.mark.parametrize(("scheme", "after"), [
+    ("https", b""), ("http", b""), ("http", b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n" + bytes(4096)),
+], ids=["no secure connection", "no answer", "half an answer"])
+def test_a_server_that_goes_silent_is_told_as_slow_and_not_as_a_missing_connection(
+    ask: Callable[[str], object], scheme: str, after: bytes, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hf_repo_resolver, "_LONGEST_WAIT_SECONDS", 0.3)
+    with server_that_breaks_off(after, silent_seconds=3) as url, pytest.raises(Exception) as silent:
+        ask(url.replace("http:", f"{scheme}:"))
+
+    assert not could_not_connect(silent.value) and in_words(silent.value) == TOO_SLOW
 
 
 def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:

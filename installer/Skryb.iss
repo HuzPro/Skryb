@@ -123,6 +123,8 @@ Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; Description: "Star
 ; pip writes into {app}\python at setup time; those files are not in the
 ; installer manifest, so force-remove the whole tree on uninstall.
 Type: filesandordirs; Name: "{app}"
+; What WebView2 keeps for the window. It means nothing to a later install, unlike the settings, the History and the models.
+Type: filesandordirs; Name: "{localappdata}\com.skryb.ui"
 
 [Code]
 const

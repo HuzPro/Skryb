@@ -8,6 +8,7 @@ thin I/O steps exercised in CI. The launcher shim and the runtime NOTICE
 text are also pinned down, since both ship verbatim to users.
 """
 
+import json
 import os
 import sys
 import tomllib
@@ -536,6 +537,13 @@ class TestTheSetupScript:
         assert "WaitForHeldFiles();" in before_deleting
         # The uninstaller has no wizard, so reading its page there would stop with an error.
         assert allowed.index("if IsUninstaller() then") < allowed.index("WizardForm.")
+
+    def test_uninstalling_takes_what_the_window_keeps_for_itself_and_an_update_leaves_it(self):
+        window = json.loads((_SETUP_SCRIPT.parents[1] / "ui" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        folder = "{localappdata}\\" + window["identifier"]
+
+        assert {"Type": "filesandordirs", "Name": folder} in [_entry(line) for line in _setup_script_section("UninstallDelete")]
+        assert folder not in {_entry(line)["Name"] for line in _setup_script_section("InstallDelete")}
 
     def test_a_silent_update_never_waits_on_a_message_nobody_sees(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
