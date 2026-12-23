@@ -140,6 +140,14 @@ EXPORT int q_text(Qd* q, const float* embeds, int n, int start, int rows, int* i
     return n;
 }
 
+/* How sure the model is, from 0 to 1, that `token` comes after the first of the rows q_text just gave a token for. */
+EXPORT double q_likely(Qd* q, int token) {
+    double all = 0;
+    ggemm(q, &q->head, 1, q->h, q->vocab, G_STORE, Q_HEAD); /* the rows still lie in X as the head took them */
+    for (int i = 0; i < q->vocab; i++) all += exp((double)q->h[i] - q->h[token]);
+    return 1 / all;
+}
+
 /* ---- the audio encoder -------------------------------------------------------------------------------------------- */
 
 /* Pictures are [height + 2][width + 2] pixels of CHP channels, u8 with CHP / GROUP scales each and a border of zeros. */

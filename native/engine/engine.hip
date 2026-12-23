@@ -10,6 +10,7 @@
 #include "stream_load.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -40,6 +42,7 @@ constexpr int kSplitKeys = 64;    // keys per split in decode attention
 constexpr int kMaxSplits = 512;   // 32768 positions
 constexpr int kPrefillRows = 2048;  // prefill runs in row chunks: scratch stays flat for any length
 constexpr size_t kKvKeepBytes = 512ull << 20;  // a cache grown past this is freed after the call
+constexpr double kSureOfNobody = 0.99;  // SURE_OF_NOBODY in qwen3_asr_prompt.py, which says what it is for
 
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -289,6 +292,7 @@ struct QasrEngine {
     // The model's own odds across ".", "?" and "," on every row that picks a token: kept per mark
     // for qasr_punctuation_marks, and for the final token as qasr_question_probability.
     int dot_id = -1, question_id = -1, comma_id = -1;
+    int nobody_id = -1, asr_text_id = -1;
     float* pair = nullptr;           // device [kMaxRows][2] for (".", "?")
     float* comma_pair = nullptr;     // device [kMaxRows][2] for (",", ".")
     float question_probability = -1.f;  // -1 when the transcript does not end in "." or "?"
@@ -353,9 +357,10 @@ struct QasrEngine {
     void decoder_layers(int M, int pos0, const AttnTile* tiles, int n_tiles, bool draft = false,
                         const int* pos_ptr = nullptr);
     void logits_argmax(const bf16* x, int M, int* ids, bool draft = false);
+    double likely(const bf16* x, int id);
     void emit_decode_round(bf16* dx, int k, const int* pos_ptr, int pos_val);
     void ensure_round_graph(bf16* dx, int k);
-    std::vector<int> generate(const bf16* last_row, int L, int max_new);
+    std::vector<int> generate(const bf16* last_row, int L, int max_new, int told);
     std::string detokenize(const std::vector<int>& ids);
     void build_punctuation_marks(const std::vector<int>& out, const std::string& text);
 };
@@ -520,7 +525,10 @@ void QasrEngine::load(const char* path) {
     CloseHandle(f);
 
     for (int id = 0; id + 1 < (int)vocab_off.size(); id++) {
-        if (vocab_off[id + 1] - vocab_off[id] != 1) continue;
+        const std::string_view piece((const char*)vocab.data() + vocab_off[id], vocab_off[id + 1] - vocab_off[id]);
+        if (piece == " None") nobody_id = id;
+        if (piece == "<asr_text>") asr_text_id = id;
+        if (piece.size() != 1) continue;
         const char c = (char)vocab[vocab_off[id]];
         if (c == '.' && dot_id < 0) dot_id = id;
         if (c == '?' && question_id < 0) question_id = id;
@@ -838,6 +846,23 @@ void QasrEngine::logits_argmax(const bf16* x, int M, int* ids, bool draft) {
     }
 }
 
+// How sure the model is, from 0 to 1, that token id comes after row x.
+double QasrEngine::likely(const bf16* x, int id) {
+    bf16 *dh = buf<bf16>("dh", cfg.dec_d), *scores = buf<bf16>("scores", cfg.vocab);
+    rms_norm(s, x, cfg.dec_d, w("dec.norm"), dh, 1, cfg.dec_d, cfg.norm_groups);
+    Epi e;
+    e.out = scores; e.ldo = cfg.vocab;
+    if (cfg.q8) gemm_q8(s, dh, cfg.dec_d, q8_embed, 1, cfg.vocab, cfg.dec_d, e);
+    else gemm(s, dh, cfg.dec_d, w("dec.embed"), 1, cfg.vocab, cfg.dec_d, e);
+    std::vector<bf16> all(cfg.vocab);
+    HIP_OK(hipMemcpyAsync(all.data(), scores, all.size() * sizeof(bf16), hipMemcpyDeviceToHost, s));
+    HIP_OK(hipStreamSynchronize(s));
+    auto score = [&](int i) { return (double)std::bit_cast<float>((uint32_t)bf16_bits(all[i]) << 16); };
+    double sum = 0;
+    for (int i = 0; i < cfg.vocab; i++) sum += std::exp(score(i) - score(id));
+    return 1 / sum;
+}
+
 void QasrEngine::emit_decode_round(bf16* dx, int k, const int* pos_ptr, int pos_val) {
     for (int i = 0; i < k; i++) {
         embed_rows(ids_round + i, nullptr, 0, dx, 1);
@@ -869,14 +894,20 @@ void QasrEngine::ensure_round_graph(bf16* dx, int k) {
 }
 
 // Greedy decoding after the prefill. With a draft, each round guesses draft_len tokens with the
-// 4-bit copy, then one verify pass over [last, drafts...] checks them all.
-std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) {
+// 4-bit copy, then one verify pass over [last, drafts...] checks them all. The last *told* rows of the prompt tell the
+// model the language: nothing comes out where it is sure that nobody speaks and would have named none itself.
+std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new, int told) {
     bf16* dx = buf<bf16>("dx", (size_t)kMaxRows * cfg.dec_d);
     std::vector<int> out;
     rounds = accepted = guess_passes = 0;
     question_probability = -1.f;
     raw_marks.clear();
     HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
+    const bf16* language_row = last_row - (size_t)told * cfg.dec_d;
+    if (told) {
+        logits_argmax(language_row, 1, ids_ver);
+        HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids_ver, 4, hipMemcpyDeviceToHost, s));
+    }
     logits_argmax(last_row, 1, ids_round);
     int pos = L;
     HIP_OK(hipMemcpyAsync(round_io.ids_round, ids_round, 4, hipMemcpyDeviceToHost, s));
@@ -885,6 +916,7 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         if (comma_id >= 0) HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
     }
     HIP_OK(hipStreamSynchronize(s));
+    if (told && round_io.ids_ver[0] == nobody_id && likely(language_row, nobody_id) > kSureOfNobody) return out;
     size_t at_guess = 0;
     int streak = 0;  // tokens in a row that followed the guess
     // After a difference the guess picks up again where the last few tokens appear in it, nearest first.
@@ -1205,7 +1237,8 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
         else decoder_layers(last_rows, r0, tiles_d + chunk_tiles[c], cdiv(last_rows, 16));
     }
     phase(3);
-    const std::vector<int> out = generate(dx + (size_t)(last_rows - 1) * DD, L, max_new);
+    const int told = suf.size() > 2 && suf.back() == asr_text_id && last_rows > 2 ? 2 : 0;
+    const std::vector<int> out = generate(dx + (size_t)(last_rows - 1) * DD, L, max_new, told);
     phase(4);
     tokens.insert(tokens.begin(), out.begin(), out.end());
     double part[4];
