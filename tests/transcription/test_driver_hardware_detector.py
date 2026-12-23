@@ -252,6 +252,16 @@ def test_a_card_that_is_not_the_first_is_tried_in_a_process_that_sees_only_that_
     assert held == [("driver", None), ("driver", "1")]
 
 
+@pytest.mark.parametrize(("listed", "told"), [("1,skryb", None), ("1,0", "1,0")])
+def test_a_trial_is_told_the_cards_a_user_chose_and_not_the_one_skryb_did(trials, monkeypatch, listed, told):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", listed)
+    held = trials(driver=(["started", _named(_RX_7600), "passed"], 0))
+
+    assert checked_card() == _RX_7600
+    assert held == [("driver", told)]
+    assert os.environ["HIP_VISIBLE_DEVICES"] == listed  # Skryb.exe may be loading a model with it
+
+
 def test_after_a_card_failed_in_use_only_the_runtimes_that_were_not_tried_yet_are(trials):
     card = replace(_RX_7600, hip_runtime="installed")
     held = trials(installed=(["started", _named(card), "passed"], 0))
@@ -435,6 +445,17 @@ def test_programs_that_skryb_starts_are_not_told_a_card_because_they_may_count_t
     use_card(_RX_7600)
 
     assert "HIP_VISIBLE_DEVICES" not in os.environ
+
+
+def test_the_number_of_the_card_is_never_gone_while_skryb_exe_loads_a_model_with_it(process, monkeypatch):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1,skryb")
+    taken_away: list[str] = []
+    monkeypatch.setattr(os, "unsetenv", taken_away.append)
+
+    use_card(replace(_RX_7600, hip_device="1"))
+
+    assert taken_away == []
+    assert process == [("System32", "amdhip64_7.dll")]
 
 
 def test_a_list_of_cards_from_the_skryb_that_started_this_one_goes_and_a_users_own_stays(process, monkeypatch):
