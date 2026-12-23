@@ -3,6 +3,7 @@ itself needs real weights, so here it only has to refuse what it can't run."""
 
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -205,6 +206,17 @@ def test_a_name_on_the_list_reaches_the_decoder_before_the_next_clip_and_is_gone
 
     assert decoder.names_per_clip == [(), ("Ngozi", "Zoë"), ()]
     assert texts == ["Ngozi"] * 3
+
+
+def test_a_model_that_is_let_go_keeps_neither_its_encoder_nor_its_word_picker() -> None:
+    engine, closed = CpuParakeetAdapter(Path("not read")), []
+    engine._decoder, engine._encoder = _Decoder(), SimpleNamespace(close=lambda: closed.append(1))
+
+    engine.dispose()
+    engine.dispose()
+
+    assert closed == [1]
+    assert engine._encoder is None and engine._decoder is None
 
 
 def test_while_someone_talks_on_only_the_last_part_is_read_again_and_only_that_one_can_be_cut_short() -> None:

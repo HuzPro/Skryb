@@ -4,6 +4,8 @@ The loop runs over a made-up language model; the engine, where native/cpu is bui
 transformers runs too.
 """
 
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +15,7 @@ import pytest
 from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription import native_engine_dll
+from skryb.transcription import cpu_qwen3_asr_adapter, native_engine_dll
 from skryb.transcription.cpu_pack_file import packed_once, read_pack
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter, _NativeQwen
 from skryb.transcription.cpu_qwen3_asr_pack import linear, pack
@@ -143,6 +145,106 @@ def test_after_running_out_of_memory_the_next_clip_starts_from_nothing() -> None
     model.fails, model._cache = False, []
 
     assert model.decode(_rows(prompt), [], _rows, 5, _EOS) == _one_by_one(prompt, 5)
+
+
+class _Phonon:
+    """The smaller engine that writes Qwen's drafts. It is up once it may go on."""
+
+    def __init__(self) -> None:
+        self.asked_to_load, self.may_go_on, self.is_up = threading.Event(), threading.Event(), False
+
+    def load_model(self) -> None:
+        self.asked_to_load.set()
+        self.may_go_on.wait(10)
+        self.is_up = True
+
+    def dispose(self) -> None:
+        self.is_up = False
+
+
+@pytest.fixture
+def qwen_with(monkeypatch):
+    """Qwen without its files, for the order in which things load and are let go."""
+    for name, stand_in in {
+        "processor_engine": Path, "loadable_snapshot_dir": lambda *_: Path("not read"),
+        "packed_once": lambda target, _write: target, "_load_embedding": lambda _snapshot: _rows([0]),
+        "_tokenizer": lambda _snapshot: (None, _EOS),
+        "_NativeQwen": lambda dll, _packed: SimpleNamespace(build=dll.stem, close=lambda: None),
+    }.items():
+        monkeypatch.setattr(cpu_qwen3_asr_adapter, name, stand_in)
+    monkeypatch.setattr(CpuQwen3AsrAdapter, "_transcribe_piece", lambda *_: "text")
+    return lambda phonon, language="en": CpuQwen3AsrAdapter(Path("not read"), "qwen", language=language, draft_engine=phonon)
+
+
+def _eventually(condition) -> None:
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        time.sleep(0.01)
+
+
+def test_phonon_loads_behind_qwen_and_is_let_go_with_it(qwen_with) -> None:
+    phonon = _Phonon()
+    qwen = qwen_with(phonon)
+
+    qwen.load_model()
+    assert phonon.asked_to_load.wait(10) and qwen.is_model_loaded() and not phonon.is_up
+    phonon.may_go_on.set()
+    _eventually(lambda: qwen.drafter is not None)
+    qwen.dispose()
+
+    assert not phonon.is_up
+
+
+def test_phonon_is_not_loaded_for_a_meeting_that_drafts_with_dictations_engine(qwen_with) -> None:
+    phonon = _Phonon()
+    qwen = qwen_with(phonon)
+    qwen.drafter = lambda clip: "dictated"
+
+    qwen.load_model()
+    qwen.transcribe(AudioSegment(np.zeros(16_000, np.float32), 16_000))
+
+    assert not phonon.asked_to_load.wait(0.2)
+    assert qwen.drafter(None) == "dictated"
+
+
+@pytest.mark.parametrize("language", ["ar", "hi"])
+def test_phonon_loads_only_once_english_is_dictated(qwen_with, language: str) -> None:
+    phonon, clip = _Phonon(), AudioSegment(np.zeros(16_000, np.float32), 16_000)
+    qwen = qwen_with(phonon, language)
+    qwen.load_model()
+    qwen.transcribe_prompted(clip, None, language)
+    assert not phonon.asked_to_load.wait(0.2)
+
+    qwen.transcribe_prompted(clip, None, "en")
+
+    assert phonon.asked_to_load.wait(10)
+
+
+def test_phonon_is_let_go_when_qwen_was_while_it_still_loaded(qwen_with) -> None:
+    phonon = _Phonon()
+    qwen = qwen_with(phonon)
+    qwen.load_model()
+    assert phonon.asked_to_load.wait(10)
+
+    qwen.dispose()
+    let_go, phonon.dispose = threading.Event(), lambda: let_go.set()
+    phonon.may_go_on.set()
+
+    assert let_go.wait(10) and qwen.drafter is None
+
+
+def test_phonon_is_not_loaded_when_qwen_does_not_load(qwen_with, monkeypatch) -> None:
+    def refuse(_dll: Path, _packed: Path) -> None:
+        raise OSError("can't run")
+
+    phonon = _Phonon()
+    monkeypatch.setattr(cpu_qwen3_asr_adapter, "_NativeQwen", refuse)
+
+    with pytest.raises(OSError, match="can't run"):
+        qwen_with(phonon).load_model()
+
+    assert not phonon.asked_to_load.wait(0.2)
 
 
 @pytest.fixture(scope="module")

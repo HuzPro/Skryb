@@ -49,6 +49,7 @@ class CpuParakeetAdapter(TranscriptionEngine):
     def __init__(self, snapshot: Path) -> None:
         self._snapshot = snapshot
         self._encoder: _Encoder | None = None
+        self._decoder: NativeTdtDecoder | None = None
 
     def load_model(self) -> None:
         started_at = time.monotonic()
@@ -107,7 +108,7 @@ class CpuParakeetAdapter(TranscriptionEngine):
         return "".join(self._pieces[token] for token in tokens).replace("\u2581", " ").strip()
 
     def dispose(self) -> None:
-        encoder, self._encoder = self._encoder, None
+        encoder, self._encoder, self._decoder = self._encoder, None, None
         if encoder is not None:
             encoder.close()
 

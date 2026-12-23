@@ -685,7 +685,7 @@ class TestTheProcessorEngine:
             FakeHardwareDetector(self._CPU_ONLY), license_policy=AllowAllLicensePolicy(),
         )
 
-        assert (engine.draft_engine is not None) is phonon_downloaded
+        assert (engine._draft_engine is not None) is phonon_downloaded
 
     def test_startup_loads_it_without_torch(self, tmp_path: Path) -> None:
         config = FakeConfig({"transcription.model_size": "phonon-2.5-english", "transcription.engine": "auto"})

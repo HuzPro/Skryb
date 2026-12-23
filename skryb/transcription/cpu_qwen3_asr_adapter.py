@@ -16,7 +16,6 @@ import numpy as np
 from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, packed_once
 from skryb.transcription.cpu_parakeet_adapter import engine_threads, processor_engine
 from skryb.transcription.cpu_qwen3_asr_pack import pack
-from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.openvino_qwen3_asr_adapter import (
     _SAMPLE_RATE,
@@ -39,36 +38,21 @@ _logger = logging.getLogger(__name__)
 
 
 class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
-    """*draft_engine*, when given, writes a quick first version of English clips, which Qwen checks in one pass."""
-
-    def __init__(
-        self, model_dir: Path, repo_id: str, revision: str = "", language: str = "en",
-        draft_engine: TranscriptionEngine | None = None,
-    ) -> None:
-        super().__init__(model_dir, repo_id, revision, language)
-        self.draft_engine = draft_engine
-
     def load_model(self) -> None:
-        dll = processor_engine("qasr")
         started_at = time.monotonic()
+        dll = processor_engine("qasr")
         snapshot = loadable_snapshot_dir(self._model_dir, self._repo_id, self._revision)
         packed = packed_once(snapshot / PACK_DIRECTORY_NAME / "qwen3-asr.bin", partial(pack, snapshot))
         self._embedding = _load_embedding(snapshot)
         self._tokenizer, self._eos = _tokenizer(snapshot)
-        self._bring_up_drafter()
         self._decoder = _NativeQwen(dll, packed)
         self._device = "CPU"
         _logger.info("[load_model %s cpu] %s in %.2fs", self.name, self._decoder.build, time.monotonic() - started_at)
+        if self._language == "en":
+            self._ask_for_drafter()
 
-    def _bring_up_drafter(self) -> None:
-        if self.draft_engine is None:
-            return
-        try:
-            self.draft_engine.load_model()
-        except Exception:  # noqa: BLE001 - a draft only saves time
-            _logger.warning("The drafting engine did not load", exc_info=True)
-            return
-        self.drafter = lambda clip: self.draft_engine.transcribe(clip).text
+    def _drafts_save_time(self) -> bool:
+        return True  # a whole draft is checked in the pass that reads the prompt
 
     def _transcribe_piece(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
         # One after the other: each of them uses every core.
@@ -89,8 +73,6 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
             if engine is not None:
                 engine.close()
         super().dispose()
-        if self.draft_engine is not None:
-            self.draft_engine.dispose()
 
 
 class _NativeQwen:

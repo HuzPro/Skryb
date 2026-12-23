@@ -200,9 +200,12 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             self._compiled_on(NPU, self._files / DECODER_FILENAME, _NPU_DECODER_CONFIG, word_scores)
         _logger.info("%s's new decoder is ready for the next start", self.name)
 
-    def _ask_for_drafter(self) -> None:
+    def _drafts_save_time(self) -> bool:
         # On the CPU a pass costs more the more tokens it checks, and the smaller engine takes as long as it saves.
-        if self._draft_engine is None or self.drafter is not None or self._drafter_asked_for or self._device == CPU:
+        return self._device != CPU
+
+    def _ask_for_drafter(self) -> None:
+        if self._draft_engine is None or self.drafter is not None or self._drafter_asked_for or not self._drafts_save_time():
             return
         self._drafter_asked_for = True
         threading.Thread(target=self._bring_up_drafter, daemon=True, name="drafter").start()
@@ -213,8 +216,12 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             self._draft_engine.load_model()
         except Exception:  # noqa: BLE001 - a draft only saves time
             _logger.warning("The drafting engine did not load, so %s writes token by token", self.name, exc_info=True)
-        else:
-            self.drafter = lambda clip: self._draft_engine.transcribe(clip).text
+            return
+        with self._lock:
+            if self._drafter_asked_for:
+                self.drafter = lambda clip: self._draft_engine.transcribe(clip).text
+                return
+        self._draft_engine.dispose()  # dropped while it loaded
 
     def _bring_up(self, candidates: list[str]) -> None:
         """Both graphs, each on the first of *candidates* that takes it and computes what the CPU does."""
