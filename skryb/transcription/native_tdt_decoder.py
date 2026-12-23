@@ -9,8 +9,10 @@ products per token on a Core 5 320; here the whole clip is one call.
 """
 
 import ctypes
+import re
 import sys
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -105,31 +107,37 @@ class NativeTdtDecoder:
 
 
 def name_tables(names: Sequence[str], pieces: Sequence[str]) -> list[np.ndarray]:
-    """*names* as tdt_set_names takes them: at each letter, the pieces that spell on from there to a full name.
+    """*names* as tdt_set_names takes them: at each letter, the piece that goes on from there, if one of the name's starts there.
 
-    A name the vocabulary can't spell is left out.
+    Only the pieces the tokenizer cuts a name into: the model learned to write no others. Given the choice at each letter it
+    likes "action" in "transactions", and then the "s" behind it costs more than the name may. A name the vocabulary can't
+    spell is left out.
     """
     ids = {piece: token for token, piece in enumerate(pieces[:_BLANK]) if piece}
-    longest = max(map(len, ids))
     first, at, token, length = [0], [0], [], []
     for name in names:
-        text = "".join(_WORD_MARK + word for word in name.split()).replace("ς", "<unk>")  # see in_known_letters
-        spells_on: list[list[int]] = [[] for _ in text]
-        for start in reversed(range(len(text))):
-            ends = range(start + 1, min(len(text), start + longest) + 1)
-            spells_on[start] = [end for end in ends if text[start:end] in ids and (end == len(text) or spells_on[end])]
-        if not text or not spells_on[0]:
+        cut = _as_the_tokenizer_cuts("".join(_WORD_MARK + word for word in name.split()).replace("ς", "<unk>"), ids)  # see in_known_letters
+        if not cut or any(piece not in ids for piece in cut):
             continue
-        for start, ends in enumerate(spells_on):
-            token += [ids[text[start:end]] for end in ends]
-            length += [end - start for end in ends]
-            at.append(len(token))
+        for piece in cut:
+            token.append(ids[piece])
+            length.append(len(piece))
+            at += [len(token)] * len(piece)
         first.append(len(at) - 1)
     flags = [np.zeros(_BLANK + 1, np.uint8) for _ in range(2)]
     for piece, index in ids.items():
         flags[0][index] = piece.startswith(_WORD_MARK)
         flags[1][index] = piece[0].isalpha() and piece not in _ENDINGS
     return [np.array(values, np.int32) for values in (first, at, token, length)] + flags
+
+
+def _as_the_tokenizer_cuts(text: str, ids: dict[str, int]) -> list[str]:
+    """Letter by letter at first, then the two neighbours joined that make the piece with the lowest number, again and again."""
+    cut = re.findall("<unk>|.", text)
+    while joined := [(ids[one + other], at) for at, (one, other) in enumerate(pairwise(cut)) if one + other in ids]:
+        at = min(joined)[1]
+        cut[at:at + 2] = [cut[at] + cut[at + 1]]
+    return cut
 
 
 def library_name() -> str:
