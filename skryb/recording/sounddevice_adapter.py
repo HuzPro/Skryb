@@ -85,6 +85,7 @@ class SoundDeviceAdapter(AudioRecorder):
         self._paused = False
         self._on_frame: Callable[[np.ndarray], None] | None = None
         self._np: object | None = None
+        self._heard = threading.Event()
         self._lock = threading.Lock()
         self.current_rms = 0.0
         # What the last recording opened; SYSTEM_DEFAULT for Windows' default.
@@ -100,6 +101,7 @@ class SoundDeviceAdapter(AudioRecorder):
             self.current_rms = 0.0
             self._paused = False
             self._on_frame = on_frame
+            self._heard = threading.Event()
             name = self._microphone_to_use()
             device: int | None = None
             import numpy as np
@@ -192,6 +194,9 @@ class SoundDeviceAdapter(AudioRecorder):
     def is_recording(self) -> bool:
         return self._is_recording
 
+    def wait_for_sound(self, seconds: float) -> bool:
+        return self._heard.wait(seconds)
+
     def set_paused(self, paused: bool) -> None:
         self._paused = paused
         if paused:
@@ -215,6 +220,7 @@ class SoundDeviceAdapter(AudioRecorder):
         time_info: object,
         status: sd.CallbackFlags,
     ) -> None:
+        self._heard.set()
         # sounddevice delivers (frames, channels); for our mono stream that
         # is (frames, 1). Flatten to a 1-D (frames,) mono buffer so every
         # consumer gets the "float32, mono" frame the recorder contract

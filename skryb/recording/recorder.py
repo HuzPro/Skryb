@@ -28,6 +28,13 @@ class AudioRecorder(ABC):
         pass
 
     @abstractmethod
+    def wait_for_sound(self, seconds: float) -> bool:
+        """Whether this recording's first block of sound is here, waiting up to *seconds* for it.
+
+        Windows accepts a stream at once; a Bluetooth headset can take seconds to send anything.
+        """
+
+    @abstractmethod
     def set_paused(self, paused: bool) -> None:
         """Drop incoming audio while paused, keeping the stream open."""
 

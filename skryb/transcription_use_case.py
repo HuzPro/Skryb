@@ -10,6 +10,8 @@ from skryb.core.event_bus import EventBus
 from skryb.core.events import (
     DomainEvent,
     ErrorOccurredEvent,
+    MicrophoneFailedEvent,
+    MicrophoneLateEvent,
     NoLastDictationEvent,
     RecordingCancelledEvent,
     RecordingCapWarningEvent,
@@ -51,6 +53,10 @@ from skryb.transcription.streaming.streaming_engine import (
 _logger = logging.getLogger(__name__)
 _MIN_DURATION_SECONDS = 0.1
 _DEFAULT_MAX_RECORDING_SECONDS = 600.0
+# How long an open microphone may send nothing before Skryb says so, and before it gives
+# up. Bluetooth headsets have taken three seconds.
+_LATE_SOUND_SECONDS = 1.0
+_NO_SOUND_SECONDS = 10.0
 
 
 def _default_cap() -> float:
@@ -79,6 +85,14 @@ def _as_heard(text: str) -> str:
 
 def _no_prefetch() -> None:
     return None
+
+
+class _Opening:
+    """A microphone Windows has opened that hasn't sent a block of sound yet."""
+
+    def __init__(self) -> None:
+        self.since = time.monotonic()
+        self.late = False
 
 
 class RecordAndTranscribeUseCase:
@@ -140,6 +154,7 @@ class RecordAndTranscribeUseCase:
         # normally or replaced when the recording finishes auto-stopped.
         self._cap_timer: threading.Timer | None = None
         self._cap_warning_timer: threading.Timer | None = None
+        self._opening: _Opening | None = None
         # Paused time does not count towards the cap: the cap bounds the
         # audio, and a pause records none.
         self._paused = False
@@ -184,7 +199,7 @@ class RecordAndTranscribeUseCase:
         self._dispatcher.dispatch(self._handle_cancel)
 
     def is_recording(self) -> bool:
-        return self._state_machine.state == AppState.RECORDING
+        return self._opening is not None or self._state_machine.state == AppState.RECORDING
 
     def paste_last(self) -> None:
         """Deliver the last dictation's final text again, as output is set up now."""
@@ -336,6 +351,10 @@ class RecordAndTranscribeUseCase:
 
     def _handle_cancel(self) -> None:
         with self._action_lock:
+            if self._opening is not None:
+                self._close_unheard_microphone()
+                self._event_bus.publish(RecordingCancelledEvent())
+                return
             if self._state_machine.state != AppState.RECORDING:
                 return
             if self._streaming_active:
@@ -370,11 +389,68 @@ class RecordAndTranscribeUseCase:
                 self._queued_activation = True
                 _logger.info("Hotkey queued - engine still loading.")
                 return
-            if state == AppState.IDLE:
+            if self._opening is not None:
+                self._give_up_on_sound()
+            elif state == AppState.IDLE:
                 self._begin_capture()
             elif state == AppState.RECORDING:
                 self._end_capture()
             # TRANSCRIBING is intentionally ignored; no action while engine is busy.
+            opening = self._opening
+        if opening is not None:
+            self._announce_at_first_sound(opening)
+
+    def _announce_at_first_sound(self, opening: _Opening) -> None:
+        """Say "recording" once the microphone sends sound, however long after Windows opened it.
+
+        The lock is free meanwhile, so letting go, pressing again and Esc all still end it.
+        """
+        for seconds, nothing_came in (
+            (_LATE_SOUND_SECONDS, self._say_no_sound_yet),
+            (_NO_SOUND_SECONDS - _LATE_SOUND_SECONDS, self._give_up_on_sound),
+        ):
+            heard = self._recorder.wait_for_sound(seconds)
+            with self._action_lock:
+                if self._opening is not opening:
+                    return
+                if heard:
+                    self._announce_recording()
+                    return
+                nothing_came()
+
+    def _announce_recording(self) -> None:
+        waited = time.monotonic() - self._opening.since
+        self._opening = None
+        self._state_machine.transition_to(AppState.RECORDING)
+        self._event_bus.publish(RecordingStartedEvent())
+        self._schedule_cap_timer()
+        _logger.info(
+            "%s started. The first sound came %.2fs after the microphone opened.",
+            "Streaming" if self._streaming_active else "Recording", waited,
+        )
+
+    def _say_no_sound_yet(self) -> None:
+        _logger.warning("No sound from the microphone %.0f s after it opened.", _LATE_SOUND_SECONDS)
+        self._opening.late = True
+        self._event_bus.publish(MicrophoneLateEvent())
+
+    def _give_up_on_sound(self) -> None:
+        self._close_unheard_microphone()
+        self._event_bus.publish(MicrophoneFailedEvent(
+            message="No sound came from the microphone, so nothing was recorded.",
+        ))
+
+    def _close_unheard_microphone(self) -> None:
+        self._opening = None
+        try:
+            if self._streaming_active:
+                self._streaming.stop()
+            else:
+                self._recorder.stop_recording()
+        except Exception:  # noqa: BLE001 - there is nothing in it to save
+            _logger.warning("Closing a microphone that sent no sound failed.", exc_info=True)
+        self._streaming_active = False
+        _logger.info("Recording ended before the microphone sent any sound.")
 
     def _on_state_changed(self, event: StateChangedEvent) -> None:
         if event.old_state != AppState.LOADING.value:
@@ -390,7 +466,13 @@ class RecordAndTranscribeUseCase:
 
     def _handle_deactivate(self) -> None:
         with self._action_lock:
-            if self._state_machine.state == AppState.RECORDING:
+            if self._opening is not None:
+                # A tap on the shortcut is over before a slow microphone sends anything, and needs no message.
+                if self._opening.late:
+                    self._give_up_on_sound()
+                else:
+                    self._close_unheard_microphone()
+            elif self._state_machine.state == AppState.RECORDING:
                 self._end_capture()
 
     def dispose_current_engine(self) -> None:
@@ -477,10 +559,7 @@ class RecordAndTranscribeUseCase:
             _logger.error("Failed to start recording: %s", e)
             self._event_bus.publish(ErrorOccurredEvent(error=str(e)))
             return
-        self._state_machine.transition_to(AppState.RECORDING)
-        self._event_bus.publish(RecordingStartedEvent())
-        self._schedule_cap_timer()
-        _logger.info("Recording started.")
+        self._opening = _Opening()
         self._wake_engine_if_idle()
 
     def _start_streaming(self) -> None:
@@ -493,10 +572,7 @@ class RecordAndTranscribeUseCase:
         self._paused = False
         self._reset_cap()
         self._streaming_active = True
-        self._state_machine.transition_to(AppState.RECORDING)
-        self._event_bus.publish(RecordingStartedEvent())
-        self._schedule_cap_timer()
-        _logger.info("Streaming started.")
+        self._opening = _Opening()
 
     def _stop_streaming(self) -> None:
         self._stream_requested_at = datetime.now(UTC)
@@ -517,6 +593,7 @@ class RecordAndTranscribeUseCase:
         # pending (which would auto-stop the next run).
         self._cancel_cap_timer()
         self._streaming_active = False
+        self._opening = None
 
     def _on_stream_complete(
         self,
@@ -537,6 +614,8 @@ class RecordAndTranscribeUseCase:
                 lambda message: TranscriptionFailedEvent(error=message),
             )
             return
+        if self._state_machine.state == AppState.IDLE:
+            return  # it ended before the microphone sent any sound
         if result is None:
             self._state_machine.transition_to(AppState.IDLE)
             return

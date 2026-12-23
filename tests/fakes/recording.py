@@ -54,6 +54,9 @@ class FakeAudioRecorder(AudioRecorder):
     def is_recording(self) -> bool:
         return self._is_recording
 
+    def wait_for_sound(self, seconds: float) -> bool:
+        return True
+
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
 

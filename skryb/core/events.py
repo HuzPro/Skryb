@@ -47,6 +47,18 @@ class MicrophoneMissingEvent(DomainEvent):
 
 
 @dataclass(frozen=True)
+class MicrophoneLateEvent(DomainEvent):
+    """The microphone opened a second ago and still hasn't sent any sound."""
+
+
+@dataclass(frozen=True)
+class MicrophoneFailedEvent(DomainEvent):
+    """A recording ended because of the microphone; ``message`` tells the user why."""
+
+    message: str = ""
+
+
+@dataclass(frozen=True)
 class MicrophoneSilentEvent(DomainEvent):
     """The recording microphone has sent nothing but digital silence."""
 

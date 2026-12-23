@@ -141,6 +141,7 @@ from skryb.recording.audio_ducking import AudioDucking, core_audio_sessions
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.hot_plug import MicrophoneHotPlug
 from skryb.recording.input_devices import Microphones
+from skryb.recording.microphone_notices import MicrophoneNotices
 from skryb.recording.notice import Notice
 from skryb.recording.overlay import RecordingOverlay
 from skryb.recording.preferences import (
@@ -1529,7 +1530,7 @@ def build_app(
     # Re-scanning the hardware restarts PortAudio, which would cut off a
     # recording, so it waits until the app is idle.
     microphones = Microphones(
-        is_busy=lambda: state_machine.state != AppState.IDLE,
+        is_busy=lambda: state_machine.state != AppState.IDLE or recorder.is_recording(),
     )
     SilenceWatchdog(
         event_bus,
@@ -1845,6 +1846,7 @@ def build_app(
         retry=record_and_transcribe_use_case.retry_last_recording,
         open_history=functools.partial(show_page, "history"),
     )
+    MicrophoneNotices(event_bus, notice, gui_dispatcher.dispatch)
     history_pruner = HistoryPruner(
         paths.diagnostics_dir, functools.partial(history_retention_days, config),
     )

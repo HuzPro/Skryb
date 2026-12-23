@@ -111,13 +111,17 @@ class LiveStreamingController:
             self._reset()
         on_complete(result, error, audio)
 
-    def _consume_until_sentinel(self) -> TranscriptionResult:
+    def _consume_until_sentinel(self) -> TranscriptionResult | None:
+        heard = False
         while True:
             item = self._queue.get()
             if item is _SENTINEL:
                 break
+            heard = True
             update = self._session.feed(item)
             self._writer.emit(update.committed_text)
+        if not heard:
+            return None
         result = self._session.finalize()
         self._writer.emit(result.text)
         return result
