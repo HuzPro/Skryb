@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
-import { downloadLine } from "../components/models";
+import { downloadLine, timeLeft } from "../components/models";
 import { busiestHour, movedOnHeatmap, type WeekHour } from "../components/parts";
 import type { Download, HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
@@ -223,6 +223,13 @@ describe("a model that's downloading", () => {
     expect(downloadLine(download({ minutes_left: null }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB)");
     expect(downloadLine(download({ minutes_left: 3 }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB), about 3 minutes left");
     expect(downloadLine(download({ bytes_done: 61_500_000, bytes_total: 164_000_000 }))).toBe("Downloading, 38% (62 MB of 164 MB)");
+  });
+
+  it("promises no time once everything has arrived and is being unpacked", () => {
+    const arrived = { bytes_done: 4_080_000_000, minutes_left: 0 };
+    expect(downloadLine(download(arrived))).toBe("Downloaded, getting it ready");
+    expect(timeLeft(download(arrived))).toBe("");
+    expect(downloadLine(download({ ...arrived, state: "paused" }))).toBe("Paused at 100% (4.1 GB of 4.1 GB)");
   });
 
   it("names no size before it knows one", () => {

@@ -24,9 +24,9 @@ export function sizeSoFar({ bytes_done: done, bytes_total: total }: Download): s
   return `${size(done)} of ${size(total)}`;
 }
 
-/** ", about 3 minutes left", to go on a sentence about a running download; nothing until the core can tell. */
-export function timeLeft({ state, minutes_left: minutes }: Download): string {
-  if (state !== "downloading" || minutes == null) return "";
+/** ", about 3 minutes left", to go on a sentence about a running download; nothing until the core can tell, or once all has arrived. */
+export function timeLeft({ state, minutes_left: minutes, bytes_done: done, bytes_total: total }: Download): string {
+  if (state !== "downloading" || minutes == null || done >= total) return "";
   if (minutes < 1) return ", less than a minute left";
   const [count, unit] = minutes < 60 ? [minutes, "minute"] : [Math.round(minutes / 60), "hour"];
   return `, about ${count} ${unit}${count === 1 ? "" : "s"} left`;
@@ -35,6 +35,8 @@ export function timeLeft({ state, minutes_left: minutes }: Download): string {
 /** How far a running or paused download has got. */
 export function downloadLine(download: Download): string {
   if (!download.bytes_total) return download.state === "paused" ? "Paused" : "Downloading"; // its size comes with the first piece
+  // Checking and unpacking it takes from a few seconds to minutes, on a slow disk.
+  if (download.state === "downloading" && download.bytes_done >= download.bytes_total) return "Downloaded, getting it ready";
   const got = `${Math.round((download.bytes_done / download.bytes_total) * 100)}% (${sizeSoFar(download)})`;
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
