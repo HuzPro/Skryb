@@ -108,9 +108,9 @@ export function LevelMeter({ device }: { device: string }) {
         </div>
       ) : page ? (
         <OpenWindowsSettings page={page} className="ml-auto text-[12.5px]" />
-      ) : (
+      ) : state === "silent" ? (
         <span className="ml-auto text-[12.5px] text-muted-foreground">No sound</span>
-      )}
+      ) : null}
     </div>
   );
 }
