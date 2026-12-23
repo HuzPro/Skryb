@@ -765,7 +765,8 @@ def test_long_audio_is_cut_at_pauses_and_each_piece_drafted_on_its_own(engine, m
 
     engine.transcribe(AudioSegment(samples, 16000))
 
-    assert len(asked) == 3 and sum(asked) == 15
+    pieces = asked[:3]  # then what is heard across the cuts
+    assert len(pieces) == 3 and sum(pieces) == 15
 
 
 def test_hindi_is_cut_into_pieces_short_enough_for_its_longer_answers(engine, monkeypatch) -> None:
