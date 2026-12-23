@@ -271,13 +271,14 @@ function Shell() {
               ) : lost ? (
                 <ConnectionBanner onQuit={windowControls.close} />
               ) : null}
-              <ViewTransition key={pathname} name="page" update="none">
-                <main ref={main} className="@container min-h-0 flex-1 overflow-y-auto pb-[var(--save-bar-pad,0px)] [scrollbar-gutter:stable]">
-                  <Suspense fallback={null}>
+              {/* Outside the keyed page: a new boundary per page would show it empty for React's 300 ms while its code loads. */}
+              <Suspense fallback={null}>
+                <ViewTransition key={pathname} name="page" update="none">
+                  <main ref={main} className="@container min-h-0 flex-1 overflow-y-auto pb-[var(--save-bar-pad,0px)] [scrollbar-gutter:stable]">
                     <Outlet />
-                  </Suspense>
-                </main>
-              </ViewTransition>
+                  </main>
+                </ViewTransition>
+              </Suspense>
             </div>
             {setup ? null : <SaveBar />}
           </div>
