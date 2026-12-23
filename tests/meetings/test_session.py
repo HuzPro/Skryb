@@ -109,6 +109,7 @@ def test_with_the_microphone_off_only_the_speakers_are_recorded(tmp_path: Path) 
     assert not (session.folder / "me.flac").exists()
     assert models.voice_asked == 0
     assert {e.track for e in session.transcript.entries} == {"them"}
+    assert session.warning is None
 
 
 def test_every_clip_is_handed_the_people_and_terms_list(tmp_path: Path) -> None:

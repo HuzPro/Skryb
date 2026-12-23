@@ -187,8 +187,9 @@ class Session:
             self._pass_on_capture_news()
             if stopping:
                 break
-        for job in self._jobs("me", mine.flush(), mine):
-            self._inbox.put(("me", job))
+        if voice is not None:
+            for job in self._jobs("me", mine.flush(), mine):
+                self._inbox.put(("me", job))
 
     def _pass_on_capture_news(self) -> None:
         if self._capture.warning:
