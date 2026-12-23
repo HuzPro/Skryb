@@ -1046,6 +1046,34 @@ class TestBuildOutput:
 
         assert pasted == ["hello there"]
 
+    @patch("skryb.bootstrap._foreground_process", return_value="notepad.exe")
+    @patch("skryb.bootstrap.read_caret_context", return_value=NO_CONTEXT)
+    @patch("skryb.bootstrap.caps_lock_enabled", return_value=False)
+    @patch("skryb.bootstrap.Win32ClipboardWriter")
+    def test_a_text_with_a_dictionary_word_goes_out_before_the_disk_has_saved_how_often_the_rule_has_fired(
+        self, writer_cls: MagicMock, _caps_lock: MagicMock, _caret_context: MagicMock, _app: MagicMock, tmp_path: Path,
+    ) -> None:
+        dictionary = tmp_path / "dictionary.json"
+        dictionary.write_text(
+            '{"version": 2, "options": {}, "rules": [{"type": "literal", '
+            '"spoken": ["git hub"], "replacement": "GitHub"}]}',
+            encoding="utf-8",
+        )
+        disk_answers, saved, counts, dispatcher = threading.Event(), threading.Event(), MagicMock(), MagicMock()
+        counts.add.side_effect = lambda _rules: disk_answers.wait(60) and saved.set()
+        dispatcher.dispatch.side_effect = lambda action: action()
+        output = _build_output(OutputMode.CLIPBOARD_ONLY, dispatcher, dictionary, rule_counts=counts)
+        dictation = threading.Thread(target=output.output, args=("Zoë's shop is on git hub.",), daemon=True)
+
+        dictation.start()
+        dictation.join(10)
+        went_out = not dictation.is_alive()
+        disk_answers.set()
+
+        assert went_out
+        assert "is on GitHub." in writer_cls.return_value.set_text.call_args.args[0]
+        assert saved.wait(10)
+
     def test_should_wrap_inner_with_gui_thread_dispatcher(self):
         dispatcher = MagicMock()
 
