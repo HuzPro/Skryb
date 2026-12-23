@@ -244,6 +244,10 @@ jobs:
         name: Build settings window
         shell: pwsh
         run: ./scripts/build_ui.ps1
+      # Before the window is kept for later runs, which then skip all of this.
+      - if: steps.exe.outputs.cache-hit != 'true'
+        name: Run the window's tests
+        run: pnpm --dir ui test
       - if: steps.exe.outputs.cache-hit != 'true' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
