@@ -9,8 +9,8 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_EXCEPTION
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Callable, Iterable, Sequence
-from typing import Protocol, TypeVar
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import BinaryIO, Protocol, TypeVar
 
 from skryb.downloads.chunk_plan import plan_chunks
 from skryb.downloads.failure import disk_is_full
@@ -32,6 +32,8 @@ _CHUNK_BYTES = 32 * 1024 * 1024
 # How often what has arrived is put on disk and recorded, which is all a power cut can lose. As often, a download that
 # waits for the server reports that nothing new has come.
 _CHECKPOINT_SECONDS = 2.0
+# How soon a click on Pause or Cancel is noticed.
+_LOOK_SECONDS = 0.1
 _FSCTL_SET_SPARSE = 0x900C4
 _SIDECAR_BACKUP_SUFFIX = ".bak"
 # Servers and CDNs drop long connections now and then; each chunk resumes
@@ -94,31 +96,71 @@ class HttpClient(Protocol):
 
 @dataclass
 class _SharedDownloadState:
-    """Thread-safe mutable container for sidecar progress across chunk workers."""
+    """What the chunk workers share: the file they write into, and the record of what has arrived in it."""
 
     sidecar: Sidecar
+    part_path: Path
+    on_progress: Callable[[int], None]
+    cancel_event: threading.Event
+    pause_event: threading.Event
+    closed: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    _file: BinaryIO | None = None
 
-    def update_chunk(self, index: int, bytes_done: int) -> None:
+    def is_over(self) -> bool:
+        return self.closed.is_set() or self.cancel_event.is_set() or self.pause_event.is_set()
+
+    def take(self, index: int, piece: bytes) -> bool:
+        """Write and count what comes next in a chunk. False once the download is over: then nothing gets in any more."""
         with self.lock:
-            self.sidecar = self.sidecar.with_chunk_progress(
-                index=index, bytes_done=bytes_done
-            )
+            if self.is_over():
+                return False
+            chunk = self._chunk(index)
+            try:
+                self._write(chunk.start + chunk.bytes_done, piece)
+            except OSError:
+                self._let_go_of_the_file()  # the next try opens it anew: its drive can be back by then
+                raise
+            self.sidecar = self.sidecar.with_chunk_progress(index=index, bytes_done=chunk.bytes_done + len(piece))
+            self.on_progress(len(piece))
+            return True
 
-    def checkpoint(self, part_path: Path, meta_path: Path) -> None:
+    def close(self) -> None:
+        """For good, whereas the click on Pause is forgotten with the one on Resume."""
+        with self.lock:
+            self.closed.set()
+            self._let_go_of_the_file()
+
+    def _write(self, at: int, piece: bytes) -> None:
+        if self._file is None:
+            self._file = open(self.part_path, "r+b")
+        self._file.seek(at)
+        self._file.write(piece)
+        self._file.flush()
+
+    def _let_go_of_the_file(self) -> None:
+        if self._file is not None:
+            with contextlib.suppress(OSError):  # about a piece it couldn't write, which hasn't been counted
+                self._file.close()
+            self._file = None
+
+    def checkpoint(self, meta_path: Path) -> None:
         """Record what has arrived, once those bytes are on disk."""
         with self.lock:
             arrived = self.sidecar
-        with open(part_path, "r+b") as fd:
+        with open(self.part_path, "r+b") as fd:
             os.fsync(fd.fileno())
         try:
             arrived.save(meta_path)
         except OSError as exc:  # a virus scanner can have it open; the next one replaces it
-            _logger.warning("The progress of %s wasn't recorded: %s", part_path.name, exc)
+            _logger.warning("The progress of %s wasn't recorded: %s", self.part_path.name, exc)
 
     def chunk(self, index: int) -> ChunkState:
         with self.lock:
-            return next(c for c in self.sidecar.chunks if c.index == index)
+            return self._chunk(index)
+
+    def _chunk(self, index: int) -> ChunkState:
+        return next(c for c in self.sidecar.chunks if c.index == index)
 
 
 def _pieces_of(target: Path) -> tuple[Path, Path]:
@@ -156,10 +198,25 @@ def _create_part_file(part_path: Path, size: int) -> None:
             )
 
 
-def _still_running(futures: Sequence[Future[_T]]) -> bool:
-    """Wait for the next checkpoint; false once every range is in or one of them failed."""
-    done, waiting = wait(futures, timeout=_CHECKPOINT_SECONDS, return_when=FIRST_EXCEPTION)
-    return bool(waiting) and not any(future.exception() for future in done)
+def _each_checkpoint(
+    futures: Sequence[Future[_T]], cancel_event: threading.Event, pause_event: threading.Event,
+) -> Iterator[None]:
+    """One round for every two seconds until all *futures* are done or one has failed. A stop ends it at once.
+
+    A thread that waits for a silent server can't be told to stop: on Windows its read goes on until its time is up, even
+    when another thread shuts the connection down. So nobody waits for that thread. It finds the download over when it
+    wakes up, and closes its connection.
+    """
+    began = time.monotonic()
+    while True:
+        rest = max(0.0, began + _CHECKPOINT_SECONDS - time.monotonic())
+        done, waiting = wait(futures, timeout=min(rest, _LOOK_SECONDS), return_when=FIRST_EXCEPTION)
+        if not waiting or any(future.exception() for future in done):
+            return
+        _stop_if_asked(cancel_event, pause_event)
+        if time.monotonic() - began >= _CHECKPOINT_SECONDS:
+            yield
+            began = time.monotonic()
 
 
 class ChunkedFileDownloader:
@@ -190,8 +247,8 @@ class ChunkedFileDownloader:
         part_path, meta_path = _pieces_of(plan.target)
         plan.target.parent.mkdir(parents=True, exist_ok=True)
 
-        head = self._reporting_the_wait(
-            lambda: self._retrying(lambda: self._http.head(plan.url), plan.url, cancel_event), on_progress,
+        head = self._answer(
+            lambda: self._http.head(plan.url), plan.url, cancel_event, pause_event, meanwhile=lambda: on_progress(0),
         )
         sidecar = self._load_or_create_sidecar(
             meta_path=meta_path,
@@ -220,32 +277,40 @@ class ChunkedFileDownloader:
             self._download_single_connection(
                 plan=plan,
                 part_path=part_path,
-                meta_path=meta_path,
                 on_progress=on_progress,
                 cancel_event=cancel_event,
+                pause_event=pause_event,
             )
 
         self._finalize(plan, part_path, meta_path, functools.partial(_stop_if_asked, cancel_event, pause_event))
 
-    def _retrying(
-        self, call: Callable[[], _T], url: str, cancel_event: threading.Event,
+    def _answer(
+        self, call: Callable[[], _T], url: str, cancel_event: threading.Event, pause_event: threading.Event,
+        meanwhile: Callable[[], None] = lambda: None,
     ) -> _T:
+        """What the server answers to *call*, unless the download is to stop before it does."""
+        over = threading.Event()
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            answer = pool.submit(self._retrying, call, url, over)
+            for _ in _each_checkpoint([answer], cancel_event, pause_event):
+                meanwhile()
+            return answer.result()
+        finally:
+            over.set()
+            pool.shutdown(wait=False)
+
+    def _retrying(self, call: Callable[[], _T], url: str, over: threading.Event) -> _T:
         for delay in self._retry_delays:
             try:
                 return call()
             except Exception as exc:
+                if over.is_set():
+                    raise
                 _logger.warning("Request to %s failed, retrying in %ss: %s", url, delay, exc)
-            if cancel_event.wait(delay):
-                raise FileDownloadError("Cancelled")
+            if over.wait(delay):
+                raise FileDownloadError("Stopped")
         return call()
-
-    @staticmethod
-    def _reporting_the_wait(call: Callable[[], _T], on_progress: Callable[[int], None]) -> _T:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            answer = pool.submit(call)
-            while _still_running([answer]):
-                on_progress(0)
-            return answer.result()
 
     # ------------------------------------------------------------------
     # Sidecar handling
@@ -323,30 +388,24 @@ class ChunkedFileDownloader:
         pause_event: threading.Event,
     ) -> Sidecar:
         _create_part_file(part_path, sidecar.content_length)
-        shared = _SharedDownloadState(sidecar=sidecar)
+        shared = _SharedDownloadState(sidecar, part_path, on_progress, cancel_event, pause_event)
         if sidecar.bytes_done:
             on_progress(sidecar.bytes_done)
 
-        workers = min(len(sidecar.chunks), self._n_chunks)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                pool.submit(
-                    self._download_one_chunk,
-                    chunk, plan, part_path,
-                    shared, on_progress, cancel_event, pause_event,
-                )
-                for chunk in sidecar.chunks
-            ]
-            try:
-                while _still_running(futures):
-                    shared.checkpoint(part_path, meta_path)
-                    on_progress(0)
-            finally:
-                pool.shutdown(cancel_futures=True)
-        shared.checkpoint(part_path, meta_path)
+        pool = ThreadPoolExecutor(max_workers=min(len(sidecar.chunks), self._n_chunks))
+        try:
+            futures = [pool.submit(self._download_one_chunk, chunk, plan.url, shared) for chunk in sidecar.chunks]
+            for _ in _each_checkpoint(futures, cancel_event, pause_event):
+                shared.checkpoint(meta_path)
+                on_progress(0)
+        finally:
+            shared.close()
+            pool.shutdown(wait=False, cancel_futures=True)
+            if not cancel_event.is_set():  # a model is deleted now, and an update can go on from the record before
+                shared.checkpoint(meta_path)
 
         for future in futures:
-            failure = None if future.cancelled() else future.exception()
+            failure = future.exception() if future.done() and not future.cancelled() else None
             if failure is not None:
                 if disk_is_full(failure):
                     raise failure
@@ -355,33 +414,21 @@ class ChunkedFileDownloader:
         _stop_if_asked(cancel_event, pause_event)
         return shared.sidecar
 
-    def _download_one_chunk(
-        self,
-        chunk: ChunkState,
-        plan: FileDownloadPlan,
-        part_path: Path,
-        shared: _SharedDownloadState,
-        on_progress: Callable[[int], None],
-        cancel_event: threading.Event,
-        pause_event: threading.Event,
-    ) -> None:
+    def _download_one_chunk(self, chunk: ChunkState, url: str, shared: _SharedDownloadState) -> None:
         delays = iter(self._retry_delays)
         while True:
             current = shared.chunk(chunk.index)
-            if current.is_complete or cancel_event.is_set() or pause_event.is_set():
+            if current.is_complete or shared.is_over():
                 return
             failure: Exception | None = None
             try:
-                self._stream_chunk(
-                    current, plan, part_path,
-                    shared, on_progress, cancel_event, pause_event,
-                )
+                self._stream_chunk(current, url, shared)
             except Exception as exc:
                 if disk_is_full(exc):  # waiting makes no room
                     raise
                 failure = exc
             after = shared.chunk(chunk.index)
-            if after.is_complete or cancel_event.is_set() or pause_event.is_set():
+            if after.is_complete or shared.is_over():
                 return
             if after.bytes_done > current.bytes_done:
                 delays = iter(self._retry_delays)
@@ -392,68 +439,22 @@ class ChunkedFileDownloader:
                 )
             _logger.warning(
                 "Chunk %d of %s stopped at %d/%d bytes, retrying in %ss: %s",
-                chunk.index, plan.url, after.bytes_done, after.length, delay,
+                chunk.index, url, after.bytes_done, after.length, delay,
                 failure or "stream ended early",
             )
-            if cancel_event.wait(delay):
+            if shared.closed.wait(delay):
                 return
 
-    def _stream_chunk(
-        self,
-        chunk: ChunkState,
-        plan: FileDownloadPlan,
-        part_path: Path,
-        shared: _SharedDownloadState,
-        on_progress: Callable[[int], None],
-        cancel_event: threading.Event,
-        pause_event: threading.Event,
-    ) -> None:
-        stream = self._http.stream_range(
-            plan.url, chunk.start + chunk.bytes_done, chunk.end
-        )
+    def _stream_chunk(self, chunk: ChunkState, url: str, shared: _SharedDownloadState) -> None:
+        stream = self._http.stream_range(url, chunk.start + chunk.bytes_done, chunk.end)
         try:
-            self._stream_into_part(
-                stream=stream,
-                chunk=chunk,
-                part_path=part_path,
-                shared=shared,
-                on_progress=on_progress,
-                cancel_event=cancel_event,
-                pause_event=pause_event,
-            )
+            for piece in stream:
+                if piece and not shared.take(chunk.index, piece):
+                    return
         finally:
             close = getattr(stream, "close", None)
             if callable(close):
                 close()
-
-    @staticmethod
-    def _stream_into_part(
-        *,
-        stream: Iterable[bytes],
-        chunk: ChunkState,
-        part_path: Path,
-        shared: "_SharedDownloadState",
-        on_progress: Callable[[int], None],
-        cancel_event: threading.Event,
-        pause_event: threading.Event,
-    ) -> None:
-        cursor = chunk.start + chunk.bytes_done
-        bytes_in_chunk = chunk.bytes_done
-        with open(part_path, "r+b") as fd:
-            for piece in stream:
-                if not piece:
-                    continue
-                if cancel_event.is_set():
-                    return
-                fd.seek(cursor)
-                fd.write(piece)
-                fd.flush()
-                cursor += len(piece)
-                bytes_in_chunk += len(piece)
-                shared.update_chunk(chunk.index, bytes_in_chunk)
-                on_progress(len(piece))
-                if pause_event.is_set():
-                    return
 
     # ------------------------------------------------------------------
     # Single-connection fallback
@@ -463,11 +464,11 @@ class ChunkedFileDownloader:
         self,
         plan: FileDownloadPlan,
         part_path: Path,
-        meta_path: Path,
         on_progress: Callable[[int], None],
         cancel_event: threading.Event,
+        pause_event: threading.Event,
     ) -> None:
-        data = self._retrying(lambda: self._http.get_full(plan.url), plan.url, cancel_event)
+        data = self._answer(lambda: self._http.get_full(plan.url), plan.url, cancel_event, pause_event)
         part_path.write_bytes(data)
         on_progress(len(data))
 

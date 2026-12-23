@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import numpy
 import sounddevice
@@ -228,6 +230,26 @@ def prepare_the_machine() -> None:
 def write_registry(root: int, path: str, name: str, value: str) -> None:
     with winreg.CreateKey(root, path) as key:
         winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+
+
+def _output_of(*command: str) -> str:
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+@contextmanager
+def a_silent_server_for(address: str) -> Iterator[None]:
+    """Meanwhile this machine is the one the file comes from. It takes every call and never says a word."""
+    host = urlsplit(_output_of("curl.exe", "--silent", "--head", "--output", "NUL", "--write-out", "%{redirect_url}", address)).hostname
+    hosts = Path(os.environ["WINDIR"]) / "System32/drivers/etc/hosts"
+    before = hosts.read_text()
+    with socket.create_server(("127.0.0.1", 443)):
+        hosts.write_text(f"{before}\n127.0.0.1 {host}\n")
+        _output_of("ipconfig", "/flushdns")
+        try:
+            yield
+        finally:
+            hosts.write_text(before)
+            _output_of("ipconfig", "/flushdns")
 
 
 def microphone_for_apps(answer: str) -> None:

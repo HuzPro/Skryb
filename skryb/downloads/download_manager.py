@@ -198,7 +198,7 @@ class DownloadManager:
         with self._lock:
             for active in self._jobs.values():
                 active.pause_event.set()
-        # ``wait=False`` so a stuck HTTP read in a worker thread cannot
+        # ``wait=False`` so a worker that is making a model ready cannot
         # block the caller (typically the tray-quit handler). The
         # process is about to ``os._exit`` anyway, which terminates any
         # surviving worker thread along with everything else.
