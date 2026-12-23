@@ -286,7 +286,7 @@ def _read_wav(path: str) -> np.ndarray:
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", text.lower())
+    return re.findall(r"[\w']+", text.lower())
 
 
 def _word_errors(reference: str, hypothesis: str) -> int:

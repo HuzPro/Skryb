@@ -19,6 +19,7 @@ ENGINES = {
     "parakeet": ("npk_cuda.dll", ["../engine/kernels.hip", "pk_kernels.hip", "engine.hip"]),
     "diar": ("nd_cuda.dll", ["../engine/kernels.hip", "nd_kernels.hip", "engine.hip"]),
 }
+OPTIONS = ["-x", "cu", "-O3", "-std=c++20", "-shared", "-cudart", "static", "--threads", "0"]
 ARCHS = ["-gencode=arch=compute_61,code=sm_61", "-gencode=arch=compute_75,code=sm_75",
          "-gencode=arch=compute_86,code=sm_86", "-gencode=arch=compute_89,code=sm_89",
          "-gencode=arch=compute_120,code=sm_120", "-gencode=arch=compute_120,code=compute_120"]
@@ -54,8 +55,7 @@ def main() -> None:
         (folder / "build").mkdir(exist_ok=True)
         # /MT: the static CUDA runtime is built against the static C runtime.
         builds[f"native/{name}/build/{dll}"] = subprocess.Popen(
-            [str(nvcc), "-x", "cu", "-O3", "-std=c++20", "-shared", "-cudart", "static", "--threads", "0", *ARCHS,
-             "-Xcompiler", "/EHsc /MT", "-o", f"build/{dll}", *sources],
+            [str(nvcc), *OPTIONS, *ARCHS, "-Xcompiler", "/EHsc /MT", "-o", f"build/{dll}", *sources],
             cwd=folder, env=env)
     failed = [dll for dll, build in builds.items() if build.wait() != 0]
     if failed:

@@ -440,6 +440,35 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # scripts/check_nvidia.ipynb as far as it goes without a card, with what Google Colab has: two processor cores and these
+  # packages. Then the same for the chips of RTX 30 and 40 cards.
+  nvidia-check:
+    name: NVIDIA check without a card
+    if: github.event_name == 'workflow_dispatch' && !inputs.release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: |
+          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 14
+          pip install numpy==2.4.6 huggingface_hub==1.33.0 tokenizers==0.23.3 sentencepiece==0.2.3 soundfile==0.14.0 pyarrow==23.0.1 zstandard==0.26.0
+      - name: Says that there is no card
+        run: |
+          python scripts/check_nvidia.py --work work > said.txt && exit 1
+          cat said.txt
+          grep -q "There is no NVIDIA card" said.txt
+      - run: taskset -c 0,1 python -u scripts/check_nvidia.py --work work --without-card
+      - run: python -u scripts/check_nvidia.py --work work --without-card --chips sm_86,sm_89
+      - name: Fetches and packs Jais-ASR, 11.5 GB, in the room of the other models
+        run: |
+          rm -rf work/models
+          python -u scripts/check_nvidia.py --work work --models work/models --engines work/engines --part "model jais"
+          cat "work/engines/model jais.jsonl"
+      - if: always()
+        run: tail -n 40 work/engines/*.log
+
   installer:
     name: Build installer
     needs: [ui, rocm, cuda]
