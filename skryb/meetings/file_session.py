@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from skryb.core.exceptions import ModelReloadError
 from skryb.downloads.failure import in_words
 from skryb.meetings.capture import RATE
 from skryb.meetings.media_file import MediaFileError, decode_pieces
@@ -62,6 +63,7 @@ class FileSession:
         self._published: tuple[str, float | None] = ("", None)
         self._models = models
         self._lines = LineWriter(models, people, self.transcript)
+        self._written = 0
         self._on_done = on_done
         self._decode = decode
         # Read ahead of the transcription, so the first line doesn't wait for the end of the file.
@@ -181,18 +183,46 @@ class FileSession:
         )
         while piece is not None:
             sound.append(piece)
-            following = self._pieces.get()
+            following = self._next_piece()
             segments = segmenter.push(labeller.push(piece, last=following is None))
             if following is None:
                 segments += segmenter.flush()
             for segment, audio in zip(segments, sound.cut(segments, segmenter.needed_since), strict=True):
                 if self._cancel.is_set():
                     return
-                self._lines.write("them", segment, audio)
-                done = segment.end / self._read_seconds * self._read_share
-                self._set_status("Transcribing", progress=round(min(1.0, max(done, self.progress or 0.0)), 3))
+                self._lines.add("them", segment, audio)
+                self._catch_up(leave=self._ahead())
             piece = following
-        self._lines.finish()
+        self._write_lines()
         if self._read_error is not None:
             raise self._read_error
-        self._set_status("Transcribing", progress=1.0)
+        if not self._cancel.is_set():
+            self._set_status("Transcribing", progress=1.0)
+
+    def _ahead(self) -> int:
+        """How many lines may wait behind the one that is written, for a model that then writes several at once. None
+        at first and few for a while, so that the first texts show as soon as they would one by one."""
+        return min(2 * self._written, self._models.lines_ahead())
+
+    def _next_piece(self) -> np.ndarray | None:
+        """The next piece of the sound. While it is still being read, the lines that wait are written."""
+        while self._pieces.empty() and self._lines.waiting and not self._cancel.is_set():
+            if not self._catch_up(leave=self._lines.waiting - 1):
+                break
+        return self._pieces.get()
+
+    def _catch_up(self, leave: int) -> bool:
+        """Write the lines that wait, but for the last *leave*. Whether the model was there for them; if not, they go on waiting."""
+        try:
+            self._write_lines(leave)
+        except ModelReloadError as exc:
+            _log.warning("%d lines wait for the model: %s", self._lines.waiting, exc)
+            return False
+        return True
+
+    def _write_lines(self, leave: int = 0) -> None:
+        while self._lines.waiting > leave and not self._cancel.is_set():
+            segment = self._lines.write_next(self._ahead())
+            self._written += 1
+            done = segment.end / self._read_seconds * self._read_share
+            self._set_status("Transcribing", progress=round(min(1.0, max(done, self.progress or 0.0)), 3))

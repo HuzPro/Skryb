@@ -9,6 +9,7 @@ built once from the downloaded snapshot, inside the snapshot it came from
 from __future__ import annotations
 
 import ctypes
+import itertools
 import json
 import logging
 import math
@@ -16,6 +17,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,6 +32,7 @@ from skryb.transcription.roman_urdu import romanize
 if TYPE_CHECKING:
     import numpy as np
 
+    from skryb.transcription.qwen3_asr_prompt import ExpectedLine
     from skryb.transcription.work_ahead import TextSoFar
 
 
@@ -52,6 +55,8 @@ QUESTION_THRESHOLD = 0.3
 CUE_QUESTION_THRESHOLD = 0.12
 COMMA_DEMOTION_THRESHOLD = 0.4
 CONJUNCTION_COMMA_THRESHOLD = 0.3
+# What qasr_line_begin and qasr_line_next answer besides a count.
+_FAILED, _LINE_ALONE = -1, -2
 _LONG_CLIP_SECONDS = 45
 _LONG_CLIP_PIECE_SECONDS = 30
 QUESTION_MARKS = {"ar": "؟"}
@@ -256,9 +261,24 @@ def _decode_json_bytes(raw: bytes) -> object:
     return json.loads(raw.decode("utf-8"))
 
 
+def _line_key(audio: AudioSegment, context: str | None, language: str | None) -> tuple[object, ...]:
+    return id(audio.data), context, language
+
+
 def packed_model_path(snapshot: Path) -> Path:
     """Where the packed engine file for *snapshot* lives."""
     return snapshot / _PACK_DIRECTORY_NAME / _PACK_FILENAME
+
+
+@dataclass(eq=False)
+class _Line:
+    """A line of a finished recording that will be asked for soon."""
+
+    audio: AudioSegment
+    context: str | None
+    language: str | None
+    alone: bool = False  # the engine can't write it beside others
+    result: TranscriptionResult | None = None
 
 
 class NativeQwen3AsrAdapter(NativeGpuEngine):
@@ -266,6 +286,8 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
 
     # Quick enough to read a recording again at every pause while it is being made.
     works_ahead = True
+    # The engine writes eight lines at once. With twice as many known, another takes the place of a short one right away.
+    lines_ahead = 15
     _expected_pack_magic: bytes | None = b"QASR0002"
 
     def __init__(
@@ -283,6 +305,9 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         self._token_cache: dict[str, tuple[int, ...]] = {}
         self._last_question_probability: float | None = None
         self._warned_unprompted = False
+        self._expected: dict[tuple[object, ...], _Line] = {}
+        self._under_way: dict[int, _Line] = {}  # in the engine, by the number it knows them by
+        self._line_numbers = itertools.count()
 
     @property
     def uses_native_host_preload(self) -> bool:
@@ -367,9 +392,12 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         if not hasattr(lib, "qasr_transcribe_prompted"):
             self._warn_unprompted_once()
             return self.transcribe(audio)
-        import numpy as np
-
-        prefix, suffix = (np.array(self._token_ids(text), np.int32) for text in self._prompt(context, language))
+        line = self._expected.get(_line_key(audio, context, language))
+        if line is not None and not line.alone:
+            self._write_beside_others(line, None if so_far is None else so_far.drop)
+            if line.result is not None:
+                return line.result
+        prefix, suffix = self._prompt_ids(context, language)
         ints = ctypes.POINTER(ctypes.c_int)
         if so_far is not None and hasattr(lib, "qasr_transcribe_guess"):
             return self._read_pieces(
@@ -384,6 +412,71 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
             ),
             language,
         )
+
+    def expect(self, lines: Sequence[ExpectedLine]) -> None:
+        """The lines ``transcribe_prompted`` is called for next, which are written beside the first of them.
+
+        Lines of the last call that aren't among them are forgotten. With none, their graphics memory goes back.
+        """
+        known = self._expected
+        self._expected = {_line_key(*line): known.get(_line_key(*line)) or _Line(*line) for line in lines}
+        if not lines and self._handle is not None and hasattr(self._lib, "qasr_lines_free"):
+            self._lib.qasr_lines_free(self._handle)
+            self._under_way.clear()
+
+    def _write_beside_others(self, line: _Line, drop: ctypes.c_int | None) -> None:
+        """Go on with all lines under way until *line* is written, *drop* is set or *line* turns out to need the engine alone."""
+        number = ctypes.c_int()
+        while line.result is None:
+            self._begin_lines(drop)
+            if line not in self._under_way.values():
+                return
+            length = self._lib.qasr_line_next(
+                self._handle, None if drop is None else ctypes.byref(drop), ctypes.byref(number), self._text, _TEXT_BUFFER_BYTES,
+            )
+            if number.value < 0 and length >= 0:
+                return
+            ended = self._under_way.pop(number.value, line)
+            if length == _LINE_ALONE:
+                ended.alone = True
+            else:
+                ended.result = self._decoded(lambda: length, ended.language)
+
+    def _begin_lines(self, drop: ctypes.c_int | None) -> None:
+        """Hand the engine as many of the expected lines as it takes."""
+        if len(self._expected) < 2 or not hasattr(self._lib, "qasr_line_begin"):
+            return
+        for line in self._expected.values():
+            if line.alone or line.result is not None or line in self._under_way.values():
+                continue
+            if (drop is not None and drop.value) or not self._begun(line):
+                return
+
+    def _begun(self, line: _Line) -> bool:
+        """Whether the engine took *line* in or never will. It has no place for it while eight others are under way."""
+        import numpy as np
+
+        samples = np.ascontiguousarray(line.audio.data, dtype=np.float32)
+        line.alone = samples.size > _LONG_CLIP_SECONDS * _SAMPLE_RATE
+        if line.alone:
+            return True
+        prefix, suffix = self._prompt_ids(line.context, line.language)
+        number, ints, error = next(self._line_numbers), ctypes.POINTER(ctypes.c_int), ctypes.create_string_buffer(_ERROR_BUFFER_BYTES)
+        answer = self._lib.qasr_line_begin(
+            self._handle, number, samples.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), samples.size,
+            prefix.ctypes.data_as(ints), prefix.size, suffix.ctypes.data_as(ints), suffix.size, error, _ERROR_BUFFER_BYTES,
+        )
+        if answer == _FAILED:
+            raise GpuEngineError(f"Qwen3-ASR stopped with an error. {error.value.decode(errors='replace')}")
+        if answer > 0:
+            self._under_way[number] = line
+        line.alone = answer == _LINE_ALONE
+        return answer != 0
+
+    def _prompt_ids(self, context: str | None, language: str | None) -> list[np.ndarray]:
+        import numpy as np
+
+        return [np.array(self._token_ids(text), np.int32) for text in self._prompt(context, language)]
 
     def _read_again(
         self, piece: np.ndarray, at: int, prefix: np.ndarray, suffix: np.ndarray, language: str | None, so_far: TextSoFar,
@@ -578,6 +671,7 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         )
 
     def _free(self, handle: int) -> None:
+        self._under_way.clear()  # they are begun again when the model is back
         self._lib.qasr_free(handle)
 
     def _pack_snapshot(self, packed: Path) -> None:
@@ -620,6 +714,17 @@ def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int, ints, ctypes.c_int, ints, ctypes.c_int,
             ints, ints, ctypes.c_int, ints, ctypes.c_char_p, ctypes.c_int,
         ]
+    if hasattr(lib, "qasr_line_begin"):
+        ints = ctypes.POINTER(ctypes.c_int)
+        lib.qasr_line_begin.restype = ctypes.c_int
+        lib.qasr_line_begin.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_int, ints, ctypes.c_int, ints, ctypes.c_int,
+            ctypes.c_char_p, ctypes.c_int,
+        ]
+        lib.qasr_line_next.restype = ctypes.c_int
+        lib.qasr_line_next.argtypes = [ctypes.c_void_p, ints, ints, ctypes.c_char_p, ctypes.c_int]
+        lib.qasr_lines_free.restype = None
+        lib.qasr_lines_free.argtypes = [ctypes.c_void_p]
     lib.qasr_stats.restype = ctypes.c_char_p
     lib.qasr_stats.argtypes = [ctypes.c_void_p]
     if hasattr(lib, "qasr_question_probability"):

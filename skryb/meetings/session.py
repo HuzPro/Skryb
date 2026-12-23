@@ -1,9 +1,11 @@
 """One recorded meeting: capture, cut into utterances, transcribe, label, save as it goes."""
 
+import itertools
 import logging
 import queue
 import threading
 from collections import deque
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -42,6 +44,8 @@ class MeetingCapture(Protocol):
 class Models(Protocol):
     def voice_detector(self) -> Labeller: ...
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]: ...
+    def lines_ahead(self) -> int: ...
+    def expect(self, lines: Sequence[np.ndarray]) -> None: ...
     def transcribe(self, audio: np.ndarray, context: str | None) -> str: ...
     def release(self) -> None: ...
 
@@ -100,21 +104,34 @@ class LineWriter:
         self._transcript = transcript
         self._waiting: deque[Job] = deque()
 
-    def write(self, track: str, segment: Segment, audio: np.ndarray) -> None:
+    @property
+    def waiting(self) -> int:
+        return len(self._waiting)
+
+    def add(self, track: str, segment: Segment, audio: np.ndarray) -> None:
         if len(audio):
             self._waiting.append((track, segment, audio))
+
+    def write(self, track: str, segment: Segment, audio: np.ndarray) -> None:
+        self.add(track, segment, audio)
         try:
             self.finish()
         except ModelReloadError as exc:
-            _log.warning("%d lines wait for the model: %s", len(self._waiting), exc)
+            _log.warning("%d lines wait for the model: %s", self.waiting, exc)
 
     def finish(self) -> None:
         """Write every line that still waits. Raises when the model isn't there for them."""
         while self._waiting:
-            track, segment, audio = self._waiting[0]
-            context = asr_context(self._people, dict(self._transcript.names))
-            self._transcript.add(track, segment, self._models.transcribe(audio, context))
-            self._waiting.popleft()
+            self.write_next()
+
+    def write_next(self, ahead: int = 0) -> Segment:
+        """Write the line that has waited longest, while the model is told of up to *ahead* lines behind it."""
+        track, segment, audio = self._waiting[0]
+        self._models.expect([audio for _, _, audio in itertools.islice(self._waiting, 1, 1 + ahead)])
+        context = asr_context(self._people, dict(self._transcript.names))
+        self._transcript.add(track, segment, self._models.transcribe(audio, context))
+        self._waiting.popleft()
+        return segment
 
 
 class Session:

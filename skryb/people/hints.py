@@ -14,7 +14,7 @@ from typing import Protocol, cast, runtime_checkable
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
-from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber
+from skryb.transcription.qwen3_asr_prompt import LinesTranscriber, PromptedTranscriber
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.work_ahead import TextSoFar
 
@@ -70,13 +70,23 @@ def transcribe_with_hint(
     transcribe = engine.transcribe_prompted
     if so_far is not None:
         transcribe = functools.partial(transcribe, so_far=so_far)
-    if hint is None or audio.duration_seconds < MIN_HINT_SECONDS:
-        return transcribe(audio, None, language)
+    hint = _hint_for(audio, hint)
     result = transcribe(audio, hint, language)
-    if not echoes_hint(result.text, hint):
+    if hint is None or not echoes_hint(result.text, hint):
         return result
     _logger.warning("The transcript read the names hint back; transcribing the clip again without it.")
     return transcribe(audio, None, language)
+
+
+def expect_with_hint(
+    engine: LinesTranscriber, lines: Sequence[AudioSegment], hint: str | None, language: str | None,
+) -> None:
+    """The lines ``transcribe_with_hint`` is called for next, so that *engine* can work on several at once."""
+    engine.expect([(line, _hint_for(line, hint), language) for line in lines])
+
+
+def _hint_for(audio: AudioSegment, hint: str | None) -> str | None:
+    return None if audio.duration_seconds < MIN_HINT_SECONDS else hint
 
 
 def transcribe_with_terms(

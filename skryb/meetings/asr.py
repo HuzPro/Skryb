@@ -13,7 +13,7 @@ import ctypes
 import importlib.util
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -29,7 +29,7 @@ from skryb.meetings.models import (
     DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES,
     Diarizer, KeptUrduModel, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
 )
-from skryb.people.hints import transcribe_with_hint
+from skryb.people.hints import expect_with_hint, transcribe_with_hint
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_registry import EngineRegistry, EngineSpec
@@ -40,7 +40,7 @@ from skryb.transcription.intel_npu import has_intel_npu
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.model_info import get_model_info
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, native_diarizer_dll
-from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber
+from skryb.transcription.qwen3_asr_prompt import LinesTranscriber, PromptedTranscriber
 from skryb.transcription.roman_urdu import romanize, urdu_spelling
 from skryb.transcription.work_ahead import TextSoFar
 
@@ -133,6 +133,8 @@ class MeetingModels:
         self._kept_urdu = kept_urdu
         self._finished = False
         self._own: TranscriptionEngine | None = None
+        self._expected: Sequence[np.ndarray] = ()
+        self._several_at: LinesTranscriber | None = None  # the engine that has written several lines at once
         self._diarizer: Labeller | None = None
         self._roman_urdu: RomanUrduAsr | NpuRomanUrduAsr | None = None
 
@@ -179,6 +181,16 @@ class MeetingModels:
             _logger.warning("The diarizer didn't load on the processor, so speakers are not told apart", exc_info=True)
             return None
 
+    def lines_ahead(self) -> int:
+        """How many lines of a file to know behind the one it is asked for: its engine then writes several at once."""
+        if self._urdu:  # few of them reach that engine
+            return 0
+        return getattr(self._own or self._dictation_engine(), "lines_ahead", 0)
+
+    def expect(self, lines: Sequence[np.ndarray]) -> None:
+        """The lines that follow the next one ``transcribe`` is called for."""
+        self._expected = lines
+
     def transcribe(self, audio: np.ndarray, context: str | None) -> str:
         audio = np.ascontiguousarray(audio, dtype=np.float32)
         if self._urdu:
@@ -194,25 +206,29 @@ class MeetingModels:
         return text
 
     def _transcribe_primary(self, audio: np.ndarray, context: str | None) -> str:
-        clip, so_far = AudioSegment(audio, RATE), TextSoFar()
+        lines = [AudioSegment(np.ascontiguousarray(line, dtype=np.float32), RATE) for line in (audio, *self._expected)]
+        so_far = TextSoFar()
         while True:
             with self._turn() as so_far.drop:
                 engine = self._dictation_engine()
                 if not self._can_borrow(engine):
                     break
-                text = self._write(engine, clip, context, so_far)
+                text = self._write_first(engine, lines, context, so_far)
             if text is not None:
                 return text
         # If dictation switches to Qwen3-ASR mid-meeting, the meeting keeps its own copy until it ends.
-        return self._write(self._own_engine(), clip, context, TextSoFar()) or ""
+        return self._write_first(self._own_engine(), lines, context, TextSoFar()) or ""
 
-    def _write(
-        self, engine: PromptedTranscriber, clip: AudioSegment, context: str | None, so_far: TextSoFar,
+    def _write_first(
+        self, engine: PromptedTranscriber, lines: list[AudioSegment], context: str | None, so_far: TextSoFar,
     ) -> str | None:
-        """The text of *clip*; None when the engine let a dictation go first and has to be asked again."""
+        """The text of the first of *lines*; None when the engine let a dictation go first and has to be asked again."""
+        if getattr(engine, "lines_ahead", 0):
+            expect_with_hint(engine, lines, context, self._asr_language)
+            self._several_at = engine if len(lines) > 1 else self._several_at
         if not getattr(engine, "works_ahead", False):
-            return transcribe_with_hint(engine, clip, context, self._asr_language).text
-        text = transcribe_with_hint(engine, clip, context, self._asr_language, so_far).text
+            return transcribe_with_hint(engine, lines[0], context, self._asr_language).text
+        text = transcribe_with_hint(engine, lines[0], context, self._asr_language, so_far).text
         return None if so_far.drop.value else text
 
     def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:
@@ -237,6 +253,10 @@ class MeetingModels:
         elif self._roman_urdu is not None and self._finished and self._kept_urdu is not None and gpu_available():
             self._kept_urdu.keep(self._roman_urdu)
         self._roman_urdu = None
+        if self._several_at is not None and self._several_at is not self._own:
+            with self._turn():
+                self._several_at.expect(())  # it stays with dictation, without the memory that takes
+        self._several_at = None
         if self._own is not None:
             self._own.dispose()
             self._own = None

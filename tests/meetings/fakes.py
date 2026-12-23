@@ -6,6 +6,7 @@ Audio is synthetic: a speaker's voice is a constant level that names them
 
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -105,11 +106,12 @@ def _voice_of(level: float) -> int:
 
 
 class FakeModels:
-    """Writes what each clip's voice says, or what ``texts`` says, in order. Its model is ``missing`` for so many tries."""
+    """Writes what each clip's voice says, or what ``texts`` says, in order. Its model is ``missing`` for so many tries and
+    wants to know as many lines of a file ``ahead``."""
 
     def __init__(
         self, texts: list[str] | None = None, *, fails: Exception | None = None, warning: str | None = None,
-        missing: float = 0,
+        missing: float = 0, ahead: int = 0,
     ) -> None:
         self.texts = list(texts or [])
         self.contexts: list[str | None] = []
@@ -119,6 +121,9 @@ class FakeModels:
         self.finished: bool | None = None
         self.loaded: list[str] = []
         self.missing = missing
+        self.known: list[int] = []  # how many lines behind it the model knew of, for each line
+        self._ahead = ahead
+        self._expected: list[np.ndarray] = []
         self._fails = fails
         self._warning = warning
 
@@ -135,11 +140,18 @@ class FakeModels:
         self.speakers, self.finished = LevelLabeller(0.01), finished
         return self.speakers, self._warning
 
+    def lines_ahead(self) -> int:
+        return self._ahead
+
+    def expect(self, lines: Sequence[np.ndarray]) -> None:
+        self._expected = list(lines)
+
     def transcribe(self, audio: np.ndarray, context: str | None) -> str:
         if self.missing > 0:
             self.missing -= 1
             raise ModelReloadError("Not enough graphics memory.")
         self.contexts.append(context)
+        self.known.append(len(self._expected))
         if self.texts:
             return self.texts.pop(0)
         return PHRASES[_voice_of(float(np.abs(audio).mean()))]
