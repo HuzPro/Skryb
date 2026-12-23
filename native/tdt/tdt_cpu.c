@@ -4,7 +4,8 @@
    greedy_tdt_walk), the two-layer LSTM for each emitted token, and the joint over a window of frames for
    each prediction. Weights are int8 with one fp32 scale per output row, as openvino_int8_weights makes
    them; each product's input is rounded to int8 with one scale per vector just before it, and the products
-   run as int8 dot products: AVX-VNNI-INT8 where the CPU has it, AVX2 otherwise, plain C as the last resort.
+   run as int8 dot products: AVX-VNNI-INT8 where the CPU has it, then VNNI (AVX-VNNI on Intel since the 12th
+   generation, AVX-512 VNNI on AMD since Zen 4), AVX2 otherwise, plain C as the last resort.
 
    Decoding reads the weights again for every token: 7 MB for the LSTM and 5.2 MB for each joint window,
    about 800 MB for 10 s of speech. One core can't pull that faster than about 16 GB/s, so the rows of each
@@ -25,6 +26,8 @@
 #define EXPORT __declspec(dllexport)
 #define TARGET_AVX2
 #define TARGET_VNNI_INT8
+#define TARGET_VNNI_VEX
+#define TARGET_VNNI_EVEX
 #else
 #include <cpuid.h>
 #include <linux/futex.h>
@@ -34,6 +37,8 @@
 #define EXPORT __attribute__((visibility("default")))
 #define TARGET_AVX2 __attribute__((target("avx2")))
 #define TARGET_VNNI_INT8 __attribute__((target("avx2,avxvnniint8")))
+#define TARGET_VNNI_VEX __attribute__((target("avx2,avxvnni")))
+#define TARGET_VNNI_EVEX __attribute__((target("avx2,avx512vl,avx512vnni")))
 #endif
 #include <immintrin.h>
 
@@ -66,9 +71,9 @@
 #define NAME_WAIT_FRAMES 10
 #define MAX_NAME_TOKENS 64
 /* About 50 us of spinning before a worker sleeps: products within a clip follow each other far sooner. */
-#define SPINS 20000
+#define SPINS 2000
 
-enum { KERNEL_AUTO = 0, KERNEL_SCALAR = 1, KERNEL_AVX2 = 2, KERNEL_VNNI_INT8 = 3 };
+enum { KERNEL_AUTO = 0, KERNEL_SCALAR = 1, KERNEL_AVX2 = 2, KERNEL_VNNI = 3, KERNEL_VNNI_INT8 = 4 };
 static const int kDurations[DURATIONS] = {0, 1, 2, 3, 4};
 
 /* Eight rows' dot products at once: rows 0-3 against x, rows 4-7 against y (the same vector for a plain
@@ -213,7 +218,7 @@ static void* worker(void* arg)
         seen = now;
         if (load(&pool->stop)) break;
         take_rows(m, pool, thread, (int)pool->rows);
-        add(&pool->running, -1);
+        if (add(&pool->running, -1) == 0) wake_all(&pool->running);
     }
 #if defined(_MSC_VER)
     return 0;
@@ -235,7 +240,13 @@ static void run(Tdt* m, Task task, int rows) {
     add(&pool->generation, 1);
     wake_all(&pool->generation);
     take_rows(m, pool, 0, rows);
-    while (load(&pool->running) != 0) _mm_pause();
+    /* Asleep after a while: a worker still waiting for a processor may be waiting for this one. */
+    long busy;
+    int spins = 0;
+    while ((busy = load(&pool->running)) != 0) {
+        if (++spins < SPINS) _mm_pause();
+        else sleep_while(&pool->running, busy);
+    }
 }
 
 /* ---- dot products ---------------------------------------------------------------------------------- */
@@ -284,6 +295,21 @@ TARGET_VNNI_INT8 static void dot8_vnni_int8(const int8_t* const r[8], const int8
     _mm256_storeu_si256((__m256i*)out, sum8(a0, a1, a2, a3, a4, a5, a6, a7));
 }
 
+/* VPDPBUSD takes one unsigned side: |x| times the row with x's signs moved onto it is the same product. */
+#define ROW_BUSD(DPBUSD, k, v, magnitude) a##k = DPBUSD(a##k, magnitude, _mm256_sign_epi8(LOAD32(r[k] + i), v))
+#define DOT8_BUSD(NAME, TARGET, DPBUSD)                                                                                  \
+    TARGET static void NAME(const int8_t* const r[8], const int8_t* x, const int8_t* y, int n, int32_t out[8]) {         \
+        __m256i a0 = _mm256_setzero_si256(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;              \
+        for (int i = 0; i < n; i += 32) {                                                                                \
+            const __m256i vx = LOAD32(x + i), vy = LOAD32(y + i), mx = _mm256_abs_epi8(vx), my = _mm256_abs_epi8(vy);    \
+            ROW_BUSD(DPBUSD, 0, vx, mx), ROW_BUSD(DPBUSD, 1, vx, mx), ROW_BUSD(DPBUSD, 2, vx, mx), ROW_BUSD(DPBUSD, 3, vx, mx); \
+            ROW_BUSD(DPBUSD, 4, vy, my), ROW_BUSD(DPBUSD, 5, vy, my), ROW_BUSD(DPBUSD, 6, vy, my), ROW_BUSD(DPBUSD, 7, vy, my); \
+        }                                                                                                                \
+        _mm256_storeu_si256((__m256i*)out, sum8(a0, a1, a2, a3, a4, a5, a6, a7));                                        \
+    }
+DOT8_BUSD(dot8_vnni_vex, TARGET_VNNI_VEX, _mm256_dpbusd_avx_epi32)
+DOT8_BUSD(dot8_vnni_evex, TARGET_VNNI_EVEX, _mm256_dpbusd_epi32)
+
 static void cpuid(int leaf, int sub, int r[4]) {
 #if defined(_MSC_VER)
     __cpuidex(r, leaf, sub);
@@ -294,29 +320,37 @@ static void cpuid(int leaf, int sub, int r[4]) {
 #endif
 }
 
-/* The operating system must save the AVX registers too (XCR0 bits 1 and 2), not just the CPU have them. */
-static int os_saves_avx(void) {
+/* XCR0: the operating system must save the AVX registers (bits 1 and 2), and for AVX-512 its own (5 to 7). */
+static unsigned saved_registers(void) {
     int r[4];
     cpuid(1, 0, r);
     if (!((r[2] >> 27) & 1)) return 0;
 #if defined(_MSC_VER)
-    unsigned long long xcr0 = _xgetbv(0);
+    return (unsigned)_xgetbv(0);
 #else
     unsigned eax, edx;
     __asm__("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
-    unsigned long long xcr0 = ((unsigned long long)edx << 32) | eax;
+    return eax;
 #endif
-    return (xcr0 & 6) == 6;
 }
 
-static int best_kernel(void) {
-    int r[4];
+static int best_kernel(Dot8* dot8) {
+    int r[4], more[4];
+    const unsigned saved = saved_registers();
+    *dot8 = dot8_scalar;
     cpuid(0, 0, r);
-    if (r[0] < 7 || !os_saves_avx()) return KERNEL_SCALAR;
+    if (r[0] < 7 || (saved & 6) != 6) return KERNEL_SCALAR;
+    cpuid(1, 0, r);
+    if (!((r[2] >> 12) & 1) || !((r[2] >> 29) & 1)) return KERNEL_SCALAR; /* FMA, F16C */
     cpuid(7, 0, r);
     if (!((r[1] >> 5) & 1)) return KERNEL_SCALAR;
-    cpuid(7, 1, r);
-    return ((r[3] >> 4) & 1) ? KERNEL_VNNI_INT8 : KERNEL_AVX2;
+    cpuid(7, 1, more);
+    if ((more[3] >> 4) & 1) return *dot8 = dot8_vnni_int8, KERNEL_VNNI_INT8;
+    if ((more[0] >> 4) & 1) return *dot8 = dot8_vnni_vex, KERNEL_VNNI;
+    /* AVX512F and AVX512VL (EBX bits 16 and 31), AVX512_VNNI (ECX bit 11) */
+    if ((saved & 0xe6) == 0xe6 && ((r[1] >> 16) & 1) && ((unsigned)r[1] >> 31) && ((r[2] >> 11) & 1))
+        return *dot8 = dot8_vnni_evex, KERNEL_VNNI;
+    return *dot8 = dot8_avx2, KERNEL_AVX2;
 }
 
 /* ---- products ---------------------------------------------------------------------------------------- */
@@ -372,7 +406,50 @@ static float quantize(const float* x, int n, int8_t* q) {
     return largest / 127.f;
 }
 
+/* The same rounding, 32 values at a time; n is a multiple of 32. */
+TARGET_AVX2 static float quantize_avx2(const float* x, int n, int8_t* q) {
+    const __m256 sign = _mm256_set1_ps(-0.f);
+    __m256 most = _mm256_setzero_ps();
+    for (int i = 0; i < n; i += 8) most = _mm256_max_ps(most, _mm256_andnot_ps(sign, _mm256_loadu_ps(x + i)));
+    float lanes[8], largest = 0.f;
+    _mm256_storeu_ps(lanes, most);
+    for (int k = 0; k < 8; k++) largest = lanes[k] > largest ? lanes[k] : largest;
+    if (largest == 0.f) {
+        memset(q, 0, (size_t)n);
+        return 0.f;
+    }
+    const __m256 inverse = _mm256_set1_ps(127.f / largest);
+    const __m256i order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+#define ROUNDED(k) _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(x + i + 8 * (k)), inverse))
+    for (int i = 0; i < n; i += 32) {
+        const __m256i lo = _mm256_packs_epi32(ROUNDED(0), ROUNDED(1)), hi = _mm256_packs_epi32(ROUNDED(2), ROUNDED(3));
+        _mm256_storeu_si256((__m256i*)(q + i), _mm256_permutevar8x32_epi32(_mm256_packs_epi16(lo, hi), order));
+    }
+    return largest / 127.f;
+}
+
 static float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
+
+/* e^x, sigmoid and tanh of eight values, to about one part in 10^7 (Cephes' polynomial). */
+TARGET_AVX2 static inline __m256 exp8(__m256 x) {
+    x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.f)), _mm256_set1_ps(87.f));
+    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    x = _mm256_sub_ps(x, _mm256_mul_ps(n, _mm256_set1_ps(0.693359375f)));
+    x = _mm256_add_ps(x, _mm256_mul_ps(n, _mm256_set1_ps(2.12194440e-4f)));
+    static const float c[] = {1.3981999507e-3f, 8.3334519073e-3f, 4.1665795894e-2f, 1.6666665459e-1f, 5.0000001201e-1f};
+    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+    for (int k = 0; k < 5; k++) y = _mm256_add_ps(_mm256_mul_ps(y, x), _mm256_set1_ps(c[k]));
+    y = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_mul_ps(y, x), x), x), _mm256_set1_ps(1.f));
+    return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(y), _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23)));
+}
+TARGET_AVX2 static inline __m256 sigmoid8(__m256 x) {
+    const __m256 one = _mm256_set1_ps(1.f);
+    return _mm256_div_ps(one, _mm256_add_ps(one, exp8(_mm256_sub_ps(_mm256_setzero_ps(), x))));
+}
+TARGET_AVX2 static inline __m256 tanh8(__m256 x) {
+    const __m256 one = _mm256_set1_ps(1.f);
+    return _mm256_sub_ps(one, _mm256_div_ps(_mm256_set1_ps(2.f), _mm256_add_ps(one, exp8(_mm256_add_ps(x, x)))));
+}
 
 /* Hidden units of one LSTM layer: each unit's four gates (PyTorch's input, forget, cell, output) from [x; h],
    one weight row covering both halves and each half its own input scale; then the unit's cell and output, so
@@ -400,13 +477,44 @@ static void lstm_units(const Tdt* m, int thread, int begin, int end) {
     }
 }
 
+/* The same for whole eights of units, the nonlinearities in AVX2 lanes: they and the rounding took most of a token's time. */
+TARGET_AVX2 static void lstm_eights(const Tdt* m, int thread, int begin, int end) {
+    const Work* w = m->work;
+    const Linear* l = w->layer;
+    (void)thread;
+    for (int i = 8 * begin; i < 8 * end; i += 8) {
+        __m256 gates[4];
+        for (int g = 0; g < 4; g++) {
+            const int r = g * HIDDEN + i;
+            const int8_t* rows[8];
+            int32_t from_x[8], from_h[8];
+            for (int k = 0; k < 8; k++) rows[k] = l->w + (size_t)(r + k) * l->cols;
+            m->dot8(rows, w->xq, w->xq, HIDDEN, from_x);
+            for (int k = 0; k < 8; k++) rows[k] += HIDDEN;
+            m->dot8(rows, w->hq, w->hq, HIDDEN, from_h);
+            const __m256 scale = _mm256_loadu_ps(l->scale + r);
+            const __m256 x = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i*)from_x)), _mm256_mul_ps(_mm256_set1_ps(w->sx), scale));
+            const __m256 h = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i*)from_h)), _mm256_mul_ps(_mm256_set1_ps(w->sh), scale));
+            gates[g] = _mm256_add_ps(_mm256_add_ps(x, h), _mm256_loadu_ps(l->bias + r));
+        }
+        const __m256 c = _mm256_add_ps(_mm256_mul_ps(sigmoid8(gates[1]), _mm256_loadu_ps(w->c + i)), _mm256_mul_ps(sigmoid8(gates[0]), tanh8(gates[2])));
+        _mm256_storeu_ps(w->c_out + i, c);
+        _mm256_storeu_ps(w->h_out + i, _mm256_mul_ps(sigmoid8(gates[3]), tanh8(c)));
+    }
+}
+
+static float round_to_int8(const Tdt* m, const float* x, int n, int8_t* q) {
+    return m->kernel >= KERNEL_AVX2 ? quantize_avx2(x, n, q) : quantize(x, n, q);
+}
+
 static void lstm_layer(Tdt* m, const Linear* l, const float* x, const float* h, const float* c,
                        float* h_out, float* c_out) {
     int8_t xq[HIDDEN], hq[HIDDEN];
     Work* w = m->work;
     w->layer = l, w->xq = xq, w->hq = hq, w->c = c, w->h_out = h_out, w->c_out = c_out;
-    w->sx = quantize(x, HIDDEN, xq), w->sh = quantize(h, HIDDEN, hq);
-    run(m, lstm_units, HIDDEN);
+    w->sx = round_to_int8(m, x, HIDDEN, xq), w->sh = round_to_int8(m, h, HIDDEN, hq);
+    if (m->kernel >= KERNEL_AVX2) run(m, lstm_eights, HIDDEN / 8);
+    else run(m, lstm_units, HIDDEN);
 }
 
 static void prediction_blocks(const Tdt* m, int thread, int begin, int end) {
@@ -432,7 +540,7 @@ static void step(Tdt* m, int label, const State* from, float* pred, State* to) {
     int8_t hq[HIDDEN];
     Work* w = m->work;
     w->pq = hq, w->pred = pred;
-    w->ps = quantize(to->h[1], HIDDEN, hq);
+    w->ps = round_to_int8(m, to->h[1], HIDDEN, hq);
     run(m, prediction_blocks, HIDDEN / 8);
 }
 
@@ -464,6 +572,31 @@ static void joint_blocks(const Tdt* m, int thread, int begin, int end) {
     }
 }
 
+/* The same, looking at a block's rows one by one only when one of them beats the best so far. */
+TARGET_AVX2 static void joint_blocks_avx2(const Tdt* m, int thread, int begin, int end) {
+    Work* w = m->work;
+    const Linear* l = &m->out;
+    const int whole = TOKENS / 8 < end ? TOKENS / 8 : end; /* the last blocks hold durations too */
+    for (int b = begin; b < whole; b++) {
+        const int8_t* rows[8];
+        for (int k = 0; k < 8; k++) rows[k] = l->w + (size_t)(8 * b + k) * HIDDEN;
+        const __m256 scale = _mm256_loadu_ps(l->scale + 8 * b), bias = _mm256_loadu_ps(l->bias + 8 * b);
+        for (int f = 0; f < w->frames; f++) {
+            int32_t acc[8];
+            m->dot8(rows, w->q[f], w->q[f], HIDDEN, acc);
+            const __m256 products = _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i*)acc));
+            const __m256 logits = _mm256_add_ps(_mm256_mul_ps(products, _mm256_mul_ps(_mm256_set1_ps(w->s[f]), scale)), bias);
+            float* best = &w->best_token[thread][f];
+            if (!_mm256_movemask_ps(_mm256_cmp_ps(logits, _mm256_set1_ps(*best), _CMP_GT_OQ))) continue;
+            float each[8];
+            _mm256_storeu_ps(each, logits);
+            for (int k = 0; k < 8; k++)
+                if (each[k] > *best) *best = each[k], w->token[thread][f] = 8 * b + k;
+        }
+    }
+    if (whole < end) joint_blocks(m, thread, whole > begin ? whole : begin, end);
+}
+
 /* The joint for *n* frames of *enc* against *pred*: the best token and duration index per frame, ties keeping
    the first index, as NumPy's argmax does. Each weight row is read once for all the frames. */
 static void score(Tdt* m, const float* enc, int n, const float* pred, int* token, int* duration) {
@@ -471,15 +604,18 @@ static void score(Tdt* m, const float* enc, int n, const float* pred, int* token
     w->frames = n;
     for (int f = 0; f < n; f++) {
         float joined[HIDDEN];
-        for (int i = 0; i < HIDDEN; i++) joined[i] = fmaxf(enc[(size_t)f * HIDDEN + i] + pred[i], 0.f);
-        w->s[f] = quantize(joined, HIDDEN, w->q[f]);
+        for (int i = 0; i < HIDDEN; i++) {
+            const float v = enc[(size_t)f * HIDDEN + i] + pred[i];
+            joined[i] = v > 0.f ? v : 0.f;
+        }
+        w->s[f] = round_to_int8(m, joined, HIDDEN, w->q[f]);
     }
     for (int t = 0; t < m->threads; t++)
         for (int f = 0; f < n; f++) {
             w->best_token[t][f] = w->best_duration[t][f] = -INFINITY;
             w->token[t][f] = TOKENS, w->duration[t][f] = DURATIONS;
         }
-    run(m, joint_blocks, (OUTPUTS + 7) / 8);
+    run(m, m->kernel >= KERNEL_AVX2 ? joint_blocks_avx2 : joint_blocks, (OUTPUTS + 7) / 8);
     for (int f = 0; f < n; f++) {
         int bt = 0, bd = 0;
         for (int t = 1; t < m->threads; t++) {
@@ -770,13 +906,14 @@ EXPORT void* tdt_create(int kernel, int threads, const float* embed,
                         const int8_t* lstm1_w, const float* lstm1_scale, const float* lstm1_bias,
                         const int8_t* pred_w, const float* pred_scale, const float* pred_bias,
                         const int8_t* out_w, const float* out_scale, const float* out_bias) {
-    const int best = best_kernel();
+    Dot8 fastest;
+    const int best = best_kernel(&fastest);
     if (kernel == KERNEL_AUTO) kernel = best;
-    if (kernel > best || kernel < KERNEL_SCALAR || threads < 1 || threads > MAX_THREADS) return NULL;
+    if (kernel > best || (kernel == KERNEL_VNNI && best != kernel) || kernel < KERNEL_SCALAR || threads < 1 || threads > MAX_THREADS) return NULL;
     Tdt* m = (Tdt*)calloc(1, sizeof(Tdt));
     if (!m) return NULL;
     m->kernel = kernel, m->threads = threads;
-    m->dot8 = kernel == KERNEL_VNNI_INT8 ? dot8_vnni_int8 : kernel == KERNEL_AVX2 ? dot8_avx2 : dot8_scalar;
+    m->dot8 = kernel == best ? fastest : kernel == KERNEL_AVX2 ? dot8_avx2 : dot8_scalar;
     m->embed = (float*)aligned(sizeof(float) * TOKENS * HIDDEN);
     m->work = (Work*)aligned(sizeof(Work));
     int ok = m->embed != NULL && m->work != NULL;

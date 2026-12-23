@@ -57,8 +57,8 @@ matrix product done by shuffles, so everything but those cards' own instructions
 ## CPU TDT decoder (`native/tdt`)
 
 `tdt_cpu.dll` decodes for the NPU engine (`openvino_parakeet_adapter`): the greedy TDT walk, the prediction
-LSTM and the joint in one call per clip, as int8 dot products (AVX-VNNI-INT8, else AVX2, else plain C, picked
-at run time), with each product's rows split among three threads. Plain C, so no GPU, ROCm or CUDA:
+LSTM and the joint in one call per clip, as int8 dot products (AVX-VNNI-INT8, else VNNI, else AVX2, else plain C,
+picked at run time), with each product's rows split among three threads. Plain C, so no GPU, ROCm or CUDA:
 
 ```bash
 python native/tdt/build.py   # MSVC on Windows (found through vswhere), gcc elsewhere; into native/tdt/build

@@ -20,6 +20,7 @@ pytestmark = pytest.mark.skipif(not DEV_BUILD_TDT_DLL.is_file(), reason="native/
 from skryb.transcription.native_tdt_decoder import (  # noqa: E402
     KERNEL_AVX2,
     KERNEL_SCALAR,
+    KERNEL_VNNI,
     KERNEL_VNNI_INT8,
     NativeTdtDecoder,
     name_tables,
@@ -174,7 +175,7 @@ def _parts(seed: int, frames: int = 150) -> tuple[np.ndarray, dict[str, np.ndarr
 
 def _kernels_this_cpu_has(tensors: dict[str, np.ndarray]) -> list[int]:
     kernels = []
-    for kernel in (KERNEL_SCALAR, KERNEL_AVX2, KERNEL_VNNI_INT8):
+    for kernel in (KERNEL_SCALAR, KERNEL_AVX2, KERNEL_VNNI, KERNEL_VNNI_INT8):
         try:
             NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors, kernel=kernel, threads=1)
         except OSError:
