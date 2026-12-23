@@ -54,7 +54,7 @@ class Model(NativeGpuEngine):
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         self._come_back()
-        assert self.takes_memory, "the model was asked for text after it was let go"
+        assert self._handle and self.takes_memory, "the model was asked for text after it was let go"
         return TranscriptionResult(SAID, "es", 1.0, 0.05)
 
     def _free(self, handle: int) -> None:
@@ -328,6 +328,17 @@ def test_a_meeting_line_that_comes_as_skryb_closes_never_touches_the_model_that_
 
     assert late.is_alive()
     assert desk.model.loads == 1
+
+
+def test_a_driver_that_fails_as_the_model_goes_leaves_no_dead_model_behind() -> None:
+    desk = Desk()
+    desk.model._free = MagicMock(side_effect=OSError("exception: access violation reading 0x0000000000000018"))
+    with pytest.raises(OSError):
+        desk.wait(TEN_MINUTES)
+
+    desk.dictate()
+
+    assert desk.typed.outputs == [SAID]
 
 
 def test_transcribing_an_old_recording_again_brings_it_back(tmp_path: Path) -> None:

@@ -31,8 +31,10 @@ class NativeGpuEngine(TranscriptionEngine):
     def rest(self) -> None:
         if self._handle is None or self.load_seconds >= _LONG_LOAD_SECONDS:
             return
-        self.dispose()
-        self._resting = True
+        try:
+            self.dispose()
+        finally:
+            self._resting = True  # however that went, the next recording loads the model again
         _logger.info("The model rests: its graphics memory is free until the next recording.")
 
     def _come_back(self) -> None:

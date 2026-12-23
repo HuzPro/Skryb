@@ -1409,10 +1409,16 @@ def _rest_engine_when_quiet(
     every: float = 60.0,
 ) -> None:
     """Give the graphics memory back once nobody has dictated for a while. A game or another program can use it."""
-    while not stop.wait(every):
+    def rest_if_quiet() -> None:
         after = _seconds(config, "transcription.rest_after_idle_seconds", _REST_AFTER_IDLE_SECONDS)
         if after > 0:
             use_case.rest_engine_if_quiet(after, in_meeting())
+
+    while not stop.wait(every):
+        try:
+            rest_if_quiet()
+        except Exception:  # noqa: BLE001 - the next look comes in a minute
+            _logger.warning("The model couldn't be sent to rest.", exc_info=True)
 
 
 def _toggle_meeting(meetings: MeetingRecorder, explain: Callable[[str], None]) -> None:

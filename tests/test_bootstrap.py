@@ -2036,3 +2036,15 @@ def test_the_model_that_loads_at_the_start_cannot_be_deleted_by_picking_another_
         service.delete_model("parakeet-ultra")
 
     assert manager.delete_calls == []
+
+
+def test_a_model_that_could_not_be_sent_to_rest_is_looked_at_again_a_minute_later() -> None:
+    use_case = MagicMock()
+    use_case.rest_engine_if_quiet.side_effect = [OSError("exception: access violation reading 0x18"), None, None]
+    config, stop = MagicMock(), MagicMock()
+    config.get.return_value = 600.0
+    stop.wait.side_effect = [False, False, False, True]
+
+    bootstrap._rest_engine_when_quiet(use_case, config, lambda: False, stop)
+
+    assert use_case.rest_engine_if_quiet.call_count == 3
