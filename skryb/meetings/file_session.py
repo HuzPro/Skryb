@@ -167,8 +167,8 @@ class FileSession:
         self._set_status("Loading models")
         labeller, warning = self._models.speaker_labeller(finished=True)
         self._set_status("Transcribing", warning, progress=0.0)
-        segmenter = Segmenter(labeller.frame_seconds)
         sound = _Audio()
+        segmenter = Segmenter(labeller.frame_seconds, cut_at=sound.quietest)
         while piece is not None:
             sound.append(piece)
             following = self._pieces.get()

@@ -1,6 +1,6 @@
 """Turns per-frame speaker activity into utterances to transcribe."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 SILENCE = -1
@@ -16,12 +16,17 @@ class Segment:
 class Segmenter:
     """Feeds on one label per frame (a speaker index, or SILENCE) and closes an
     utterance on a pause, on a speaker change that sticks, or at a length cap
-    that keeps text arriving during long monologues."""
+    that keeps text arriving during long monologues.
+
+    At the cap *cut_at* gets the utterance's start and end and says where to cut
+    it, so that no word is cut in half. The labels can't tell: a diarizer's run
+    on through a short pause."""
 
     def __init__(
         self, frame_seconds: float, min_silence: float = 0.85, min_turn: float = 0.3,
         max_length: float = 18.0, min_length: float = 0.3,
         soft_length: float = 12.0, soft_silence: float = 0.2,
+        cut_at: Callable[[float, float], float] = lambda start, end: end,
     ) -> None:
         self._frame = frame_seconds
         self._min_silence = round(min_silence / frame_seconds)
@@ -30,6 +35,7 @@ class Segmenter:
         self._min_length = round(min_length / frame_seconds)
         self._soft_length = round(soft_length / frame_seconds)
         self._soft_silence = round(soft_silence / frame_seconds)
+        self._cut_at = cut_at
         self._i = 0
         self._start: int | None = None
         self._speaker = 0
@@ -84,7 +90,10 @@ class Segmenter:
         else:
             self._pending = (label, i, 1, prev_end)
         if self._start is not None and i + 1 - self._start >= self._max_length:
-            self._close(i + 1, done)
+            cut = round(self._cut_at(self._start * self._frame, (i + 1) * self._frame) / self._frame)
+            self._close(cut, done)
+            if cut <= i:
+                self._start = cut
 
     def _close(self, end: int, done: list[Segment]) -> None:
         assert self._start is not None

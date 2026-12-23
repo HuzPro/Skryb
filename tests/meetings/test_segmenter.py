@@ -48,6 +48,19 @@ def test_a_long_monologue_is_cut_at_the_length_cap():
     assert [(s.start, s.end, s.speaker) for s in default_cap] == [(0, 18, 2), (18, 36, 2), (36, 40, 2)]
 
 
+def test_at_the_length_cap_a_line_ends_where_it_is_told_to_and_the_next_one_goes_on_from_there():
+    asked = []
+
+    def cut_at(start: float, end: float) -> float:
+        asked.append((round(start, 2), round(end, 2)))
+        return end - 1.3
+
+    segments = run(frames(40, 2), cut_at=cut_at)
+
+    assert [(round(s.start, 2), round(s.end, 2), s.speaker) for s in segments] == [(0, 16.7, 2), (16.7, 33.4, 2), (33.4, 40, 2)]
+    assert asked == [(0, 18), (16.7, 34.7)]
+
+
 def test_a_long_utterance_past_soft_length_breaks_at_the_first_brief_pause():
     labels = frames(10, 0) + frames(0.25, SILENCE) + frames(3, 0) + frames(0.2, SILENCE) + frames(4, 0)
     segments = run(labels)

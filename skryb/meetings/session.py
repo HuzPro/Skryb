@@ -65,6 +65,14 @@ class _Audio:
                 self._pieces.popleft()
         return cuts
 
+    def quietest(self, start: float, end: float) -> float:
+        """The quietest moment in the last five seconds before *end*, for an utterance from *start* on that has to be cut."""
+        from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
+
+        with self._lock:
+            sound = self._between(int(start * RATE), int(end * RATE))
+        return start + len(split_at_pauses(sound, len(sound) - 1)[0]) / RATE
+
     def _between(self, first: int, last: int) -> np.ndarray:
         parts = [piece[max(0, first - at):last - at] for at, piece in self._pieces if at < last and at + len(piece) > first]
         return np.concatenate(parts) if parts else np.zeros(0, np.float32)
@@ -209,7 +217,7 @@ class Session:
     def _record_until_stopped(self) -> None:
         self._models_loaded.wait()
         voice = self._models.voice_detector() if "me" in self._tracks else None
-        mine = Segmenter(voice.frame_seconds if voice is not None else 1.0)
+        mine = Segmenter(voice.frame_seconds, cut_at=self._audio["me"].quietest) if voice is not None else Segmenter(1.0)
         while True:
             stopping = self._stopping.wait(_READ_SECONDS)
             if voice is not None:
@@ -264,7 +272,7 @@ class Session:
         labeller, warning = self._models.speaker_labeller()
         self._models_loaded.set()
         self._set_status("Finishing" if self._stopping.is_set() else "Recording", warning)
-        theirs = Segmenter(labeller.frame_seconds)
+        theirs = Segmenter(labeller.frame_seconds, cut_at=self._audio["them"].quietest)
         jobs: list[Job] = []
         while not self._all_heard or jobs:
             for kind, payload in self._drain(block=not jobs and not self._all_heard):

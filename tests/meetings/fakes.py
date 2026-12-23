@@ -24,6 +24,14 @@ def voice(speaker: int, seconds: float) -> np.ndarray:
     return np.full(round(seconds * RATE), _VOICE_LEVELS[speaker], np.float32)
 
 
+def talk(speaker: int, seconds: float, breaths: tuple[float, ...]) -> np.ndarray:
+    """A voice that goes on without a pause: at each of the *breaths* it only gets softer for 0.2 s, which the labels don't show."""
+    sound = voice(speaker, seconds)
+    for breath in breaths:
+        sound[round(breath * RATE):round((breath + 0.2) * RATE)] *= 0.85
+    return sound
+
+
 def silence(seconds: float) -> np.ndarray:
     return np.zeros(round(seconds * RATE), np.float32)
 

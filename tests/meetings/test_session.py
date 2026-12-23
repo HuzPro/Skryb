@@ -14,7 +14,7 @@ from skryb.meetings.capture import RATE
 from skryb.meetings.session import Session
 from skryb.meetings.transcript import Event
 from skryb.people.terms import Term, update_people
-from tests.meetings.fakes import PHRASES, FakeCapture, FakeModels, silence, voice
+from tests.meetings.fakes import PHRASES, FakeCapture, FakeModels, silence, talk, voice
 
 _WAIT_SECONDS = 10.0
 STARTED = datetime(2026, 10, 29, 14, 5)
@@ -57,6 +57,20 @@ def test_a_meeting_writes_each_voice_as_its_own_speaker_and_the_microphone_as_me
     markdown = (session.folder / "transcript.md").read_text(encoding="utf-8")
     assert markdown.startswith("# Meeting 2026-10-29 14:05")
     assert "**Me** [00:00:03]" in markdown
+
+
+def test_when_both_sides_talk_on_without_a_pause_each_is_cut_where_they_draw_breath(tmp_path: Path) -> None:
+    them, me = talk(1, 20, breaths=(15.3,)), talk(2, 20, breaths=(16.6,))
+    models = FakeModels()
+    heard: dict[bool, list[np.ndarray]] = {True: [], False: []}
+    models.transcribe = lambda audio, _context: heard[bool(audio.max() > 0.5)].append(audio) or ""
+
+    _run(tmp_path, FakeCapture(them, me), models)
+
+    for pieces, breath in ((heard[False], 15.3), (heard[True], 16.6)):
+        assert len(pieces) == 2 and breath < len(pieces[0]) / RATE <= breath + 0.216
+    np.testing.assert_array_equal(np.concatenate(heard[False]), them)
+    np.testing.assert_array_equal(np.concatenate(heard[True]), me)
 
 
 def test_both_tracks_are_saved_as_16k_flac_as_long_as_the_meeting(tmp_path: Path) -> None:

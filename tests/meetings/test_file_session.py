@@ -16,7 +16,7 @@ from skryb.meetings.file_session import FileSession
 from skryb.meetings.media_file import MediaFileError
 from skryb.meetings.thumbnail import THUMBNAIL_JPG, Grab
 from skryb.meetings.transcript import Event, Transcript
-from tests.meetings.fakes import PHRASES, FakeModels, no_thumbnail, silence, video_frame, voice
+from tests.meetings.fakes import PHRASES, FakeModels, no_thumbnail, silence, talk, video_frame, voice
 
 _WAIT_SECONDS = 10.0
 
@@ -75,6 +75,19 @@ def test_a_file_with_two_voices_becomes_a_meeting_with_a_line_per_turn(tmp_path:
     assert rig.session.status == "Saved" and rig.session.warning is None
     assert rig.models.finished  # the labeller may look far ahead: all of the sound is there
     assert rig.models.released == 1
+
+
+def test_a_talk_without_a_pause_is_cut_where_the_speaker_draws_breath_and_all_of_it_is_heard_once(tmp_path: Path) -> None:
+    sound = talk(1, 40, breaths=(15.3, 29.9))
+    rig = Rig(tmp_path, sound)
+    heard: list[np.ndarray] = []
+    rig.models.transcribe = lambda audio, _context: heard.append(audio) or PHRASES[1]
+
+    rig.run()
+
+    ends = np.cumsum([len(audio) for audio in heard]) / RATE
+    assert len(ends) == 3 and 15.3 < ends[0] <= 15.5 and 29.9 < ends[1] <= 30.1
+    np.testing.assert_array_equal(np.concatenate(heard), sound)
 
 
 def test_progress_goes_from_reading_through_transcribing_to_saved(tmp_path: Path) -> None:
