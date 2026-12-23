@@ -385,6 +385,8 @@ export interface TranslationStatus {
 export interface MeetingTranscript {
   folder: string;
   started: string;
+  /** How long its recording is, or where its last line ends in a file still being written down and in a meeting from before that was noted. */
+  seconds: number;
   /** Every speaker's shown name: the name given, else "Speaker N" or "Me". */
   names: Record<string, string>;
   entries: MeetingEntry[];
@@ -471,7 +473,7 @@ export interface AgentSetup {
 
 /** What the core sends as `meeting` events; every one names its meeting by `id` except `saved`'s own field. */
 export type MeetingEvent =
-  | { type: "status"; id: string; status: MeetingStatus; folder: string; device: string | null; warning: string | null; source?: string | null; progress?: number | null }
+  | { type: "status"; id: string; status: MeetingStatus; folder: string; device: string | null; warning: string | null; seconds: number; source?: string | null; progress?: number | null }
   | { type: "entry"; id: string; entry: MeetingEntry }
   | { type: "remove"; id: string; entry_id: number }
   | { type: "names"; id: string; names: Record<string, string> }

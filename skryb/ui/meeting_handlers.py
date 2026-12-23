@@ -18,6 +18,7 @@ from skryb.agents.formats import FORMATS, render
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.recycle_bin import move_to_recycle_bin
 from skryb.downloads.failure import in_words
+from skryb.meetings import journal
 from skryb.meetings.model_files import MeetingModelFiles
 from skryb.meetings.query import Meeting, read_meeting
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
@@ -212,7 +213,7 @@ class MeetingApi:
         from skryb.meetings.playback import WAV_HEADER_BYTES, wav_bytes
 
         self._refuse_while_recording(request)
-        paths, rate, samples = self._recording(request)
+        paths, rate, samples = self._recording(self._meeting_folder(request))
         size = WAV_HEADER_BYTES + 2 * samples
         wanted = _byte_range(request.headers.get("range", ""), size)
         if wanted is None:
@@ -227,11 +228,10 @@ class MeetingApi:
             (("Accept-Ranges", "bytes"), ("Content-Range", f"bytes {first}-{last}/{size}")), last - first + 1,
         )
 
-    def _recording(self, request: ApiRequest) -> tuple[list[Path], int, int]:
+    def _recording(self, folder: Path) -> tuple[list[Path], int, int]:
         from skryb.meetings.media_file import MediaFileError
         from skryb.meetings.playback import recording
 
-        folder = self._meeting_folder(request)
         try:
             return recording(folder)
         except (OSError, RuntimeError, ValueError, MediaFileError) as exc:  # soundfile's errors are RuntimeErrors
@@ -334,8 +334,19 @@ class MeetingApi:
             return kept
         meeting_id = folder.name
         transcript = Transcript.load(folder, lambda event: self.publish({**event, "id": meeting_id}))
-        transcript.finish()
+        if journal.exists(folder):
+            self._finish_cut_short(transcript)
         return transcript
+
+    def _finish_cut_short(self, transcript: Transcript) -> None:
+        """Complete the files of a meeting that a crash or a power cut ended, with how long its sound is."""
+        try:
+            _paths, rate, samples = self._recording(transcript.folder)
+        except ApiError:  # no sound, or none that can be read
+            transcript.finish()
+        else:
+            transcript.finish(samples / rate)
+        self.publish({"type": "saved", "id": transcript.folder.name})  # the list reads it again
 
     def _rename_meeting(self, request: ApiRequest) -> ApiResponse:
         name = _name_request(request.body)

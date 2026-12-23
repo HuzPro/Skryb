@@ -521,8 +521,13 @@ def _wav_header(samples: int) -> bytes:
             + struct.pack("<IHHIIHH", 16, 1, 1, AUDIO_RATE, AUDIO_RATE * 2, 2, 16) + b"data" + struct.pack("<I", data))
 
 
+def _meeting_seconds(entries: list) -> float:
+    """A meeting's recording ends a second after its last line."""
+    return round(max((entry["end"] for entry in entries), default=0.0) + 1.0, 2)
+
+
 def _meeting_samples(entries: list) -> int:
-    return int((max((entry["end"] for entry in entries), default=0.0) + 1.0) * AUDIO_RATE)
+    return int(_meeting_seconds(entries) * AUDIO_RATE)
 
 
 def _meeting_wav(spoken: list, samples: int, first: int, last: int):
@@ -553,7 +558,8 @@ def _default_name(key: str) -> str:
 
 def _meeting_view(meeting: dict) -> dict:
     """The whole transcript, as every change to a saved meeting answers."""
-    return {**{key: meeting[key] for key in ("folder", "started", "names", "entries")}, "undoable": len(meeting.get("undo", []))}
+    return {**{key: meeting[key] for key in ("folder", "started", "names", "entries")},
+            "seconds": _meeting_seconds(meeting["entries"]), "undoable": len(meeting.get("undo", []))}
 
 
 STILL_GOING = "This meeting is still being recorded or transcribed. Stop it first."
@@ -898,7 +904,7 @@ class Core:
     def meeting_summary(self, meeting_id: str) -> dict:
         meeting = self.meetings[meeting_id]
         entries = meeting["entries"]
-        return {"id": meeting_id, "started": meeting["started"], "seconds": max((e["end"] for e in entries), default=0.0),
+        return {"id": meeting_id, "started": meeting["started"], "seconds": _meeting_seconds(entries),
                 "speakers": len({e["key"] for e in entries}), "lines": len(entries),
                 "words": sum(len(e["text"].split()) for e in entries), "has_audio": meeting.get("has_audio", True),
                 "has_thumbnail": meeting.get("thumbnail") is not None,
@@ -909,15 +915,16 @@ class Core:
         live = self.live_meeting
         live["status"], live["warning"] = status, warning or live["warning"]
         live["recording"] = status != "Saved"
+        live["seconds"] = _meeting_seconds(live["entries"])
         self.emit("meeting", {"type": "status", "id": live["id"], "status": status, "folder": live["folder"],
-                              "device": live["device"], "warning": live["warning"]})
+                              "device": live["device"], "warning": live["warning"], "seconds": live["seconds"]})
 
     def start_meeting(self) -> None:
         started = datetime.now().replace(microsecond=0)
         meeting_id = f"{started:%Y-%m-%d %H-%M}"
         self.live_meeting = {"id": meeting_id, "recording": True, "status": "Loading models", "device": "Headset Earphone (Jabra Evolve2 65)",
                              "warning": None, "folder": f"{self.settings['meetings']['folder']}\\{meeting_id}",
-                             "started": started.isoformat(), "names": {}, "entries": [], "undoable": 0}
+                             "started": started.isoformat(), "seconds": 0.0, "names": {}, "entries": [], "undoable": 0}
         self.start_coach_for_live(meeting_id)
         self.app["meeting_recording"] = True
         self.emit("meeting", {"type": "started", **{k: v for k, v in self.live_meeting.items() if k != "recording"}})
@@ -974,7 +981,7 @@ class Core:
         meeting_id = f"{started:%Y-%m-%d %H-%M} {name.rsplit('.', 1)[0]}"
         self.live_meeting = {"id": meeting_id, "recording": True, "status": "Reading the file", "device": None,
                              "warning": None, "folder": f"{self.settings['meetings']['folder']}\\{meeting_id}",
-                             "started": started.isoformat(), "names": {}, "entries": [], "undoable": 0, "source": name, "progress": 0.0}
+                             "started": started.isoformat(), "seconds": 0.0, "names": {}, "entries": [], "undoable": 0, "source": name, "progress": 0.0}
         self.app["meeting_recording"] = True
         self.emit("meeting", {"type": "started", **{k: v for k, v in self.live_meeting.items() if k != "recording"}})
         self.emit("app", self.app)
@@ -985,9 +992,10 @@ class Core:
             live = self.live_meeting
             if live is None or live["id"] != meeting_id or not live["recording"]:
                 return False
-            live["status"], live["progress"] = status, progress
+            live["status"], live["progress"], live["seconds"] = status, progress, _meeting_seconds(live["entries"])
             self.emit("meeting", {"type": "status", "id": meeting_id, "status": status, "folder": live["folder"],
-                                  "device": None, "warning": live["warning"], "source": live["source"], "progress": progress})
+                                  "device": None, "warning": live["warning"], "source": live["source"], "progress": progress,
+                                  "seconds": live["seconds"]})
             return True
 
     def _read_and_transcribe(self, meeting_id: str, language: str) -> None:

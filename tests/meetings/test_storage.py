@@ -70,6 +70,18 @@ def test_saved_meetings_are_listed_newest_first_with_their_length_speakers_and_w
     assert meetings[0].me_seconds == 0.0
 
 
+def test_a_meeting_is_listed_as_long_as_it_was_recorded_and_an_older_one_up_to_its_last_line(tmp_path: Path) -> None:
+    _meeting(tmp_path, "2026-10-16 Older", datetime(2026, 10, 16, 20, 20), [("them", 0, 22.5, "That was all.")])
+    folder = tmp_path / "2026-12-01 10-00"
+    folder.mkdir()
+    running = Transcript(folder, datetime(2026, 12, 1, 10, 0), running=True)
+    running.add("them", Segment(22.5, 24.0, 0), "That was all.")
+    running.finish(57.31)
+
+    assert [meeting.seconds for meeting in list_meetings(tmp_path)] == [57.31, 24.0]
+    assert [meeting.seconds for meeting in MeetingSummaryCache().list_meetings(tmp_path)] == [57.31, 24.0]
+
+
 def test_only_meetings_that_kept_a_video_s_thumbnail_say_they_have_one(tmp_path: Path) -> None:
     for n in range(300):
         folder = _meeting(tmp_path, f"2026-10-21 {n:03} میٹنگ – Harbor ✓", datetime(2026, 10, 21, 9, 0), [("them", 0, 0.0, "Hi.")])

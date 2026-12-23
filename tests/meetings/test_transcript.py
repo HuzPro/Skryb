@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from skryb.meetings.capture import RATE
+from skryb.meetings.query import read_meeting
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.session import _Audio
 from skryb.meetings.transcript import Entry, Event, Transcript, asr_context, is_echo, is_speaker_key
@@ -136,6 +137,32 @@ def test_a_saved_meeting_reads_back_with_its_names_and_lines(tmp_path: Path) -> 
     assert [(e.key, e.text) for e in again.entries] == [("them:0", "Hello there."), ("me:0", "Haan theek hai.")]
     again.add("them", Segment(5.0, 6.0, 1), "New line.")
     assert again.entries[-1].id == 2
+
+
+def test_a_meeting_stays_as_long_as_it_was_recorded_whatever_happens_to_its_lines(tmp_path: Path) -> None:
+    meeting = Transcript(tmp_path, datetime(2026, 10, 16, 20, 20), running=True)
+    meeting.add("them", Segment(3.0, 9.0, 0), "Shall we begin?")
+    kept = Transcript.load(tmp_path)
+    meeting.add("me", Segment(20.0, 24.0, 0), "That was all.")
+    assert (meeting.seconds, kept.seconds) == (24.0, 9.0)  # still running, so its last line so far
+
+    meeting.finish(57.312)
+    kept.reload_if_changed()
+    kept.delete(1)
+    kept.rename("them:0", "Marta Lindgren")
+
+    assert [read.view()["seconds"] for read in (meeting, kept, Transcript.load(tmp_path))] == [57.31] * 3
+
+
+@pytest.mark.parametrize("noted", [None, "57", -3, float("nan"), float("inf"), [57], 12.5])
+def test_a_meeting_from_before_its_recording_was_measured_ends_with_its_last_line(tmp_path: Path, noted: object) -> None:
+    t = make(tmp_path)
+    t.add("them", Segment(20.0, 24.0, 0), "That was all.")
+    path = tmp_path / "transcript.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "seconds": noted}), encoding="utf-8")
+
+    assert Transcript.load(tmp_path).seconds == 24.0
+    assert read_meeting(tmp_path).seconds == 24.0
 
 
 def test_a_transcript_written_by_hand_skips_the_lines_it_cannot_read(tmp_path: Path) -> None:

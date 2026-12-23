@@ -97,7 +97,7 @@ export function applyMeetingEvent(live: LiveMeeting | null, event: MeetingEvent)
   switch (event.type) {
     case "status":
       return {
-        ...live, status: event.status, folder: event.folder, device: event.device, warning: event.warning,
+        ...live, status: event.status, folder: event.folder, device: event.device, warning: event.warning, seconds: event.seconds,
         source: event.source ?? live.source, progress: event.progress ?? null, recording: !STOPPED.has(event.status),
       };
     case "entry":

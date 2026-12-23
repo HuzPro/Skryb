@@ -29,7 +29,7 @@ from pathlib import Path
 
 from skryb.core.text_file import put_on_disk, replace_patiently
 from skryb.meetings import journal
-from skryb.meetings.journal import TRANSCRIPT_JSON, read_transcript
+from skryb.meetings.journal import TRANSCRIPT_JSON, read_transcript, recorded_seconds
 from skryb.meetings.segmenter import Segment
 from skryb.people.hints import hint_text
 from skryb.people.terms import load_terms
@@ -128,6 +128,7 @@ class Transcript:
         self.started = started
         self.entries: list[Entry] = []
         self.names: dict[str, str] = {}
+        self._recorded = 0.0
         # Set while Show English is on: every Arabic line added is handed to it.
         self.english: English | None = None
         self._publish = publish
@@ -146,9 +147,9 @@ class Transcript:
     def load(cls, folder: Path, publish: Publish = _ignore) -> "Transcript":
         """A saved meeting, read back; lines that cannot be read are skipped."""
         written = _stamp(folder)
-        started, entries, names = _read(folder)
+        started, entries, names, recorded = _read(folder)
         transcript = cls(folder, started, publish)
-        transcript._take(entries, names, written)
+        transcript._take(entries, names, recorded, written)
         return transcript
 
     def reload_if_changed(self) -> None:
@@ -156,13 +157,18 @@ class Transcript:
         with self._lock:
             written = _stamp(self.folder)
             if written != self._written:
-                self.started, entries, names = _read(self.folder)
-                self._take(entries, names, written)
+                self.started, entries, names, recorded = _read(self.folder)
+                self._take(entries, names, recorded, written)
 
-    def _take(self, entries: list[Entry], names: dict[str, str], written: tuple[int, int]) -> None:
-        self.entries, self.names, self._written = entries, names, written
+    def _take(self, entries: list[Entry], names: dict[str, str], recorded: float, written: tuple[int, int]) -> None:
+        self.entries, self.names, self._recorded, self._written = entries, names, recorded, written
         self._next_id = max((entry.id for entry in entries), default=-1) + 1
         self._undo.clear()
+
+    @property
+    def seconds(self) -> float:
+        """How long the meeting is: its recording's length, or the end of its last line where that isn't noted."""
+        return max(0.0, self._recorded, *(entry.end for entry in self.entries))
 
     def label(self, key: str) -> str:
         return self.names.get(key) or default_label(key)
@@ -376,6 +382,7 @@ class Transcript:
             return {
                 "folder": str(self.folder),
                 "started": self.started.isoformat(timespec="seconds"),
+                "seconds": self.seconds,
                 "names": self.name_view(),
                 "entries": [self.entry_view(e) for e in self.entries],
                 "undoable": len(self._undo),
@@ -399,10 +406,11 @@ class Transcript:
         with self._lock:
             self._save()
 
-    def finish(self) -> None:
-        """The meeting is over, or was cut short earlier: what only its journal holds goes into both files."""
+    def finish(self, recorded: float = 0.0) -> None:
+        """The meeting is over, or was cut short earlier, with *recorded* seconds of sound: that and what only its
+        journal holds goes into both files."""
         with self._lock:
-            self._running = False
+            self._running, self._recorded = False, round(recorded, 2) or self._recorded
             if journal.exists(self.folder):
                 self._bring_files_up_to_date()
 
@@ -433,6 +441,8 @@ class Transcript:
         journaled = self._running or journal.exists(self.folder)
         if self._running:
             data["journal"] = journal.length(self.folder)
+        elif self._recorded:
+            data["seconds"] = self._recorded
         # A file in use holds up no line, as the next one tries again. There is no next one at the end.
         swap = os.replace if self._running else replace_patiently
         write_atomic(self.folder / TRANSCRIPT_JSON, json.dumps(data, indent=1, ensure_ascii=False), swap, on_disk=journaled)
@@ -494,7 +504,7 @@ def _stamp(folder: Path) -> tuple[int, int]:
     return written.st_mtime_ns, written.st_size
 
 
-def _read(folder: Path) -> tuple[datetime, list[Entry], dict[str, str]]:
+def _read(folder: Path) -> tuple[datetime, list[Entry], dict[str, str], float]:
     data = read_transcript(folder)
     if not isinstance(data, dict):
         raise ValueError("The file is damaged.")
@@ -507,7 +517,7 @@ def _read(folder: Path) -> tuple[datetime, list[Entry], dict[str, str]]:
     return _started(data.get("started"), folder), entries, {
         key: name for key, name in names.items()
         if is_speaker_key(key) and name.strip() and name != default_label(key)
-    }
+    }, recorded_seconds(data)
 
 
 def _started(value: object, folder: Path) -> datetime:
