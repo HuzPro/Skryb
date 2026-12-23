@@ -138,6 +138,35 @@ class _Engine:
         return b"{}"
 
 
+class _EngineThatGoesQuiet(_Engine):
+    """Phonon's habit, made certain: after half a word it writes nothing more of the piece."""
+
+    def npk_transcribe(self, handle, samples, count, text, size) -> int:
+        heard = np.rint(np.ctypeslib.as_array(samples, (count,))).astype(int)
+        written = []
+        for sound in np.split(heard, np.flatnonzero(np.diff(heard)) + 1):
+            if sound[0] and sound.size < _WORD_SAMPLES:
+                break
+            written += [f"word{sound[0]}"] if sound[0] else []
+        text.value = " ".join(written).encode()
+        return len(text.value)
+
+
+_WORD_SAMPLES = 8_000
+
+
+def test_a_ten_minute_dictation_keeps_every_word_because_no_piece_of_it_begins_in_the_middle_of_one(tmp_path: Path) -> None:
+    adapter = NativeParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English")
+    adapter._lib, adapter._handle = _EngineThatGoesQuiet(), 1
+    # Half a second for each word and 0.23 s of a quiet room after it, so that no minute ends between two words.
+    words = np.repeat(np.arange(1, 822), _WORD_SAMPLES).reshape(-1, _WORD_SAMPLES)
+    samples = np.pad(words, ((0, 0), (0, 3_680))).reshape(-1) + np.random.default_rng(6).normal(0, 0.01, 821 * 11_680)
+
+    text = adapter.transcribe(AudioSegment(data=samples.astype(np.float32), sample_rate=16_000)).text
+
+    assert text.split() == [f"word{number}" for number in range(1, 822)]
+
+
 class _EngineWithFrames(_Engine):
     def npk_frames(self, handle, frames, max_frames) -> int:
         frames[0], frames[640] = 1, 2

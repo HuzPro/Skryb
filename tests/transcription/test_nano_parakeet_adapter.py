@@ -319,7 +319,7 @@ class TestNanoParakeetAdapterChunking:
         assert model.transcribe.call_count == 1
 
     @patch.dict("sys.modules", _mocked_modules())
-    def test_should_split_long_audio_into_60_second_chunks(self) -> None:
+    def test_should_cut_long_audio_in_its_pauses_into_chunks_of_at_most_60_seconds(self) -> None:
         from nano_parakeet import from_pretrained
 
         from skryb.transcription.nano_parakeet_adapter import (
@@ -334,13 +334,17 @@ class TestNanoParakeetAdapterChunking:
             model_dir=Path("/tmp/models"),
         )
         adapter.load_model()
+        # 130 s of speech with two pauses of 0.3 s in it.
+        samples = np.random.default_rng(3).normal(0, 0.1, 130 * 16000).astype(np.float32)
+        for pause in (57, 113):
+            samples[pause * 16000:pause * 16000 + 4800] = 0.0
 
-        # 130 s of audio at 16 kHz → 60 s + 60 s + 10 s = 3 chunks
-        adapter.transcribe(_make_audio(samples=130 * 16000))
+        adapter.transcribe(AudioSegment(data=samples, sample_rate=16000))
 
-        assert model.transcribe.call_count == 3
-        chunk_sizes = [call.args[0].shape[0] for call in model.transcribe.call_args_list]
-        assert chunk_sizes == [60 * 16000, 60 * 16000, 10 * 16000]
+        chunks = [call.args[0] for call in model.transcribe.call_args_list]
+        first, second = np.cumsum([chunk.size for chunk in chunks])[:-1] / 16000
+        assert np.array_equal(np.concatenate(chunks), samples)
+        assert 57 <= first <= 57.3 and 113 <= second <= 113.3
 
     @patch.dict("sys.modules", _mocked_modules())
     def test_should_concatenate_text_from_each_chunk_with_single_space(

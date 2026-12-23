@@ -22,6 +22,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_parakeet_dll, native_tdt_dll
+from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_loader import transformers_layout_weights
 from skryb.transcription.phonon2_cpu_adapter import read_artifact
 from skryb.transcription.result import TranscriptionResult
@@ -101,8 +102,8 @@ class NativeParakeetAdapter(TranscriptionEngine):
         if audio.sample_rate != _SAMPLE_RATE:
             raise TranscriptionError(f"Native Parakeet needs {_SAMPLE_RATE} Hz audio, got {audio.sample_rate}")
         started_at = time.perf_counter()
-        step = _CHUNK_SECONDS * _SAMPLE_RATE
-        parts = [self._transcribe_piece(audio.data[start:start + step]) for start in range(0, audio.data.size, step)]
+        # From a piece that begins in the middle of a word, Phonon may write a few sentences and leave out the rest.
+        parts = [self._transcribe_piece(piece) for piece in split_at_pauses(audio.data, _CHUNK_SECONDS * _SAMPLE_RATE)]
         return TranscriptionResult(
             text=" ".join(part for part in parts if part),
             language="en",

@@ -9,6 +9,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_diagnostics import vram_snapshot
 from skryb.transcription.native_engine_dll import native_tdt_dll
+from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_loader import ParakeetModelLoader
 from skryb.transcription.result import TranscriptionResult
 
@@ -106,27 +107,9 @@ class NanoParakeetAdapter(TranscriptionEngine):
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
 
     def _transcribe_chunked(self, audio: AudioSegment) -> str:
-        chunks = self._split_into_chunks(audio)
-        parts = [
-            str(self._model.transcribe(chunk.data)).strip()
-            for chunk in chunks
-        ]
+        chunks = split_at_pauses(audio.data, int(_CHUNK_SECONDS * audio.sample_rate))
+        parts = [str(self._model.transcribe(chunk)).strip() for chunk in chunks]
         return " ".join(part for part in parts if part)
-
-    @staticmethod
-    def _split_into_chunks(audio: AudioSegment) -> list[AudioSegment]:
-        samples_per_chunk = int(_CHUNK_SECONDS * audio.sample_rate)
-        total_samples = audio.sample_count
-        chunks: list[AudioSegment] = []
-        for start in range(0, total_samples, samples_per_chunk):
-            end = min(start + samples_per_chunk, total_samples)
-            chunk_data = audio.data[start:end]
-            if chunk_data.size == 0:
-                continue
-            chunks.append(
-                AudioSegment(data=chunk_data, sample_rate=audio.sample_rate),
-            )
-        return chunks
 
     def dispose(self) -> None:
         if self._model is None:
