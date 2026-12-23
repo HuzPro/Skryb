@@ -689,6 +689,11 @@ void QasrEngine::prepare_decoder() {
     }
     mats.push_back({&q_head, cfg.q8 ? nullptr : w("dec.embed"), q8_embed, cfg.vocab, D});
     auto bytes_of = [](const Mat& m) { return (size_t)m.N * m.K / 2 + ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256; };
+    // On a 4 GB card the driver would put the draft in system memory, where reading it costs more than it saves.
+    // HIP on Windows counts only this process, so its free memory alone would let such a card through.
+    size_t need = 400ull << 20, spare = 0, total = 0;  // a one-minute dictation takes that much besides the weights
+    for (const Mat& m : mats) need += bytes_of(m);
+    const bool room = hipMemGetInfo(&spare, &total) != hipSuccess || (total >= 5ull << 30 && spare >= need);
     char* at = nullptr;
     size_t left = 0;
     for (size_t i = 0; i < mats.size(); i++) {
@@ -697,7 +702,7 @@ void QasrEngine::prepare_decoder() {
             left = 0;
             for (size_t j = i; j < mats.size() && (left == 0 || left + bytes_of(mats[j]) <= WeightBlocks::kBlock); j++) left += bytes_of(mats[j]);
             void* p = nullptr;
-            if (hipMalloc(&p, left) != hipSuccess) {
+            if (!room || hipMalloc(&p, left) != hipSuccess) {
                 for (void* q : q4_mem) (void)hipFree(q);
                 q4_mem.clear();
                 draft_len = 0;
