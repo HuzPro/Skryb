@@ -6,6 +6,7 @@ Hugging Face downloader into the models folder's usual ``models--org--repo`` lay
 commit. A part already on disk is skipped, so a retry after a failure only fetches what is missing.
 """
 
+import functools
 import hashlib
 import shutil
 import threading
@@ -86,12 +87,23 @@ class InstallJob:
             advance(model.size)
         else:
             base = done
-            ModelDownloadJob(
-                job_id=INSTALL_JOB_ID, repo_id=model.repo_id, commit_sha=model.revision,
-                files=[ResolvedFile(model.file_name, model.size, model.url)],
-                models_dir=self._models_dir, file_downloader=self._downloader,
-            ).run(lambda model_done, _total: on_progress(base + model_done, total), cancel_event, pause_event)
+            self._model_job.run(lambda model_done, _total: on_progress(base + model_done, total), cancel_event, pause_event)
         on_progress(total, total)
+
+    def discard(self) -> None:
+        shutil.rmtree(self._models_dir / _RUNTIMES / "downloads", ignore_errors=True)
+        self._model_job.discard()
+        if not model_installed(self._models_dir, self._path.model):  # the program is no use without it
+            shutil.rmtree(runtime_exe(self._models_dir, self._path).parent, ignore_errors=True)
+
+    @functools.cached_property
+    def _model_job(self) -> ModelDownloadJob:
+        model = self._path.model
+        return ModelDownloadJob(
+            job_id=INSTALL_JOB_ID, repo_id=model.repo_id, commit_sha=model.revision,
+            files=[ResolvedFile(model.file_name, model.size, model.url)],
+            models_dir=self._models_dir, file_downloader=self._downloader,
+        )
 
     def _fetch(
         self, archive: Archive, advance: Callable[[int], None], cancel_event: threading.Event, pause_event: threading.Event,

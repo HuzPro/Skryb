@@ -454,6 +454,9 @@ class _GatedJob:
         self._gate.wait(5)
         on_progress(100, 100)
 
+    def discard(self) -> None:
+        pass
+
 
 class TestDownloadsPastTheLimitWaitTheirTurn:
     def test_five_downloads_run_at_once_by_default(self):

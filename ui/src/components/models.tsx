@@ -125,9 +125,16 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
               Delete
             </Button>
           ) : (
-            <Button size="sm" disabled={Boolean(blocked)} onClick={act("download")}>
-              {download?.state === "failed" ? "Try again" : "Download"}
-            </Button>
+            <>
+              <Button size="sm" disabled={Boolean(blocked)} onClick={act("download")}>
+                {download?.state === "failed" ? "Try again" : "Download"}
+              </Button>
+              {download?.state === "failed" ? (
+                <Button variant="outline" size="sm" onClick={act("cancel")}>
+                  Cancel
+                </Button>
+              ) : null}
+            </>
           )}
         </div>
       </div>

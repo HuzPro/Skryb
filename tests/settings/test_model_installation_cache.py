@@ -4,6 +4,7 @@ from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DownloadCompletedEvent,
     DownloadFailedEvent,
+    DownloadStateChangedEvent,
 )
 from skryb.settings.model_installation_cache import ModelInstallationCache
 from skryb.transcription.model_info import ModelInfo
@@ -99,6 +100,19 @@ class TestModelInstallationCacheInvalidation:
         bus.publish(DownloadFailedEvent(job_id="parakeet-ultra", error="net"))
 
         assert cache.is_installed("parakeet-ultra") is False
+
+    def test_a_model_cancelled_after_its_last_file_arrived_is_looked_up_again(self):
+        manager = _FakeModelManager({"jais-asr": True})
+        bus = SimpleEventBus()
+        cache = ModelInstallationCache(manager, bus)
+
+        assert cache.is_installed("jais-asr") is True
+        bus.publish(DownloadStateChangedEvent(job_id="jais-asr", state="paused"))
+        assert manager.is_installed_call_count == 1
+        manager._installed["jais-asr"] = False
+        bus.publish(DownloadStateChangedEvent(job_id="jais-asr", state="cancelled"))
+
+        assert cache.is_installed("jais-asr") is False
 
     def test_should_invalidate_explicit_name(self):
         manager = _FakeModelManager({"parakeet-ultra": True})

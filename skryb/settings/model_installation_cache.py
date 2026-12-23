@@ -4,7 +4,9 @@ from skryb.core.event_bus import EventBus
 from skryb.core.events import (
     DownloadCompletedEvent,
     DownloadFailedEvent,
+    DownloadStateChangedEvent,
 )
+from skryb.downloads.state import DownloadState
 from skryb.transcription.model_manager import ModelManager
 
 
@@ -13,9 +15,9 @@ class ModelInstallationCache:
 
     The cache is populated lazily (on first ``is_installed`` call) or
     eagerly via :meth:`populate_all` (call at bootstrap from a background
-    thread). It subscribes to :class:`DownloadCompletedEvent` and
-    :class:`DownloadFailedEvent` to self-invalidate, which covers the
-    common cases of downloads finishing while the settings window is open.
+    thread). It subscribes to the ends of a download to self-invalidate,
+    which covers the common cases of downloads finishing while the settings
+    window is open, and a cancelled one that was finished already.
     """
 
     def __init__(self, model_manager: ModelManager, event_bus: EventBus) -> None:
@@ -26,6 +28,7 @@ class ModelInstallationCache:
 
         self._event_bus.subscribe(DownloadCompletedEvent, self._on_download_completed)
         self._event_bus.subscribe(DownloadFailedEvent, self._on_download_failed)
+        self._event_bus.subscribe(DownloadStateChangedEvent, self._on_download_state)
 
     def is_installed(self, name: str) -> bool:
         with self._lock:
@@ -68,9 +71,14 @@ class ModelInstallationCache:
     def dispose(self) -> None:
         self._event_bus.unsubscribe(DownloadCompletedEvent, self._on_download_completed)
         self._event_bus.unsubscribe(DownloadFailedEvent, self._on_download_failed)
+        self._event_bus.unsubscribe(DownloadStateChangedEvent, self._on_download_state)
 
     def _on_download_completed(self, event: DownloadCompletedEvent) -> None:
         self.invalidate(event.job_id)
 
     def _on_download_failed(self, event: DownloadFailedEvent) -> None:
         self.invalidate(event.job_id)
+
+    def _on_download_state(self, event: DownloadStateChangedEvent) -> None:
+        if event.state == DownloadState.CANCELLED.value:
+            self.invalidate(event.job_id)

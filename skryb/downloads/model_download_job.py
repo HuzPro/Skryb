@@ -1,3 +1,6 @@
+import contextlib
+import logging
+import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,6 +9,9 @@ from typing import Protocol
 
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 from skryb.downloads.hf_repo_resolver import ResolvedFile
+
+
+_logger = logging.getLogger(__name__)
 
 
 class ModelDownloadError(Exception):
@@ -56,6 +62,7 @@ class ModelDownloadJob:
     file_downloader: _FileDownloader
     post_install: PostInstallStep = _no_post_install
     _bytes_done: int = field(default=0, init=False)
+    _fetched: bool = field(default=False, init=False)
     _progress_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
@@ -96,6 +103,7 @@ class ModelDownloadJob:
             if resolved.size and target.is_file() and target.stat().st_size == resolved.size:
                 self._on_file_progress(resolved.size, total, on_progress)
                 continue
+            self._fetched = True
             plan = FileDownloadPlan(
                 url=resolved.url,
                 target=target,
@@ -115,6 +123,22 @@ class ModelDownloadJob:
 
         self._write_refs_main()
         self.post_install(snapshot)
+
+    def discard(self) -> None:
+        """Delete what this download, and any earlier try at it, brought. A model it found complete stays."""
+        if self._is_finished():
+            if not self._fetched:
+                return
+            self.refs_main.unlink()  # first, so that a half-deleted model never passes for a downloaded one
+        shutil.rmtree(self.snapshot_dir, ignore_errors=True)
+        if self.snapshot_dir.exists():
+            _logger.warning("Another program holds a file in %s, so it wasn't all deleted", self.snapshot_dir)
+        for folder in (self.snapshot_dir.parent, self.refs_main.parent, self.repo_dir):
+            with contextlib.suppress(OSError):  # an older version of the model is in it
+                folder.rmdir()
+
+    def _is_finished(self) -> bool:
+        return self.refs_main.is_file() and self.refs_main.read_text().strip() == self.commit_sha
 
     def _on_file_progress(
         self,

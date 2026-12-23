@@ -1,3 +1,4 @@
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from skryb.core.events import (
 )
 from skryb.downloads.state import DownloadState, DownloadStats
 
+_logger = logging.getLogger(__name__)
 
 # Eight connections bring their pieces nearly together, ten seconds apart on a slow line. So the speed is taken over
 # several rounds of them, and not before a second round can have begun.
@@ -39,6 +41,9 @@ class DownloadJob(Protocol):
         cancel_event: threading.Event,
         pause_event: threading.Event,
     ) -> None: ...
+
+    def discard(self) -> None:
+        """Delete what this download, and any earlier try at it, brought. Only a cancelled one is told to."""
 
 
 class DownloadHandle:
@@ -175,11 +180,16 @@ class DownloadManager:
             if active is None:
                 return
             active.cancel_event.set()
+            if active.state in (DownloadState.PAUSED, DownloadState.FAILED):
+                # No worker is left to notice. Queued, so that a new download can't start before this one is gone.
+                active.state = DownloadState.QUEUED
+                active.future = self._pool.submit(self._run_job, active)
 
     def shutdown(self) -> None:
+        """Stop every download as a pause does: what it has brought is there for the next start."""
         with self._lock:
             for active in self._jobs.values():
-                active.cancel_event.set()
+                active.pause_event.set()
         # ``wait=False`` so a stuck HTTP read in a worker thread cannot
         # block the caller (typically the tray-quit handler). The
         # process is about to ``os._exit`` anyway, which terminates any
@@ -213,7 +223,7 @@ class DownloadManager:
 
     def _run_job(self, active: _ActiveJob) -> None:
         if active.cancel_event.is_set():
-            self._transition(active, DownloadState.CANCELLED)
+            self._discard(active)
             return
         self._transition(active, DownloadState.DOWNLOADING)
         try:
@@ -224,7 +234,7 @@ class DownloadManager:
             )
         except Exception as exc:
             if active.cancel_event.is_set():
-                self._transition(active, DownloadState.CANCELLED)
+                self._discard(active)
             elif active.pause_event.is_set():
                 self._transition(active, DownloadState.PAUSED)
             else:
@@ -236,7 +246,7 @@ class DownloadManager:
 
         # Job returned normally - check for silent pause/cancel signals.
         if active.cancel_event.is_set():
-            self._transition(active, DownloadState.CANCELLED)
+            self._discard(active)
             return
         if active.pause_event.is_set():
             self._transition(active, DownloadState.PAUSED)
@@ -244,6 +254,13 @@ class DownloadManager:
 
         self._transition(active, DownloadState.COMPLETED)
         self._event_bus.publish(DownloadCompletedEvent(job_id=active.job.job_id))
+
+    def _discard(self, active: _ActiveJob) -> None:
+        try:
+            active.job.discard()
+        except OSError:
+            _logger.exception("Could not delete what the download of '%s' brought", active.job.job_id)
+        self._transition(active, DownloadState.CANCELLED)
 
     def _on_progress(self, active: _ActiveJob, done: int, total: int) -> None:
         with self._lock:
