@@ -2,13 +2,14 @@
 
 The likeliest token each time, with two things on top. A draft, which is what the same sound came out as before, is checked many tokens
 in one pass and changes nothing but the time it takes. And names to listen for, by the rule of Parakeet's decoder (``native/tdt``):
-where a word starts, each name with a likely enough beginning is spelled out. What the model would rather have written at each of its
-pieces adds up to the name's cost, and the cheapest name below the limit is written.
+where a word starts, each name with a likely enough beginning is spelled out, in the pieces the tokenizer cuts it into. What the model
+would rather have written at each of them adds up to the name's cost, and the cheapest name below the limit is written.
 """
 
 import logging
 import re
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 
 import numpy as np
 
@@ -47,8 +48,7 @@ class CohereWriter:
         self._spoken = {piece: token for piece, token in self._tokens.items() if written_out(piece)}
         self._starts_word = {token for piece, token in self._spoken.items() if piece.startswith(_WORD_MARK)}
         self._goes_on = {token for piece, token in self._spoken.items() if piece[:1].isalpha() and piece not in _ENDINGS}
-        self._longest_piece = max(map(len, self._spoken))
-        self._spellings: list[list[_Letter]] = []
+        self._cuts: list[list[int]] = []
 
     def prompt(self, language: str | None, clean: bool) -> list[int]:
         """*clean* leaves out ums, false starts and "you know". Without a language the model works it out."""
@@ -62,9 +62,11 @@ class CohereWriter:
     def listen_for(self, names: Sequence[str]) -> None:
         """Names the next recordings may hold, in place of the last ones."""
         self.names = tuple(names)
-        self._spellings = list(filter(None, map(self._spelling, names)))
-        firsts = [on[0].tokens for on in self._spellings]
-        self._firsts = np.concatenate(firsts) if firsts else np.empty(0, np.intp)
+        spelled = ("".join(_WORD_MARK + word for word in name.split()) for name in names)
+        cuts = {text: cut for text in spelled if 0 < len(text) <= _LONGEST_NAME and len(cut := self._cut(text)) <= _LONGEST_NAME}
+        firsts = [[self._spoken[text[:end]] for end in range(1, len(text) + 1) if text[:end] in self._spoken] for text in cuts]
+        self._cuts = list(cuts.values())
+        self._firsts = np.array([token for tokens in firsts for token in tokens], np.intp)
         self._first_at = np.cumsum([0, *map(len, firsts)])[:-1]
 
     def write(
@@ -128,58 +130,40 @@ class CohereWriter:
             ahead.advance(written[began:])
         return written
 
-    def _likely_names(self, scores: np.ndarray) -> list["list[_Letter]"]:
-        if not self._spellings:
+    def _likely_names(self, scores: np.ndarray) -> list[list[int]]:
+        """The tokens of each name whose beginning is likely here, whichever piece the model would begin it with."""
+        if not self._cuts:
             return []
         beginnings = np.maximum.reduceat(scores[self._firsts], self._first_at)
-        return [self._spellings[i] for i in np.flatnonzero(beginnings >= scores.max() - _NAME_START)]
+        return [self._cuts[i] for i in np.flatnonzero(beginnings >= scores.max() - _NAME_START)]
 
     def _best_name(
-        self, read_behind: Callable[[list[int], int], np.ndarray], scores: np.ndarray, likely: list["list[_Letter]"], written: list[int],
+        self, read_behind: Callable[[list[int], int], np.ndarray], scores: np.ndarray, likely: list[list[int]], written: list[int],
     ) -> list[int] | None:
-        """One pass reads a name to its end as it is usually cut. Another one is only needed where the model prefers another cut.
+        """One pass reads a name to its end.
 
         A name isn't taken from the list twice in a row: behind it the model still wants to write what it heard, and the name fits again.
         """
-        after = {(): scores}
         best, limit = None, _NAME_LIMIT
-        for on in likely:
-            cost, letter, tokens = 0.0, 0, []
-            while True:
-                if tuple(tokens) not in after:
-                    guess = [*tokens, *on[letter].usual]
-                    after |= {tuple(guess[:end]): row for end, row in enumerate(read_behind(guess, len(guess)), start=1)}
-                now = after[tuple(tokens)]
-                if not on[letter].ends:
-                    if int(now.argmax()) not in self._goes_on and tokens != written[-len(tokens):]:
-                        best, limit = tokens, cost
-                    break
-                pick = int(now[on[letter].tokens].argmax())
-                tokens.append(int(on[letter].tokens[pick]))
-                cost += float(now.max() - now[tokens[-1]])
-                if cost >= limit:
-                    break
-                letter = on[letter].ends[pick]
+        for name in likely:
+            cost = float(scores.max() - scores[name[0]])
+            if cost >= limit or name == written[-len(name):]:
+                continue
+            behind = read_behind(name, len(name))
+            cost += sum(float(row.max() - row[token]) for row, token in zip(behind, name[1:], strict=False))
+            if cost < limit and int(behind[-1].argmax()) not in self._goes_on:
+                best, limit = name, cost
         return best
 
-    def _spelling(self, name: str) -> "list[_Letter] | None":
-        """At each letter, the pieces that spell on from there to the whole name; None if none do from the first."""
-        text = "".join(_WORD_MARK + word for word in name.split())
-        on = [_Letter([], [], [])] * (len(text) + 1)
-        for start in reversed(range(len(text))):
-            ends = range(start + 1, min(len(text), start + self._longest_piece) + 1)
-            ends = [end for end in ends if text[start:end] in self._spoken and (end == len(text) or on[end].ends)]
-            tokens = [self._spoken[text[start:end]] for end in ends]
-            on[start] = _Letter(tokens, ends, [tokens[-1], *on[ends[-1]].usual] if ends else [])
-        return on if 0 < len(text) <= _LONGEST_NAME and on[0].ends else None
-
-
-class _Letter:
-    """The pieces a name can go on with from one of its letters, the letter each of them leads to, and the usual way to the end: the
-    longest piece each time."""
-
-    def __init__(self, tokens: list[int], ends: list[int], usual: list[int]) -> None:
-        self.tokens, self.ends, self.usual = np.array(tokens, np.intp), ends, usual
+    def _cut(self, text: str) -> list[int]:
+        """The tokenizer's own pieces, the ones the model learned to write a name in: the two neighbours that make the piece with the
+        lowest number are joined, again and again. A letter that is in no piece, like the "ø" of "Søren", is spelled in its bytes."""
+        in_bytes = lambda letter: [f"<0x{byte:02X}>" for byte in letter.encode()]
+        parts = [part for letter in text for part in ([letter] if letter in self._spoken else in_bytes(letter))]
+        while joined := [(self._spoken[one + two], at) for at, (one, two) in enumerate(pairwise(parts)) if one + two in self._spoken]:
+            at = min(joined)[1]
+            parts[at:at + 2] = [parts[at] + parts[at + 1]]
+        return [self._tokens[part] for part in parts]
 
 
 def _as_bytes(piece: str) -> bytes:

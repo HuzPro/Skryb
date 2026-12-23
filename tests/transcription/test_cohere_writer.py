@@ -4,22 +4,26 @@ The model is made up: every token's score depends on all tokens before it, as a 
 """
 
 import zlib
+from collections.abc import Callable
 
 import numpy as np
 import pytest
 
-from skryb.transcription.cohere_writer import CohereWriter
+from skryb.transcription.cohere_writer import MOST_WRITTEN, CohereWriter
 from skryb.transcription.qwen3_asr_adapter import new_token_budget
 
 _CONTROL = ["<unk>", "<pad>", "<|endoftext|>", "<|startoftranscript|>", "<|pnc|>", "<|startofcontext|>", "<|unklang|>", "<|en|>", "<|de|>",
             "<|ja|>", "<|verbatim|>", "<|clean|>"]
 _RAW = [f"<0x{byte:02X}>" for byte in range(256)]
 _WORDS = ["▁", "▁N", "▁Ng", "gozi", "go", "zi", "z", "i", "o", "s", "es", "ed", "g", "▁the", "▁a", "nd", "▁Zo", "ë", "▁Ada", "▁Adaeze",
-          "eze", "e", "▁Obi", ",", ".", "▁met", "▁is", "ing", "er", "日本", "▁O", "b", "a", "d"]
+          "eze", "e", "▁Obi", ",", ".", "▁met", "▁is", "ing", "er", "日本", "▁O", "b", "a", "d", "▁A", "da", "▁Z", "ze",
+          "N", "A", "Z", "O"]
 _PIECES = _CONTROL + _RAW + _WORDS
 _END = _PIECES.index("<|endoftext|>")
 _FIRST_WORD = len(_CONTROL) + len(_RAW)
-_NAMES = ("Ngozi", "Zoë", "Adaeze Obi", "Ada", "Obi")
+# How a tokenizer with these pieces cuts the names: it only comes to a piece by joining two others.
+_CUTS = {"Ngozi": ["▁Ng", "o", "zi"], "Zoë": ["▁Zo", "ë"], "Adaeze Obi": ["▁Adaeze", "▁O", "b", "i"], "Ada": ["▁Ada"], "Obi": ["▁O", "b", "i"]}
+_NAMES = tuple(_CUTS)
 
 
 def _scores(tokens: list[int]) -> np.ndarray:
@@ -38,6 +42,11 @@ def _chances(of: dict[str, float]) -> np.ndarray:
     return scores
 
 
+def _written_after(chances: dict[str, dict[str, float]]) -> Callable[[list[int]], np.ndarray]:
+    """A model that thinks this of what comes after a text, and that anything else is the end."""
+    return lambda tokens: _chances(chances.get("".join(_PIECES[token] for token in tokens[2:]), {_PIECES[_END]: 1}))
+
+
 class _Engine:
     """Reads as a real one does: over what it read there before, one row of scores for each of the last tokens."""
 
@@ -52,34 +61,22 @@ class _Engine:
         return np.stack([self._scores(self._cache[:end]) for end in ends])
 
 
-def _spellings(name: str, pieces: dict[str, int]) -> list[list[int]]:
-    """Every way to cut a name into pieces."""
-    if not name:
-        return [[]]
-    return [[token, *rest] for piece, token in pieces.items() if name.startswith(piece) for rest in _spellings(name[len(piece):], pieces)]
-
-
-def _name_by_the_rule(names: tuple[str, ...], before: list[int]) -> tuple[list[int], float] | None:
+def _name_by_the_rule(names: tuple[str, ...], before: list[int]) -> list[int] | None:
     """The cheapest name to write after *before*, the way the rule says it, one piece after the other and nothing kept."""
-    pieces = {piece: token for token, piece in enumerate(_PIECES) if token >= _FIRST_WORD}
-    best = None
+    best, limit = None, 8.0
     for name in names:
-        ways = _spellings("".join("▁" + word for word in name.split()), pieces)
-        first = _scores(before)
-        if not ways or max(first[way[0]] for way in ways) < first.max() - 5:
+        first, text = _scores(before), "".join("▁" + word for word in name.split())
+        if max(first[_FIRST_WORD + at] for at, piece in enumerate(_WORDS) if text.startswith(piece)) < first.max() - 5:
             continue
         written, cost = [], 0.0
-        while ways != [[]]:
+        for piece in _CUTS[name]:
             now = _scores(before + written)
-            token = max((way[0] for way in ways), key=lambda token: now[token])
-            cost += float(now.max() - now[token])
-            written.append(token)
-            ways = [way[1:] for way in ways if way[0] == token]
-            ways = [[]] if [] in ways else ways
+            written.append(_PIECES.index(piece))
+            cost += float(now.max() - now[written[-1]])
         after = _PIECES[int(_scores(before + written).argmax())]
         goes_on = after[0].isalpha() and after not in ("s", "es", "ed", "er", "ing")
-        if cost < (best[1] if best else 8) and not goes_on and before[-len(written):] != written:
-            best = written, cost
+        if cost < limit and not goes_on and before[-len(written):] != written:
+            best, limit = written, cost
     return best
 
 
@@ -90,7 +87,7 @@ def _one_by_one(prompt: list[int], budget: int, names: tuple[str, ...] = ()) -> 
         if not written or _PIECES[token].startswith("▁"):
             name = _name_by_the_rule(names, prompt + written)
             if name is not None:
-                written += name[0]
+                written += name
                 continue
         if token == _END:
             break
@@ -166,6 +163,21 @@ def test_a_name_of_many_pieces_is_read_in_one_pass(writer) -> None:
     assert engine.reads == [(0, 2, 1), (2, 3, 3), (2, 3, 1)]
 
 
+def test_a_name_is_tried_in_the_tokenizers_own_pieces_though_another_beginning_is_likelier(writer) -> None:
+    """The model never learned to go on from "N" to "gozi"."""
+    after = {"": {"▁the": 0.6, "▁N": 0.3, "▁Ng": 0.1}, "▁N": {"▁is": 1}, "▁Ng": {"o": 1}, "▁Ngo": {"zi": 1}}
+    writer.listen_for(["Ngozi"])
+
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "Ngozi"
+
+
+def test_a_name_with_a_letter_the_model_has_no_piece_for_is_listened_for_in_its_bytes(writer) -> None:
+    after = {"": {"▁is": 0.8, "▁Z": 0.2}, "▁Z": {"o": 0.9, "<0xC3>": 0.1}, "▁Z<0xC3>": {"<0xB8>": 1}, "▁Z<0xC3><0xB8>": {"e": 1}}
+    writer.listen_for(["Zøe"])
+
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "Zøe"
+
+
 def test_a_name_is_not_taken_from_the_list_twice_in_a_row(writer) -> None:
     """Behind the name the model would still write the word it heard there, with the name a little behind it."""
     def heard_the(tokens: list[int]) -> np.ndarray:
@@ -178,6 +190,16 @@ def test_a_name_is_not_taken_from_the_list_twice_in_a_row(writer) -> None:
     writer.listen_for(["Ngozi"])
 
     assert writer.text(writer.write(_Engine(heard_the).read, [1, 2], 40)) == "Ngozi the"
+
+
+def test_the_model_never_gets_more_than_the_512_tokens_it_can_read_however_long_the_text_and_the_names(writer) -> None:
+    engine = _Engine()
+    writer.listen_for(["ø" * 29, "ø" * 50, "ø" * 200, "Obi " * 20])
+
+    text = writer.write(engine.read, writer.prompt("en", False), MOST_WRITTEN)
+
+    assert len(text) == MOST_WRITTEN
+    assert 480 < max(start + count for start, count, _ in engine.reads) <= 512
 
 
 def test_a_model_stuck_on_two_words_is_stopped_halfway_to_its_limit(writer) -> None:
@@ -245,7 +267,7 @@ def test_the_prompt_names_the_mode_and_the_language_or_leaves_it_to_the_model(
 
 
 @pytest.mark.parametrize("name", ["", "   ", "Kübra", "a" * 200, "Ngozi " * 30])
-def test_a_name_that_cannot_be_spelled_or_is_no_name_changes_nothing(writer, name: str) -> None:
+def test_a_name_that_is_none_or_too_long_or_nothing_like_what_was_said_changes_nothing(writer, name: str) -> None:
     prompt = [2, 7, 1]
     writer.listen_for([name])
 
