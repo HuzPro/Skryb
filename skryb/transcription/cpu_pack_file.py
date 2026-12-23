@@ -1,6 +1,6 @@
 """The file a processor engine (``native/cpu``) works from: named tensors behind a 128 KiB header.
 
-Header: magic "PKCPU001" (change it with the layout: every PC then packs again), u32 tensor count, then name (40 bytes),
+Header: magic "PKCPU002" (change it with the layout: every PC then packs again), u32 tensor count, then name (40 bytes),
 u64 offset and u64 bytes for each. Tensors start on 4096-byte boundaries. The engine maps the file read-only, so the
 weights cost no commit and Windows can drop and re-read them.
 """
@@ -17,7 +17,7 @@ import numpy as np
 
 # Beside the download, so deleting the model deletes it too.
 PACK_DIRECTORY_NAME = ".native-cpu"
-_MAGIC = b"PKCPU001"
+_MAGIC = b"PKCPU002"
 _HEADER = 131072
 _ENTRY = struct.Struct("<40sQQ")
 _ALIGN = 4096
@@ -77,6 +77,14 @@ class PackWriter:
             _ENTRY.pack_into(header, 16 + i * _ENTRY.size, *entry)
         self._file.seek(0)
         self._file.write(header)
+
+
+def int8_scales(rows: np.ndarray) -> np.ndarray:
+    """One scale per row of weights. No weight becomes more than 127, nor do two neighbours of one sign add up to more
+    than 128: AVX2 adds their products in 16 bits, and 128 times the largest activation, 255, still fits."""
+    pairs = np.pad(rows, ((0, 0), (0, rows.shape[1] % 2))).reshape(len(rows), -1, 2)
+    largest = np.maximum(pairs.clip(min=0).sum(axis=2), -pairs.clip(max=0).sum(axis=2)).max(axis=1)
+    return np.where(largest == 0, 1, largest / 127).astype(np.float32)
 
 
 def packed_once(target: Path, write: Callable[[PackWriter], None]) -> Path:

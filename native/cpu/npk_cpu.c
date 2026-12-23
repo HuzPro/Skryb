@@ -70,7 +70,7 @@ INLINE float hmin(vf v) { float t[8], m; storef(t, v); m = t[0]; for (int i = 1;
 #elif defined(__AVX512VNNI__)
 #define DOT(acc, u, s) _mm256_dpbusd_epi32(acc, u, s)
 #else
-#define SEVEN_BIT 1 /* VPMADDUBSW adds two products in 16 bits: activations up to 127 can't overflow it */
+#define NO_VNNI 1 /* VPMADDUBSW adds two products in 16 bits: 255 times two weights, which cpu_pack_file.py keeps to 128 together */
 #define DOT(acc, u, s) _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(u, s), _mm256_set1_epi16(1)))
 #endif
 INLINE void store_u8(uint8_t* p, vf v) {
@@ -83,10 +83,9 @@ INLINE vf pow2(vf x, vf n) {
 }
 #define roundf_(v) _mm256_round_ps(v, 8)
 #endif
-#ifndef SEVEN_BIT
-#define SEVEN_BIT 0
+#ifndef NO_VNNI
+#define NO_VNNI 0
 #endif
-#define QMAX(lin) (SEVEN_BIT && !(lin)->small ? 127.0f : 255.0f)
 
 INLINE vf vexp(vf x) {
     x = vminf(vmaxf(x, set1(-87.0f)), set1(87.0f));
@@ -186,7 +185,7 @@ static Lin linear(Pk* p, int layer, const char* name) {
     uint64_t q = 0, s = 0;
     snprintf(full, 64, "%s.q", pre), l.q = (const int8_t*)find(p, full, &q);
     snprintf(full, 64, "%s.q4", pre), l.q4 = l.q ? NULL : (const uint8_t*)need(p, full, &q), q *= l.q ? 1 : 2;
-    l.small = SEVEN_BIT && l.q4;
+    l.small = NO_VNNI && l.q4;
     snprintf(full, 64, l.small ? "%s.lut15" : "%s.lut", pre), l.lut = l.q ? NULL : (const int8_t*)need(p, full, NULL);
     snprintf(full, 64, l.small ? "%s.s15" : "%s.s", pre), l.s = (const float*)need(p, full, &s);
     snprintf(full, 64, l.small ? "%s.z15" : "%s.z", pre), l.z = (const float*)need(p, full, NULL);
@@ -264,7 +263,7 @@ INLINE void kernel(const int R, const int8_t* w, int groups, const uint8_t* x, s
     UNROLL for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS; c++) out[r][c] = a[r][c];
 }
 
-#if SEVEN_BIT
+#if NO_VNNI
 /* Weights up to 15 leave room for four sums of two products in 16 bits, with activations up to 255. */
 INLINE void kernel15(const int R, const int8_t* w, int groups, const uint8_t* x, size_t xs, vi out[ROWS][COLS], const char* soon, size_t step) {
     vi a[ROWS][COLS];
@@ -389,12 +388,12 @@ static void gemm(Pk* p, const Lin* l, int rows, float* dst, size_t os, int mode,
 
 /* ---- rows: norms and rounding to u8 ------------------------------------------------------------------------- */
 
-static void quantize(const float* x, int n, uint8_t* q, float* rs, float* rz, float most) {
+static void quantize(const float* x, int n, uint8_t* q, float* rs, float* rz) {
     vf lo = set1(0), hi = set1(0);
     for (int i = 0; i < n; i += W) lo = vminf(lo, loadf(x + i)), hi = vmaxf(hi, loadf(x + i));
     const float l = hmin(lo), h = hmax(hi);
-    const float s = h > l ? (h - l) / most : 1.0f, z = nearbyintf(-l / s);
-    const vf inv = set1(1.0f / s), zero = set1(z), top = set1(most);
+    const float s = h > l ? (h - l) / 255.0f : 1.0f, z = nearbyintf(-l / s);
+    const vf inv = set1(1.0f / s), zero = set1(z), top = set1(255.0f);
     for (int i = 0; i < n; i += W) store_u8(q + i, vminf(vmaxf(loadf(x + i) * inv + zero, set1(0)), top));
     *rs = s, *rz = z;
 }
@@ -415,7 +414,7 @@ static void norm_chunk(Pk* p, int chunk, int thread) {
     EACH_ROW(t, chunk, p->T) {
         float y[D], *x = p->x + (size_t)t * (D + PAD);
         if (p->n0) norm(p->n0, x, x);
-        if (p->n1) norm(p->n1, x, y), quantize(y, D, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t, QMAX(p->to));
+        if (p->n1) norm(p->n1, x, y), quantize(y, D, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t);
     }
     if (p->n1) fetch_early(p, chunk);
 }
@@ -424,7 +423,7 @@ static void norms(Pk* p, const Norm* in_place, const Norm* next, const Lin* to) 
     run(p, norm_chunk, ROW_CHUNKS(p->T), T_NORM);
 }
 static void quantize_chunk(Pk* p, int chunk, int thread) {
-    EACH_ROW(t, chunk, p->T) quantize(p->src + t * p->os, p->step, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t, QMAX(p->to));
+    EACH_ROW(t, chunk, p->T) quantize(p->src + t * p->os, p->step, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t);
     fetch_early(p, chunk);
 }
 static void to_u8(Pk* p, float* src, size_t stride, int n, const Lin* to) {
@@ -532,7 +531,7 @@ static void positions(Pk* p, int R) {
             const double a = (R - t) * exp(-2.0 * k * log(10000.0) / D);
             row[2 * k] = (float)sin(a), row[2 * k + 1] = (float)cos(a);
         }
-        quantize(row, D, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t, QMAX(&p->L[0].pos));
+        quantize(row, D, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t);
     }
     for (int i = 0; i < LAYERS; i++) {
         p->layer = &p->L[i];
@@ -553,7 +552,7 @@ static void depthwise(Pk* p, int chunk, int thread) {
             for (int k = k0; k < k1; k++) a += loadf(l->dw + k * D + c) * loadf(p->g + (size_t)(t + k - 4) * (D + PAD) + c);
             storef(y + c, silu(a));
         }
-        quantize(y, D, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t, QMAX(&l->pw2));
+        quantize(y, D, p->q + (size_t)t * (FF + PAD), p->rs + t, p->rz + t);
     }
 }
 
@@ -568,7 +567,7 @@ static void depthwise2d(const float* in, int width, const float* w, const float*
         }
 }
 static void pointwise(const Lin* l, const float* in, int rows, float* out, uint8_t* q, float* rs, float* rz) {
-    for (int r = 0; r < rows; r++) quantize(in + r * 256, 256, q + r * 256, rs + r, rz + r, QMAX(l));
+    for (int r = 0; r < rows; r++) quantize(in + r * 256, 256, q + r * 256, rs + r, rz + r);
     for (int b = 0; b < 4; b++) product(l, b, q, 256, rs, rz, 0, rows, out, 256, RELU, 0, NULL, (const char*)l->q);
 }
 
@@ -610,7 +609,7 @@ static void subsample(Pk* p, int chunk, int thread) {
     for (int i = 0; i < n3; i++) {
         depthwise2d(s2 + (size_t)2 * i * 33 * 256, 32, p->d2w, p->d2b, d3);
         pointwise(&p->pw2, d3, 16, y3, q, rs, rz);
-        quantize(y3, 4096, p->q + (size_t)(a3 + i) * (FF + PAD), p->rs + a3 + i, p->rz + a3 + i, QMAX(&p->subout));
+        quantize(y3, 4096, p->q + (size_t)(a3 + i) * (FF + PAD), p->rs + a3 + i, p->rz + a3 + i);
     }
 }
 
@@ -680,7 +679,7 @@ static int map_weights(Pk* p, const wchar_t* path) {
     p->map = p->file == INVALID_HANDLE_VALUE ? NULL : CreateFileMappingW(p->file, NULL, PAGE_READONLY, 0, 0, NULL);
     p->base = p->map ? (const uint8_t*)MapViewOfFile(p->map, FILE_MAP_READ, 0, 0, 0) : NULL;
     LARGE_INTEGER size;
-    if (!p->base || !GetFileSizeEx(p->file, &size) || size.QuadPart < HEADER || memcmp(p->base, "PKCPU001", 8)) return 0;
+    if (!p->base || !GetFileSizeEx(p->file, &size) || size.QuadPart < HEADER || memcmp(p->base, "PKCPU002", 8)) return 0;
     p->size = (uint64_t)size.QuadPart;
     p->fetching = CreateThread(NULL, 0, fetch_weights, p, 0, NULL);
     return 1;
@@ -713,7 +712,7 @@ static int adds_up(const Lin* l) {
     unsigned seed = 1;
     for (int r = 0; r < ROWS; r++) {
         rs[r] = 1.0f, rz[r] = (float)r;
-        for (int i = 0; i < 4 * l->groups; i++) seed = seed * 1103515245u + 12345u, X[r][i] = (uint8_t)((seed >> 16) % ((int)QMAX(l) + 1));
+        for (int i = 0; i < 4 * l->groups; i++) seed = seed * 1103515245u + 12345u, X[r][i] = (uint8_t)(seed >> 16);
     }
     product(l, 0, X[0], FF + PAD, rs, rz, 0, ROWS, out[0], 64, STORE, 0, scratch, (const char*)X);
     for (int r = 0; r < ROWS; r++)

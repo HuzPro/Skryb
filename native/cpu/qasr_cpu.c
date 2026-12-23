@@ -6,8 +6,7 @@
 
 #define GROUP 64
 #define STEPS (GROUP / 4)
-#define HALF (SEVEN_BIT ? 63.0f : 127.0f)
-#define SHIFT (SEVEN_BIT ? 6 : 7) /* the zero point is 1 << SHIFT */
+#define SHIFT 7 /* the zero point is 1 << SHIFT */
 #define BINS 128
 #define CH 480
 #define CHP 512       /* channels padded to whole groups */
@@ -162,7 +161,7 @@ static void gquantize(const float* x, int n, uint8_t* q, float* gs) {
     for (int i = 0; i < n; i += GROUP, gs++) {
         vf m = set1(0);
         UNROLL for (int k = 0; k < GROUP; k += W) m = vmaxf(m, absf(loadf(x + i + k)));
-        const float top = hmax(m), s = top > 0 ? top / HALF : 1.0f;
+        const float top = hmax(m), s = top > 0 ? top / 127.0f : 1.0f;
         const vf inv = set1(1.0f / s), zero = set1((float)(1 << SHIFT));
         UNROLL for (int k = 0; k < GROUP; k += W) store_u8(q + i + k, loadf(x + i + k) * inv + zero);
         *gs = s;

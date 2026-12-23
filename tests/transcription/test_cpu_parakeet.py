@@ -1,6 +1,7 @@
 """Parakeet's packed file and engine for the processor. The packing is checked by unpacking it again in NumPy; the DLL
 itself needs real weights, so here it only has to refuse what it can't run."""
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription import cpu_pack_file, native_engine_dll
+from skryb.transcription import cpu_pack_file, cpu_qwen3_asr_pack, native_engine_dll
 from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_pack
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 from skryb.transcription.cpu_parakeet_pack import linear
@@ -34,6 +35,24 @@ def test_ordinary_weights_come_back_within_half_a_step_of_their_rows_scale(outpu
     np.testing.assert_array_equal(packed["p.z"][:outputs], q.astype(int).sum(axis=1))
     np.testing.assert_array_equal(packed["p.b"][:outputs], np.arange(outputs))
     assert len(packed["p.s"]) % 64 == 0
+
+
+@pytest.mark.parametrize("model", ["parakeet", "qwen"])
+def test_the_loudest_sound_times_two_neighbouring_weights_fits_in_16_bits(tmp_path, model: str) -> None:
+    """AVX2 adds the products of inputs 0 and 1, and of 2 and 3, in 16 bits and cuts off what is larger."""
+    w = np.random.default_rng(8).standard_t(4, (200, 130)).astype(np.float32)
+    w[0, 6:8] = -w.max() * 9  # the two largest of a row side by side
+    w[1] = 0
+
+    if model == "parakeet":
+        q = dict(linear("p", w))["p.q"]
+    else:
+        q = read_pack(packed_once(tmp_path / "p.bin", partial(cpu_qwen3_asr_pack.linear, "p", [w], None)))["p.q"].view(np.int8)
+    pairs = q.reshape(-1, 2).astype(int)
+
+    assert 255 * pairs.clip(min=0).sum(axis=1).max() <= 32767
+    assert 255 * pairs.clip(max=0).sum(axis=1).min() >= -32768
+    assert pairs.max() > 100  # and little of the 8 bits is given away for it
 
 
 @pytest.mark.parametrize(("form", "top"), [("", 127), ("15", 15)])
@@ -95,7 +114,7 @@ def test_a_pack_another_version_wrote_is_made_again_and_its_room_is_free_by_then
     packed_once(target, lambda out: (there.append(target.exists()), _two_tensors(out)))
 
     assert there == [False]
-    assert target.read_bytes()[:8] == b"PKCPU001"
+    assert target.read_bytes()[:8] == b"PKCPU002"
 
 
 def test_a_pack_gets_its_name_only_once_it_is_on_the_disk(tmp_path, monkeypatch) -> None:

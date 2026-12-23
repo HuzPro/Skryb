@@ -13,9 +13,8 @@ from typing import Protocol
 
 import numpy as np
 
-from skryb.transcription.cpu_pack_file import PackWriter
+from skryb.transcription.cpu_pack_file import PackWriter, int8_scales
 from skryb.transcription.openvino_graph import widen_bf16
-from skryb.transcription.openvino_int8_weights import int8_rows
 from skryb.transcription.parakeet_hf_checkpoint import remap_hf_parakeet_state_dict
 from skryb.transcription.parakeet_pack import _LAYERS, _vocab, bf16, decoding_tensors, front_tensors, layer_tensors
 
@@ -116,9 +115,10 @@ def linear(name: str, w: np.ndarray, bias: np.ndarray | None = None) -> Iterator
             yield name + ".s" + form, pad(scale)
             yield name + ".z" + form, pad(total)
     else:
-        q, scale = int8_rows(w)
+        scale = int8_scales(w)
+        q = np.rint(w / scale[:, None]).astype(np.int8)
         yield name + ".q", in_blocks(q)
-        yield name + ".s", pad(scale.reshape(-1))
+        yield name + ".s", pad(scale)
         yield name + ".z", pad(q.astype(np.int32).sum(axis=1))
     yield name + ".b", pad(bias if bias is not None else np.zeros(w.shape[0], np.float32))
 

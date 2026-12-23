@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from skryb.transcription.cpu_pack_file import PackWriter
+from skryb.transcription.cpu_pack_file import PackWriter, int8_scales
 from skryb.transcription.openvino_graph import open_checkpoint, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import EMBEDDING, TOKENS_PER_CHUNK, _sinusoids
 
@@ -115,8 +115,7 @@ def linear(name: str, parts: Iterable[np.ndarray], bias: np.ndarray | None, out:
 def _in_8_bits(weight: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The bytes in blocks, minus each group's sum, and one scale per output."""
     outputs, inputs = weight.shape
-    scale = np.maximum(weight.max(axis=1), -weight.min(axis=1)) / 127
-    scale = np.where(scale == 0, 1, scale).astype(np.float32)
+    scale = int8_scales(weight)
     q = np.zeros((outputs + -outputs % _BLOCK, inputs + -inputs % _GROUP), np.int8)
     q[:outputs, :inputs] = np.rint(weight / scale[:, None])
     sums = -np.add.reduceat(q, np.arange(0, q.shape[1], _GROUP), axis=1, dtype=np.int16)
