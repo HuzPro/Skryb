@@ -71,6 +71,8 @@ export function modelLabel(client: QueryClient, name: string): string {
 export function prefetchPages(client: QueryClient): void {
   void client.prefetchQuery(queries.models);
   void client.prefetchQuery(queries.microphones);
+  // The first setup has no other pages, and the core has nothing for them before it is done.
+  if (client.getQueryData<AppInfo>(["app"])?.first_run) return;
   void client.prefetchQuery(queries.dictionary);
   void client.prefetchQuery(queries.meetings);
   void client.prefetchQuery(queries.liveMeeting);
