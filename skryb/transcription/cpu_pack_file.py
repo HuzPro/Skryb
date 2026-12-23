@@ -114,14 +114,16 @@ def packed_once(target: Path, write: Callable[[PackWriter], None]) -> Path:
     return target
 
 
-def fetch(path: Path) -> None:
-    """Have *path* back in memory where Windows dropped it, on a thread of its own."""
-    ThreadedActionDispatcher().dispatch(partial(read_in_one_go, path))
+def fetch(path: Path, since: str | None = None) -> None:
+    """Have *path*, or what is in it from tensor *since* on, back in memory where Windows dropped it, on a thread of its own."""
+    ThreadedActionDispatcher().dispatch(partial(read_in_one_go, path, since))
 
 
-def read_in_one_go(path: Path) -> bool:
+def read_in_one_go(path: Path, since: str | None = None) -> bool:
     """A run would read what is missing 32 KB at a time. False if Windows couldn't be asked, which leaves it to the run."""
     raw = np.memmap(path, np.uint8, "r")
+    if since is not None:
+        raw = raw[next(at for name, at, _ in _entries(raw) if name.rstrip(b"\0") == since.encode()):]
     if _is_in_memory(raw):
         return True
     whole_file = (ctypes.c_size_t * 2)(raw.ctypes.data, raw.size)  # a WIN32_MEMORY_RANGE_ENTRY

@@ -148,6 +148,15 @@ def test_a_pack_can_be_had_back_in_memory_and_is_not_held_open_afterwards(tmp_pa
     target.unlink()
 
 
+def test_a_pack_can_be_had_back_from_one_tensor_on(tmp_path, monkeypatch) -> None:
+    target, looked_at = packed_once(tmp_path / "pack.bin", _two_tensors), []
+    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda raw: looked_at.append(raw.tobytes()) or True)
+
+    read_in_one_go(target, since="last")
+
+    assert looked_at == [np.arange(10, dtype=np.float32).tobytes()]
+
+
 @pytest.mark.parametrize(("seconds_for_a_page", "asked_for"), [(0.000_002, []), (0.000_1, ["all of it"])])
 def test_windows_is_asked_for_a_pack_only_when_a_page_of_it_takes_as_long_as_a_disk_does(
     tmp_path, monkeypatch, seconds_for_a_page, asked_for,

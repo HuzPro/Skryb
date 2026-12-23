@@ -110,4 +110,5 @@ downloaded; it only decides how many passes a clip takes, never a word of it.
 
 Cohere's engine takes sound and gives every token's score, and `skryb/transcription/cohere_writer.py` picks the tokens: it
 checks a draft the same way and listens for listed names much as `tdt_cpu.c` does. The graphics card's engine leaves that to it as well,
-and reads the same packed file.
+and reads the same packed file. On a PC with an Intel NPU, `openvino_cohere_adapter.py` runs the encoder's layers there, from that file too: `ct_begin`
+gives it what goes into the first layer, and `ct_finish` takes what comes out of the last.
