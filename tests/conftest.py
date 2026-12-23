@@ -35,7 +35,7 @@ from tests.fakes import (
 )
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.state_machine import AppStateMachine
-from skryb.transcription import driver_hardware_detector
+from skryb.transcription import driver_hardware_detector, load_mark
 
 
 # Test modules dropped from collection off-Windows because they fail to
@@ -82,6 +82,7 @@ def _no_native_engines(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest
     card, which no test may run anything on; a test that wants one says so."""
     monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command: (["started", "passed"], 0))
     driver_hardware_detector.checked_card.cache_clear()
+    monkeypatch.setattr(load_mark, "_file", lambda: tmp_path_factory.getbasetemp() / "model-loading")
     for variable in (
         "NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL", "TDT_CPU_DLL",
     ):

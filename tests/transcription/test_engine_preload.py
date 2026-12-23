@@ -1,3 +1,4 @@
+import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +8,7 @@ import pytest
 
 from tests.fakes.transcription import FakeTranscriptionEngine
 from skryb.transcription.engine_preload import EnginePreload
+from skryb.transcription.load_mark import starts_ended_by_loading
 from skryb.transcription.result import TranscriptionResult
 
 
@@ -37,6 +39,21 @@ class TestEnginePreload:
         assert engine.load_model_calls == 1
         assert len(engine.transcribe_calls) == 1
         assert preload.warmed
+
+    def test_a_start_that_dies_while_the_model_loads_is_counted_and_one_that_gets_through_is_not(self, monkeypatch) -> None:
+        engine, seen_by_the_next_start = _ready_engine(), []
+
+        def next_start() -> int:
+            with monkeypatch.context() as patched:
+                patched.setattr(os, "getpid", lambda: 1)
+                return starts_ended_by_loading()
+
+        engine.load_model = lambda: seen_by_the_next_start.append((next_start(), starts_ended_by_loading()))
+
+        EnginePreload.start(lambda: engine).wait()
+
+        assert seen_by_the_next_start == [(1, 0)]
+        assert next_start() == 0
 
     def test_an_error_building_the_engine_is_raised_to_whoever_waits(self) -> None:
         def build() -> FakeTranscriptionEngine:

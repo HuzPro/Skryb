@@ -189,6 +189,7 @@ from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_types import EngineId
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.license_policy import LicensePolicy
+from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
     CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
@@ -869,7 +870,9 @@ def _load_next_engine_down(
     """PyTorch on the same card where a native engine failed and PyTorch has code for that card, else the processor."""
     if isinstance(failed, GpuEngineError):
         hardware_detector.forget_trial()
-        if TorchHardwareDetector().detect().kind != "cpu":
+        with loading():  # PyTorch's first look at a card can take Skryb down as well
+            pytorch_has_code = TorchHardwareDetector().detect().kind != "cpu"
+        if pytorch_has_code:
             try:
                 return _load_engine(config, paths, registry, hardware_detector, license_policy, "cuda"), "cuda"
             except Exception as exc:
@@ -904,9 +907,10 @@ def _load_engine(
         config, paths, registry, hardware_detector,
         license_policy=license_policy, device_override=device,
     )
-    engine.load_model()
-    milestone("model-loaded")
-    _warmup_safely(engine)
+    with loading():
+        engine.load_model()
+        milestone("model-loaded")
+        _warmup_safely(engine)
     return engine
 
 

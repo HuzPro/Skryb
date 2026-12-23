@@ -143,6 +143,7 @@ static void *g_qasr_engine = NULL;
 static fn_qasr_free_t g_qasr_free = NULL;
 static double g_qasr_load_ms = 0.0;
 static int g_qasr_claimed = 0;
+static wchar_t g_load_mark[MAX_PATH]; /* there while a model loads: see skryb/transcription/load_mark.py */
 
 static void enable_dpi_awareness(void)
 {
@@ -760,7 +761,12 @@ static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
     fn_qasr_free_t fn_free = NULL;
     LARGE_INTEGER t0, t1;
     char err[512] = {0};
+    FILE *mark = _wfopen(g_load_mark, L"w");
 
+    if (mark) {
+        fprintf(mark, "%lu\n", GetCurrentProcessId());
+        fclose(mark);
+    }
     QueryPerformanceCounter(&t0);
     if (args->rocm_bin[0]) {
         AddDllDirectory(args->rocm_bin);
@@ -773,6 +779,7 @@ static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
             engine = fn_load(args->packed_utf8, err, sizeof(err));
     }
     QueryPerformanceCounter(&t1);
+    DeleteFileW(g_load_mark);
 
     EnterCriticalSection(&g_qasr_cs);
     if (engine) {
@@ -850,6 +857,9 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     }
     if (!file_exists_w(dll_w))
         return;
+
+    if (_snwprintf(g_load_mark, MAX_PATH, L"%s\\Skryb\\model-loading", appdata) < 0 || file_exists_w(g_load_mark))
+        return; /* loading a model ended the last start: Python counts those and decides about the card */
 
     if (!is_cuda && beside_exe_copy(ROCM_CORE_BIN, rocm_w, MAX_PATH)) {
         DWORD attr = GetFileAttributesW(rocm_w);

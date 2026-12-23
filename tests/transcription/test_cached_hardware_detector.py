@@ -256,6 +256,21 @@ def test_a_card_an_engine_failed_on_is_tried_again_at_the_next_start(tmp_path: P
     assert trials.count == 2
 
 
+def test_a_card_that_keeps_taking_skryb_down_is_left_alone_but_gets_another_chance_from_a_newer_skryb(monkeypatch) -> None:
+    config, trials = FakeConfig(), _Trials(_RX_9060)
+    _start(config, trials).detect()
+    monkeypatch.setattr(cached_hardware_detector, "app_version", lambda: "99.0.0")
+
+    updated = _start(config, trials)
+    updated.leave_card()
+    assert updated.detect() == _RX_9060
+
+    updated.forget_trial()  # an engine failed on it, and what was tried instead took Skryb down
+    updated.leave_card()
+    assert updated.detect().kind == "cpu"
+    assert updated.detect().problem.startswith("Skryb isn't using your AMD Radeon RX 9060 XT, because its driver crashed")
+
+
 def test_a_card_that_failed_stays_left_alone_with_its_reason_until_a_driver_update_fixes_it() -> None:
     failed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 9060 XT, because its driver crashed.")
     config, trials = FakeConfig(), _Trials(failed)

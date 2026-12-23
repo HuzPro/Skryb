@@ -6,6 +6,7 @@ from typing import cast
 
 from skryb.core.build_info import app_version
 from skryb.core.config import ConfigurationStore
+from skryb.transcription.driver_hardware_detector import failed_card
 from skryb.transcription.engine_types import (
     ALL_HARDWARE_KINDS,
     HardwareKind,
@@ -69,6 +70,15 @@ class CachedHardwareDetector(HardwareDetector):
     def forget_trial(self) -> None:
         self._config.set(_CHECKED_BY_KEY, None)
         self._save()
+
+    def leave_card(self) -> None:
+        """Count a card that passed its trial as failed: it keeps taking Skryb down once a model loads on it."""
+        fingerprint = self._fingerprint()
+        card = self._remembered(fingerprint)
+        crashed_an_older_skryb = self._config.get(_CHECKED_BY_KEY) not in (None, app_version())
+        if card is not None and card.kind != "cpu" and not crashed_an_older_skryb:
+            _logger.warning("Loading a model on %s ended Skryb twice in a row, so it is left alone", card.device_name)
+            self._remember(failed_card(card.device_name, "crashed"), fingerprint)
 
     def peek(self) -> HardwareProfile | None:
         profile = self._remembered(self._fingerprint()) or self._inner.peek()

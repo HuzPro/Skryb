@@ -113,8 +113,9 @@ shows the words sooner.
 ### When a card doesn't work
 
 - The first time a version of Skryb sees a card, it tries it in a separate
-  process. If the driver crashes or hangs there, Skryb doesn't use the card until
-  you update the driver, change the card or update Skryb.
+  process. If the driver crashes or hangs there, or ends Skryb twice in a row while
+  the model loads, Skryb doesn't use the card until you update the driver, change
+  the card or update Skryb.
 - If one of Skryb's own engines doesn't start or can't dictate, PyTorch takes over
   on the same card when it supports that card. Otherwise the processor does. A
   message by the clock and the Home page tell you, with the reason.

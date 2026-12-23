@@ -406,12 +406,16 @@ def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | N
     from skryb.transcription.cached_hardware_detector import CachedHardwareDetector
     from skryb.transcription.driver_hardware_detector import checked_card, hide_cards
     from skryb.transcription.intel_npu import tuned_intel_npu
+    from skryb.transcription.load_mark import starts_ended_by_loading
     from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
     from skryb.transcription.win32_display_adapters import display_adapter_fingerprint
 
-    hardware = CachedHardwareDetector(
+    detector = CachedHardwareDetector(
         TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, checked_card,
-    ).detect_without_pytorch()
+    )
+    if starts_ended_by_loading() > 1:  # once can be a power cut, or someone ending Skryb
+        detector.leave_card()
+    hardware = detector.detect_without_pytorch()
     hide_cards(hardware is not None and hardware.problem is not None)
     return hardware
 

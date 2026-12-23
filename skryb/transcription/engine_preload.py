@@ -16,6 +16,7 @@ from collections.abc import Callable
 
 from skryb.core.startup_log import milestone
 from skryb.transcription.engine import TranscriptionEngine
+from skryb.transcription.load_mark import loading
 
 _logger = logging.getLogger(__name__)
 
@@ -64,7 +65,8 @@ class EnginePreload:
     def _run(self) -> None:
         milestone("engine-preload-started")
         try:
-            self._load_then_warm()
+            with loading():
+                self._load_then_warm()
         except Exception as exc:  # noqa: BLE001 - the waiter classifies it
             self._error = exc
         finally:

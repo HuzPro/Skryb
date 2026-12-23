@@ -45,3 +45,8 @@ def test_every_engine_checks_itself_on_the_card_before_it_misses_its_model() -> 
     assert "if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->open_card();" in _read("engine/engine.hip")
     for engine in (_read("parakeet/engine.hip"), _read("diar/engine.hip")):
         assert engine.index("gpu_self_check(s)") < engine.rindex('"cannot open "')
+
+
+def test_the_launcher_and_the_app_leave_the_same_mark_while_a_model_loads() -> None:
+    assert r'L"%s\\Skryb\\model-loading", appdata' in _read("host/skryb_host.c")
+    assert '(os.environ["APPDATA"], "Skryb", "model-loading")' in _read("../skryb/transcription/load_mark.py")

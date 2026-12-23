@@ -24,6 +24,7 @@ from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.downloads.download_manager import DownloadManager
 from skryb.hotkeys.listener import HotkeyListener
 from skryb.tray.duration_format import format_duration
+from skryb.transcription import load_mark
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 
 
@@ -50,6 +51,7 @@ def _exit_now() -> None:
     import ctypes
     import ctypes.wintypes as wintypes
 
+    load_mark.clear()  # leaving while a model loads isn't a crash
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]

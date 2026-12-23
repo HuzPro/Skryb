@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.fakes.config import FakeConfig
+from skryb.transcription import load_mark
 from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_types import HardwareProfile
@@ -526,6 +527,33 @@ def test_pytorch_is_kept_off_a_card_that_crashed_its_driver_for_the_whole_run(mo
 
     assert replace(_hardware_without_pytorch(FakeConfig()), npu=None) == crashed
     assert (os.environ["CUDA_VISIBLE_DEVICES"], os.environ["HIP_VISIBLE_DEVICES"]) == ("-1,skryb", "-1,skryb")
+
+
+@windows_startup_only
+def test_a_card_that_takes_skryb_down_as_the_model_loads_is_left_alone_from_the_third_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    card = HardwareProfile("amd_rocm", "AMD Radeon RX 7800 XT", "gfx1101")
+    driver = "AMD Radeon RX 7800 XT 32.0.1"
+    monkeypatch.setattr("skryb.transcription.driver_hardware_detector.checked_card", lambda: card)
+    monkeypatch.setattr("skryb.transcription.win32_display_adapters.display_adapter_fingerprint", lambda: driver)
+    for variable in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        monkeypatch.setenv(variable, "0")  # and put back after the test
+    config = FakeConfig()
+
+    def start_that_crashes_while_loading(process_id: int) -> str:
+        used = _hardware_without_pytorch(config).kind
+        with load_mark._file().open("a") as starts:
+            starts.write(f"{process_id}\n" * 2)  # Skryb.exe's early load and the app's own, in one process
+        return used
+
+    assert [start_that_crashes_while_loading(process_id) for process_id in (4100, 9204)] == ["amd_rocm", "amd_rocm"]
+    left_alone = _hardware_without_pytorch(config)
+    assert left_alone.kind == "cpu"
+    assert left_alone.problem.startswith("Skryb isn't using your AMD Radeon RX 7800 XT, because its driver crashed")
+
+    load_mark.clear()  # the processor loaded the model
+    assert _hardware_without_pytorch(config) == left_alone
+    driver = "AMD Radeon RX 7800 XT 32.0.2"
+    assert _hardware_without_pytorch(config).kind == "amd_rocm"
 
 
 class TestOneLicensePolicyForTheProcess:
