@@ -339,7 +339,7 @@ class RecordAndTranscribeUseCase:
     def rest_engine_if_quiet(self, seconds: float, in_meeting: bool) -> None:
         """Let the model rest once nobody has used it for *seconds*. The next recording has it back by itself."""
         with self.engine_turns.dictation():
-            if in_meeting or self._is_dictating():
+            if in_meeting or self._is_dictating() or self._unwritten:
                 self._engine_used_at = self._clock()
             elif self._clock() - self._engine_used_at >= seconds:
                 self._engine.rest()

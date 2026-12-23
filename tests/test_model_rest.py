@@ -243,6 +243,27 @@ def test_it_never_rests_while_an_older_text_is_still_to_come_and_the_next_record
     assert desk.typed.outputs == [SAID]
 
 
+def test_it_never_rests_between_try_again_and_the_text_that_brings() -> None:
+    desk = Desk()
+    desk.press()
+    desk.skryb.on_cancel()
+    desk.threads.drain_all()
+    desk.wait(TEN_MINUTES - 60)
+    desk.now += 60
+
+    def made_louder(recording: AudioSegment) -> AudioSegment:
+        assert desk.state.state is AppState.IDLE
+        desk.skryb.rest_engine_if_quiet(TEN_MINUTES, in_meeting=False)
+        return recording
+
+    desk.skryb._prepare_audio = made_louder
+    desk.skryb.retry_last_recording()
+    desk.threads.drain_all()
+
+    assert desk.typed.outputs == [SAID]
+    assert desk.model.loads == 1
+
+
 def test_it_never_rests_from_the_moment_of_the_press_on_however_long_the_microphone_takes_to_open() -> None:
     desk = Desk()
     desk.wait(TEN_MINUTES - 60)
