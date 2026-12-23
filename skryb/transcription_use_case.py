@@ -29,7 +29,7 @@ from skryb.core.events import (
     TranscriptionStartedEvent,
     UndoUnavailableEvent,
 )
-from skryb.core.exceptions import EngineSwapError
+from skryb.core.exceptions import EngineSwapError, MicrophoneError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.output.clipboard_write_error import ClipboardWriteError
@@ -571,18 +571,23 @@ class RecordAndTranscribeUseCase:
         try:
             self._recorder.start_recording()
         except Exception as e:
-            _logger.error("Failed to start recording: %s", e)
-            self._event_bus.publish(ErrorOccurredEvent(error=str(e)))
+            self._report_no_recording(e)
             return
         self._opening = _Opening()
         self._wake_engine_if_idle()
+
+    def _report_no_recording(self, error: Exception) -> None:
+        _logger.error("The recording didn't start: %s", error)
+        if isinstance(error, MicrophoneError):
+            self._event_bus.publish(MicrophoneFailedEvent(message=str(error), settings=error.settings))
+        else:
+            self._event_bus.publish(ErrorOccurredEvent(error=str(error)))
 
     def _start_streaming(self) -> None:
         try:
             self._streaming.start(self._on_stream_complete)
         except Exception as exc:  # noqa: BLE001 - surface to the user
-            _logger.error("Failed to start streaming: %s", exc)
-            self._event_bus.publish(ErrorOccurredEvent(error=str(exc)))
+            self._report_no_recording(exc)
             return
         self._paused = False
         self._reset_cap()

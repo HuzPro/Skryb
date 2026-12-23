@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Plus, RefreshCw, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { InlineError, NumberField, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET, TwoColumnGrid } from "../components/parts";
 import { Button } from "../components/ui/button";
 import { Select, type Option } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
-import { api, errorText } from "../lib/api";
+import { api, errorText, windowsSettingsFor } from "../lib/api";
 import { onBeforeClose } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { onServerEvent } from "../lib/sse";
@@ -31,7 +31,6 @@ export function useMicrophones(): { microphones: Microphone[]; rescan: () => Pro
 }
 
 type MeterState = "listening" | "failed" | "silent";
-const COULD_NOT_OPEN = "Couldn't open this microphone.";
 
 let meterRequests: Promise<unknown> = Promise.resolve();
 
@@ -41,11 +40,21 @@ function sendMeter(device: string, on: boolean): Promise<unknown> {
   return meterRequests;
 }
 
+/** The button beside a microphone problem that `page` of Windows' settings fixes. */
+export function OpenWindowsSettings({ page, ...button }: { page: string } & ComponentProps<typeof Button>) {
+  return (
+    <Button variant="link" {...button} onClick={() => void api.post("/api/windows-settings", { page }).catch(() => undefined)}>
+      Open Windows settings
+    </Button>
+  );
+}
+
 /** Streams the level of `device` into the bars while mounted; the core only holds the microphone open meanwhile. */
 export function LevelMeter({ device }: { device: string }) {
   const bars = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<MeterState>("listening");
-  const [failure, setFailure] = useState(COULD_NOT_OPEN);
+  const [failure, setFailure] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -65,7 +74,7 @@ export function LevelMeter({ device }: { device: string }) {
     const forget = onBeforeClose(turnOff);
     sendMeter(device, true).catch((error: unknown) => {
       if (!alive) return;
-      setFailure(errorText(error) || COULD_NOT_OPEN);
+      setFailure(error);
       setState("failed");
     });
     const watchdog = setTimeout(() => alive && !heard && setState((current) => (current === "listening" ? "silent" : current)), NO_SIGNAL_AFTER_MS);
@@ -76,12 +85,20 @@ export function LevelMeter({ device }: { device: string }) {
       forget();
       void turnOff().catch(() => undefined);
     };
-  }, [device]);
+  }, [device, attempt]);
+  // Coming back from Windows' settings, or from the app that had the microphone, is a reason to try again.
+  useEffect(() => {
+    if (state !== "failed") return;
+    const again = () => setAttempt((count) => count + 1);
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [state]);
 
+  const page = state === "failed" ? windowsSettingsFor(failure) : "";
   return (
     <div className="flex items-center gap-4">
       <span className={cn("text-[12.5px]", state === "failed" ? "text-destructive" : "text-primary")}>
-        {state === "failed" ? failure : "Say something."}
+        {state === "failed" ? errorText(failure) : "Say something."}
       </span>
       {state === "listening" ? (
         <div ref={bars} aria-hidden className="ml-auto flex h-5 items-center gap-[3px]">
@@ -89,6 +106,8 @@ export function LevelMeter({ device }: { device: string }) {
             <span key={index} className="h-full w-[5px] rounded-full bg-primary opacity-20 transition-opacity duration-100" />
           ))}
         </div>
+      ) : page ? (
+        <OpenWindowsSettings page={page} className="ml-auto text-[12.5px]" />
       ) : (
         <span className="ml-auto text-[12.5px] text-muted-foreground">No sound</span>
       )}
@@ -143,25 +162,24 @@ export function MicrophonePicker({ settings, onChoose }: { settings: Settings; o
         {microphoneChoices(microphones, settings.input_device).map((choice) => {
           const selected = choice.name === settings.input_device;
           return (
-            <button
+            <div
               key={choice.name || "default"}
-              role="radio"
-              aria-checked={selected}
               onClick={() => onChoose(choice.name)}
               className={cn(
-                "surface rounded-xl border border-edge bg-card px-4 py-3 text-left shadow-card outline-none transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/40",
+                "surface rounded-xl border border-edge bg-card px-4 py-3 shadow-card transition-colors hover:bg-accent/40 has-[[role=radio]:focus-visible]:ring-2 has-[[role=radio]:focus-visible]:ring-ring/40",
                 selected && "border-primary bg-selected hover:bg-selected",
               )}
             >
-              <div className="text-[13.5px] font-medium">{choice.label}</div>
+              <button role="radio" aria-checked={selected} className="block w-full text-left outline-none">
+                <div className="text-[13.5px] font-medium">{choice.label}</div>
+                {!selected && choice.note ? <div className="mt-0.5 text-[12.5px] text-muted-foreground">{choice.note}</div> : null}
+              </button>
               {selected ? (
                 <div className="mt-0.5">
                   <LevelMeter device={choice.name} />
                 </div>
-              ) : choice.note ? (
-                <div className="mt-0.5 text-[12.5px] text-muted-foreground">{choice.note}</div>
               ) : null}
-            </button>
+            </div>
           );
         })}
       </div>

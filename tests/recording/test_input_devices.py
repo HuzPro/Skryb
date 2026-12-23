@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from skryb.core.exceptions import MicrophoneError
 from skryb.recording import input_devices
 from skryb.recording.input_devices import (
     DEFAULT_LABEL,
@@ -236,7 +237,7 @@ class TestTheLevelMeter:
             is_busy=lambda: busy, query=_query, refresh=lambda: happened.append("rescan"),
         )
 
-        assert microphones.start_meter(SYSTEM_DEFAULT, on_level=lambda _level: None)
+        microphones.start_meter(SYSTEM_DEFAULT, on_level=lambda _level: None)
         return happened
 
     def test_it_listens_to_the_windows_default_of_the_moment(self, monkeypatch):
@@ -247,6 +248,16 @@ class TestTheLevelMeter:
 
     def test_it_never_looks_again_mid_recording(self, monkeypatch):
         assert self._meter(monkeypatch, busy=True, changed=True) == ["listening"]
+
+    def test_one_that_is_unplugged_is_never_shown_with_the_level_of_another(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(InputStream=Mock()))
+        levels: list[float] = []
+
+        with pytest.raises(MicrophoneError, match="^This microphone isn't connected.$"):
+            Microphones(query=_query).start_meter("Mikrofon (Büro ✓)", levels.append)
+
+        assert levels == []
+        assert not sys.modules["sounddevice"].InputStream.called
 
 
 class TestLoudness:

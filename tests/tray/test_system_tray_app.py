@@ -662,9 +662,10 @@ class TestMicrophoneMissingNotification:
 
         app._event_bus.publish(MicrophoneMissingEvent(name="Microphone (Maono PD300X Microp"))
 
-        message = icon.notify.call_args.args[1]
-        assert "Maono PD300X" in message
-        assert "using the same microphone as Windows" in message
+        # It may be unplugged or in use by another app, so the words fit both.
+        assert icon.notify.call_args.args[1] == (
+            "Skryb can't use Maono PD300X Microp right now, so it's using the same microphone as Windows."
+        )
         for update_call in icon.update_state.call_args_list:
             assert update_call.args[0] != AppState.ERROR
 

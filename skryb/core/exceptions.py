@@ -6,6 +6,17 @@ class AudioRecorderError(SkrybError):
     pass
 
 
+class MicrophoneError(AudioRecorderError):
+    """A microphone that can't be used; the message is what the user is told.
+
+    ``settings`` is the page of Windows' settings that helps, if one does.
+    """
+
+    def __init__(self, message: str, settings: str = "") -> None:
+        super().__init__(message)
+        self.settings = settings
+
+
 class TranscriptionError(SkrybError):
     pass
 

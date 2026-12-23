@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from skryb.diagnostics.doctor import GB, native_engine_supports
+from skryb.recording.microphone_trouble import BLOCKED_BY_WINDOWS, PRIVACY_PAGE
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import ModelInfo, default_model_for
 
@@ -27,6 +28,8 @@ class Check:
     value: str
     status: Status
     detail: str = ""
+    # The page of Windows' settings that fixes it, if one does.
+    settings: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,8 +98,13 @@ def disk_check(models_dir: Path | None, free_bytes: int | None, smallest_downloa
     return Check("disk", title, value, "ok", "Skryb keeps its models here.")
 
 
-def microphone_check(names: list[str], chosen_label: str) -> Check:
+def microphone_check(names: list[str], chosen_label: str, blocked: bool) -> Check:
     title = "Microphone"
+    if blocked:
+        return Check(
+            "microphone", title, f"{len(names)} found", "blocker",
+            f"{BLOCKED_BY_WINDOWS} Allow it in Windows' settings, then press Check again.", PRIVACY_PAGE,
+        )
     if not names:
         return Check(
             "microphone", title, "None found", "blocker",

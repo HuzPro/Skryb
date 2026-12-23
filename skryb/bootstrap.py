@@ -1870,7 +1870,7 @@ def build_app(
         ),
         stop_playing=lambda: action_dispatcher.dispatch(stop_playback),
         is_muted=lambda: is_muted_in_windows(recorder.device_name),
-        open_sound_settings=functools.partial(open_windows_settings, "sound"),
+        open_windows_settings=open_windows_settings,
     )
     history_pruner = HistoryPruner(
         paths.diagnostics_dir, functools.partial(history_retention_days, config),

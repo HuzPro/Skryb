@@ -84,7 +84,7 @@ class Desk:
             play=lambda: self._play(self.use_case.kept_recording()),
             stop_playing=lambda: self._play(None),
             is_muted=lambda: self.muted,
-            open_sound_settings=lambda: self.pressed.append("sound settings"),
+            open_windows_settings=self.pressed.append,
         )
 
     def _play(self, audio: AudioSegment | None) -> None:
@@ -151,10 +151,10 @@ class TestTellingThatNoWordsWereHeard:
 
         desk.record(seconds=1.4, loudness=loudness)
 
-        history = desk.bus.history
-        idle = StateChangedEvent(old_state=AppState.TRANSCRIBING.value, new_state=AppState.IDLE.value)
-        said = next(event for event in history if isinstance(event, TranscriptionEmptyEvent))
-        assert history.index(idle) < history.index(said)
+        kinds = [
+            event.new_state if isinstance(event, StateChangedEvent) else type(event) for event in desk.bus.history
+        ]
+        assert kinds.index(AppState.IDLE.value) < kinds.index(TranscriptionEmptyEvent)
 
     def test_a_microphone_that_stopped_halfway_stays_the_reason_until_the_next_recording(self) -> None:
         desk = Desk()
@@ -191,9 +191,9 @@ class TestAMicrophoneMutedInWindows:
 
         assert desk.notice.message == "Your microphone is muted in Windows."
         assert desk.notice.warning
-        assert list(desk.notice.buttons) == ["Open sound settings"]
-        desk.notice.press("Open sound settings")
-        assert desk.pressed == ["sound settings"]
+        assert list(desk.notice.buttons) == ["Open Windows settings"]
+        desk.notice.press("Open Windows settings")
+        assert desk.pressed == ["sound"]
 
     def test_one_muted_only_after_the_talking_is_not_blamed_for_the_missing_words(self) -> None:
         desk = Desk()

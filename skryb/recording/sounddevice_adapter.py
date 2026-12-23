@@ -17,6 +17,7 @@ from skryb.recording.input_devices import (
     refresh_portaudio,
     start_stream,
 )
+from skryb.recording.microphone_trouble import microphone_error
 from skryb.recording.recorder import AudioRecorder
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ class SoundDeviceAdapter(AudioRecorder):
     another default in Windows, takes effect on the next recording, and one
     that was unplugged is used again as soon as it is back. The first connected microphone in
     ``preferred_names`` beats the chosen one. ``on_device_missing`` hears
-    about a missing microphone once per absence, not once per recording.
+    about one that is gone or won't open once, not once per recording.
     """
 
     def __init__(
@@ -117,8 +118,9 @@ class SoundDeviceAdapter(AudioRecorder):
             self._np = np
             self._stream = self._open_by_name(name)
             if self._stream is None:
-                name = SYSTEM_DEFAULT
                 self._stream = self._open_default()
+                self._report_missing(name)
+                name = SYSTEM_DEFAULT
             self._is_recording = True
             self.device_name = name
 
@@ -131,18 +133,26 @@ class SoundDeviceAdapter(AudioRecorder):
         return preferred or self._device_name()
 
     def _open_by_name(self, name: str) -> sd.InputStream | None:
-        """The microphone called ``name``, or None once it's reported as gone or refusing."""
+        """The microphone called ``name``, or None when it's gone or refuses."""
         if name == SYSTEM_DEFAULT:
             return None
         try:
-            device = self._resolve(name)
-            return None if device is None else self._open(device)
+            device = self._device_index(name)
+            stream = None if device is None else self._open(device)
         except _sounddevice().PortAudioError:
             _logger.warning("Opening microphone %r failed.", name, exc_info=True)
-            self._report_missing(name)
             return None
+        if stream is not None:
+            self._reported_missing = None
+        return stream
 
     def _open_default(self) -> sd.InputStream:
+        try:
+            return self._open_default_twice()
+        except _sounddevice().PortAudioError as error:
+            raise microphone_error(error) from error
+
+    def _open_default_twice(self) -> sd.InputStream:
         try:
             return self._open(None)
         except _sounddevice().PortAudioError:
@@ -161,16 +171,8 @@ class SoundDeviceAdapter(AudioRecorder):
             callback=self._audio_callback,
         ), recording=True)
 
-    def _resolve(self, name: str) -> int | None:
-        index = self._device_index(name)
-        if index is None:
-            self._report_missing(name)
-            return None
-        self._reported_missing = None
-        return index
-
     def _report_missing(self, name: str) -> None:
-        if self._reported_missing == name:
+        if name == SYSTEM_DEFAULT or self._reported_missing == name:
             return
         self._reported_missing = name
         try:

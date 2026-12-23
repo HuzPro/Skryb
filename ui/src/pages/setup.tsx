@@ -8,14 +8,14 @@ import { Card, Detail, InlineError, KeyCaps, PAGE_EDGE, PageTitle, Row, Rows, Se
 import { SIDEBAR } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
-import { api, errorText } from "../lib/api";
+import { api, errorText, windowsSettingsFor } from "../lib/api";
 import { onBeforeClose, runBeforeClose, windowControls } from "../lib/platform";
 import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
 import { USAGE_DATA_PROMISE } from "../lib/telemetry";
 import type { CheckStatus, Microphone, Model, SystemCheck, TrialResult } from "../lib/types";
 import { cn } from "../lib/utils";
-import { MicrophonePicker, useMicrophones } from "./microphone";
+import { MicrophonePicker, OpenWindowsSettings, useMicrophones } from "./microphone";
 import { setBindingKeys, ShortcutField, useCapture } from "./shortcuts";
 import { byTier } from "./transcription";
 
@@ -197,6 +197,7 @@ function CheckRow({ check }: { check: SystemCheck }) {
           <span className="selectable min-w-0 text-[13px] break-words tabular-nums">{check.value}</span>
         </div>
         {check.detail ? <div className={cn("mt-0.5 text-[12.5px]", check.status === "blocker" ? "text-destructive" : "text-muted-foreground")}>{check.detail}</div> : null}
+        {check.settings ? <OpenWindowsSettings page={check.settings} className="mt-1 text-[12.5px]" /> : null}
       </div>
     </div>
   );
@@ -273,7 +274,7 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
   const client = useQueryClient();
   const result = useTried();
   const [state, setState] = useState<"idle" | "listening" | "working">("idle");
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<unknown>(null);
   const level = useRef<HTMLDivElement>(null);
   const listening = useRef(false);
   // Leaving mid-take only lets go of the microphone: with no model named, nothing is loaded or written.
@@ -287,14 +288,14 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
   });
 
   const start = async () => {
-    setError("");
+    setFailure(null);
     client.setQueryData(TRY_KEY, null);
     try {
       await api.post("/api/setup/try", { device, model, on: true });
       listening.current = true;
       setState("listening");
-    } catch (failure) {
-      setError(errorText(failure));
+    } catch (error) {
+      setFailure(error);
     }
   };
   const stop = async () => {
@@ -303,8 +304,8 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
     setState("working");
     try {
       client.setQueryData(TRY_KEY, await latestOff.current());
-    } catch (failure) {
-      setError(errorText(failure));
+    } catch (error) {
+      setFailure(error);
     } finally {
       setState("idle");
       onTake();
@@ -364,6 +365,7 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
             Pick a smaller model
           </Button>
         ) : null}
+        {windowsSettingsFor(failure) ? <OpenWindowsSettings page={windowsSettingsFor(failure)} variant="outline" /> : null}
       </div>
       <div aria-live="polite">
         {verdict ? (
@@ -378,7 +380,7 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
           </div>
         ) : null}
       </div>
-      {error ? <InlineError>{error}</InlineError> : null}
+      {failure ? <InlineError>{errorText(failure)}</InlineError> : null}
     </Card>
   );
 }

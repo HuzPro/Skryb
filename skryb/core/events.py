@@ -41,7 +41,7 @@ class RecordingCancelledEvent(DomainEvent):
 
 @dataclass(frozen=True)
 class MicrophoneMissingEvent(DomainEvent):
-    """The chosen microphone is gone; recording uses the Windows default."""
+    """The chosen microphone is gone or won't open; recording uses the Windows default."""
 
     name: str = ""
 
@@ -58,9 +58,13 @@ class MicrophoneStoppedEvent(DomainEvent):
 
 @dataclass(frozen=True)
 class MicrophoneFailedEvent(DomainEvent):
-    """A recording ended because of the microphone; ``message`` tells the user why."""
+    """A recording ended, or never began, because of the microphone; ``message`` tells the user why.
+
+    ``settings`` is the page of Windows' settings that helps, if one does.
+    """
 
     message: str = ""
+    settings: str = ""
 
 
 @dataclass(frozen=True)

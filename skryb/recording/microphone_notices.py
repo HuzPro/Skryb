@@ -10,7 +10,8 @@ from skryb.core.events import (
     TranscriptionEmptyEvent,
 )
 from skryb.recording.input_devices import short_microphone_name
-from skryb.recording.notice import Notice
+from skryb.recording.microphone_trouble import SOUND_PAGE
+from skryb.recording.notice import Notice, NoticeAction
 from skryb.recording.recovery_notices import ScheduleOnGuiThread
 
 NO_SOUND_YET = "No sound from the microphone yet."
@@ -37,7 +38,7 @@ class MicrophoneNotices:
         play: Callable[[], None],
         stop_playing: Callable[[], None],
         is_muted: Callable[[], bool],
-        open_sound_settings: Callable[[], None],
+        open_windows_settings: Callable[[str], None],
     ) -> None:
         self._notice = notice
         self._schedule = schedule
@@ -47,7 +48,7 @@ class MicrophoneNotices:
         self._play = play
         self._stop_playing = stop_playing
         self._is_muted = is_muted
-        self._open_sound_settings = open_sound_settings
+        self._open_windows_settings = open_windows_settings
         self._playing = False
         self._failure = ""
         event_bus.subscribe(MicrophoneLateEvent, self._on_late)
@@ -62,15 +63,18 @@ class MicrophoneNotices:
     def _on_failed(self, event: DomainEvent) -> None:
         if isinstance(event, MicrophoneFailedEvent):
             self._failure = event.message
-            self._schedule(lambda: self._notice.show(event.message, warning=True))
+            buttons = [self._to_windows_settings(event.settings)] if event.settings else []
+            self._schedule(lambda: self._notice.show(event.message, buttons, warning=True))
+
+    def _to_windows_settings(self, page: str) -> NoticeAction:
+        return "Open Windows settings", lambda: self._open_windows_settings(page)
 
     def _on_no_words(self, event: DomainEvent) -> None:
         if not isinstance(event, TranscriptionEmptyEvent):
             return
         if event.silent and self._is_muted():
             self._schedule(lambda: self._notice.show(
-                "Your microphone is muted in Windows.",
-                [("Open sound settings", self._open_sound_settings)], warning=True,
+                "Your microphone is muted in Windows.", [self._to_windows_settings(SOUND_PAGE)], warning=True,
             ))
             return
         heard = "anything" if event.silent else "any words"

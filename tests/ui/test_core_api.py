@@ -710,10 +710,33 @@ def test_the_level_meter_streams_the_loudest_level_and_stops_when_asked(rig: Rig
     stream.close()
     assert rig.microphones.level is None
 
-    rig.microphones.opens = False
-    assert rig.call("POST", "/api/microphones/meter", {"device": "Broken", "on": True}) == (
-        400, {"error": "Couldn't open this microphone."},
+
+def test_a_level_meter_that_can_not_listen_says_why_in_plain_words(rig: Rig) -> None:
+    rig.microphones.refusal = OSError("Error opening InputStream: Device unavailable [PaErrorCode -9985]", -9985)
+
+    assert rig.call("POST", "/api/microphones/meter", {"device": "", "on": True}) == (
+        400, {"error": "Another app is using the microphone."},
     )
+
+
+def test_a_reason_that_windows_settings_can_mend_comes_with_the_page_that_opens_there(rig: Rig, monkeypatch) -> None:
+    monkeypatch.setattr("skryb.recording.microphone_trouble.is_blocked_by_windows", lambda: True)
+    rig.microphones.refusal = OSError(-9999, "Unanticipated host error")
+
+    answer = rig.call("POST", "/api/microphones/meter", {"device": "", "on": True})
+
+    assert answer == (
+        400, {"error": "Windows is blocking the microphone for Skryb.", "settings": "privacy-microphone"},
+    )
+    assert rig.call("POST", "/api/windows-settings", {"page": answer[1]["settings"]})[0] == 204
+    assert rig.opened == ["ms-settings:privacy-microphone"]
+
+
+def test_the_window_can_open_no_other_page_of_windows_settings(rig: Rig) -> None:
+    for body in ({"page": "windowsupdate"}, {"page": "sound&x=1"}, {"page": ""}, {"page": None}, {}, []):
+        assert rig.call("POST", "/api/windows-settings", body)[0] == 400
+
+    assert rig.opened == []
 
 
 def test_recording_a_shortcut_pauses_the_apps_shortcuts_and_streams_each_combo(rig: Rig) -> None:

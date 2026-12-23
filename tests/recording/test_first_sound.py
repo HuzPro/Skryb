@@ -1,6 +1,6 @@
 """A recording counts from the first block of sound, not from Windows accepting the stream."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -17,10 +17,12 @@ from skryb.core.events import (
     TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
 )
+from skryb.core.exceptions import MicrophoneError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.microphone_notices import MicrophoneNotices
+from skryb.recording.notice import NoticeAction
 from skryb.recording.recording_cue_player import CueBeeper
 from skryb.recording.sounddevice_adapter import SoundDeviceAdapter
 from skryb.transcription.streaming.live_streaming_controller import LiveStreamingController
@@ -207,6 +209,29 @@ class TestLettingGoBeforeTheFirstSound:
         assert not dictation.use_case.is_recording()
 
 
+class TestAMicrophoneThatWillNotOpen:
+    @pytest.mark.parametrize("live_text", [False, True])
+    def test_the_reason_is_told_beside_the_pill_and_the_next_dictation_works(self, live_text: bool) -> None:
+        microphone = SlowMicrophone()
+        dictation = Dictation(microphone, _live_text(microphone) if live_text else None)
+        microphone.will_fail_start(
+            MicrophoneError("Windows is blocking the microphone for Skryb.", settings="privacy-microphone"),
+        )
+
+        dictation.use_case.on_hotkey_activated()
+
+        [told] = dictation.bus.events_of(MicrophoneFailedEvent)
+        assert told.message == "Windows is blocking the microphone for Skryb."
+        assert told.settings == "privacy-microphone"
+        assert _failures(dictation) == []
+        assert dictation.nothing_was_shown()
+
+        microphone.will_fail_start(None)
+        dictation.use_case.on_hotkey_activated()
+
+        assert dictation.state.state is AppState.RECORDING
+
+
 class TestTheRecorder:
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_it_has_heard_nothing_until_the_first_block_even_a_silent_one(self, mock_sd: MagicMock) -> None:
@@ -234,21 +259,24 @@ class FakeNotice:
         self.message = ""
         self.visible = False
         self.warning = False
+        self.buttons: dict[str, Callable[[], None]] = {}
 
-    def show(self, message: str, _buttons: object = (), *, warning: bool = False) -> None:
-        self.message, self.visible, self.warning = message, True, warning
+    def show(self, message: str, buttons: Sequence[NoticeAction] = (), *, warning: bool = False) -> None:
+        self.message, self.visible, self.warning, self.buttons = message, True, warning, dict(buttons)
 
     def hide(self) -> None:
         self.visible = False
 
 
 class TestTheNotice:
-    def _notices(self) -> tuple[RecordingEventBus, FakeNotice, list[Callable[[], None]]]:
+    def _notices(
+        self, open_windows_settings: Callable[[str], None] = MagicMock(),
+    ) -> tuple[RecordingEventBus, FakeNotice, list[Callable[[], None]]]:
         bus, notice, scheduled = RecordingEventBus(), FakeNotice(), []
         MicrophoneNotices(
             bus, notice, scheduled.append, microphone=lambda: "Desk mic", choose_microphone=MagicMock(),
             retry=MagicMock(), play=MagicMock(), stop_playing=MagicMock(), is_muted=lambda: False,
-            open_sound_settings=MagicMock(),
+            open_windows_settings=open_windows_settings,
         )
         return bus, notice, scheduled
 
@@ -283,6 +311,21 @@ class TestTheNotice:
 
         assert notice.visible and notice.warning
         assert notice.message == _NOTHING_CAME
+        assert notice.buttons == {}
+
+    def test_one_that_windows_settings_can_mend_has_a_button_to_the_right_page(self) -> None:
+        opened: list[str] = []
+        bus, notice, scheduled = self._notices(opened.append)
+
+        bus.publish(MicrophoneFailedEvent(
+            message="Windows is blocking the microphone for Skryb.", settings="privacy-microphone",
+        ))
+        _run(scheduled)
+
+        assert notice.message == "Windows is blocking the microphone for Skryb."
+        [(label, press)] = notice.buttons.items()
+        press()
+        assert (label, opened) == ("Open Windows settings", ["privacy-microphone"])
 
 
 def _live_text(microphone: FakeAudioRecorder) -> LiveStreamingController:

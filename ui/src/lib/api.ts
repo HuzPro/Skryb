@@ -16,12 +16,15 @@ export class ApiError extends Error {
   readonly status: number;
   readonly license: License | null;
   readonly detail: string;
+  /** The page of Windows' settings that helps, or "". */
+  readonly settings: string;
 
-  constructor(status: number, message: string, license: License | null, detail: string) {
+  constructor(status: number, message: string, license: License | null, detail: string, settings = "") {
     super(message);
     this.status = status;
     this.license = license;
     this.detail = detail;
+    this.settings = settings;
   }
 }
 
@@ -29,6 +32,7 @@ interface ErrorBody {
   error?: string;
   detail?: string;
   license?: License;
+  settings?: string;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -45,7 +49,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   const parsed = (await response.json().catch(() => ({}))) as ErrorBody;
   const message = parsed.error ?? (parsed.license ? parsed.license.title : `Request failed (${response.status}).`);
-  throw new ApiError(response.status, message, parsed.license ?? null, parsed.detail ?? "");
+  throw new ApiError(response.status, message, parsed.license ?? null, parsed.detail ?? "", parsed.settings);
 }
 
 /** A sound or image the core serves, as a URL an <audio> or <img> can load; the token rides in the address. */
@@ -76,4 +80,9 @@ export const api = {
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The page of Windows' settings that helps with `error`, or "". */
+export function windowsSettingsFor(error: unknown): string {
+  return error instanceof ApiError ? error.settings : "";
 }

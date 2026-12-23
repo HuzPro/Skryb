@@ -16,6 +16,8 @@ import weakref
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from skryb.core.exceptions import MicrophoneError
+
 _logger = logging.getLogger(__name__)
 
 SYSTEM_DEFAULT = ""
@@ -143,6 +145,11 @@ def windows_endpoint(name: str) -> str:
     endpoint = ctypes.create_unicode_buffer(size.value // ctypes.sizeof(ctypes.c_wchar))
     winmm.waveInMessage(number, _DRV_QUERYFUNCTIONINSTANCEID, endpoint, size)
     return endpoint.value
+
+
+def windows_has_no_microphone() -> bool:
+    inputs = _windows_inputs()
+    return inputs is not None and not inputs[1]
 
 
 def default_microphone() -> str:
@@ -337,31 +344,27 @@ class Microphones:
         names = _input_names_from(devices, host_api)
         return names, _full_names_from(names, devices)
 
-    def start_meter(self, name: str, on_level: Callable[[float], None]) -> bool:
-        """Report the loudness of ``name`` (0..1) until ``stop_meter``."""
+    def start_meter(self, name: str, on_level: Callable[[float], None]) -> None:
+        """Report the loudness of ``name`` (0..1) until ``stop_meter``; raises when it won't open."""
         self.stop_meter()
         if not self._is_busy() and microphones_changed():
             self._refresh()
+        device = input_device_index(name, self._query)
+        if device is None and name != SYSTEM_DEFAULT:
+            raise MicrophoneError("This microphone isn't connected.")
         import sounddevice as sd
 
         def callback(indata, _frames, _time, _status) -> None:
             rms = float((indata.astype("float64") ** 2).mean() ** 0.5)
             on_level(loudness(rms))
 
-        try:
-            device = input_device_index(name, self._query)
-            self._meter = start_stream(lambda: sd.InputStream(
-                device=device,
-                channels=1,
-                dtype="float32",
-                blocksize=1024,
-                callback=callback,
-            ))
-        except Exception:  # a microphone that will not open just shows no level
-            _logger.warning("Opening the level meter on %r failed.", name, exc_info=True)
-            self._meter = None
-            return False
-        return True
+        self._meter = start_stream(lambda: sd.InputStream(
+            device=device,
+            channels=1,
+            dtype="float32",
+            blocksize=1024,
+            callback=callback,
+        ))
 
     def stop_meter(self) -> None:
         meter, self._meter = self._meter, None

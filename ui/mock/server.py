@@ -644,6 +644,7 @@ class Core:
         self.first_run = first_run
         self.free_bytes = int(86.4 * GB)
         self.try_as = "ok"
+        self.microphone_blocked = False
         self.hardware = {"probe_pending": True, "streaming_supported": False, "kind": "", "device_name": ""}
         self.microphones = [
             {"name": "Microphone (Blue Yeti)", "label": "Microphone (Blue Yeti)", "connected": True, "is_default": True},
@@ -745,8 +746,8 @@ class Core:
         self.later(1.5, probed)
 
     def system_checks(self, bindings: list, chosen: str) -> list[dict]:
-        def row(key: str, title: str, value: str, status: str, detail: str = "") -> dict:
-            return {"id": key, "title": title, "value": value, "status": status, "detail": detail}
+        def row(key: str, title: str, value: str, status: str, detail: str = "", settings: str = "") -> dict:
+            return {"id": key, "title": title, "value": value, "status": status, "detail": detail, "settings": settings}
 
         pending = self.hardware["probe_pending"]
         free = self.free_bytes / GB
@@ -764,7 +765,10 @@ class Core:
             row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "blocker",
                 "You need 2.2 GB free for the smallest model. Free up some space on that drive first.") if self.free_bytes < 164_000_000 + RESERVE_BYTES
             else row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "ok", "Skryb keeps its models here."),
-            row("microphone", "Microphone", f"{len(self.microphones)} found", "ok", f"Using {label}.") if self.microphones
+            row("microphone", "Microphone", f"{len(self.microphones)} found", "blocker",
+                "Windows is blocking the microphone for Skryb. Allow it in Windows' settings, then press Check again.",
+                "privacy-microphone") if self.microphone_blocked
+            else row("microphone", "Microphone", f"{len(self.microphones)} found", "ok", f"Using {label}.") if self.microphones
             else row("microphone", "Microphone", "None found", "blocker", "Plug in a microphone or headset, then press Check again."),
             row("shortcut", "Dictation shortcut", shown, "ok") if dictate
             else row("shortcut", "Dictation shortcut", "Not set", "blocker", "You need at least one shortcut for dictating."),
@@ -1429,8 +1433,7 @@ class Handler(BaseHTTPRequestHandler):
         core = self.core
         if rest == ["meter"]:
             body = self._body()
-            if body["on"] and body["device"] == BROKEN_MICROPHONE:
-                self._error(400, "Couldn't open this microphone.")
+            if body["on"] and self._microphone_refuses(body["device"]):
                 return
             core.meter_on = bool(body["on"])
             self._send(204)
@@ -1438,6 +1441,18 @@ class Handler(BaseHTTPRequestHandler):
         if query.get("rescan") == ["1"] and not any(mic["name"].startswith("USB") for mic in core.microphones):
             core.microphones.append(dict(USB_MICROPHONE))
         self._send(200, core.microphones)
+
+    def _microphone_refuses(self, device: str) -> bool:
+        if self.core.microphone_blocked:
+            self._error(400, "Windows is blocking the microphone for Skryb.", settings="privacy-microphone")
+        elif device == BROKEN_MICROPHONE:
+            self._error(400, "Another app is using the microphone.")
+        else:
+            return False
+        return True
+
+    def _windows_settings(self, method, rest, query) -> None:
+        self._send(204)
 
     def _shortcuts(self, method, rest, query) -> None:
         core = self.core
@@ -1574,8 +1589,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if rest == ["try"]:
             body = self._body()
-            if body["on"] and body["device"] == BROKEN_MICROPHONE:
-                self._error(400, "Couldn't open this microphone.")
+            if body["on"] and self._microphone_refuses(body["device"]):
                 return
             core.meter_on = bool(body["on"])
             if body["on"]:
@@ -2024,6 +2038,7 @@ def main() -> None:
     parser.add_argument("--gpu", action="store_true", help="the hardware probe finds a GPU, so Live is available")
     parser.add_argument("--free-gb", type=float, default=86.4, help="free space on the models drive, as setup's system check finds it")
     parser.add_argument("--try", dest="try_as", choices=sorted(TRIES), default="ok", help="what setup's try-it step finds")
+    parser.add_argument("--blocked-microphone", action="store_true", help="Windows' privacy settings keep Skryb from the microphone")
     parser.add_argument("--cycle-states", action="store_true", help="loop through recording, transcribing and loading")
     parser.add_argument("--updates-dir", type=Path, help="rehearse a whole in-app update through this folder")
     parser.add_argument("--shell-exe", default="", help="the skryb-ui.exe to reopen after the rehearsed update")
@@ -2032,6 +2047,7 @@ def main() -> None:
     core = Core(first_run=args.first_run, gpu=args.gpu)
     core.updates_dir, core.shell_exe, core.port, core.token = args.updates_dir, args.shell_exe, args.port, args.token
     core.free_bytes, core.try_as, core.update_fails = int(args.free_gb * GB), args.try_as, args.update_fails
+    core.microphone_blocked = args.blocked_microphone
     if core.updates_dir is not None:
         core.updates_dir.mkdir(parents=True, exist_ok=True)
     for work in (core.tick, core.meter, core.heartbeat, core.hot_plug):

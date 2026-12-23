@@ -51,6 +51,12 @@ from skryb.people.terms import (
     with_terms,
 )
 from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones
+from skryb.recording.microphone_trouble import (
+    PRIVACY_PAGE,
+    SOUND_PAGE,
+    is_blocked_by_windows,
+    microphone_error,
+)
 from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.settings.service import EngineEventListener, SettingsService
 from skryb.settings.settings_draft import ChangeSet
@@ -273,7 +279,7 @@ class CoreApi:
         history: HistoryService | None = None,
         first_run: bool = False,
         on_setup_done: Callable[[], None] = _nothing,
-        open_path: Callable[[Path], None] = open_with_shell,
+        open_path: Callable[[Path | str], None] = open_with_shell,
         updates: ReleaseUpdater | None = None,
         preview_sound: Callable[[str, float], None] = _silent,
         meetings: MeetingApi | None = None,
@@ -343,6 +349,7 @@ class CoreApi:
             ("POST", "/api/hardware/probe", self._probe_hardware),
             ("GET", "/api/microphones", self._list_microphones),
             ("POST", "/api/microphones/meter", self._meter),
+            ("POST", "/api/windows-settings", self._open_windows_settings),
             ("POST", "/api/sounds/preview", self._preview_cue),
             ("POST", "/api/shortcuts/capture", self._capture_shortcut),
             ("POST", "/api/shortcuts/validate", self._validate_shortcuts),
@@ -588,7 +595,9 @@ class CoreApi:
             npu_check(hardware),
             memory_check(self._memory_bytes()),
             disk_check(self._models_dir, self._free_models_bytes(), _smallest_download_bytes()),
-            microphone_check(names, labels.get(chosen, chosen) if chosen else "Windows default"),
+            microphone_check(
+                names, labels.get(chosen, chosen) if chosen else "Windows default", is_blocked_by_windows(),
+            ),
             shortcut_check(shown_combination(dictate), _shortcut_problem(bindings)),
         ]
         return ApiResponse(200, {"checks": [asdict(check) for check in checks]})
@@ -613,8 +622,10 @@ class CoreApi:
             # One stream per microphone: the picker's level meter gives way to the take.
             self._microphones.stop_meter()
             level = _LevelThrottle(lambda peak: self._hub.publish("meter", {"level": peak}))
-            if not trial.start(device, level):
-                raise ApiError(400, "Couldn't open this microphone.")
+            try:
+                trial.start(device, level)
+            except Exception as exc:
+                raise _microphone_refusal(exc) from exc
             return _NO_CONTENT
         try:
             take = trial.stop(model if model in ALL_MODELS and self._service.is_installed(model) else "")
@@ -782,8 +793,18 @@ class CoreApi:
             self._microphones.stop_meter()
             return _NO_CONTENT
         level = _LevelThrottle(lambda peak: self._hub.publish("meter", {"level": peak}))
-        if not self._microphones.start_meter(device, level):
-            raise ApiError(400, "Couldn't open this microphone.")
+        try:
+            self._microphones.start_meter(device, level)
+        except Exception as exc:
+            raise _microphone_refusal(exc) from exc
+        return _NO_CONTENT
+
+    def _open_windows_settings(self, request: ApiRequest) -> ApiResponse:
+        page = _read(
+            lambda body: Fields(body, "body").one_of("page", (PRIVACY_PAGE, SOUND_PAGE)),
+            request.body, "Say which page of Windows' settings to open.",
+        )
+        self._open_path(f"ms-settings:{page}")
         return _NO_CONTENT
 
     def _preview_cue(self, request: ApiRequest) -> ApiResponse:
@@ -961,6 +982,12 @@ def _read(parse: Callable[[object], _T], body: object, problem: str) -> _T:
         return parse(body)
     except ValueError as exc:
         raise ApiError(400, problem, str(exc)) from exc
+
+
+def _microphone_refusal(exc: Exception) -> ApiError:
+    """Why a microphone won't open, with the page of Windows' settings that helps when one does."""
+    told = microphone_error(exc)
+    return ApiError(400, str(told), extra={"settings": told.settings} if told.settings else None)
 
 
 def _check_shortcuts(bindings: Sequence[Binding]) -> None:

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from skryb.core.exceptions import AudioRecorderError
+from skryb.core.exceptions import AudioRecorderError, MicrophoneError
 from tests.recording.test_input_devices import crowded_device_query
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.input_devices import (
@@ -285,6 +285,12 @@ def _opened_device(mock_sd) -> object:
     return mock_sd.InputStream.call_args.kwargs["device"]
 
 
+def _only_the_default(mock_sd, kwargs) -> object:
+    if kwargs["device"] is not None:
+        raise mock_sd.PortAudioError("Device unavailable")
+    return mock_sd.stream
+
+
 class TestChoosingTheMicrophone:
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_records_from_the_windows_default_unless_told_otherwise(self, mock_sd):
@@ -391,6 +397,11 @@ class TestChoosingTheMicrophone:
         assert mic.missing == ["Busy Mic"]
         assert adapter.is_recording()
 
+        for _ in range(3):
+            adapter.stop_recording()
+            adapter.start_recording()
+        assert mic.missing == ["Busy Mic"]
+
     @pytest.mark.parametrize("chosen", ["", "Busy Mic"])
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_a_default_microphone_that_opens_at_the_second_try_is_used(self, mock_sd, chosen):
@@ -418,12 +429,28 @@ class TestChoosingTheMicrophone:
         mic = ChosenMicrophone("", {})
         adapter = mic.adapter()
 
-        with pytest.raises(mock_sd.PortAudioError):
+        with pytest.raises(MicrophoneError, match="^Couldn't open the microphone.$"):
             adapter.start_recording()
 
         assert mock_sd.InputStream.call_count == 2
         assert mic.rescans == 1
         assert not adapter.is_recording()
+
+    @pytest.mark.parametrize("connected", [{}, {"Büro-Mikrofon": 2}], ids=["unplugged", "refusing"])
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_nobody_is_told_the_default_is_in_use_when_it_would_not_open_either(self, mock_sd, connected):
+        mock_sd.PortAudioError = type("PortAudioError", (Exception,), {})
+        mock_sd.InputStream.side_effect = mock_sd.PortAudioError("Device unavailable")
+        mic = ChosenMicrophone("Büro-Mikrofon", connected)
+        adapter = mic.adapter()
+
+        with pytest.raises(MicrophoneError):
+            adapter.start_recording()
+        assert mic.missing == []
+
+        mock_sd.InputStream.side_effect = lambda **kwargs: _only_the_default(mock_sd, kwargs)
+        adapter.start_recording()
+        assert mic.missing == ["Büro-Mikrofon"]
 
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_a_failing_notice_never_stops_the_recording(self, mock_sd):

@@ -12,6 +12,7 @@ import weakref
 
 import pytest
 
+from skryb.core.exceptions import MicrophoneError
 from skryb.recording import input_devices
 from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones, refresh_portaudio
 from skryb.recording.sounddevice_adapter import SoundDeviceAdapter
@@ -203,7 +204,7 @@ class TestAMicrophoneThatOpensButWillNotStart:
         portaudio.fails_to_start = [None]
         recorder = _recorder()
 
-        with pytest.raises(portaudio.PortAudioError):
+        with pytest.raises(MicrophoneError):
             recorder.start_recording()
 
         assert portaudio.open == {}

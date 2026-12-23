@@ -137,6 +137,8 @@ export interface SystemCheck {
   value: string;
   status: CheckStatus;
   detail: string;
+  /** The page of Windows' settings that fixes it, or "". */
+  settings: string;
 }
 
 /** Setup's try-it dictation as the core measured it; text is null when no model was there to write it, or the microphone heard nothing. */

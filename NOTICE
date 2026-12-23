@@ -7,11 +7,15 @@ This product includes software developed by Huzaifa Tatari
 This product includes work derived from Handy (https://github.com/cjpais/Handy):
 the reliable paste sequence in skryb/output/receipt_paste.py and
 skryb/output/win32_delayed_clipboard.py, and the clipboard history markers in
-skryb/output/win32_clipboard_writer.py. Handy is used under the MIT License:
+skryb/output/win32_clipboard_writer.py. It also includes work derived from
+handy-recorder (https://github.com/handy-computer/handy-recorder): the check for
+Windows' microphone switches in skryb/recording/microphone_trouble.py. Both are
+used under the MIT License:
 
 MIT License
 
 Copyright (c) 2025 CJ Pais
+Copyright (c) 2026 handy-computer
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

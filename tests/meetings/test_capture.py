@@ -1,7 +1,10 @@
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
-from skryb.meetings.capture import RATE, Resampler, Track, pick_output
+from skryb.meetings.capture import RATE, Capture, Resampler, Track, pick_output
 
 
 class FakeClock:
@@ -143,3 +146,74 @@ def test_nothing_playing_keeps_the_current_device() -> None:
     assert pick_output([], "Speakers", "Headset", "Speakers") == "Speakers"
     assert pick_output([], None, "Headset", "Speakers") == "Speakers"
     assert pick_output([], None, None, None) is None
+
+
+class FakeAudio:
+    """PyAudio on a PC with speakers, and a microphone that refuses to open with ``refusal``."""
+
+    def __init__(self, refusal: OSError | None) -> None:
+        self.refusal = refusal
+        self.opened: list[str] = []
+
+    def get_loopback_device_info_generator(self) -> list[dict]:
+        return []
+
+    def get_default_wasapi_loopback(self) -> dict:
+        return {"name": "Lautsprecher (Büro) [Loopback]", "index": 1, "defaultSampleRate": 48000.0, "maxInputChannels": 2}
+
+    def get_default_wasapi_device(self, *, d_in: bool) -> dict:
+        return {"name": "Mikrofon (Büro)", "index": 2, "defaultSampleRate": 44100.0, "maxInputChannels": 1}
+
+    def open(self, *, input_device_index: int, **_format: object) -> SimpleNamespace:
+        if input_device_index == 2 and self.refusal is not None:
+            raise self.refusal
+        self.opened.append("microphone" if input_device_index == 2 else "speakers")
+        return SimpleNamespace(is_active=lambda: True, stop_stream=lambda: None, close=lambda: None)
+
+    def terminate(self) -> None:
+        pass
+
+
+@pytest.fixture
+def start_meeting(monkeypatch):
+    def start(refusal: OSError | None) -> tuple[Capture, FakeAudio]:
+        audio = FakeAudio(refusal)
+        monkeypatch.setitem(
+            sys.modules, "pyaudiowpatch", SimpleNamespace(PyAudio=lambda: audio, paFloat32=1, paContinue=0),
+        )
+        capture = Capture()
+        capture.start()
+        capture.stop()
+        return capture, audio
+
+    monkeypatch.setattr("skryb.meetings.capture._output_state", lambda: ([], None, None))
+    monkeypatch.setattr("skryb.recording.input_devices._windows_inputs", lambda: None)
+    monkeypatch.setattr("skryb.recording.microphone_trouble.is_blocked_by_windows", lambda: False)
+    monkeypatch.setitem(
+        sys.modules, "comtypes", SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None),
+    )
+    return start
+
+
+def test_a_meeting_whose_microphone_opens_has_nothing_to_warn_about(start_meeting) -> None:
+    capture, audio = start_meeting(None)
+
+    assert audio.opened == ["speakers", "microphone"]
+    assert capture.warning is None
+
+
+def test_a_meeting_goes_on_without_a_busy_microphone_and_says_why(start_meeting) -> None:
+    capture, audio = start_meeting(OSError(-9985, "Device unavailable"))
+
+    assert audio.opened == ["speakers"]
+    assert capture.warning == "Another app is using the microphone. Only what your PC plays is being recorded."
+
+
+def test_a_meeting_says_when_windows_blocks_the_microphone(start_meeting, monkeypatch) -> None:
+    monkeypatch.setattr("skryb.recording.microphone_trouble.is_blocked_by_windows", lambda: True)
+
+    capture, _audio = start_meeting(OSError(-9999, "Unanticipated host error"))
+
+    assert capture.warning == (
+        "Windows is blocking the microphone for Skryb. Only what your PC plays is being recorded."
+    )

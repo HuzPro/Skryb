@@ -86,18 +86,17 @@ class FakeMicrophones(Microphones):
         ]
         super().__init__(query=lambda: (devices, 0), refresh=self._rescanned)
         self.rescans = 0
-        self.opens = True
+        self.refusal: Exception | None = None
         self.level: Callable[[float], None] | None = None
         self.metered = ""
 
     def _rescanned(self) -> None:
         self.rescans += 1
 
-    def start_meter(self, name: str, on_level: Callable[[float], None]) -> bool:
-        if not self.opens:
-            return False
+    def start_meter(self, name: str, on_level: Callable[[float], None]) -> None:
+        if self.refusal is not None:
+            raise self.refusal
         self.metered, self.level = name, on_level
-        return True
 
     def stop_meter(self) -> None:
         self.metered, self.level = "", None

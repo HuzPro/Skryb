@@ -78,8 +78,8 @@ class DictationTrial:
         self._engine_model = ""
         self._peak = 0.0
 
-    def start(self, device: str, on_level: Callable[[float], None]) -> bool:
-        """Listen on *device*, reporting its loudness (0..1); False when it cannot be opened."""
+    def start(self, device: str, on_level: Callable[[float], None]) -> None:
+        """Listen on *device*, reporting its loudness (0..1). Raises when it cannot be opened."""
         with self._lock:
             self.abandon()
             self._peak = 0.0
@@ -92,12 +92,10 @@ class DictationTrial:
             recorder = self._recorder_for(device)
             try:
                 recorder.start_recording(heard)
-            except Exception:  # whatever the audio driver raises, the take cannot start
-                _logger.warning("Opening %r for a try-it take failed.", device, exc_info=True)
+            except Exception:
                 recorder.dispose()
-                return False
+                raise
             self._recorder = recorder
-            return True
 
     def stop(self, model: str = "") -> TrialTake:
         """End the take and measure it. Without a *model* only the microphone is judged.

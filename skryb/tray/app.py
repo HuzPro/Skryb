@@ -22,6 +22,7 @@ from skryb.core.events import (
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.downloads.download_manager import DownloadManager
 from skryb.hotkeys.listener import HotkeyListener
+from skryb.recording.input_devices import short_microphone_name
 from skryb.tray.duration_format import format_duration
 from skryb.transcription import load_mark
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
@@ -332,8 +333,8 @@ class SystemTrayApp:
             return
         self._icon.notify(
             "Skryb",
-            f"Can't find {event.name}, so Skryb is using the same microphone "
-            "as Windows until it's back.",
+            f"Skryb can't use {short_microphone_name(event.name)} right now, "
+            "so it's using the same microphone as Windows.",
         )
 
     def _handle_microphone_silent(self, event: MicrophoneSilentEvent) -> None:

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from skryb.core.exceptions import MicrophoneError
 from skryb.diagnostics import doctor
 from skryb.diagnostics.doctor import GB, run_doctor
 from skryb.diagnostics.dictation_trial import DictationTrial, TrialTake, trial_problem
@@ -109,6 +110,17 @@ def test_low_memory_points_at_the_small_model_and_unreadable_memory_is_not_a_fau
     assert _checks(make_rig(first_run=True, installed=(), memory_bytes=4 * GB))["memory"]["status"] == "warning"
     unknown = _checks(make_rig(first_run=True, installed=(), memory_bytes=None))["memory"]
     assert (unknown["value"], unknown["status"]) == ("Couldn't check", "absent")
+
+
+def test_the_microphone_row_says_when_windows_blocks_it_and_where_to_change_that(make_rig, monkeypatch) -> None:
+    monkeypatch.setattr("skryb.ui.api_handlers.is_blocked_by_windows", lambda: True)
+    rig = make_rig(first_run=True, installed=())
+
+    row = _checks(rig)["microphone"]
+
+    assert (row["value"], row["status"]) == ("2 found", "blocker")
+    assert row["detail"].startswith("Windows is blocking the microphone for Skryb.")
+    assert row["settings"] == "privacy-microphone"
 
 
 def test_the_microphone_row_names_the_one_chosen_by_its_full_label(make_rig) -> None:
@@ -330,12 +342,16 @@ def test_without_a_downloaded_model_only_the_microphone_is_judged(make_rig, mode
     assert take.asked == []
 
 
-def test_a_microphone_that_will_not_open_fails_the_try_at_once(make_rig) -> None:
+def test_a_microphone_that_will_not_open_fails_the_try_at_once_and_says_why(make_rig) -> None:
     take = _Take()
-    take.recorder.will_fail_start(OSError("Error opening InputStream: Invalid device [PaErrorCode -9996]"))
+    take.recorder.will_fail_start(
+        MicrophoneError("Windows is blocking the microphone for Skryb.", settings="privacy-microphone"),
+    )
     rig = make_rig(first_run=True, trial=take.trial)
 
-    assert _try(rig, on=True) == (400, {"error": "Couldn't open this microphone."})
+    assert _try(rig, on=True) == (
+        400, {"error": "Windows is blocking the microphone for Skryb.", "settings": "privacy-microphone"},
+    )
     assert take.recorder.dispose_called
 
 
@@ -373,7 +389,7 @@ def test_trying_again_keeps_the_model_loaded_and_another_choice_replaces_it() ->
     take = _Take(wrote=SAID)
 
     for model in (PARAKEET, PARAKEET, SMALL):
-        assert take.trial.start("", lambda _level: None)
+        take.trial.start("", lambda _level: None)
         take.hear(seconds=2.0, loudness=VOICE)
         assert take.trial.stop(model).text == SAID
 

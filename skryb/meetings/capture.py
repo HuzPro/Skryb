@@ -1,6 +1,7 @@
 """Speaker output (WASAPI loopback) and microphone, captured as two 16 kHz mono tracks."""
 
 import collections
+import contextlib
 import logging
 import math
 import os
@@ -11,6 +12,8 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 import numpy as np
+
+from skryb.recording.microphone_trouble import microphone_error
 
 RATE = 16000
 _GAP = int(0.2 * RATE)  # this far behind the clock means the device went quiet
@@ -182,8 +185,11 @@ class Capture:
         except Exception as exc:
             self._pa.terminate()
             raise RuntimeError("Skryb couldn't find any sound output to record. Check your sound settings in Windows.") from exc
-        if self._record_microphone and not self._open_mic():
-            self.warning = "Skryb couldn't find a microphone, so it's only recording what your PC plays."
+        if self._record_microphone:
+            try:
+                self._open_mic()
+            except OSError as exc:  # it is optional: without one, only the speakers are transcribed
+                self.warning = f"{microphone_error(exc)} Only what your PC plays is being recorded."
         self._thread = threading.Thread(target=self._watch, name="meeting-capture-watch", daemon=True)
         self._thread.start()
 
@@ -203,17 +209,12 @@ class Capture:
         assert self._pa is not None
         return self._pa
 
-    def _open_mic(self) -> bool:
-        """The mic is optional: without one, only the speakers are transcribed."""
+    def _open_mic(self) -> None:
         _close(self._mic)
         self._mic = None
-        try:
-            info = self._audio().get_default_wasapi_device(d_in=True)
-            self._mic = self._open(info, self.me)
-        except OSError:
-            return False
+        info = self._audio().get_default_wasapi_device(d_in=True)
+        self._mic = self._open(info, self.me)
         _log.info("Meeting microphone: %s", info["name"])
-        return True
 
     def _open_loopback(self, output_name: str | None) -> None:
         _close(self._loopback)
@@ -259,8 +260,8 @@ class Capture:
         except Exception:
             _log.exception("The speaker capture check failed.")
         if self._record_microphone and (self._mic is None or not self._mic.is_active()):
-            if self._open_mic():
-                _log.info("Meeting microphone (re)connected.")
+            with contextlib.suppress(OSError):  # still not there; the next check tries again
+                self._open_mic()
 
     def _follow_meeting_output(self) -> None:
         busy, communications, default = _output_state()
