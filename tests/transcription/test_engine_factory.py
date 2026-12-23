@@ -144,11 +144,12 @@ class TestTheNativeParakeetEngine:
         hardware = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon", gfx_arch=gfx_arch)
         return [c.engine_id for c in rank_engines(get_model_info(model), hardware, descriptors)]
 
+    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "gfx1201"])
     @pytest.mark.parametrize("model", _TRANSFORMERS_LAYOUT_PARAKEETS)
-    def test_an_rx_9060_xt_runs_it_on_the_native_engine_first(self, model: str) -> None:
-        assert self._ranked("gfx1200", dll_installed=True, model=model) == ["native_parakeet", "nano_parakeet"]
+    def test_an_rx_9000_card_runs_it_on_the_native_engine_first(self, model: str, gfx_arch: str) -> None:
+        assert self._ranked(gfx_arch, dll_installed=True, model=model) == ["native_parakeet", "nano_parakeet"]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1100", "gfx1201", None])
+    @pytest.mark.parametrize("gfx_arch", ["gfx1100", "gfx1036", None])
     def test_another_amd_gpu_stays_on_pytorch(self, gfx_arch: str | None) -> None:
         assert self._ranked(gfx_arch, dll_installed=True, model="parakeet-ultra") == ["nano_parakeet"]
 

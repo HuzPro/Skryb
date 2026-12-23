@@ -1,4 +1,4 @@
-# Native engines (RX 9060 XT, gfx1200; NVIDIA RTX 30-50, experimental)
+# Native engines (RX 9060 and 9070, gfx1200 and gfx1201; NVIDIA RTX 30-50, experimental)
 
 Hand-written HIP kernels behind `qasr.dll`, loaded by
 `skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch.
@@ -16,8 +16,8 @@ bash native/engine/build.sh
 The three engines build independently, so `build.sh` for engine, parakeet and diar can run at the
 same time (16 s instead of 41 s here). CI does the same and ships `qasr.dll` inside the app wheel as
 `skryb/transcription/qasr.dll`. The app loads that copy, then `native/engine/build/qasr.dll` in a
-source checkout; `QASR_DLL` overrides both. The kernels are compiled for gfx1200 only, so the
-`qwen3-asr-1.7b` model is offered only on a gfx1200 GPU with the DLL present.
+source checkout; `QASR_DLL` overrides both. The kernels are compiled for gfx1200 and gfx1201, so the
+`qwen3-asr-1.7b` model is offered only on those AMD GPUs with the DLL present.
 
 Run HIP binaries from a short path: the HIP runtime crashes (0xC0000409) when its module path is long.
 

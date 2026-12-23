@@ -813,7 +813,7 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     if (!json_find_str_in_range(hw_s, hw_e, "gfx_arch", gfx, sizeof(gfx)))
         return;
     if (strcmp(hw_kind, "amd_rocm") == 0) {
-        if (!arch_matches(gfx, "gfx1200"))
+        if (!arch_matches(gfx, "gfx1200") && !arch_matches(gfx, "gfx1201"))
             return;
     } else if (strcmp(hw_kind, "nvidia_cuda") == 0) {
         if (!is_supported_cuda_arch(gfx))
