@@ -32,7 +32,7 @@ dependencies = [
     "transformers>=5.18.0,<6",
     # The native Qwen3-ASR engine tokenises its prompt straight in the Rust
     # tokenizer, so no engine has to import Transformers for them.
-    "tokenizers>=0.23.1",
+    "tokenizers>=0.23.1,<0.24",
     "torchaudio>=2.5",
     "text2num>=3.1",
     "jellyfish>=1.0",

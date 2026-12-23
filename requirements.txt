@@ -14,7 +14,8 @@ nano-parakeet>=0.2.1
 # torchaudio is the decode backend transformers' audio loader uses.
 transformers>=5.18.0,<6
 # Whisper prompt building and decoding go straight to the Rust tokenizer.
-tokenizers>=0.23.1
+# 1.0 dropped the encode and decode calls the engines make.
+tokenizers>=0.23.1,<0.24
 torchaudio>=2.5
 text2num>=3.1
 jellyfish>=1.0
