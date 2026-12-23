@@ -675,6 +675,32 @@ class TestChunkedFileDownloaderMidStreamError:
 
         assert (tmp_path / "file.bin").read_bytes() == body
 
+    def test_a_virus_scanner_that_reads_the_finished_file_only_delays_its_name(self, tmp_path, monkeypatch):
+        size = 1000
+        body = bytes(i % 251 for i in range(size))
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"),
+            bodies={(start, start + 249): body[start : start + 250] for start in range(0, size, 250)},
+        )
+        replace, refused = os.replace, []
+
+        def refuse_twice(source: Path, target: Path) -> None:
+            if Path(source).suffix == ".part" and len(refused) < 2:
+                refused.append(source)
+                raise PermissionError(13, "The process cannot access the file", str(source))
+            replace(source, target)
+
+        monkeypatch.setattr(os, "replace", refuse_twice)
+
+        ChunkedFileDownloader(http=http, n_chunks=4).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert len(refused) == 2 and (tmp_path / "file.bin").read_bytes() == body
+
     def test_a_longer_leftover_without_its_resume_record_is_thrown_away(self, tmp_path):
         size = 1000
         body = bytes(i % 251 for i in range(size))

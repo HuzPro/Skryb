@@ -1,6 +1,7 @@
 import errno
 import hashlib
 import io
+import math
 import tarfile
 import threading
 import zipfile
@@ -168,6 +169,53 @@ def test_a_disk_that_runs_full_while_it_unpacks_gets_that_room_back_and_the_next
     assert web.fetched == ["server.zip", "libraries.zip"] and (tmp_path / "build" / "llama-server.exe").stat().st_size == 80_000
 
 
+def scanned(monkeypatch: pytest.MonkeyPatch, times: float, meanwhile: Callable[[], None] = lambda: None) -> None:
+    """The first *times* times the new folder can't be renamed, as on Windows while a virus scanner reads a file in it."""
+    rename, refused = Path.rename, []
+
+    def refuse_or_rename(path: Path, target: Path) -> Path:
+        if path.name == "unpacked" and len(refused) < times:
+            refused.append(path)
+            meanwhile()
+            raise PermissionError(13, "Access is denied", str(path))
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", refuse_or_rename)
+    monkeypatch.setattr(archives, "_RETRY_SECONDS", 0)
+
+
+def test_a_virus_scanner_that_reads_the_new_files_only_delays_the_end(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scanned(monkeypatch, times=7)
+
+    run(job(web, tmp_path / "build"))
+
+    assert (tmp_path / "build" / "ggml-vulkan.dll").read_bytes() == bytes(range(256)) * 700
+    assert [path.name for path in tmp_path.iterdir()] == ["build"]
+
+
+def test_new_files_that_stay_in_use_end_the_download_with_a_sentence_and_the_next_try_fetches_nothing_again(
+    web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with monkeypatch.context() as patched, pytest.raises(InstallError, match="virus scanner or another program"):
+        scanned(patched, times=math.inf)
+        run(job(web, tmp_path / "build"))
+    assert not (tmp_path / "build").exists()
+
+    run(job(web, tmp_path / "build"))
+
+    assert web.fetched == ["server.zip", "libraries.zip"] and (tmp_path / "build" / "llama-server.exe").is_file()
+
+
+def test_a_download_that_waits_for_a_virus_scanner_can_be_paused(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paused = threading.Event()
+    scanned(monkeypatch, times=math.inf, meanwhile=paused.set)
+
+    with pytest.raises(InstallError, match="stopped"):
+        run(job(web, tmp_path / "build"), paused)
+
+    assert sorted(path.name for path in tmp_path.rglob("*")) == ["downloads", "libraries.zip", "server.zip"]
+
+
 def test_python_packages_land_beside_each_other_whether_built_or_as_source_and_without_the_parts_left_out(tmp_path: Path) -> None:
     web = Web({
         "torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl": zipped({"torch/__init__.py": b"", "torch/lib/torch_hip.dll": b"MZ"}),
@@ -179,6 +227,7 @@ def test_python_packages_land_beside_each_other_whether_built_or_as_source_and_w
     archives_of_it = tuple(web.archive(name) for name in web.files)
     run(ArchivesJob("live", archives_of_it, tmp_path / "amd", "torch/__init__.py", web, leave_out=("_rocm_sdk_core/lib/llvm/",)))
 
+    assert sorted(path.name for path in (tmp_path / "amd").iterdir()) == ["_rocm_sdk_core", "rocm_sdk", "torch"]
     assert (tmp_path / "amd" / "rocm_sdk" / "__init__.py").read_bytes() == b"x = 1"
     assert (tmp_path / "amd" / "_rocm_sdk_core" / "lib" / "hiprtc.lib").is_file()
     assert not (tmp_path / "amd" / "_rocm_sdk_core" / "lib" / "llvm").exists()

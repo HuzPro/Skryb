@@ -10,6 +10,7 @@ import functools
 import hashlib
 import shutil
 import threading
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -20,6 +21,9 @@ from skryb.downloads.chunked_file_downloader import FileDownloadPlan, bytes_brou
 from skryb.downloads.download_manager import DownloadJob
 
 _HASH_CHUNK_BYTES = 4 * 1024 * 1024
+# A minute in all, as npm gives them: some virus scanners need that long for a folder full of new files.
+_ATTEMPTS = 120
+_RETRY_SECONDS = 0.5
 Progress = Callable[[int, int], None]
 _TURNS: defaultdict[Path, threading.Lock] = defaultdict(threading.Lock)
 
@@ -141,10 +145,20 @@ class ArchivesJob:
             if not (unpacked / self.landmark).is_file():
                 raise InstallError("The download was incomplete. Try again.")
             shutil.rmtree(self.target, ignore_errors=True)
-            unpacked.rename(self.target)
+            self._move_into_place(unpacked, cancel_event, pause_event)
         finally:  # a disk that ran full gets the room back
             shutil.rmtree(unpacked, ignore_errors=True)
         shutil.rmtree(self._downloads, ignore_errors=True)
+
+    def _move_into_place(self, unpacked: Path, cancel_event: threading.Event, pause_event: threading.Event) -> None:
+        """Windows renames no folder while a program has a file in it open, and a virus scanner opens every new one."""
+        for _ in range(_ATTEMPTS):
+            with contextlib.suppress(PermissionError):
+                unpacked.rename(self.target)
+                return
+            _stop_if_asked(cancel_event, pause_event)
+            time.sleep(_RETRY_SECONDS)
+        raise InstallError("A virus scanner or another program is still using the new files. Try again in a few minutes.")
 
 
 class JobsInOrder:
@@ -178,10 +192,12 @@ def unpack(archive: Path, folder: Path, leave_out: tuple[str, ...] = ()) -> None
     if archive.name.endswith(".tar.gz"):
         import tarfile
 
+        def only_packages(member: tarfile.TarInfo, place: str) -> tarfile.TarInfo | None:
+            _, _, name = member.name.partition("/src/")
+            return tarfile.data_filter(member.replace(name=name), place) if name else None
+
         with tarfile.open(archive) as bundle:
-            bundle.extractall(folder, filter="data")
-        for package in folder.glob("*/src/*"):
-            package.rename(folder / package.name)
+            bundle.extractall(folder, filter=only_packages)
         return
     import zipfile
 
