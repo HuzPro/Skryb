@@ -1,6 +1,7 @@
 """Qwen3-ASR through transformers (PyTorch): the default engine wherever the native one cannot run."""
 
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -24,10 +25,20 @@ _SAMPLE_RATE = 16000
 # 45 s Hindi pieces lost their last words.
 _TOKENS_PER_SECOND = 16
 _MIN_NEW_TOKENS = 64
+_LOOP = re.compile(r"(.{1,20}?)\1{19,}", re.DOTALL)
 
 
 def new_token_budget(seconds: float) -> int:
     return _MIN_NEW_TOKENS + int(seconds * _TOKENS_PER_SECOND)
+
+
+def fold_loops(text: str) -> str:
+    """*text* with anything it says 20 or more times in a row said once.
+
+    On some music and noise the model gets stuck on a word. transformers and the graphics card engine tidy that up in
+    their decoders, the way Qwen3-ASR's own code does; this is for the engines that only get the tokens.
+    """
+    return _LOOP.sub(r"\1", text)
 
 
 class Qwen3AsrAdapter(TranscriptionEngine):

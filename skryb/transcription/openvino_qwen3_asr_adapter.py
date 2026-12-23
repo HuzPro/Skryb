@@ -42,7 +42,7 @@ from skryb.transcription.openvino_graph import open_checkpoint, opset, widen_bf1
 from skryb.transcription.openvino_qwen3_asr_graph import (
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
 )
-from skryb.transcription.qwen3_asr_adapter import new_token_budget
+from skryb.transcription.qwen3_asr_adapter import fold_loops, new_token_budget
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES, prompt_text
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
@@ -295,7 +295,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
                 text = self._text(samples, context, language)
         return TranscriptionResult(
             # Qwen3-ASR has no Urdu: it writes spoken Urdu in Hindi script.
-            text=romanize(text),
+            text=romanize(fold_loops(text)),
             language=language or "",
             language_probability=0.0,
             transcription_seconds=time.monotonic() - started_at,
