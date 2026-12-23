@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from skryb.core.events import SessionChange
 from skryb.hotkeys.listener import HotkeyListener
@@ -12,6 +12,7 @@ class FakeHotkeyListener(HotkeyListener):
         self.stop_calls: int = 0
         self.pause_calls: int = 0
         self.resume_calls: int = 0
+        self.heard: list[tuple[bool, tuple[int, ...]]] = []
         self.session_changes: list[SessionChange] = []
 
     def start(self) -> None:
@@ -25,6 +26,9 @@ class FakeHotkeyListener(HotkeyListener):
 
     def resume(self) -> None:
         self.resume_calls += 1
+
+    def heard_elsewhere(self, is_key_down: bool, vks: Iterable[int]) -> None:
+        self.heard.append((is_key_down, tuple(vks)))
 
     def session_changed(self, change: SessionChange) -> None:
         self.session_changes.append(change)

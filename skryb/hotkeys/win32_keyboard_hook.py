@@ -4,7 +4,7 @@ import itertools
 import logging
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
@@ -186,6 +186,11 @@ class Win32LowLevelHook(ABC):
     def put_back(self) -> None:
         """Put in a new hook at the next quiet moment, in case Windows dropped this one."""
         self._watch.fresh_hook_wanted = True
+
+    def heard_elsewhere(self, is_key_down: bool, vks: Iterable[int]) -> None:
+        """Tell the handler about keys that another hook heard in place of this one."""
+        for vk in vks:
+            self._hand_over(is_key_down, vk)
 
     def let_go_of_keys(self) -> None:
         """Tell the handler that every key came up, because nobody will hear it."""

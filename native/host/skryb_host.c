@@ -977,9 +977,36 @@ HOST_EXPORT void skryb_host_handoff_tray(void)
     }
 }
 
+/* The keys of the dictation shortcut that is down and began a dictation, for Python's listener to know before it starts.
+ * The one the early hook keeps from other programs comes last, so that Python goes on with the same one. Returns how many. */
+HOST_EXPORT int skryb_host_held_shortcut(int *out_vks)
+{
+    int b, k, kept_back, count;
+    for (b = 0; b < g_binding_count; b++) {
+        const EarlyBinding *bind = &g_bindings[b];
+        if (!bind->active)
+            continue;
+        count = 0;
+        for (kept_back = 0; kept_back <= 1; kept_back++)
+            for (k = 0; k < bind->count && count < bind->count; k++)
+                if (g_held_vk[bind->vks[k]] && g_swallowed_vk[bind->vks[k]] == kept_back)
+                    out_vks[count++] = bind->vks[k];
+        if (count == bind->count)
+            return count;
+    }
+    return 0;
+}
+
+/* Whether a key is down, as far as the early hook heard. */
+HOST_EXPORT int skryb_host_key_is_down(int vk)
+{
+    return vk > 0 && vk < 256 && g_held_vk[vk];
+}
+
 HOST_EXPORT int skryb_host_handoff_hotkey(int *out_activations, int *out_deactivations, int *out_open_settings)
 {
     int had_ui = (g_ui_thread != NULL);
+    int b;
     if (g_ui_thread) {
         if (g_ui_ready_event)
             WaitForSingleObject(g_ui_ready_event, 2000);
@@ -991,6 +1018,12 @@ HOST_EXPORT int skryb_host_handoff_hotkey(int *out_activations, int *out_deactiv
         WaitForSingleObject(g_ui_thread, 2000);
         CloseHandle(g_ui_thread);
         g_ui_thread = NULL;
+    }
+    /* Nobody would hear the end of a hold that Python doesn't know by now, so it counts as let go. */
+    for (b = 0; b < g_binding_count; b++) {
+        if (g_bindings[b].is_hold && g_bindings[b].active)
+            InterlockedIncrement(&g_early_deactivations);
+        g_bindings[b].active = 0;
     }
     if (out_activations) *out_activations = (int)InterlockedExchange(&g_early_activations, 0);
     if (out_deactivations) *out_deactivations = (int)InterlockedExchange(&g_early_deactivations, 0);

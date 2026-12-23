@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+_MOST_KEYS_IN_A_SHORTCUT = 6  # MAX_KEYS_PER_BINDING in skryb_host.c
+
 
 @dataclass(frozen=True)
 class EarlyHotkeyHandoff:
@@ -67,6 +69,10 @@ def _load_current_exe_exports() -> ctypes.CDLL | None:
     exe.skryb_host_release_mutex.restype = None
     exe.skryb_host_handoff_tray.argtypes = []
     exe.skryb_host_handoff_tray.restype = None
+    exe.skryb_host_held_shortcut.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    exe.skryb_host_held_shortcut.restype = ctypes.c_int
+    exe.skryb_host_key_is_down.argtypes = [ctypes.c_int]
+    exe.skryb_host_key_is_down.restype = ctypes.c_int
     exe.skryb_host_handoff_hotkey.argtypes = [
         ctypes.POINTER(ctypes.c_int),
         ctypes.POINTER(ctypes.c_int),
@@ -126,6 +132,21 @@ def handoff_early_tray() -> None:
     exe = _host_module()
     if exe is not None:
         exe.skryb_host_handoff_tray()
+
+
+def early_held_shortcut() -> tuple[int, ...]:
+    """The keys of a dictation shortcut that is down while only the C host listens; it swallowed the last one."""
+    exe = _host_module()
+    if exe is None:
+        return ()
+    vks = (ctypes.c_int * _MOST_KEYS_IN_A_SHORTCUT)()
+    return tuple(vks[:exe.skryb_host_held_shortcut(vks)])
+
+
+def early_key_is_down(vk: int) -> bool:
+    """Whether *vk* was down when the C host heard its last key."""
+    exe = _host_module()
+    return bool(exe is not None and exe.skryb_host_key_is_down(vk))
 
 
 def handoff_early_hotkey() -> EarlyHotkeyHandoff:

@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -603,6 +603,24 @@ class TestAShortcutPressedWhileSkrybWasStillBooting:
 
         assert app._use_case.on_hotkey_activated.call_count == starts
         app._use_case.on_hotkey_deactivated.assert_not_called()
+
+    def test_is_the_listeners_when_still_down_before_it_starts_and_comes_up_there_when_let_go_meanwhile(self, monkeypatch):
+        ctrl, win = 0xA2, 0x5B
+        monkeypatch.setattr(host_bridge, "early_held_shortcut", lambda: (ctrl, win))
+        monkeypatch.setattr(host_bridge, "early_key_is_down", lambda vk: vk == win)
+        monkeypatch.setattr(
+            host_bridge, "handoff_early_hotkey", lambda: EarlyHotkeyHandoff(True, 1, 0, False),
+        )
+        icon = MagicMock()
+        icon.run.side_effect = lambda setup: setup(icon)
+        app = _build_app(tray_factory=lambda **_kwargs: icon)
+
+        app.run()
+
+        assert app._hotkey_listener.mock_calls == [
+            call.heard_elsewhere(True, (ctrl, win)), call.start(), call.heard_elsewhere(False, [ctrl]),
+        ]
+        app._use_case.on_hotkey_activated.assert_not_called()
 
 
 class TestChangingTheModel:

@@ -55,6 +55,7 @@ if sys.platform != "win32":
     collect_ignore = [
         "test_bootstrap.py",
         "test_mode_aware_loader.py",
+        "test_shortcut_down_while_skryb_starts.py",
         "agents/test_dictate.py",
         "integration/test_config_persistence.py",
         "edit_capture/test_observer.py",
