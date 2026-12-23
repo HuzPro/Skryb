@@ -2,6 +2,7 @@
 
 import json
 import logging
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -64,6 +65,16 @@ def test_a_request_without_the_apps_token_is_refused(rig: Rig) -> None:
     with refused.value:
         assert refused.value.code == 401
     assert rig.call("GET", "/api/app")[0] == 200
+
+
+def test_a_refused_request_is_answered_only_once_all_of_it_has_been_sent_so_the_answer_arrives(rig: Rig) -> None:
+    with socket.create_connection(("127.0.0.1", rig.server.port), timeout=0.3) as shell:
+        shell.sendall(b"PUT /api/settings HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 22\r\n\r\n" + b'{"language"')
+        with pytest.raises(TimeoutError):
+            shell.recv(1)
+        shell.settimeout(10)
+        shell.sendall(b': "German"}')
+        assert shell.recv(12) == b"HTTP/1.1 401"
 
 
 def test_the_token_never_reaches_the_session_log(rig: Rig, app_caplog) -> None:

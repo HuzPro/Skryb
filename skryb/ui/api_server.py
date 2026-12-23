@@ -245,6 +245,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._stream_events()
             return
         if not api.token_matches(self._bearer_token() or _media_token(method, url.path, query)):
+            self._ignore_body()
             self._send_json(401, {"error": "This request needs the app's token."})
             return
         headers = {name.lower(): value for name, value in self.headers.items()}
@@ -291,6 +292,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         for chunk in chunks:
             self.wfile.write(chunk)
+
+    def _ignore_body(self) -> None:
+        """Take in what the client is still sending. Else it finds the connection gone, and never sees the answer."""
+        length = self.headers.get("Content-Length") or ""
+        if length.isdecimal():
+            self.rfile.read(min(int(length), _MAX_BODY_BYTES))
 
     def _read_body(self) -> object:
         try:
