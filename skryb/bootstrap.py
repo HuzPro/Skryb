@@ -103,6 +103,7 @@ from skryb.output.paste_memory import (
     CaretContextPrefetcher,
     PasteMemory,
     read_or_remember,
+    read_twice,
 )
 from skryb.output.paste_method import PasteMethod, paste_method_for
 from skryb.output.sleeper import TimeSleeper
@@ -359,7 +360,7 @@ def _typed_character(vk: int, shift: bool) -> str:
 
 # One per process, like the keyboard hook and the caret it stands in for.
 _paste_memory = PasteMemory(foreground_hwnd, click_count, SKRYB_INPUT_TAG, _typed_character)
-_REREAD_CARET_AFTER_SECONDS = 0.1
+_wait_to_reread_caret = functools.partial(time.sleep, 0.1)
 # A recording that starts after a minute without a decode wakes the engine.
 _WAKE_AFTER_IDLE_SECONDS = 60.0
 
@@ -543,7 +544,7 @@ def _build_output(
             caret_context=read_or_remember(
                 read_caret_context,
                 _paste_memory,
-                functools.partial(time.sleep, _REREAD_CARET_AFTER_SECONDS),
+                _wait_to_reread_caret,
                 prefetcher=caret_prefetcher,
             ),
             target_app=_foreground_process,
@@ -1582,7 +1583,9 @@ def build_app(
             lambda: config.get("output.keep_out_of_clipboard_history", False) is True
         ),
     )
-    caret_prefetcher = CaretContextPrefetcher(read_caret_context, foreground_hwnd)
+    caret_prefetcher = CaretContextPrefetcher(
+        read_twice(read_caret_context, _wait_to_reread_caret), foreground_hwnd,
+    )
     output = _build_output(
         output_mode, gui_dispatcher, paths.dictionary_path,
         pipeline_mode, paths.models_dir,

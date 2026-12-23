@@ -196,7 +196,8 @@ class PasteMemory:
 
 
 _PREFETCH_MAX_AGE_SECONDS = 5.0
-_PREFETCH_WAIT_SECONDS = 0.05
+# Long enough for a box that had to be read twice.
+_PREFETCH_WAIT_SECONDS = 0.15
 
 
 @dataclass(frozen=True)
@@ -264,31 +265,42 @@ class CaretContextPrefetcher:
             return NO_CONTEXT
 
 
+def read_twice(read: Callable[[], CaretContext], wait: Callable[[], None]) -> Callable[[], CaretContext]:
+    """*read*, and once more after *wait* when it found nothing.
+
+    A selection outside the field gets no second try: in 328 dictations it
+    never read differently 100 ms later.
+    """
+
+    def reading() -> CaretContext:
+        found = read()
+        if found == NO_CONTEXT and found is not SELECTION_OUTSIDE_FIELD:
+            wait()
+            found = read()
+        return found
+
+    return reading
+
+
 def read_or_remember(
     read: Callable[[], CaretContext],
     memory: PasteMemory,
     wait: Callable[[], None],
     prefetcher: CaretContextPrefetcher | None = None,
 ) -> Callable[[], CaretContext]:
-    """Read the text box, try once more, and check the reading against the last paste.
+    """Take the *prefetcher*'s reading or read the text box twice, and check that against the last paste.
 
     While nothing has moved the caret since this app put text there, that
     text is what stands before it. A box that cannot be read goes by it, and
     so does a reading that does not end with it: Monaco (VS Code) reads as
     an empty box whatever it holds, and a reading like that would start
     every dictation as a new sentence.
-
-    A selection outside the field gets no second try: in 328 dictations it
-    never read differently 100 ms later.
     """
 
     def context() -> CaretContext:
         found = prefetcher.consume() if prefetcher is not None else None
         if found is None:
-            found = read()
-        if found == NO_CONTEXT and found is not SELECTION_OUTSIDE_FIELD:
-            wait()
-            found = read()
+            found = read_twice(read, wait)()
         remembered = memory.context()
         if remembered == NO_CONTEXT:
             return found

@@ -13,6 +13,7 @@ from skryb.output.paste_memory import (
     CaretContextPrefetcher,
     PasteMemory,
     read_or_remember,
+    read_twice,
 )
 
 _OWN_TAG = 0x56325458
@@ -602,3 +603,23 @@ class TestCaretContextPrefetcher:
         assert done_second.wait(timeout=2.0)
         desktop.window = _BROWSER
         assert context() is switched
+
+    def test_a_box_that_reads_empty_at_first_is_read_again_before_the_paste_needs_it(self, memory, desktop) -> None:
+        reads = iter([NO_CONTEXT, CaretContext("Pack the lantern ", "", "")])
+        waits: list[str] = []
+        read_again = threading.Event()
+
+        def read() -> CaretContext:
+            found = next(reads)
+            if found != NO_CONTEXT:
+                read_again.set()
+            return found
+
+        prefetcher = CaretContextPrefetcher(read_twice(read, lambda: waits.append("in the background")), lambda: desktop.window)
+        context = read_or_remember(read, memory, lambda: waits.append("in front of the paste"), prefetcher=prefetcher)
+
+        prefetcher.start()
+        assert read_again.wait(timeout=2.0)
+
+        assert context().before == "Pack the lantern "
+        assert waits == ["in the background"]
