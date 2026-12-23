@@ -164,6 +164,13 @@ class TestFillerRemoval:
         ("This, this, this, this one fits.", "This one fits. "),
         ("Where Where are the scissors?", "Where are the scissors? "),
         ("In, in Lisbon, sure.", "In Lisbon, sure. "),
+        ("It's, it's late.", "It's late. "),
+        ("Well, I’m, I’m, I’m fine.", "Well, I’m fine. "),
+        ("Bring some, some tape.", "Bring some tape. "),
+        ("Not, not ten.", "Not ten. "),
+        ("And then it, it rained.", "And then it rained. "),
+        ("You know, like it, it never starts.", "You know, like it never starts. "),
+        ("You, you can go.", "You can go. "),
     ])
     def test_a_short_word_said_twice_by_accident_is_kept_once(self, spoken: str, expected: str) -> None:
         assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
@@ -178,6 +185,12 @@ class TestFillerRemoval:
         "Born in nineteen nineteen.",
         "The plug-in in the box.",
         "Bora Bora.",
+        "When you click on it, it plays.",
+        "I like it, it works.",
+        "Take the ladder unless you, you know, have one.",
+        "He said that, that was fine.",
+        "What it is, is a plan.",
+        "Don't, don't touch the paint.",
     ])
     def test_doubles_that_can_be_meant_stay(self, spoken: str) -> None:
         assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == spoken + " "
@@ -249,6 +262,8 @@ class TestFillerRemoval:
         "That's it. It was fine.",
         "That's done. That's done.",
         "If they stay, they stay.",
+        "If it's there, it's there.",
+        "It sank lower and lower, and then it stopped.",
         "We need a whole L L M for that.",
         "From time to time to check in.",
         "Bora Bora was lovely.",

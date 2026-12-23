@@ -109,7 +109,18 @@ _STUTTER_WORDS = frozenset({
     "its", "and", "or", "but", "if", "to", "of", "in", "on", "at", "for", "with", "from", "this", "what",
     "which", "where", "when", "how", "why", "who", "like", "can", "just", "was", "are",
 })
-_STUTTER = re.compile(r"(?<![\w'’-])(\w+)(?:,?[ \t]+\1)+(?![\w'’-])", re.IGNORECASE)
+_STUTTER = re.compile(r"(?<![\w'’-])(\w+(?:['’]\w+)?)(?:,?[ \t]+\1)+(?![\w'’-])", re.IGNORECASE)
+# With a comma between them these are a restart too ("it's, it's late"). Words said twice on purpose ("no, no") are left out.
+_RESTARTED_OVER_A_COMMA = _CONTRACTIONS | frozenset({
+    "as", "by", "about", "without", "some", "another", "other", "even", "also", "not", "were", "would", "should", "might",
+})
+# Where "it" opens a sentence, "it, it" is a stutter ("then it, it plays"). Anywhere else the first one closes a sentence: "when you
+# click on it, it plays".
+_OPENS_A_SENTENCE = re.compile(
+    r"(?:^|[^\w\s'’]|(?:^|[^\w\s'’][ \t]*)like|\b(?:and|but|or|so|then|as|if|when|because|that|than|since|while|until|whether"
+    r"|how|where|why|would|will|can|could|does|did|should|though|although|yeah|yes|no|well|okay|oh|now|maybe))[ \t]*$",
+    re.IGNORECASE,
+)
 # Short spoken phrase restarts ("we were working on we were working on", "I don't, I don't think",
 # "for the, for the team"): kept once when the phrase starts with and leans on function/starter words,
 # leaving deliberate emphasis ("very, very", "really, really", "no, no, no", "I know, I know") alone.
@@ -644,14 +655,28 @@ def remove_fillers(text: str) -> str:
 def collapse_stutters(text: str) -> str:
     """Collapse accidental single-word ("the the") and short phrase ("for the, for the") stutters."""
     def collapse_word(match: re.Match[str]) -> str:
-        return match.group(1) if match.group(1).casefold() in _STUTTER_WORDS else match.group(0)
+        word, over_a_comma = match.group(1).replace("’", "'").casefold(), "," in match.group(0)
+        if word not in _STUTTER_WORDS and not (over_a_comma and word in _RESTARTED_OVER_A_COMMA):
+            return match.group(0)
+        if over_a_comma and _closes_and_opens(text, match, word):
+            return f"{match.group(1)}, {word}"
+        return match.group(1)
 
     def collapse_phrase(match: re.Match[str]) -> str:
         phrase = match.group(1)
-        return phrase if _is_stutter_phrase(phrase) else match.group(0)
+        # "If it's there, it's there." closes on the repeat.
+        closes = "," in match.group(0) and match.string[match.end():match.end() + 1] in {".", "?", "!"}
+        return phrase if _is_stutter_phrase(phrase) and not closes else match.group(0)
 
     collapsed = _STUTTER.sub(collapse_word, text)
     return _drop_repeats(_PHRASE_STUTTER.sub(collapse_phrase, collapsed))
+
+
+def _closes_and_opens(text: str, doubled: re.Match[str], word: str) -> bool:
+    """Whether both are meant: "when you click on it, it plays", "unless you, you know, have it"."""
+    if word == "you":
+        return text.startswith(" know", doubled.end())
+    return word == "it" and _OPENS_A_SENTENCE.search(text, max(0, doubled.start() - 14), doubled.start()) is None
 
 
 def _drop_repeats(text: str) -> str:
@@ -686,6 +711,9 @@ def _is_accidental_repeat(tokens: list[str], size: int) -> bool:
         return False
     # "If it's there, it's there." closes on the repeat; "I want, I want to go" runs on.
     if first[-1][-1:] == "," and second[-1][-1:] in ".?!,":
+        return False
+    # "It sank lower and lower, and stopped."
+    if any(again.endswith(",") and not once.endswith(",") for once, again in zip(first[:-1], second[:-1], strict=True)):
         return False
     if size == 1 and first[0][-1:] in ",;:" and words[0] not in _SEAM_STUTTER_WORDS:
         return False
