@@ -1335,6 +1335,25 @@ class TestMicrophoneWiring:
 
         assert offered == ([("Microphone (Maono PD300X Microp", "Microphone (Maono PD300X Microphone)")], "Mikrofon – Büro 🎙")
 
+    @pytest.mark.parametrize(("preferred", "chosen", "recorded"), [
+        ([], "", ["webcam"]),
+        ([], "Mikrofon – Büro 🎙", ["desk", "webcam"]),
+        ([], "Webcam", ["webcam"]),
+        ([], "Headset (at home)", ["webcam"]),
+        (["Headset (at home)", "Microphone (Maono PD300X Microphone)"], "Mikrofon – Büro 🎙", ["maono", "webcam"]),
+    ], ids=["none picked", "the picked one", "the picked one is Windows' own", "the picked one isn't plugged in", "a preferred one"])
+    def test_a_meeting_records_what_a_dictation_would_and_else_what_windows_uses(self, monkeypatch, preferred, chosen, recorded):
+        endpoints = {"Webcam": "webcam", "Mikrofon – Büro 🎙": "desk", "Microphone (Maono PD300X Microp": "maono", "": "webcam"}
+        monkeypatch.setattr(bootstrap, "windows_endpoint", endpoints.__getitem__)
+        microphones = MagicMock()
+        microphones.connected_now.return_value = {
+            "Webcam": "Webcam", "Mikrofon – Büro 🎙": "Mikrofon – Büro 🎙", "Microphone (Maono PD300X Microp": "Microphone (Maono PD300X Microphone)",
+        }
+
+        settings = FakeConfig({"audio.input_device": chosen, "audio.preferred_devices": preferred})
+
+        assert bootstrap._meeting_microphones(settings, microphones) == recorded
+
 
 class TestLanguageAndModelInTheTray:
     def _service(self, **settings: object):

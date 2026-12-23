@@ -5,6 +5,7 @@ import time
 import wave
 from pathlib import Path
 
+import sounddevice
 from playwright.sync_api import expect
 
 from tools import (
@@ -47,7 +48,7 @@ report = one_file(REPORT, "allotment report.wav")
 for who, _, words in THEM_AND_ME:
     voice(words, who)
 voice(MEANWHILE)
-make_it_windows_own_microphone(MICROPHONE)  # which is what a meeting records, whatever is chosen for dictation
+make_it_windows_own_microphone(LOUDSPEAKER)  # it hears only the others, so what I say is there only if the one picked in Skryb is recorded
 
 with step("The models a meeting needs are downloaded"):
     open_skryb()
@@ -71,6 +72,9 @@ with step("A live meeting shows both sides as they talk, and so does the icon"):
     go_to("History", "Meetings")
     go_to("Home", "Meetings")
     at_rest = icon_picture()
+    # As in every call, the loudspeaker stays in use while nobody talks. Else the meeting would move to the cable I speak into, and miss what comes next.
+    call = sounddevice.OutputStream(channels=2, callback=lambda out, *_: out.fill(0))
+    call.start()
     page.get_by_role("button", name="Start meeting").click()
     page.get_by_role("button", name="Stop recording").wait_for(timeout=60_000)
     time.sleep(1)
@@ -89,6 +93,7 @@ with step("A dictation in the middle of it lands in Notepad"):
 
 with step("Stopped, it is saved with every word"):
     page.get_by_role("button", name="Stop recording").click()
+    call.close()
     page.get_by_text("Saved", exact=True).wait_for(timeout=240_000)
     meeting = newest_meeting()
     assert_same_words(" ".join(line["text"] for line in sorted(meeting["entries"], key=lambda line: line["start"])), *(words for *_, words in THEM_AND_ME), MEANWHILE)
