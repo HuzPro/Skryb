@@ -1349,7 +1349,7 @@ def _build_meetings(
         return MeetingModels(
             language=settings.language,
             dictation_engine=use_case.current_engine,
-            turns=use_case.engine_turns,
+            turn=use_case.meeting_turn,
             build_asr=functools.partial(
                 build_meeting_asr, paths, registry, hardware_detector, license_policy,
                 model=files.asr_model(settings.language),

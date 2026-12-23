@@ -187,6 +187,24 @@ def test_a_model_that_fails_to_load_is_reported_and_the_sound_is_still_saved(tmp
     assert (rig.session.folder / "them.flac").exists()
 
 
+def test_lines_the_model_wasnt_there_for_are_written_with_the_next_ones(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, _two_people(4), models=FakeModels(missing=3))
+
+    rig.run()
+
+    assert [entry.text for entry in rig.session.transcript.entries] == [PHRASES[0], PHRASES[1]] * 2
+    assert rig.session.warning is None
+
+
+def test_a_file_whose_model_never_comes_back_ends_with_the_reason(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, _two_people(4), models=FakeModels(missing=float("inf")))
+
+    rig.run()
+
+    assert rig.session.status == "Saved"
+    assert rig.session.warning == "Skryb stopped partway through the file. Not enough graphics memory."
+
+
 def test_the_state_names_the_file_and_its_progress(tmp_path: Path) -> None:
     rig = Rig(tmp_path, _two_people(2))
     rig.run()

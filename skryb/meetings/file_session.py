@@ -16,9 +16,9 @@ import numpy as np
 from skryb.meetings.capture import RATE
 from skryb.meetings.media_file import MediaFileError, decode_pieces
 from skryb.meetings.segmenter import Segment, Segmenter
-from skryb.meetings.session import Models, _Audio
+from skryb.meetings.session import LineWriter, Models, _Audio
 from skryb.meetings.thumbnail import Grab, grab_shell_thumbnail, save_thumbnail
-from skryb.meetings.transcript import Publish, Transcript, asr_context
+from skryb.meetings.transcript import Publish, Transcript
 
 # Quitting keeps every line already saved without waiting for the rest.
 _QUIT_WAIT_SECONDS = 1.0
@@ -57,7 +57,7 @@ class FileSession:
         self.progress: float | None = None
         self._published: tuple[str, float | None] = ("", None)
         self._models = models
-        self._people = people
+        self._lines = LineWriter(models, people, self.transcript)
         self._on_done = on_done
         self._decode = decode
         # Read ahead of the transcription, so the first line doesn't wait for the end of the file.
@@ -178,16 +178,11 @@ class FileSession:
             for segment, audio in zip(segments, sound.cut(segments, segmenter.needed_since), strict=True):
                 if self._cancel.is_set():
                     return
-                self._transcribe_one(audio, segment)
+                self._lines.write("them", segment, audio)
                 done = segment.end / self._read_seconds * self._read_share
                 self._set_status("Transcribing", progress=round(min(1.0, max(done, self.progress or 0.0)), 3))
             piece = following
+        self._lines.finish()
         if self._read_error is not None:
             raise self._read_error
         self._set_status("Transcribing", progress=1.0)
-
-    def _transcribe_one(self, audio: np.ndarray, segment: Segment) -> None:
-        if not len(audio):
-            return
-        context = asr_context(self._people, dict(self.transcript.names))
-        self.transcript.add("them", segment, self._models.transcribe(audio, context))

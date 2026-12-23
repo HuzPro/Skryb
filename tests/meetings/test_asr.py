@@ -91,7 +91,7 @@ def _models(dictation: TranscriptionEngine, own: FakeQwen | None = None, languag
         return built[-1]
 
     return MeetingModels(
-        language=language, dictation_engine=lambda: dictation, turns=turns or EngineTurns(),
+        language=language, dictation_engine=lambda: dictation, turn=(turns or EngineTurns()).meeting,
         build_asr=build, diarizer_snapshot=lambda: Path("snapshot"), roman_urdu_snapshot=lambda: Path("apex"),
     ), built
 
@@ -575,7 +575,7 @@ def test_an_english_meeting_without_apex_installed_stays_on_qwen_without_downloa
         return asr.roman_urdu_snapshot(tmp_path)
 
     models = MeetingModels(
-        language="en", dictation_engine=lambda: dictation, turns=EngineTurns(),
+        language="en", dictation_engine=lambda: dictation, turn=EngineTurns().meeting,
         build_asr=lambda: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
         roman_urdu_snapshot=missing_snapshot,
     )
@@ -594,7 +594,7 @@ def test_an_english_meeting_ignores_an_incomplete_apex_snapshot_on_disk(tmp_path
 
     dictation = FakeQwen("Main kal tak woh sheet bhej dunga.")
     models = MeetingModels(
-        language="en", dictation_engine=lambda: dictation, turns=EngineTurns(),
+        language="en", dictation_engine=lambda: dictation, turn=EngineTurns().meeting,
         build_asr=lambda: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
         roman_urdu_snapshot=lambda: asr.roman_urdu_snapshot(tmp_path),
     )

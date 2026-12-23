@@ -2,7 +2,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -309,11 +309,15 @@ class RecordAndTranscribeUseCase:
         with self._engine_in_use():
             return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
 
+    def meeting_turn(self) -> AbstractContextManager[None]:
+        """A turn on the model for a line of a meeting. Every dictation goes before it."""
+        return self._engine_in_use(self.engine_turns.meeting())
+
     @contextmanager
-    def _engine_in_use(self) -> Iterator[None]:
-        """Dictation's turn on the model. One that rests comes back for it, and Skryb says once when it can't."""
+    def _engine_in_use(self, turn: AbstractContextManager[None] | None = None) -> Iterator[None]:
+        """Dictation's turn on the model, or *turn*. One that rests comes back for it, and Skryb says once when it can't."""
         try:
-            with self._turn_on_the_engine():
+            with self._noted_as_use(turn or self.engine_turns.dictation()):
                 yield
         except ModelReloadError as exc:
             if not self._model_missing:
@@ -325,8 +329,8 @@ class RecordAndTranscribeUseCase:
             self._event_bus.publish(EngineLoadCompletedEvent())
 
     @contextmanager
-    def _turn_on_the_engine(self) -> Iterator[None]:
-        with self.engine_turns.dictation():
+    def _noted_as_use(self, turn: AbstractContextManager[None]) -> Iterator[None]:
+        with turn:
             try:
                 yield
             finally:

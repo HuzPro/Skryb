@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from skryb.core.exceptions import ModelReloadError
 from skryb.meetings.capture import RATE
 from skryb.meetings.segmenter import SILENCE
 
@@ -96,9 +97,12 @@ def _voice_of(level: float) -> int:
 
 
 class FakeModels:
-    """Writes what each clip's voice says, or what ``texts`` says, in order."""
+    """Writes what each clip's voice says, or what ``texts`` says, in order. Its model is ``missing`` for so many tries."""
 
-    def __init__(self, texts: list[str] | None = None, *, fails: Exception | None = None, warning: str | None = None) -> None:
+    def __init__(
+        self, texts: list[str] | None = None, *, fails: Exception | None = None, warning: str | None = None,
+        missing: float = 0,
+    ) -> None:
         self.texts = list(texts or [])
         self.contexts: list[str | None] = []
         self.voice_asked = 0
@@ -106,6 +110,7 @@ class FakeModels:
         self.speakers: LevelLabeller | None = None
         self.finished: bool | None = None
         self.loaded: list[str] = []
+        self.missing = missing
         self._fails = fails
         self._warning = warning
 
@@ -123,6 +128,9 @@ class FakeModels:
         return self.speakers, self._warning
 
     def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+        if self.missing > 0:
+            self.missing -= 1
+            raise ModelReloadError("Not enough graphics memory.")
         self.contexts.append(context)
         if self.texts:
             return self.texts.pop(0)

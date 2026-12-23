@@ -13,6 +13,7 @@ from skryb.core.events import (
     EngineLoadStartedEvent,
     TranscriptionFailedEvent,
 )
+from skryb.core.exceptions import ModelReloadError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.recording.audio_segment import AudioSegment
@@ -101,6 +102,10 @@ class Desk:
         self.threads.drain_all()
         self.press()
         self.threads.drain_all()
+
+    def write_a_meeting_line(self) -> str:
+        with self.skryb.meeting_turn():
+            return self.skryb.current_engine().transcribe(AudioSegment(np.zeros(16000, np.float32), 16000)).text
 
     def said_about_the_model(self) -> list[object]:
         return [event for event in self.events.history
@@ -275,10 +280,33 @@ def test_a_meeting_that_borrows_it_while_it_rests_gets_its_text() -> None:
     desk = Desk()
     desk.wait(TEN_MINUTES)
 
-    with desk.skryb.engine_turns.meeting():
-        text = desk.skryb.current_engine().transcribe(AudioSegment(np.zeros(16000, np.float32), 16000)).text
+    assert desk.write_a_meeting_line() == SAID
 
-    assert text == SAID
+
+def test_the_last_lines_of_a_stopped_meeting_keep_it_awake_however_long_they_take() -> None:
+    desk = Desk()
+    desk.wait(TEN_MINUTES, in_meeting=True)
+
+    for _ in range(40):
+        desk.wait(120)
+        desk.write_a_meeting_line()
+
+    assert desk.model.loads == 1
+    desk.wait(TEN_MINUTES)
+    assert not desk.model.takes_memory
+
+
+def test_a_meeting_line_that_comes_as_skryb_closes_never_touches_the_model_that_was_let_go() -> None:
+    desk = Desk()
+    desk.skryb.dispose()
+    assert not desk.model.takes_memory
+
+    late = threading.Thread(target=desk.write_a_meeting_line, daemon=True)
+    late.start()
+    late.join(0.2)
+
+    assert late.is_alive()
+    assert desk.model.loads == 1
 
 
 def test_transcribing_an_old_recording_again_brings_it_back(tmp_path: Path) -> None:
@@ -342,6 +370,20 @@ class TestAModelThatCannotComeBack:
 
         assert desk.typed.outputs == [SAID]
         assert [type(event) for event in desk.said_about_the_model()] == [EngineLoadFailedEvent, EngineLoadCompletedEvent]
+
+    def test_a_meeting_line_says_so_once_too_and_the_next_one_tries_again(self, desk: Desk) -> None:
+        for _ in range(3):
+            with pytest.raises(ModelReloadError):
+                desk.write_a_meeting_line()
+        assert [(type(event), event.error) for event in desk.said_about_the_model()] == [(EngineLoadFailedEvent, self.REASON)]
+        assert desk.window.engine_status()["error"] == self.REASON
+
+        desk.model.trouble = None
+
+        assert desk.write_a_meeting_line() == SAID
+        assert desk.window.engine_status()["ready"]
+        assert [type(event) for event in desk.said_about_the_model()] == [EngineLoadFailedEvent, EngineLoadCompletedEvent]
+        desk.chime.play_ready.assert_not_called()
 
     def test_that_says_nothing_about_another_model_that_is_loading_in_its_place(self, desk: Desk) -> None:
         loading = {"loading": True, "ready": False, "error": None, "model": "parakeet-ultra"}

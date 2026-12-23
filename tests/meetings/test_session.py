@@ -135,6 +135,27 @@ def test_when_speech_to_text_fails_the_audio_is_still_saved_and_the_window_is_to
     assert session.transcript.entries == []
 
 
+@pytest.mark.parametrize("tries", [1, 2, 3])
+def test_lines_said_while_another_program_has_the_models_memory_are_written_once_it_is_free(tmp_path: Path, tries: int) -> None:
+    session, events = _run(tmp_path, _call(), FakeModels(missing=tries))
+
+    assert [(e.track, e.text) for e in session.transcript.entries] == [("them", PHRASES[0]), ("me", PHRASES[2]), ("them", PHRASES[1])]
+    assert session.status == "Saved"
+    assert [e["warning"] for e in events if e["type"] == "status" and e["warning"]] == []
+
+
+def test_a_meeting_whose_model_never_comes_back_keeps_its_sound_and_says_that_its_end_has_no_text(tmp_path: Path) -> None:
+    models = FakeModels(missing=float("inf"))
+
+    session, _events = _run(tmp_path, _call(), models)
+
+    assert session.status == "Saved"
+    assert session.warning == "Skryb couldn't write down the end of this meeting. Not enough graphics memory."
+    assert session.transcript.entries == []
+    assert models.released == 1
+    assert soundfile.info(session.folder / "them.flac").frames == 9 * RATE
+
+
 @pytest.mark.parametrize("after_it", [[], [silence(2.5), voice(0, 3)]])
 def test_an_error_in_a_line_still_to_write_when_the_meeting_is_stopped_ends_it_all_the_same(
     tmp_path: Path, after_it: list[np.ndarray],

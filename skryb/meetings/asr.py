@@ -13,6 +13,7 @@ import importlib.util
 import logging
 import re
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,6 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_registry import EngineRegistry, EngineSpec
 from skryb.transcription.engine_selector import rank_engines
-from skryb.transcription.engine_turns import EngineTurns
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir, repo_has_loadable_snapshot
 from skryb.transcription.license_policy import LicensePolicy
@@ -106,7 +106,7 @@ class MeetingModels:
         *,
         language: str,
         dictation_engine: Callable[[], TranscriptionEngine],
-        turns: EngineTurns,
+        turn: Callable[[], AbstractContextManager[None]],
         build_asr: Callable[[], TranscriptionEngine],
         diarizer_snapshot: Callable[[], Path],
         roman_urdu_snapshot: Callable[[], Path],
@@ -120,7 +120,7 @@ class MeetingModels:
         self._asr_language = "ar" if language == "ar" else "en"
         self._jais = asr_model == JAIS_ASR
         self._dictation_engine = dictation_engine
-        self._turns = turns
+        self._turn = turn  # on dictation's engine
         self._build_asr = build_asr
         self._diarizer_snapshot = diarizer_snapshot
         self._roman_urdu_snapshot = roman_urdu_snapshot
@@ -182,7 +182,7 @@ class MeetingModels:
 
     def _transcribe_primary(self, audio: np.ndarray, context: str | None) -> str:
         clip = AudioSegment(audio, RATE)
-        with self._turns.meeting():
+        with self._turn():
             engine = self._dictation_engine()
             if self._can_borrow(engine):
                 return transcribe_with_hint(engine, clip, context, self._asr_language).text
@@ -235,7 +235,7 @@ class MeetingModels:
         return self._own
 
     def _dictation_draft(self, clip: AudioSegment) -> str:
-        with self._turns.meeting():
+        with self._turn():
             return self._dictation_engine().transcribe(clip).text
 
     def _roman_urdu_engine(self) -> RomanUrduAsr | NpuRomanUrduAsr:

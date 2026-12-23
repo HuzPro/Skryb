@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from skryb.core.exceptions import ModelReloadError
 from skryb.meetings.capture import RATE
 from skryb.meetings.models import Labeller
 from skryb.meetings.segmenter import Segment, Segmenter
@@ -72,6 +73,36 @@ class _Audio:
 Job = tuple[str, Segment, np.ndarray]
 
 
+class LineWriter:
+    """Writes one line after the other into the transcript.
+
+    A meeting that shares dictation's model can find it resting, and the memory it needs in use by another program. The
+    line waits then and is tried again before the next one, so the text goes on once there is room.
+    """
+
+    def __init__(self, models: Models, people: Path, transcript: Transcript) -> None:
+        self._models = models
+        self._people = people
+        self._transcript = transcript
+        self._waiting: deque[Job] = deque()
+
+    def write(self, track: str, segment: Segment, audio: np.ndarray) -> None:
+        if len(audio):
+            self._waiting.append((track, segment, audio))
+        try:
+            self.finish()
+        except ModelReloadError as exc:
+            _log.warning("%d lines wait for the model: %s", len(self._waiting), exc)
+
+    def finish(self) -> None:
+        """Write every line that still waits. Raises when the model isn't there for them."""
+        while self._waiting:
+            track, segment, audio = self._waiting[0]
+            context = asr_context(self._people, dict(self._transcript.names))
+            self._transcript.add(track, segment, self._models.transcribe(audio, context))
+            self._waiting.popleft()
+
+
 class Session:
     """Records until stop(). Audio and transcript land in the folder as they arrive,
     so a crash mid-meeting loses at most the utterance in flight."""
@@ -95,7 +126,7 @@ class Session:
         self.warning: str | None = None
         self._capture = capture
         self._models = models
-        self._people = people
+        self._lines = LineWriter(models, people, self.transcript)
         self._tracks = _TRACKS if record_microphone else ("them",)
         self._audio = {track: _Audio() for track in self._tracks}
         self._files: dict[str, Any] = {}  # soundfile.SoundFile, imported when a meeting starts
@@ -248,13 +279,8 @@ class Session:
                     jobs += self._jobs("them", theirs.push(labeller.push(np.zeros(0, np.float32), last=True)), theirs)
                     jobs += self._jobs("them", theirs.flush(), theirs)
             if jobs:
-                self._transcribe_one(*jobs.pop(0))
-
-    def _transcribe_one(self, track: str, segment: Segment, audio: np.ndarray) -> None:
-        if not len(audio):
-            return
-        context = asr_context(self._people, dict(self.transcript.names))
-        self.transcript.add(track, segment, self._models.transcribe(audio, context))
+                self._lines.write(*jobs.pop(0))
+        self._lines.finish()
 
     def _drain(self, block: bool) -> list[tuple[str, object]]:
         items = [self._inbox.get()] if block else []
