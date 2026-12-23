@@ -358,9 +358,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
 
     config = JsonConfigAdapter(paths.config_path)
     config.load()
-    model_was_configured = config.has_persisted_value(
-        "transcription.model_size",
-    )
+    model_was_configured = isinstance(config.get("transcription.model_size"), str)
     milestone("config-loaded")
     migrate_removed_models(config)
     migrate_engine_field(config)

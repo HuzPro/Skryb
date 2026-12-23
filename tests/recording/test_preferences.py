@@ -129,13 +129,13 @@ class TestPillPositionStorage:
 
     def test_a_config_that_cannot_be_written_does_not_break_the_pill(self, tmp_path):
         path = tmp_path / "config.json"
-        path.write_text(json.dumps({"overlay": {"position": "bottom"}}), encoding="utf-8")
         config = JsonConfigAdapter(path)
         config.load()
+        path.mkdir()  # nothing can be written there now
 
         save_pill_position(config, (0.3, 0.3))
 
-        assert load_pill_position(config) == DEFAULT_PILL_POSITION
+        assert load_pill_position(config) == (0.3, 0.3)
 
 
 def _skin(

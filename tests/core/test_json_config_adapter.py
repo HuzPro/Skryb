@@ -7,7 +7,7 @@ import pytest
 
 from skryb.core import json_config_adapter
 from skryb.core.config import ConfigurationStore
-from skryb.core.json_config_adapter import JsonConfigAdapter
+from skryb.core.json_config_adapter import DEFAULT_CONFIG, JsonConfigAdapter
 
 
 def _history_entries(config_path: Path) -> list[dict[str, object]]:
@@ -71,20 +71,68 @@ class TestJsonConfigAdapterDotNotation:
         assert hotkey["double_tap_locks_hold"] is True
 
 
-class TestJsonConfigAdapterPersistence:
-    def test_should_distinguish_missing_profile_default_from_persisted_model(
-        self, tmp_path,
-    ):
+class TestAValueOfTheWrongKind:
+    """A settings file somebody edited by hand must not keep Skryb from starting, saving or recording."""
+
+    @staticmethod
+    def _config(tmp_path: Path, document: dict[str, object]) -> JsonConfigAdapter:
         path = tmp_path / "config.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
         config = JsonConfigAdapter(path)
-
-        assert config.has_persisted_value("transcription.model_size") is False
-
         config.load()
-        config.set("transcription.model_size", "parakeet-ultra")
+        return config
+
+    @pytest.mark.parametrize("section", [name for name, value in DEFAULT_CONFIG.items() if isinstance(value, dict)])
+    @pytest.mark.parametrize("wrong", [False, None, [], "off", 0])
+    def test_where_a_section_belongs_leaves_the_sections_defaults(self, tmp_path, section, wrong):
+        config = self._config(tmp_path, {section: wrong, "future": {"kept": True}})
+
+        assert config.get(section) == DEFAULT_CONFIG[section]
+        assert config.get("future.kept") is True
+
+    @pytest.mark.parametrize(("key", "wrong", "default"), [
+        ("transcription.device", None, "auto"),
+        ("transcription.language", ["en", "ar"], "en"),
+        ("audio.sample_rate", "16000", 16000),
+        ("audio.cues_enabled", "no", True),
+        ("audio.cue_volume", True, 0.6),
+        ("audio.preferred_devices", "Headset", []),
+        ("overlay.position", [0.5, 1.0], {"x": 0.5, "y": 1.0}),
+        ("ui.colourways", "ink", DEFAULT_CONFIG["ui"]["colourways"]),
+    ])
+    def test_where_another_kind_belongs_leaves_only_that_setting_at_its_default(self, tmp_path, key, wrong, default):
+        section, name = key.split(".")
+
+        config = self._config(tmp_path, {section: {name: wrong, "future": "kept"}})
+
+        assert config.get(key) == default
+        assert config.get(f"{section}.future") == "kept"
+
+    @pytest.mark.parametrize(("key", "value"), [
+        ("recording.max_duration_seconds", 900), ("coach.interval_seconds", 12.5), ("audio.duck_level", 0),
+    ])
+    def test_whole_and_broken_numbers_can_stand_in_for_each_other(self, tmp_path, key, value):
+        section, name = key.split(".")
+
+        assert self._config(tmp_path, {section: {name: value}}).get(key) == value
+
+    @pytest.mark.parametrize("wrong", [None, 5, [], "amd"])
+    def test_does_not_keep_a_setting_from_being_saved_under_its_name(self, tmp_path, wrong):
+        config = self._config(tmp_path, {"hardware": wrong})
+
+        config.set("hardware.probe.kind", "cpu")
         config.save()
 
-        assert config.has_persisted_value("transcription.model_size") is True
+        assert json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["hardware"] == {"probe": {"kind": "cpu"}}
+
+
+class TestJsonConfigAdapterPersistence:
+    def test_a_profile_that_never_had_a_model_picked_claims_none(self, tmp_path):
+        config = JsonConfigAdapter(tmp_path / "config.json")
+
+        config.load()
+
+        assert config.get("transcription.model_size") is None
 
     def test_should_persist_changes_to_file(self, tmp_path):
         path = tmp_path / "config.json"

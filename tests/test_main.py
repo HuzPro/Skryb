@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.fakes.config import FakeConfig
+from skryb.core.paths import AppPaths
 from skryb.transcription import load_mark
 from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_registry import EngineRegistry
@@ -28,6 +30,7 @@ from skryb.__main__ import (
     _apply_torch_env_overrides,
     _configured_model_installed,
     _hardware_without_pytorch,
+    _prepare_startup,
     _show_error,
     _start_engine_preload,
     _start_torch_prewarm_if_needed,
@@ -174,6 +177,34 @@ class TestStartingTheEnginePreload:
         assert create.call_args.args[0].get("transcription.model_size") == (
             "qwen3-asr-1.7b"
         )
+
+
+class TestReadingTheSettingsAtTheStart:
+    @staticmethod
+    def _started_with(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transcription: dict[str, object],
+    ) -> _Startup:
+        monkeypatch.setattr("skryb.__main__._start_torch_prewarm_if_needed", lambda *_: lambda: None)
+        paths = AppPaths(base=tmp_path)
+        paths.config_path.write_text(json.dumps({"transcription": transcription}), encoding="utf-8")
+        return _prepare_startup(paths)
+
+    @pytest.mark.parametrize("model", [None, 5, [], {"name": "parakeet-ultra"}])
+    @pytest.mark.parametrize("engine", [None, 5, [], "no_such_engine"])
+    def test_a_model_and_an_engine_that_are_not_names_count_as_not_picked_yet(
+        self, tmp_path, monkeypatch, model, engine,
+    ) -> None:
+        startup = self._started_with(tmp_path, monkeypatch, {"model_size": model, "engine": engine})
+
+        assert startup.model_was_configured is False
+        assert startup.config.get("transcription.engine") == "auto"
+
+    def test_the_model_somebody_picked_is_the_one_that_starts(self, tmp_path, monkeypatch) -> None:
+        startup = self._started_with(tmp_path, monkeypatch, {"model_size": "jais-asr", "engine": "native_jais_asr"})
+
+        assert startup.model_was_configured is True
+        assert startup.config.get("transcription.model_size") == "jais-asr"
+        assert startup.config.get("transcription.engine") == "native_jais_asr"
 
 
 class TestConfiguredModelInstalled:

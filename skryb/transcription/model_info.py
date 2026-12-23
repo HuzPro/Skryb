@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import get_args
 
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
@@ -291,6 +292,8 @@ def migrate_removed_models(
     config: ConfigurationStore, crisperwhisper_replacement: Callable[[], str] = lambda: DEFAULT_MODEL,
 ) -> None:
     current = config.get("transcription.model_size")
+    if not isinstance(current, str):
+        return
     replacement = crisperwhisper_replacement() if current in _CRISPERWHISPER else _REMOVED_MODEL_REPLACEMENTS.get(current)
     if replacement is None:
         return
@@ -305,42 +308,16 @@ def migrate_removed_models(
     config.save()
 
 
-
-_REMOVED_ENGINES: frozenset[str] = frozenset({
-    "ark_asr",
-    "crisperwhisper",
-    "crisperwhisper_ct2",
-    "native_crisperwhisper",
-    "openvino_crisperwhisper",
-    "faster_whisper",
-    "granite_speech",
-    "granite_turboctc",
-    "transformers",
-})
-
-
 def migrate_engine_field(config: ConfigurationStore) -> None:
-    """Normalize ``transcription.engine`` for configs from older builds.
+    """Put ``transcription.engine`` on ``"auto"`` unless it names an engine Skryb has.
 
-    Legacy configs that pre-date #9 have no ``transcription.engine`` key;
-    they get ``"auto"`` so the selector picks the recommended engine for
-    the user's hardware. Configs that pinned a now-removed engine are
-    reset to ``"auto"`` so startup does not fail building a nonexistent
-    engine. Any other explicit value is left alone.
+    The first configs had no such key, and later ones can name an engine that has been
+    removed since. No engine could be built for either.
     """
     current = config.get("transcription.engine")
-    if current is None:
-        _logger.info("Adding 'transcription.engine'='auto' to legacy config.")
-        _save_engine(config, "auto")
+    if current in ("auto", *get_args(EngineId)):
         return
-    if current in _REMOVED_ENGINES:
-        _logger.warning(
-            "Engine '%s' has been removed; switching to 'auto'.", current,
-        )
-        _save_engine(config, "auto")
-
-
-def _save_engine(config: ConfigurationStore, value: str) -> None:
-    config.set("transcription.engine", value)
+    _logger.info("Switching from engine %r, which Skryb doesn't have, to 'auto'.", current)
+    config.set("transcription.engine", "auto")
     config.save()
 

@@ -118,9 +118,12 @@ def deep_merge_config(
     base: dict[str, object],
     override: dict[str, object],
 ) -> dict[str, object]:
+    """*override* laid over *base*, except for values of another kind than *base* has there: nothing could use those."""
     result = copy.deepcopy(base)
     for key, value in override.items():
-        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+        if key in result and not _same_kind(result[key], value):
+            _logger.warning("The setting %r keeps its default, because it can't be %r.", key, value)
+        elif key in result and isinstance(value, dict):
             result[key] = deep_merge_config(
                 cast(dict[str, object], result[key]),
                 cast(dict[str, object], value),
@@ -128,6 +131,11 @@ def deep_merge_config(
         else:
             result[key] = copy.deepcopy(value)
     return result
+
+
+def _same_kind(default: object, value: object) -> bool:
+    numbers = (int, float)  # not bool, which isinstance() would count as an int
+    return type(value) in numbers if type(default) in numbers else isinstance(value, type(default))
 
 
 def _flatten_config(
@@ -198,34 +206,16 @@ class JsonConfigAdapter(ConfigurationStore):
         self._lock = threading.Lock()
         self._dirty = False
         self._loaded_from_disk = False
-        self._persisted_raw: dict[str, object] | None = None
 
     def load(self) -> None:
         with self._lock:
             if self._path.exists():
-                raw = load_json_object(self._path)
-                self._persisted_raw = raw
+                self._data = deep_merge_config(DEFAULT_CONFIG, load_json_object(self._path))
                 self._loaded_from_disk = True
-                self._data = deep_merge_config(DEFAULT_CONFIG, raw)
             else:
-                self._persisted_raw = None
                 self._loaded_from_disk = False
                 self._data = copy.deepcopy(DEFAULT_CONFIG)
             self._dirty = False
-
-    def has_persisted_value(self, key: str) -> bool:
-        if self._persisted_raw is not None:
-            raw: object = self._persisted_raw
-        else:
-            if not self._path.exists():
-                return False
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-        current: object = raw
-        for part in key.split("."):
-            if not isinstance(current, dict) or part not in current:
-                return False
-            current = current[part]
-        return True
 
     def save(self) -> None:
         with self._lock:
@@ -237,7 +227,6 @@ class JsonConfigAdapter(ConfigurationStore):
             )
             self._dirty = False
             self._loaded_from_disk = True
-            self._persisted_raw = copy.deepcopy(self._data)
             self._record_history(previous)
 
     def save_if_changed(self) -> None:
@@ -263,7 +252,7 @@ class JsonConfigAdapter(ConfigurationStore):
             parts = key.split(".")
             current = self._data
             for part in parts[:-1]:
-                if part not in current:
+                if not isinstance(current.get(part), dict):
                     current[part] = {}
                 current = current[part]
             current[parts[-1]] = value
