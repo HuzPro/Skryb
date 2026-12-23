@@ -65,6 +65,15 @@ class Win32ClipboardWriter:
         self._keep_out_of_history = keep_out_of_history
 
     def set_text(self, text: str) -> None:
+        try:
+            self._write_on_its_own_thread(text)
+        except TimeoutError as exc:
+            raise ClipboardWriteError(
+                "The app you copied from last isn't responding, so Skryb couldn't use the clipboard. "
+                "Give it a moment or close it, then try again.",
+            ) from exc
+
+    def _write_on_its_own_thread(self, text: str) -> None:
         # Emptying the clipboard waits five seconds for the app that copied last when that is frozen.
         run_on_its_own_thread(
             functools.partial(_write_text_to_clipboard, text, self._sleeper, self._keep_out_of_history()),
@@ -74,7 +83,9 @@ class Win32ClipboardWriter:
 
 def _write_text_to_clipboard(text: str, sleeper: Sleeper, keep_out_of_history: bool) -> None:
     if not open_clipboard_with_retry(_user32, sleeper):
-        raise ClipboardWriteError("Another app is using the clipboard, so Skryb couldn't put your text there.")
+        raise ClipboardWriteError(
+            "Another app is using the clipboard, so Skryb couldn't put your text there. Try again in a moment.",
+        )
     try:
         _user32.EmptyClipboard()
         if keep_out_of_history:

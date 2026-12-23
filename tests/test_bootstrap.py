@@ -1786,6 +1786,33 @@ class TestAppAwareOutputChain:
         assert windows.clipboard.set_text.call_args == call("Meeting moved to Thursday. ")
         assert len(failures) == 1
 
+    @pytest.mark.parametrize("live", [True, False], ids=["live text", "copying the last dictation"])
+    def test_a_clipboard_that_stays_busy_is_told_for_live_text_and_copying_too_once_the_window_thread_finds_out(
+        self, windows: SimpleNamespace, live: bool,
+    ) -> None:
+        told: list[str] = []
+        wake_up: list[Callable[[], None]] = []
+        window_thread = TkGuiThreadDispatcher(
+            SimpleNamespace(wake=lambda: None, pump_once=lambda _wait: False, set_wake_callback=wake_up.append),
+        )
+        hooks = replace(self._hooks([]), on_clipboard_failed=lambda error: told.append(str(error)))
+        windows.clipboard.set_text.side_effect = ClipboardWriteError("Another app is using the clipboard.")
+
+        output = _build_output(
+            OutputMode.DIRECT_PASTE, window_thread,
+            pipeline_mode=PipelineMode.STREAMING if live else PipelineMode.BATCH, hooks=hooks,
+        )
+        if live:
+            output.output("Zoë, the figures")
+        else:
+            hooks.last_dictation.remember("Zoë, the figures are in cell B12. ")
+            hooks.last_dictation.copy()
+        assert told == []
+        wake_up[0]()
+
+        assert told == ["Another app is using the clipboard."]
+        windows.keys.send_paste.assert_not_called()
+
     def test_clipboard_only_and_streaming_never_ask_about_text_fields(self, windows: SimpleNamespace) -> None:
         hooks = self._hooks([])
 
