@@ -10,10 +10,13 @@ import sys
 import threading
 import weakref
 
+import numpy as np
 import pytest
 
 from skryb.core.exceptions import MicrophoneError
+from skryb.history.service import play_audio
 from skryb.recording import input_devices
+from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones, refresh_portaudio
 from skryb.recording.sounddevice_adapter import SoundDeviceAdapter
 from skryb.recording.sounddevice_cue_player import SoundDeviceCuePlayer
@@ -31,7 +34,7 @@ class FakePortAudio:
         self.restarts = 0
         self.fails_to_restart = 0
         self.fails_to_start: list[object] = []
-        self.while_opening = lambda: None
+        self.while_opening = self.while_restarting = lambda: None
         self.saved_recording: FakeStream | None = None
 
     def InputStream(self, **kwargs) -> "FakeStream":
@@ -41,7 +44,7 @@ class FakePortAudio:
     def OutputStream(self, *_args, **_kwargs) -> "FakeStream":
         return FakeStream(self, "speakers")
 
-    def play(self) -> None:
+    def play(self, *_sound: object) -> None:
         """What the History page does: sounddevice keeps this stream itself."""
         self.saved_recording = FakeStream(self, "speakers")
 
@@ -53,6 +56,7 @@ class FakePortAudio:
     def _terminate(self) -> None:
         if not self._initialized:
             raise self.PortAudioError("PortAudio not initialized")
+        self.while_restarting()
         self._initialized = 0
         self.open.clear()
 
@@ -138,6 +142,20 @@ class TestSoundsFromBeforeARescan:
         portaudio.stop()
 
         assert _still_hears(portaudio)
+
+    def test_a_dictation_played_back_during_a_rescan_starts_once_that_is_over(self, portaudio):
+        saved = AudioSegment(data=np.zeros(16000, np.float32), sample_rate=16000)
+        listen = threading.Thread(target=play_audio, args=(saved,))
+
+        def press_play_meanwhile() -> None:
+            listen.start()
+            listen.join(0.2)
+
+        portaudio.while_restarting = press_play_meanwhile
+        refresh_portaudio()
+        listen.join(5)
+
+        assert _still_hears(portaudio, "speakers")
 
     def test_the_next_sound_still_plays(self, portaudio):
         player = SoundDeviceCuePlayer()

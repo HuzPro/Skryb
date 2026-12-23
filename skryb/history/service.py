@@ -24,6 +24,7 @@ from skryb.history.management import (
 )
 from skryb.history.usage import UsageReport, report
 from skryb.recording.audio_segment import AudioSegment, load_wav
+from skryb.recording.input_devices import play, stop_playing
 
 RetryOutcome = str | Exception
 Retranscribe = Callable[[Path, Callable[[RetryOutcome], None]], None]
@@ -38,15 +39,9 @@ def play_audio(audio: AudioSegment) -> None:
     import sounddevice as sd
 
     try:
-        sd.play(audio.data, audio.sample_rate)
+        play(audio.data, audio.sample_rate)
     except sd.PortAudioError as exc:  # no output device, or one that will not open
         raise OSError(str(exc)) from exc
-
-
-def stop_playback() -> None:
-    import sounddevice as sd
-
-    sd.stop()
 
 
 def parse_entry_id(text: str) -> tuple[str, int] | None:
@@ -63,7 +58,7 @@ class HistoryService:
         retranscribe: Retranscribe,
         *,
         play: Callable[[Path], None] = play_wav,
-        stop: Callable[[], None] = stop_playback,
+        stop: Callable[[], None] = stop_playing,
         now: Callable[[], datetime] = utc_now,
         cache_path: Path | None = None,
     ) -> None:

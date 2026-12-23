@@ -99,6 +99,21 @@ def start_stream(
         return stream
 
 
+def play(samples: Any, sample_rate: int) -> None:
+    """Play *samples* without waiting, with no re-scan in between, which would free the stream just opened."""
+    import sounddevice as sd
+
+    with _PORTAUDIO_LOCK:
+        sd.play(samples, sample_rate)
+
+
+def stop_playing() -> None:
+    import sounddevice as sd
+
+    with _PORTAUDIO_LOCK:
+        sd.stop()
+
+
 def close_stream(stream: Any) -> None:
     """Close ``stream`` at once; closing it twice does nothing."""
     # stop() waits about 40 ms for the block being filled, and then never hands it over.

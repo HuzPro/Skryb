@@ -139,11 +139,11 @@ from skryb.meetings.storage import meeting_settings_from
 from skryb.meetings.transcript import English
 from skryb.people.repick import Repick, suggest_correction, suggest_heard_as
 from skryb.people.terms import import_vocabulary, load_terms
-from skryb.history.service import HistoryService, play_audio, stop_playback
+from skryb.history.service import HistoryService, play_audio
 from skryb.recording.audio_ducking import AudioDucking, core_audio_sessions
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.hot_plug import MicrophoneHotPlug
-from skryb.recording.input_devices import Microphones
+from skryb.recording.input_devices import Microphones, stop_playing
 from skryb.recording.microphone_notices import MicrophoneNotices
 from skryb.recording.microphone_trouble import is_muted_in_windows
 from skryb.recording.notice import Notice
@@ -1880,7 +1880,7 @@ def build_app(
         play=lambda: action_dispatcher.dispatch(
             functools.partial(_play_kept_recording, record_and_transcribe_use_case),
         ),
-        stop_playing=lambda: action_dispatcher.dispatch(stop_playback),
+        stop_playing=lambda: action_dispatcher.dispatch(stop_playing),
         is_muted=lambda: is_muted_in_windows(recorder.device_name),
         open_windows_settings=open_windows_settings,
     )
