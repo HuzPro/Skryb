@@ -29,7 +29,7 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.openvino_devices import CPU, NPU, called, same_output, saved_as, trusted
+from skryb.transcription.openvino_devices import CPU, NPU, NPU_CONFIG, called, same_output, saved_as, trusted
 from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory, import_openvino, split_at_pauses
 from skryb.transcription.openvino_graph import open_checkpoint, opset, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import (
@@ -65,6 +65,7 @@ PIECE_SECONDS = 45
 # Hindi script takes up to 17 tokens a second, and an answer stops at MAX_RESPONSE_TOKENS.
 HINDI_PIECE_SECONDS = 28
 _NPU_DECODER_CONFIG = {
+    **NPU_CONFIG,
     "NPU_USE_NPUW": "YES",
     "NPUW_LLM": "YES",
     "NPUW_LLM_MAX_PROMPT_LEN": MAX_PROMPT_TOKENS,
@@ -139,7 +140,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _bring_up(self, files: Path) -> None:
         """Both graphs, each on the first device that takes it and computes what the CPU does."""
         with ThreadPoolExecutor(2) as pool:
-            encoder = pool.submit(self._compiled, files / ENCODER_FILENAME, {}, _encoded_noise)
+            encoder = pool.submit(self._compiled, files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
             decoder = pool.submit(self._compiled, files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
             (self._encoder, encoder_device), (compiled, self._device) = encoder.result(), decoder.result()
         self._note = self._why_here(encoder_device)

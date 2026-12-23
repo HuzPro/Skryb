@@ -41,7 +41,7 @@ from skryb.transcription.backend_imports import make_engine_dependency_error
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_tdt_dll
-from skryb.transcription.openvino_devices import CPU, NPU, compared_before, same_output, saved_as, trusted
+from skryb.transcription.openvino_devices import CPU, NPU, NPU_CONFIG, compared_before, same_output, saved_as, trusted
 from skryb.transcription.openvino_int8_weights import compress_encoder, opset
 from skryb.transcription.openvino_tdt_decoder import OpenVinoTdtDecoder
 from skryb.transcription.parakeet_loader import transformers_layout_weights
@@ -81,11 +81,6 @@ CACHE_DIRECTORY_NAME = "compiled-lengths"
 _OLD_CACHE_DIRECTORY_NAME = "compiled"
 # Likewise left behind: 0.10's round-second lengths, and the files up to 0.29 that OpenVINO named itself.
 _STALE_CACHE_DIRECTORY_NAMES = (_OLD_CACHE_DIRECTORY_NAME, "compiled-int8", "compiled-npu")
-# Without turbo the NPU clocks down between dictations, and a 10 s pass that
-# takes 60 ms back to back takes 107-132 ms after a pause; with it, 62 ms
-# either way. High priority keeps other NPU work, such as camera effects,
-# from queueing ahead of dictation.
-_NPU_CONFIG = {"NPU_TURBO": "YES", "MODEL_PRIORITY": "HIGH"}
 _INSTALL_HINT = "The NPU engine needs OpenVINO. Install it with: pip install openvino"
 # A settings change during the startup load starts a second load. Converting the same files from both at
 # once failed with "Access is denied": Windows can't replace a file OpenVINO already has open.
@@ -621,7 +616,7 @@ def compile_length(
 
 
 def _options(ir_path: Path, device: str, frames: int, folder: Path | None = None) -> tuple[dict, Path]:
-    config = {"PERFORMANCE_HINT": "LATENCY", **(_NPU_CONFIG if device == NPU else {})}
+    config = {"PERFORMANCE_HINT": "LATENCY", **(NPU_CONFIG if device == NPU else {})}
     return saved_as(folder or ir_path.parent / CACHE_DIRECTORY_NAME, ir_path, device, config, frames)
 
 

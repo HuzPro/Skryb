@@ -18,6 +18,10 @@ import numpy as np
 _logger = logging.getLogger(__name__)
 
 NPU, CPU = "NPU", "CPU"
+# Without turbo the NPU clocks down between dictations, and a 10 s pass of Parakeet's encoder that takes 60 ms back to
+# back takes 107-132 ms after a pause; with it, 62 ms either way. High priority keeps other NPU work, such as camera
+# effects, from queueing ahead of dictation.
+NPU_CONFIG = {"NPU_TURBO": "YES", "MODEL_PRIORITY": "HIGH"}
 # Rounding to 16 or 8 bits leaves two outputs over 0.99 alike; a broken kernel's is noise or one number repeated.
 _ALIKE = 0.9
 

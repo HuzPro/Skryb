@@ -275,6 +275,7 @@ class _WithAnNpu:
         self._core, self._refuses, self._flips = openvino.Core(), refuses, flips
         self.available_devices = ["CPU", "NPU"]
         self.compiled: list[tuple[str, str]] = []
+        self.options: dict[tuple[str, str], dict] = {}
 
     def __getattr__(self, name: str) -> object:
         return getattr(openvino, name)
@@ -289,6 +290,7 @@ class _WithAnNpu:
         model = self.read_model(graph) if isinstance(graph, str) else graph
         name = ENCODER_FILENAME if model.get_friendly_name() == "qwen3-asr-audio" else DECODER_FILENAME
         self.compiled.append((name, device))
+        self.options[name, device] = options or {}
         if device == "NPU" and name in self._refuses:
             raise RuntimeError("ZE_RESULT_ERROR_UNSUPPORTED")
         if device == "NPU" and name in self._flips:
@@ -449,6 +451,14 @@ def test_an_npu_is_compared_with_the_cpu_on_the_start_that_compiles_for_it_and_n
 
         assert engine.encoder_device == "NPU" and engine.device_note is None
         assert sum(device == "CPU" for _, device in computer.compiled) == expected
+
+
+def test_both_graphs_run_at_full_clock_and_ahead_of_other_npu_work(engine_with_npu) -> None:
+    engine, computer = engine_with_npu()
+    engine.load_model()
+
+    for graph in (ENCODER_FILENAME, DECODER_FILENAME):
+        assert computer.options[graph, "NPU"].items() >= {"NPU_TURBO": "YES", "MODEL_PRIORITY": "HIGH"}.items()
 
 
 @pytest.mark.parametrize("wrong", [{"flips": (DECODER_FILENAME,)}, {"refuses": (DECODER_FILENAME,)}])
