@@ -2,6 +2,8 @@ import importlib.metadata
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
 from skryb.core.build_info import app_version
@@ -208,6 +210,15 @@ def test_a_remembered_no_card_is_asked_again_once_pytorch_has_changed() -> None:
         assert detector.detect() == _RTX_4090
         assert probe.detect_calls == 1
         assert config.get("hardware.probe.pytorch") == importlib.metadata.version("torch")
+
+
+def test_a_remembered_no_card_stays_after_the_pytorch_that_said_so_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _remembering_no_card("2.14.0+cpu")
+    monkeypatch.setattr(cached_hardware_detector, "_pytorch_version", lambda: None)
+    probe = FakeHardwareDetector(_NO_CARD, probed=False)
+
+    assert CachedHardwareDetector(probe, config, lambda: _NVIDIA_DESKTOP, _no_npu).detect_without_pytorch() == _NO_CARD
+    assert (probe.detect_calls, config.save_count) == (0, 0)
 
 
 def test_a_remembered_no_card_still_saves_the_probe_while_pytorch_is_the_same() -> None:

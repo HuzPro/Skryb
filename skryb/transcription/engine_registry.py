@@ -66,6 +66,10 @@ class EngineRegistry:
     def all_descriptors(self) -> tuple[EngineDescriptor, ...]:
         return tuple(self._descriptors.values())
 
+    def update(self, descriptors: Sequence[EngineDescriptor]) -> None:
+        """A download has brought what an engine runs on, or it has been deleted."""
+        self._descriptors = {d.engine_id: d for d in descriptors}
+
     def requires_torch(self, engine_ids: Iterable[EngineId]) -> bool:
         """Whether running any of *engine_ids* would import torch.
 

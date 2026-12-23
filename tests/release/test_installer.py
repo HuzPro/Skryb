@@ -524,8 +524,11 @@ class TestTheSetupScript:
         assert {"Type": "filesandordirs", "Name": folder} in [_entry(line) for line in _setup_script_section("UninstallDelete")]
 
     def test_a_silent_update_never_waits_on_a_message_nobody_sees(self):
-        assert "MsgBox(" in _code()
-        assert _code().count("MsgBox(") == _code().count("SuppressibleMsgBox(")
+        # But for the one that a Skryb up to 0.35 can't show itself. Nothing waits for that one: Skryb is open again.
+        the_last_thing = _code_between("procedure DeinitializeSetup();", "function GetCustomSetupExitCode")
+        _assert_in_this_order(the_last_thing, ["ReopenAfterStoppedUpdate();", "not UpdatingCopyKeepsRunning() then", " MsgBox(WhatItLacks("])
+
+        assert _code().count("MsgBox(") - 1 == _code().count("SuppressibleMsgBox(") > 0
 
     def test_skryb_exe_looks_for_the_settings_window_where_the_wheel_puts_it(self):
         program = (_REPO / "native" / "host" / "skryb.c").read_text(encoding="utf-8")

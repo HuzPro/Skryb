@@ -104,8 +104,8 @@ class CachedHardwareDetector(HardwareDetector):
         kind = self._config.get(_KIND_KEY)
         if kind not in ALL_HARDWARE_KINDS:
             return None
-        if kind == "cpu" and self._config.get(_PYTORCH_KEY) != _pytorch_version():
-            return None  # "no card" may only have been that PyTorch's answer
+        if kind == "cpu" and _pytorch_version() not in (None, self._config.get(_PYTORCH_KEY)):
+            return None  # "no card" may only have been the answer of the PyTorch before this one
         gfx_arch = self._config.get(_GFX_ARCH_KEY)
         if kind == "nvidia_cuda" and gfx_arch is None:
             return None  # remembered before NVIDIA probes recorded the compute capability

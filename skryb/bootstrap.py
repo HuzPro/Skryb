@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import atexit
 import functools
+import importlib.util
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -40,6 +42,7 @@ from skryb.core.exceptions import (
     EngineWarmupError,
     GpuEngineError,
 )
+from skryb.core.installed_versions import packages_of_035, tidy_up
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths, local_data_dir
 from skryb.core.release_update import (
@@ -198,6 +201,7 @@ from skryb.transcription.engine_factory import (
     build_composite_model_manager,
     build_hf_model_manager,
     create_engine_for_active_model,
+    descriptors_here,
     engines_with_model_on_disk,
     resolve_device,
     resolve_engine_id,
@@ -219,8 +223,10 @@ from skryb.transcription.model_info import (
     get_model_info,
 )
 from skryb.transcription.model_manager import ModelManager
+from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
 from skryb.transcription.placeholder_engine import PlaceholderEngine
-from skryb.transcription.pytorch_files import can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed
+from skryb.transcription.openvino_files import delete_unneeded_openvino, openvino_is_needed
+from skryb.transcription.pytorch_files import FOR_THE_CARD, can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
@@ -263,9 +269,43 @@ def catch_up_show_english(config: JsonConfigAdapter, translation: TranslationSer
         translation.catch_up()
 
 
-def delete_pytorch_nothing_needs(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> None:
-    """Its last model can be deleted while it is loaded, so this waits for the next start."""
+def delete_libraries_nothing_needs(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> None:
+    """The last model on them can be deleted while it is loaded, so this waits for the next start."""
     delete_unneeded_pytorch(models_dir, hardware, pytorch_is_needed(config, models_dir))
+    delete_unneeded_openvino(models_dir, openvino_is_needed(config, models_dir, hardware))
+
+
+def libraries_of_035_in_use(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> list[Path]:
+    """What this PC still runs on of the libraries that a Skryb up to 0.35 was installed with."""
+    packages = packages_of_035()
+    only_pytorch_knows_the_card = hardware is None or (hardware.kind != "cpu" and hardware.gfx_arch not in NATIVE_GPU_ARCHS)
+    if _comes_from(packages, "torch") and ("torch" in sys.modules or only_pytorch_knows_the_card or pytorch_is_needed(config, models_dir)):
+        return [packages]
+    in_use = list(packages.glob("_rocm_sdk_core/bin/am*.dll")) if hardware is None or hardware.hip_runtime == "installed" else []
+    if _comes_from(packages, "openvino") and ("openvino" in sys.modules or openvino_is_needed(config, models_dir, hardware)):
+        in_use += packages.glob("openvino*")
+    return in_use
+
+
+def _comes_from(packages: Path, library: str) -> bool:
+    found = importlib.util.find_spec(library)
+    return found is not None and found.origin is not None and Path(found.origin).is_relative_to(packages)
+
+
+def _tidy_up_later(
+    config: JsonConfigAdapter, models_dir: Path, hardware_detector: HardwareDetector, registry: EngineRegistry,
+) -> None:
+    """Delete the versions of Skryb before this one, once it has been ready for a while."""
+    def tidy_up_now() -> None:
+        try:
+            tidy_up(libraries_of_035_in_use(config, models_dir, hardware_detector.peek()))
+        except OSError:
+            _logger.warning("Could not delete all of an older Skryb. The next start tries again.", exc_info=True)
+        registry.update(descriptors_here())
+
+    timer = threading.Timer(_TIDY_UP_AFTER_SECONDS, tidy_up_now)
+    timer.daemon = True
+    timer.start()
 
 
 def english_for_meetings(config: JsonConfigAdapter, translation: TranslationService) -> English | None:
@@ -338,6 +378,8 @@ _wait_to_reread_caret = functools.partial(time.sleep, 0.1)
 # A recording that starts after a minute without a decode wakes the engine.
 _WAKE_AFTER_IDLE_SECONDS = 60.0
 _REST_AFTER_IDLE_SECONDS = 600.0
+# Everything a start has to do is over by then, so the disk is free for thousands of files to go.
+_TIDY_UP_AFTER_SECONDS = 120.0
 
 
 # Folders that a sync client uploads. Edit capture records what the user
@@ -876,6 +918,7 @@ def _load_engine_with_fallback(
                 exc, config, paths, registry, hardware_detector, license_policy,
             )
             engine.fell_back = _fallback_note(exc, engine, config)
+        _remember_whether_the_card_needs_pytorch(config, engine, device, hardware_detector.peek())
     except Exception as exc:
         diagnostics.engine_load_failed(
             time.monotonic() - started_at, exc, device,
@@ -908,6 +951,18 @@ def _load_next_engine_down(
                 _logger.warning("load_engine: PyTorch failed on the card too: %s", exc)
     _logger.info("load_engine: retrying on CPU")
     return _load_engine(config, paths, registry, hardware_detector, license_policy, "cpu"), "cpu"
+
+
+def _remember_whether_the_card_needs_pytorch(
+    config: JsonConfigAdapter, engine: TranscriptionEngine, device: str, hardware: HardwareProfile | None,
+) -> None:
+    """So that PyTorch is there at the next start, and isn't deleted as something that nothing uses. Whatever kept Skryb's
+    own engine from the card this time has passed once that engine runs on it again."""
+    took_over = engine.fell_back is not None and device == "cuda"
+    runs_on_the_card = engine.fell_back is None and hardware is not None and hardware.kind != "cpu"
+    if (took_over or runs_on_the_card) and config.get(FOR_THE_CARD, False) is not took_over:
+        config.set(FOR_THE_CARD, took_over)
+        config.save()
 
 
 def _fallback_note(failed: Exception, engine: TranscriptionEngine, config: JsonConfigAdapter) -> str:
@@ -2127,8 +2182,9 @@ def build_app(
         ),
         lambda: action_dispatcher.dispatch(functools.partial(catch_up_show_english, config, translation)),
         lambda: action_dispatcher.dispatch(
-            functools.partial(delete_pytorch_nothing_needs, config, paths.models_dir, hardware_detector.peek()),
+            functools.partial(delete_libraries_nothing_needs, config, paths.models_dir, hardware_detector.peek()),
         ),
+        functools.partial(_tidy_up_later, config, paths.models_dir, hardware_detector, registry),
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,

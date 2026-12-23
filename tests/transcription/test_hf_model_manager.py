@@ -76,7 +76,7 @@ def _make_manager(
         file_downloader=MagicMock(),
         models=models or {_NEMO_MODEL.name: _NEMO_MODEL},
         license_policy=license_policy or AllowAllLicensePolicy(),
-        pytorch=lambda: pytorch,
+        comes_along=lambda info: pytorch if info.needs_pytorch else None,
     )
 
 

@@ -11,14 +11,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from skryb.transcription import pytorch_files
+from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.pytorch_files import (
     FILES,
     can_run_pytorch,
     delete_unneeded_pytorch,
+    pytorch_is_needed,
     pytorch_job,
     use_downloaded_pytorch,
 )
+from tests.fakes.config import FakeConfig
 
 _RX_9070 = HardwareProfile("amd_rocm", "AMD Radeon RX 9070", "gfx1201")
 _RX_6600 = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032")
@@ -30,7 +33,7 @@ _REPO = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(autouse=True)
 def _on_windows_with_setups_python(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pytorch_files, "_FOR_THIS_PYTHON", True)
+    monkeypatch.setattr(pytorch_files, "FOR_THIS_PYTHON", True)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setitem(sys.modules, "torchvision", None)  # both lines: whatever a test leaves there is undone
     monkeypatch.delitem(sys.modules, "torchvision")
@@ -100,7 +103,7 @@ def test_a_downloaded_one_is_kept_in_use_though_it_now_counts_as_installed(insta
 
 
 def test_another_python_than_setups_never_downloads_it(monkeypatch: pytest.MonkeyPatch, installed: set[str], tmp_path: Path) -> None:
-    monkeypatch.setattr(pytorch_files, "_FOR_THIS_PYTHON", False)
+    monkeypatch.setattr(pytorch_files, "FOR_THIS_PYTHON", False)
 
     assert pytorch_job(tmp_path, _RX_9070, MagicMock()) is None
     assert can_run_pytorch(_RX_9070) is False
@@ -179,6 +182,25 @@ def test_what_no_model_and_no_card_needs_is_deleted(
 
     assert _kinds_left(tmp_path) == left
     assert [folder.name for folder in tmp_path.iterdir()] == (["pytorch"] if left else [])
+
+
+@pytest.mark.parametrize(("settings", "needed"), [
+    ({}, False),
+    ({"transcription.engine": "auto", "transcription.mode": "batch"}, False),
+    ({"transcription.mode": "streaming"}, True),
+    ({"transcription.engine": "qwen3_asr"}, True),  # picked under "Runs on"
+    ({"transcription.engine": "native_qwen3_asr"}, False),
+    ({"hardware.needs_pytorch": True}, True),  # Skryb's own engine can't use the card
+    ({"hardware.needs_pytorch": False}, False),
+])
+def test_what_somebody_chose_or_the_card_needs_keeps_it(tmp_path: Path, settings: dict, needed: bool) -> None:
+    assert pytorch_is_needed(FakeConfig(settings), tmp_path) is needed
+
+
+def test_every_engine_that_runs_on_it_keeps_it_once_picked() -> None:
+    on_it = {descriptor.engine_id for descriptor in build_engine_registry().all_descriptors() if descriptor.requires_torch}
+
+    assert set(pytorch_files._ENGINES_ON_IT) == on_it
 
 
 def test_a_pc_that_never_downloaded_it_has_nothing_to_delete(installed: set[str], tmp_path: Path) -> None:

@@ -1,7 +1,10 @@
 """Which version of an installed Skryb starts, on a folder laid out as Setup leaves it, with empty files for the big ones."""
 
+import ctypes
 import os
 import re
+import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -17,6 +20,7 @@ from skryb.core.installed_versions import (
     put_programs_in_place,
     take_over,
     tidy_up,
+    use_packages_of_035,
 )
 
 _A_DAY_AND_A_BIT = 25 * 3600
@@ -120,6 +124,53 @@ def test_once_the_new_one_has_come_up_only_what_it_still_uses_of_035_stays(app: 
     tidy_up(version=version)  # a later start, when nothing runs on PyTorch any more
 
     assert sorted(_files(app / "python")) == ["Skryb.exe", "skryb-cli.exe"]
+
+
+def test_a_pytorch_that_is_still_in_use_stays_with_all_it_needs_but_without_skryb_and_amds_compiler(app: Path) -> None:
+    packages = _skryb_035(app) / "Lib" / "site-packages"
+    for file in ("_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/lib/hiprtc.lib", "_rocm_sdk_core/lib/llvm/bin/clang.exe", "sympy/__init__.py"):
+        (packages / file).parent.mkdir(parents=True, exist_ok=True)
+        (packages / file).touch()
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+
+    tidy_up([packages], version)
+
+    assert sorted(_files(packages)) == [
+        "_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/lib/hiprtc.lib", "numpy/__init__.py", "sympy/__init__.py",
+        "torch/__init__.py", "torch/lib/torch_cpu.dll",
+    ]
+    assert sorted(entry.name for entry in (app / "python").iterdir()) == ["Lib", "Skryb.exe", "skryb-cli.exe"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps a library that runs from being written to")
+def test_a_power_cut_cannot_empty_the_libraries_either_that_run_while_the_new_version_is_checked(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    library = tmp_path / "Zoë" / "0.36.0" / "python312.dll"
+    library.parent.mkdir(parents=True)
+    shutil.copy(Path(os.environ["SYSTEMROOT"], "System32", "version.dll"), library)
+    running = ctypes.WinDLL(str(library))
+    with pytest.raises(PermissionError):
+        library.open("r+b")
+
+    installed_versions._have_the_disk_hold(tmp_path)
+
+    assert not caplog.records
+    ctypes.WinDLL("kernel32").FreeLibrary(ctypes.c_void_p(running._handle))
+
+
+def test_an_import_finds_what_035_has_after_everything_the_new_version_came_with(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "path", ["its own"])
+    version = _unpacked(app, "0.36.0")
+    use_packages_of_035(version)
+    assert sys.path == ["its own"]
+
+    _skryb_035(app)
+    use_packages_of_035(version)
+    assert sys.path == ["its own", str(packages_of_035(version))]
+
+    use_packages_of_035(app / "venv")  # a source checkout, whatever is in the folder beside it
+    assert len(sys.path) == 2
 
 
 def test_035_stays_whole_while_an_agent_still_talks_to_it(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,7 +335,7 @@ def test_an_update_from_035_fails_while_its_skryb_exe_can_not_be_replaced(app: P
     assert _files(app / "python")["Skryb.exe"] == before["Skryb.exe"]
 
 
-def test_a_later_update_can_do_without_newer_programs_and_puts_them_in_place_when_it_tidies_up(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_update_can_do_without_newer_programs_and_the_next_one_puts_them_in_place(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = _unpacked(app, "0.36.0")
     take_over(first)
     it_works(first)
@@ -297,7 +348,7 @@ def test_a_later_update_can_do_without_newer_programs_and_puts_them_in_place_whe
     assert program("Skryb.exe", second).read_bytes() == b"MZ programs 1.0"
 
     it_works(second)
-    tidy_up(version=second)
+    take_over(_unpacked(app, "0.38.0", programs=b"MZ programs 1.1"))
 
     assert program("Skryb.exe", second).read_bytes() == b"MZ programs 1.1"
 

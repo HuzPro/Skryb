@@ -1,0 +1,12 @@
+[
+ {
+  "url": "https://files.pythonhosted.org/packages/ae/4f/8f8da7581d2e96dff8f372cc5fc452799a407789e7a0922abf4e702a2896/openvino-2026.5.1-23908-cp312-cp312-win_amd64.whl",
+  "size": 87603817,
+  "sha256": "4820625a8b4e1070738ada559b0007200e6942fd73694102cef897397a1aa969"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/ce/1b/9d0d1df4de2a1980a79568a7f2609a75c905112b6af3bd184ae5e548696e/openvino_telemetry-2026.5.1-py3-none-any.whl",
+  "size": 28071,
+  "sha256": "84f5bebf40a70fd442c78fdd7b2c62087cee05594610c538c85917819a6a65cf"
+ }
+]

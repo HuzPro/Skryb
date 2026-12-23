@@ -144,6 +144,17 @@ def test_only_a_runtime_that_is_there_counts(runtimes, monkeypatch):
     assert list(finder.hip_runtimes()) == ["driver"]
 
 
+def test_the_runtime_an_older_skryb_was_installed_with_is_found_by_a_python_that_cannot_import_from_there(tmp_path, monkeypatch):
+    packages = tmp_path / "Zoë" / "python" / "Lib" / "site-packages"
+    monkeypatch.setattr(finder, "packages_of_035", lambda: packages)
+    monkeypatch.setattr(finder.importlib.util, "find_spec", lambda _name: None)
+    assert finder._installed_hip_folder() is None
+
+    runtime = _make(packages / "_rocm_sdk_core" / "bin" / "amdhip64_7.dll")
+
+    assert finder._installed_hip_folder() == runtime.parent
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="reads what Windows keeps in a program's file")
 def test_a_files_version_is_the_one_windows_shows_and_a_file_without_one_is_older_than_any(tmp_path):
     assert finder._file_version(Path(sys.executable))[:2] == sys.version_info[:2]

@@ -70,6 +70,13 @@ class TestEngineRegistry:
 
         assert registry.descriptor("nano_parakeet") is _DESCRIPTOR
 
+    def test_what_a_download_has_brought_counts_from_then_on(self):
+        registry = EngineRegistry(descriptors=[replace(_DESCRIPTOR, available=False)], builders={})
+
+        registry.update([_DESCRIPTOR])
+
+        assert registry.all_descriptors() == (_DESCRIPTOR,)
+
     def test_all_descriptors_should_return_tuple(self):
         registry = EngineRegistry(
             descriptors=[_DESCRIPTOR],

@@ -1,4 +1,5 @@
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -32,7 +33,7 @@ from skryb.bootstrap import (
     _key_observer,
     _warmup_safely,
     apply_settings,
-    delete_pytorch_nothing_needs,
+    delete_libraries_nothing_needs,
 )
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
@@ -390,6 +391,22 @@ class TestTheWayDownFromAFailedEngine:
         )
         assert native.dispose_called
         card.forget_trial.assert_called_once_with()
+
+    def test_skryb_remembers_that_this_card_needs_pytorch_until_its_own_engine_runs_there_again(self, monkeypatch):
+        config = FakeConfig()
+        monkeypatch.setattr(sys.modules[__name__], "FakeConfig", lambda _settings: config)
+        failing = [self._engine("GPU", self._SELF_CHECK), self._engine("GPU")]
+
+        self._load(monkeypatch, failing, pytorch_for_the_card=True)
+        assert config.get("hardware.needs_pytorch") is True
+        saved = config.save_count
+
+        self._load(monkeypatch, [self._engine("GPU", self._SELF_CHECK), self._engine("CPU")], pytorch_for_the_card=False)
+        assert config.get("hardware.needs_pytorch") is True  # it didn't help this once
+
+        self._load(monkeypatch, [self._engine("GPU")], pytorch_for_the_card=True)
+        assert config.get("hardware.needs_pytorch") is False
+        assert (saved, config.save_count) == (1, 2)
 
     def test_an_engine_that_loads_at_the_first_try_has_nothing_to_explain(self, monkeypatch):
         loaded, tried, _device = self._load(monkeypatch, [self._engine("GPU")], pytorch_for_the_card=True)
@@ -1227,9 +1244,72 @@ class TestThePytorchAModelBroughtAlong:
         pytorch.mkdir(parents=True)
         (tmp_path / f"models--{model}").mkdir()
 
-        delete_pytorch_nothing_needs(FakeConfig({"transcription.mode": mode}), tmp_path, _ROCM_DETECTOR.peek())
+        delete_libraries_nothing_needs(FakeConfig({"transcription.mode": mode}), tmp_path, _ROCM_DETECTOR.peek())
 
         assert pytorch.exists() is kept
+
+
+class TestTheLibrariesASkrybUpTo035WasInstalledWith:
+    @pytest.fixture
+    def packages(self, monkeypatch, tmp_path):
+        """That Skryb's PyTorch, OpenVINO and AMD's runtime, none of them loaded yet."""
+        packages = tmp_path / "Zoë" / "python" / "Lib" / "site-packages"
+        for file in (
+            "torch/__init__.py", "numpy/__init__.py", "openvino/__init__.py", "openvino-2026.4.1.dist-info/METADATA", "openvino_telemetry/__init__.py",
+            "_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/bin/amd_comgr0702.dll", "_rocm_sdk_core/bin/clinfo.exe",
+        ):
+            (packages / file).parent.mkdir(parents=True, exist_ok=True)
+            (packages / file).touch()
+        monkeypatch.setattr(bootstrap, "packages_of_035", lambda: packages)
+        for library in ("torch", "openvino"):
+            monkeypatch.delitem(sys.modules, library, raising=False)
+        found = {name: SimpleNamespace(origin=str(packages / name / "__init__.py")) for name in ("torch", "openvino")}
+        monkeypatch.setattr(bootstrap.importlib.util, "find_spec", found.get)
+        return packages
+
+    @staticmethod
+    def _in_use(packages, settings, hardware):
+        kept = bootstrap.libraries_of_035_in_use(FakeConfig(settings), packages.parents[3] / "models", hardware)
+        return sorted(path.relative_to(packages).as_posix() for path in kept)
+
+    _CARD = HardwareProfile("amd_rocm", "AMD Radeon RX 9070", "gfx1201", hip_runtime="driver", hip_device="0")
+    _ON_ITS_RUNTIME = replace(_CARD, hip_runtime="installed")
+    _NO_CARD = HardwareProfile("cpu", "CPU", None)
+
+    def test_all_of_them_go_where_dictation_runs_on_skrybs_own_engines(self, packages):
+        assert self._in_use(packages, {}, self._CARD) == self._in_use(packages, {}, self._NO_CARD) == []
+
+    def test_pytorch_stays_with_everything_beside_it_for_whoever_writes_while_talking(self, packages):
+        assert self._in_use(packages, {"transcription.mode": "streaming"}, self._CARD) == ["."]
+
+    def test_pytorch_stays_when_this_run_needed_it_for_whatever_reason(self, packages, monkeypatch):
+        monkeypatch.setitem(sys.modules, "torch", MagicMock())
+
+        assert self._in_use(packages, {}, self._CARD) == ["."]
+
+    def test_pytorch_stays_for_a_card_that_nothing_else_of_skryb_has_code_for(self, packages):
+        gtx_970 = HardwareProfile("nvidia_cuda", "NVIDIA GeForce GTX 970", "sm_52")
+
+        assert self._in_use(packages, {}, gtx_970) == self._in_use(packages, {}, None) == ["."]
+
+    def test_one_that_a_download_has_replaced_goes(self, packages, monkeypatch):
+        downloaded = SimpleNamespace(origin=str(packages.parents[3] / "models" / "pytorch" / "amd_rocm" / "torch" / "__init__.py"))
+        monkeypatch.setattr(bootstrap.importlib.util, "find_spec", {"torch": downloaded}.get)
+
+        assert self._in_use(packages, {"transcription.mode": "streaming"}, self._CARD) == []
+
+    def test_amds_runtime_stays_for_a_card_whose_driver_has_none_that_works(self, packages):
+        assert self._in_use(packages, {}, self._ON_ITS_RUNTIME) == ["_rocm_sdk_core/bin/amd_comgr0702.dll", "_rocm_sdk_core/bin/amdhip64_7.dll"]
+
+    def test_openvino_stays_on_a_pc_with_an_npu(self, packages):
+        assert self._in_use(packages, {}, replace(self._NO_CARD, has_npu=True)) == ["openvino", "openvino-2026.4.1.dist-info", "openvino_telemetry"]
+
+    def test_nothing_goes_that_could_be_in_use_while_the_card_is_not_known_yet(self, packages, monkeypatch):
+        monkeypatch.setattr(bootstrap, "_comes_from", lambda _packages, library: library == "openvino")  # an install without PyTorch
+
+        assert self._in_use(packages, {}, None) == [
+            "_rocm_sdk_core/bin/amd_comgr0702.dll", "_rocm_sdk_core/bin/amdhip64_7.dll", "openvino", "openvino-2026.4.1.dist-info", "openvino_telemetry",
+        ]
 
 
 class TestEditCaptureSwitch:

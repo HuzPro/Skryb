@@ -1,3 +1,4 @@
+import importlib.util
 import io
 import json
 import logging
@@ -16,7 +17,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.fakes.config import FakeConfig
-from tests.fakes.installs import without_openvino
+from tests.fakes.installs import without, without_openvino
+from skryb.core.events import DownloadCompletedEvent
 from skryb.core.paths import AppPaths
 from skryb.transcription import load_mark
 from skryb.transcription.engine_factory import build_engine_registry
@@ -356,6 +358,17 @@ class TestDoctorCli:
         assert "[Engine backends]" in output
         assert exit_info.value.code == 0
         mock_run.assert_not_called()
+
+    def test_the_report_knows_the_libraries_that_a_skryb_up_to_035_has_left_here(self, capsys):
+        with (
+            patch.object(sys, "argv", ["skryb", "--doctor"]),
+            patch("skryb.core.installed_versions.use_packages_of_035") as use_them,
+            patch("skryb.diagnostics.doctor.run_doctor", side_effect=lambda: f"found them: {use_them.called}"),
+            pytest.raises(SystemExit),
+        ):
+            main()
+
+        assert "found them: True" in capsys.readouterr().out
 
     def test_should_call_run_when_doctor_flag_absent(self, tmp_path):
         prewarm: Future[ModuleType] = Future()
@@ -754,6 +767,26 @@ def test_closing_setup_while_a_model_downloads_ends_skryb_at_once(tmp_path: Path
     )
 
     assert (ended.returncode, ended.stdout, ended.stderr) == (0, "", "")
+
+
+@windows_startup_only
+def test_an_engine_whose_libraries_a_download_has_just_brought_can_be_picked_without_a_restart(tmp_path: Path) -> None:
+    paths = SimpleNamespace(
+        config_path=tmp_path / "config.json", models_dir=tmp_path, dictionary_path=tmp_path / "dictionary.json",
+        diagnostics_dir=tmp_path / "diagnostics", is_first_run=lambda: False,
+    )
+    with without("torch"):
+        registry = build_engine_registry()
+    _, _, build_app = _run_on_stand_ins(paths, _startup(registry))
+    event_bus, on_the_page = build_app.call_args.kwargs["event_bus"], []
+    # The Model page asks which engines there are as soon as it hears of the end of a download.
+    event_bus.subscribe(DownloadCompletedEvent, lambda _event: on_the_page.append(registry.descriptor("nano_parakeet").available))
+    assert not registry.descriptor("nano_parakeet").available
+
+    with patch.object(importlib.util, "find_spec", return_value=MagicMock()):  # PyTorch is here now
+        event_bus.publish(DownloadCompletedEvent(job_id="nemotron-speech-streaming-en-0.6b"))
+
+    assert on_the_page == [True]
 
 
 def _run_on_stand_ins(paths: AppPaths | SimpleNamespace, startup: _Startup) -> tuple[MagicMock, MagicMock, MagicMock]:

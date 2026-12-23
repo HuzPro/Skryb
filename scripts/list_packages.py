@@ -2,13 +2,14 @@
 
     python scripts/list_packages.py
 
-``installer/packages.txt`` is what the installer brings. ``skryb/transcription/pytorch_files.json`` is what a model that
-runs on PyTorch downloads besides its own files. Both get the newest version of everything that fits, so nothing changes
-in a release that nobody has tried.
+``installer/packages.txt`` is what the installer brings. ``pytorch_files.json`` and ``openvino_files.json`` in
+``skryb/transcription`` are what a model that runs on those downloads besides its own files. All get the newest version of
+everything that fits, so nothing changes in a release that nobody has tried.
 
 Run it on Windows with Python 3.12 after a change to requirements.txt, to PyTorch in requirements-amd.txt or
-requirements-nvidia.txt, or to transformers below, and now and then for the packages' own repairs. pip says what it would
-install. AMD publishes no checksums, so a new file of its is read once to make one, and the big ones are over 2 GB.
+requirements-nvidia.txt, to OpenVINO in requirements-cpu.txt or to transformers below, and now and then for the packages'
+own repairs. pip says what it would install. AMD publishes no checksums, so a new file of its is read once to make one,
+and the big ones are over 2 GB.
 """
 
 import hashlib
@@ -34,6 +35,7 @@ _THEY_NEED = ("sentencepiece", "zstandard")
 _UNUSED = {"torchvision"}
 _INSTALLER = _ROOT / "installer" / "packages.txt"
 _PYTORCH = _ROOT / "skryb" / "transcription" / "pytorch_files.json"
+_OPENVINO = _ROOT / "skryb" / "transcription" / "openvino_files.json"
 _HEAD = "# What the installer puts beside Skryb, from scripts/list_packages.py. Don't edit it by hand.\n"
 
 
@@ -44,7 +46,16 @@ def main() -> None:
     ) | _what_pip_installs([line for line in skryb if _name(line) in _ONLY_ASK_FOR_IT], "--no-deps")
     _INSTALLER.write_text(_HEAD + "".join(_pinned(installed[name]) for name in sorted(installed)), encoding="utf-8")
     print("the installer:", len(installed), "files")
+    _write_what_comes_with_openvino(installed)
     _write_what_comes_with_pytorch(skryb, installed.keys())
+
+
+def _write_what_comes_with_openvino(installed: dict[str, dict[str, Any]]) -> None:
+    beside = [f"{name}=={package['metadata']['version']}" for name, package in installed.items() if name not in _ONLY_ASK_FOR_IT]
+    packages = _what_pip_installs([*(line for line in _requirements("requirements-cpu.txt") if _name(line) == "openvino"), *beside])
+    files = [_listed(packages[name]["download_info"]) for name in sorted(packages.keys() - installed.keys())]
+    print("OpenVINO:", len(files), "files,", sum(file["size"] for file in files) // 1_000_000, "MB")
+    _OPENVINO.write_text(json.dumps(files, indent=1) + "\n", encoding="utf-8")
 
 
 def _write_what_comes_with_pytorch(skryb: list[str], installed: Collection[str]) -> None:

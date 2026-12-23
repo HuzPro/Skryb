@@ -140,9 +140,11 @@ def main() -> None:
     options = _parse_cli()
     _move_settings_from_voicetotext()
 
+    from skryb.core.installed_versions import use_packages_of_035
     from skryb.core.paths import AppPaths
 
     paths = AppPaths()
+    use_packages_of_035()
     _apply_torch_env_overrides()
     _apply_hf_cache_env_overrides(paths)
     maintenance_code = _run_maintenance(options)
@@ -361,6 +363,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
         migrate_engine_field,
         migrate_removed_models,
     )
+    from skryb.transcription.openvino_files import use_downloaded_openvino
     from skryb.transcription.pytorch_files import pytorch_is_needed, use_downloaded_pytorch
 
     config = JsonConfigAdapter(paths.config_path)
@@ -372,6 +375,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     hardware = _hardware_without_pytorch(config)
     # Before the registry, which leaves out what needs PyTorch where there is none. One that nothing needs goes later.
     use_downloaded_pytorch(paths.models_dir, hardware, lambda: pytorch_is_needed(config, paths.models_dir))
+    use_downloaded_openvino(paths.models_dir)
     registry = build_engine_registry()
     forget_missing_engine(config, registry)
     return _Startup(
@@ -469,11 +473,12 @@ def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | N
 
 def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None:
     from skryb.core.event_bus import SimpleEventBus
+    from skryb.core.events import DownloadCompletedEvent
     from skryb.core.installed_versions import be_found_by_setups_up_to_035, it_works
     from skryb.core.startup_log import milestone
     from skryb.core.win32_event_loop import create_gui_loop
     from skryb.downloads.download_manager import DownloadManager
-    from skryb.transcription.engine_factory import create_model_manager
+    from skryb.transcription.engine_factory import create_model_manager, descriptors_here
     from skryb.transcription.license_policy import LicensePolicy
 
     config = startup.config
@@ -485,6 +490,8 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     license_policy = LicensePolicy(config)
 
     event_bus = SimpleEventBus()
+    # Before anything else hears of a download, so that it finds the engines this one has made possible.
+    event_bus.subscribe(DownloadCompletedEvent, lambda _event: registry.update(descriptors_here()))
     # Before setup, which is served through it: one socket bind and an idle
     # thread until the shell connects.
     api_server = _start_api_server(event_bus)

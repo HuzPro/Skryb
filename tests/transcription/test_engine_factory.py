@@ -10,11 +10,13 @@ from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.installs import without
 from tests.fakes.licensing import AllowAllLicensePolicy
 from skryb.core.exceptions import ConfigurationError
+from skryb.transcription import engine_factory
 from skryb.transcription.engine_factory import (
     build_composite_model_manager,
     build_engine_registry,
     create_engine_for_active_model,
     create_model_manager,
+    descriptors_here,
     engines_with_model_on_disk,
     resolve_device,
     resolve_engine_id,
@@ -84,6 +86,37 @@ _PINNED_MODEL = ModelInfo(
     name="pinned", size_mb=1, description="test", repo_id="example/pinned",
     revision=_PINNED_SHA, compatible_engines=("nano_parakeet",),
 )
+
+
+class TestWhatRunsHere:
+    """Setup brings Skryb's own engines. PyTorch and OpenVINO come later, with a model or not at all."""
+
+    @staticmethod
+    def _available(monkeypatch, *missing: str, processor_has_avx2: bool = True) -> dict[str, bool]:
+        monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
+        monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if processor_has_avx2 else None)
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: None if name in missing else MagicMock())
+        return {descriptor.engine_id: descriptor.available for descriptor in descriptors_here()}
+
+    def test_after_setup_a_model_that_needs_openvino_can_be_picked_and_nothing_that_needs_pytorch(self, monkeypatch):
+        available = self._available(monkeypatch, "torch", "openvino")
+
+        assert not any(available[engine] for engine in ("nano_parakeet", "phonon2_cpu", "qwen3_asr"))
+        assert available["openvino_jais_asr"]  # which its download brings along
+        assert available["nemotron_streaming"]  # so does this one's, with PyTorch
+        assert not available["openvino_parakeet"] and not available["openvino_qwen3_asr"]
+
+    def test_each_of_them_makes_its_engines_available_once_it_is_here(self, monkeypatch):
+        with_pytorch, with_openvino = self._available(monkeypatch, "openvino"), self._available(monkeypatch, "torch")
+
+        assert with_pytorch["nano_parakeet"] and with_pytorch["qwen3_asr"] and not with_pytorch["openvino_parakeet"]
+        assert with_openvino["openvino_parakeet"] and with_openvino["openvino_qwen3_asr"] and not with_openvino["nano_parakeet"]
+
+    def test_a_processor_too_old_for_skrybs_own_engines_has_openvinos_to_pick_from(self, monkeypatch):
+        available = self._available(monkeypatch, "torch", "openvino", processor_has_avx2=False)
+
+        assert available["openvino_parakeet"] and available["openvino_qwen3_asr"]
+        assert not available["cpu_parakeet"] and not available["cpu_qwen3_asr"]
 
 
 class TestTheNpuEngine:

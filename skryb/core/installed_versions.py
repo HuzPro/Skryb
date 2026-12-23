@@ -23,7 +23,7 @@ import time
 from collections.abc import Collection, Iterator
 from pathlib import Path
 
-from skryb.core.text_file import open_patiently, put_on_disk, write_whole
+from skryb.core.text_file import put_on_disk, write_whole
 
 _logger = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ _LOOKED_AT_BY_035 = "python3.dll"
 _A_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?")
 _LEFT_BY_SETUPS_UP_TO_035 = (
     "requirements", "tools", "wheels", "installed.ini", "LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt",
+    # Beside a PyTorch that is still in use: Skryb itself, and AMD's compiler of 1.7 GB, which PyTorch does without.
+    "python/Lib/site-packages/skryb", "python/Lib/site-packages/_rocm_sdk_core/lib/llvm",
 )
 # Ten seconds for a virus scanner, or for a settings window that is closing.
 _TRIES, _SECONDS_BETWEEN_TRIES = 40, 0.25
@@ -55,6 +57,13 @@ def program(name: str, version: Path = Path(sys.prefix)) -> Path:
 def packages_of_035(version: Path = Path(sys.prefix)) -> Path:
     """Where a Skryb up to 0.35 has left its libraries, if there was one before this."""
     return version.parent / PROGRAMS / "Lib" / "site-packages"
+
+
+def use_packages_of_035(version: Path = Path(sys.prefix)) -> None:
+    """Have this process find PyTorch or OpenVINO where a Skryb up to 0.35 has them. What this one came with goes first."""
+    packages = packages_of_035(version)
+    if (version / _HOST).is_file() and packages.is_dir():
+        sys.path.append(str(packages))
 
 
 def check(version: Path) -> None:
@@ -128,7 +137,6 @@ def tidy_up(keep: Collection[Path] = (), version: Path = Path(sys.prefix)) -> No
     if starts[:1] != [version.name] or not (version / _WORKS).exists():
         return  # an update is about to take over, or Skryb came back to this version
     with _at_low_priority():
-        put_programs_in_place(version)
         if len(starts) > 1:
             write_whole(app / _STARTS, f"{version.name}\n")
         for folder in _no_longer_started(app, version, starts):
@@ -144,17 +152,28 @@ def _have_the_disk_hold(folder: Path) -> None:
     """
     if sys.platform != "win32":
         return
-    import ctypes
-    import msvcrt
-
-    flush = ctypes.WinDLL("ntdll").NtFlushBuffersFileEx
-    flush.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
-    but_not_the_drive = 0x2  # FLUSH_FLAGS_NO_SYNC
-    answer = (ctypes.c_void_p * 2)()
     for path in folder.rglob("*"):
         if path.is_file():
-            with contextlib.suppress(OSError), open_patiently(path, "r+b") as file:
-                flush(msvcrt.get_osfhandle(file.fileno()), but_not_the_drive, None, 0, answer)
+            try:
+                _write_out(path)
+            except OSError as exc:
+                _logger.warning("A power cut could still empty %s: %s", path, exc)
+
+
+def _write_out(path: Path) -> None:
+    """Opened to append and not to write, which Windows refuses for the libraries this Python itself is running."""
+    import _winapi
+    import ctypes
+
+    append, shared_with_all, that_exists, but_not_the_drive = 0x4, 0x7, 3, 0x2  # the last one is FLUSH_FLAGS_NO_SYNC
+    flush = ctypes.WinDLL("ntdll").NtFlushBuffersFileEx
+    flush.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+    file = _winapi.CreateFile(str(path), append, shared_with_all, 0, that_exists, 0, 0)
+    try:
+        if status := flush(file, but_not_the_drive, None, 0, (ctypes.c_void_p * 2)()):
+            raise OSError(f"Windows says {status & 0xFFFFFFFF:#x}")
+    finally:
+        _winapi.CloseHandle(file)
 
 
 def _the_one_that_works(app: Path) -> str:

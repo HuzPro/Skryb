@@ -65,7 +65,7 @@ def clear_deleted(models_dir: Path) -> None:
             _logger.warning("Could not delete all of %s yet", folder, exc_info=True)
 
 
-def _nothing_else() -> ArchivesJob | None:
+def _nothing_else(_info: ModelInfo) -> ArchivesJob | None:
     return None
 
 
@@ -181,9 +181,9 @@ class HuggingFaceModelManager(ModelManager):
     snapshot into what this computer's engine loads, so the first load
     doesn't do it.
 
-    ``pytorch`` is the download that brings PyTorch along with a model that
-    runs on it. Such a model is installed once both are here. It answers None
-    where this computer needs no such download.
+    ``comes_along`` is the download of what a model runs on, PyTorch or
+    OpenVINO, where this computer has none. Such a model is installed once
+    both are here.
     """
 
     def __init__(
@@ -195,7 +195,7 @@ class HuggingFaceModelManager(ModelManager):
         models: dict[str, ModelInfo],
         license_policy: LicensePolicy,
         post_install: Mapping[str, PostInstallStep] | None = None,
-        pytorch: Callable[[], ArchivesJob | None] = _nothing_else,
+        comes_along: Callable[[ModelInfo], ArchivesJob | None] = _nothing_else,
     ) -> None:
         self._models_dir = models_dir
         self._download_manager = download_manager
@@ -204,7 +204,7 @@ class HuggingFaceModelManager(ModelManager):
         self._models = models
         self._license_policy = license_policy
         self._post_install = dict(post_install or {})
-        self._pytorch = pytorch
+        self._comes_along = comes_along
 
     # ------------------------------------------------------------------
     # Listing / inspection
@@ -214,13 +214,10 @@ class HuggingFaceModelManager(ModelManager):
         return [self._with_all_it_downloads(info) for info in self._models.values()]
 
     def _with_all_it_downloads(self, info: ModelInfo) -> ModelInfo:
-        pytorch = self._pytorch_for(info.name)
-        if pytorch is None or pytorch.done:
+        what_it_runs_on = self._comes_along(info)
+        if what_it_runs_on is None or what_it_runs_on.done:
             return info
-        return replace(info, size_mb=info.size_mb + pytorch.total_bytes // 1_000_000)
-
-    def _pytorch_for(self, name: str) -> ArchivesJob | None:
-        return self._pytorch() if self._models[name].needs_pytorch else None
+        return replace(info, size_mb=info.size_mb + what_it_runs_on.total_bytes // 1_000_000)
 
     def has_model(self, name: str) -> bool:
         return name in self._models
@@ -228,10 +225,11 @@ class HuggingFaceModelManager(ModelManager):
     def is_installed(self, name: str) -> bool:
         if name not in self._models:
             return False
-        info, pytorch = self._models[name], self._pytorch_for(name)
-        return (pytorch is None or pytorch.done) and repo_has_loadable_snapshot(
-            self._model_cache_dir(name), info.revision, info.weights,
-        )
+        info = self._models[name]
+        if not repo_has_loadable_snapshot(self._model_cache_dir(name), info.revision, info.weights):
+            return False
+        what_it_runs_on = self._comes_along(info)
+        return what_it_runs_on is None or what_it_runs_on.done
 
     @staticmethod
     def _snapshot_has_complete_model(snapshot: Path) -> bool:
@@ -291,11 +289,11 @@ class HuggingFaceModelManager(ModelManager):
         )
         if name in self._post_install:
             job.post_install = self._post_install[name]
-        pytorch = self._pytorch_for(name)
-        if pytorch is None:
+        what_it_runs_on = self._comes_along(info)
+        if what_it_runs_on is None:
             return self._download_manager.enqueue(job)
-        job.room_after = pytorch.room_needed
-        return self._download_manager.enqueue(JobsInOrder(name, (job, pytorch)))
+        job.room_after = what_it_runs_on.room_needed
+        return self._download_manager.enqueue(JobsInOrder(name, (job, what_it_runs_on)))
 
     def download_handle(self, name: str) -> DownloadHandle:
         return DownloadHandle(name, self._download_manager)

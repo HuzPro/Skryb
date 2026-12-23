@@ -7,6 +7,7 @@ from pathlib import Path
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
 from skryb.core.paths import AppPaths
+from skryb.downloads.archives import ArchivesJob, FileDownloader
 from skryb.downloads.download_manager import DownloadManager
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_registry import (
@@ -42,6 +43,7 @@ from skryb.transcription.native_engine_dll import (
     native_engine_dll,
     native_parakeet_dll,
 )
+from skryb.transcription.pytorch_files import FOR_THIS_PYTHON, can_run_pytorch, pytorch_job
 
 _NANO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="nano_parakeet",
@@ -123,8 +125,8 @@ _QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
 
 # The encoder on an Intel NPU through OpenVINO, the rest of Parakeet in
 # NumPy on the CPU, with no torch. Only offered on machines without a GPU;
-# available once the optional openvino package is installed
-# (pip install skryb[npu]). With no NPU it runs the encoder on Intel graphics
+# available once OpenVINO is there (openvino_files, or pip install
+# skryb[npu]). With no NPU it runs the encoder on Intel graphics
 # (experimental), else on OpenVINO's CPU device.
 _OPENVINO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_parakeet",
@@ -186,34 +188,32 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
 _FALLBACK_BEAM_SIZE = 1
 
 
+def descriptors_here() -> list[EngineDescriptor]:
+    """Every engine, and whether this PC has what it runs on or gets it along with a model that runs on nothing else."""
+    pytorch = importlib.util.find_spec("torch") is not None
+    openvino = importlib.util.find_spec("openvino") is not None
+    parakeet_on_processor, qwen_on_processor = native_cpu_dll("npk") is not None, native_cpu_dll("qasr") is not None
+    nothing_else = FOR_THIS_PYTHON and not pytorch
+    return [
+        replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
+        _NEMOTRON_STREAMING_DESCRIPTOR,  # its download brings PyTorch along
+        replace(_PHONON2_CPU_DESCRIPTOR, available=pytorch),
+        replace(_NATIVE_QWEN3_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
+        replace(_NATIVE_PARAKEET_DESCRIPTOR, available=_either_build(native_parakeet_dll)),
+        replace(_QWEN3_ASR_DESCRIPTOR, available=pytorch),
+        replace(_OPENVINO_PARAKEET_DESCRIPTOR, available=openvino or (nothing_else and not parakeet_on_processor)),
+        replace(_OPENVINO_QWEN3_ASR_DESCRIPTOR, available=openvino or (nothing_else and not qwen_on_processor)),
+        replace(_NATIVE_JAIS_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
+        replace(_OPENVINO_JAIS_ASR_DESCRIPTOR, available=openvino or FOR_THIS_PYTHON),
+        replace(_CPU_PARAKEET_DESCRIPTOR, available=parakeet_on_processor),
+        replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=qwen_on_processor),
+    ]
+
+
 def build_engine_registry() -> EngineRegistry:
     """Wire the engine adapters this build ships with."""
-    # Nemotron's isn't asked: its download brings PyTorch along.
-    pytorch = importlib.util.find_spec("torch") is not None
     return EngineRegistry(
-        descriptors=[
-            replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
-            _NEMOTRON_STREAMING_DESCRIPTOR,
-            replace(_PHONON2_CPU_DESCRIPTOR, available=pytorch),
-            replace(_NATIVE_QWEN3_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
-            replace(_NATIVE_PARAKEET_DESCRIPTOR, available=_either_build(native_parakeet_dll)),
-            replace(_QWEN3_ASR_DESCRIPTOR, available=pytorch),
-            replace(
-                _OPENVINO_PARAKEET_DESCRIPTOR,
-                available=importlib.util.find_spec("openvino") is not None,
-            ),
-            replace(
-                _OPENVINO_QWEN3_ASR_DESCRIPTOR,
-                available=importlib.util.find_spec("openvino") is not None,
-            ),
-            replace(_NATIVE_JAIS_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
-            replace(
-                _OPENVINO_JAIS_ASR_DESCRIPTOR,
-                available=importlib.util.find_spec("openvino") is not None,
-            ),
-            replace(_CPU_PARAKEET_DESCRIPTOR, available=native_cpu_dll("npk") is not None),
-            replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=native_cpu_dll("qasr") is not None),
-        ],
+        descriptors=descriptors_here(),
         builders={
             "nano_parakeet": _build_nano_parakeet_engine,
             "nemotron_streaming": _build_nemotron_streaming_engine,
@@ -742,7 +742,6 @@ def build_composite_model_manager(
         CompositeModelManager,
     )
     from skryb.transcription.hf_model_manager import HuggingFaceModelManager
-    from skryb.transcription.pytorch_files import pytorch_job
 
     # Both clients are built on first download. Importing requests and
     # huggingface_hub here put about a hundred modules on every launch's
@@ -750,6 +749,7 @@ def build_composite_model_manager(
     http = RequestsHttpClient(session=_BuiltOnFirstUse(_requests_session))
     file_downloader = ChunkedFileDownloader(http=http)
     resolver = HfRepoResolver(api=_BuiltOnFirstUse(_hf_api))
+    comes_along = _what_comes_along(models_dir, hardware, file_downloader)
 
     parakeet_models = {
         name: info for name, info in PARAKEET_MODELS.items() if info.repo_id
@@ -771,6 +771,7 @@ def build_composite_model_manager(
         models=dict(JAIS_ASR_MODELS),
         license_policy=license_policy,
         post_install={"jais-asr": prepare_jais_asr},
+        comes_along=comes_along,
     )
 
     nano_parakeet_manager = HuggingFaceModelManager(
@@ -780,6 +781,7 @@ def build_composite_model_manager(
         file_downloader=file_downloader,
         models=parakeet_models,
         license_policy=license_policy,
+        comes_along=comes_along,
     )
     nemotron_streaming_manager = HuggingFaceModelManager(
         models_dir=models_dir,
@@ -788,7 +790,7 @@ def build_composite_model_manager(
         file_downloader=file_downloader,
         models=nemotron_streaming_models,
         license_policy=license_policy,
-        pytorch=lambda: pytorch_job(models_dir, hardware(), file_downloader),
+        comes_along=comes_along,
     )
     phonon2_manager = HuggingFaceModelManager(
         models_dir=models_dir,
@@ -797,6 +799,7 @@ def build_composite_model_manager(
         file_downloader=file_downloader,
         models=phonon2_models,
         license_policy=license_policy,
+        comes_along=comes_along,
     )
     qwen3_asr_manager = HuggingFaceModelManager(
         models_dir=models_dir,
@@ -805,6 +808,7 @@ def build_composite_model_manager(
         file_downloader=file_downloader,
         models=qwen3_asr_models,
         license_policy=license_policy,
+        comes_along=comes_along,
     )
 
     return CompositeModelManager(
@@ -838,7 +842,6 @@ def build_hf_model_manager(
     from skryb.downloads.hf_repo_resolver import HfRepoResolver
     from skryb.downloads.requests_http_client import RequestsHttpClient
     from skryb.transcription.hf_model_manager import HuggingFaceModelManager
-    from skryb.transcription.pytorch_files import pytorch_job
 
     file_downloader = ChunkedFileDownloader(
         http=RequestsHttpClient(session=_BuiltOnFirstUse(_requests_session)),
@@ -850,8 +853,23 @@ def build_hf_model_manager(
         file_downloader=file_downloader,
         models=models,
         license_policy=license_policy,
-        pytorch=lambda: pytorch_job(models_dir, hardware(), file_downloader),
+        comes_along=_what_comes_along(models_dir, hardware, file_downloader),
     )
+
+
+def _what_comes_along(
+    models_dir: Path, hardware: Callable[[], HardwareProfile | None], downloader: FileDownloader,
+) -> Callable[[ModelInfo], ArchivesJob | None]:
+    """What a model needs on this PC besides its own files: PyTorch for the card, or OpenVINO where nothing else runs it."""
+    from skryb.transcription.openvino_files import openvino_job, runs_only_on_openvino
+
+    def comes_along(info: ModelInfo) -> ArchivesJob | None:
+        here = hardware()
+        if info.needs_pytorch and can_run_pytorch(here):
+            return pytorch_job(models_dir, here, downloader)
+        return openvino_job(models_dir, downloader) if here is not None and runs_only_on_openvino(info, here) else None
+
+    return comes_along
 
 
 class _BuiltOnFirstUse:
