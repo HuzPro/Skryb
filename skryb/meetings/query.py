@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from skryb.core.paths import AppPaths
+from skryb.core.text_file import replace_patiently
 from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON, read_transcript, recorded_seconds
 
 NOTES_MD = "notes.md"
@@ -256,8 +257,8 @@ def write_atomic(path: Path, text: str, *, keep_previous: Path | None = None) ->
 def _write_then_swap(temporary: Path, path: Path, text: str, keep_previous: Path | None) -> None:
     temporary.write_text(text, encoding="utf-8", errors="replace", newline="")
     if keep_previous is not None and path.is_file():
-        os.replace(path, keep_previous)
-    os.replace(temporary, path)
+        replace_patiently(path, keep_previous)
+    replace_patiently(temporary, path)
 
 
 def _names(raw: object) -> dict[str, str]:

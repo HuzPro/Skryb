@@ -14,7 +14,7 @@ import math
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from skryb.core.text_file import put_on_disk
+from skryb.core.text_file import delete_patiently, open_patiently, put_on_disk
 
 TRANSCRIPT_JSON = "transcript.json"
 JOURNAL = "transcript.jsonl"
@@ -22,21 +22,22 @@ JOURNAL = "transcript.jsonl"
 
 def add(folder: Path, changes: Iterable[dict[str, object]]) -> None:
     """Keep *changes*: lines as they now stand, or only the id of one taken out."""
-    with (folder / JOURNAL).open("ab") as journal:
+    with open_patiently(folder / JOURNAL, "ab") as journal:
         for change in changes:
             # The line break comes first, so a change cut short by a full disk doesn't spoil the next one.
             journal.write(b"\n" + json.dumps(change, ensure_ascii=False).encode("utf-8", "replace"))
 
 
 def flush(folder: Path) -> None:
-    """Wait until the disk itself has every change so far, so that a power cut can't take them."""
-    with contextlib.suppress(FileNotFoundError), (folder / JOURNAL).open("r+b") as journal:
+    """Wait until the disk itself has every change so far, so that a power cut can't take them. Where another
+    program keeps the journal to itself, the wait after the next line is for this one too."""
+    with contextlib.suppress(OSError), open_patiently(folder / JOURNAL, "r+b") as journal:
         put_on_disk(journal)
 
 
 def length(folder: Path) -> int:
     """How many bytes the journal has, starting one where there is none."""
-    with (folder / JOURNAL).open("ab") as journal:
+    with open_patiently(folder / JOURNAL, "ab") as journal:
         return journal.tell()
 
 
@@ -47,7 +48,7 @@ def exists(folder: Path) -> bool:
 def remove(folder: Path) -> None:
     """Called once ``transcript.json`` holds every line, so a journal another program keeps open may stay."""
     with contextlib.suppress(OSError):
-        (folder / JOURNAL).unlink(missing_ok=True)
+        delete_patiently(folder / JOURNAL)
 
 
 def read_transcript(folder: Path) -> object:

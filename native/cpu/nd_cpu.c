@@ -109,27 +109,28 @@ EXPORT void nd_close(Nd* q) {
     close_groups((Groups*)q), _aligned_free(q->angles), free(q->E), free(q);
 }
 
-static Dense dense_layer(Pool* p, const char* name) {
+static Dense dense_layer(Pool* p, const char* name, int outputs, int inputs) {
     char w[32], b[32];
     snprintf(w, 32, "%s.w", name), snprintf(b, 32, "%s.b", name);
-    return (Dense){tensor(p, -1, w), tensor(p, -1, b)};
+    return (Dense){tensor(p, -1, w, (size_t)outputs * inputs), tensor(p, -1, b, outputs)};
 }
 
 EXPORT Nd* nd_open(const wchar_t* path, int threads) {
     Nd* q = (Nd*)calloc(1, sizeof(Nd));
     Pool* p = &q->p;
     if (!q) return NULL;
-    uint64_t bytes = 0;
-    const int* c = map_weights(p, path) ? (const int*)find(p, "config", &bytes) : NULL;
-    const int sizes[] = {WIDTH, HEADS, MIDDLE, HEAD, UP, SPEAKERS};
-    if (!c || bytes != sizeof(int) + sizeof sizes || c[0] < 1 || memcmp(c + 1, sizes, sizeof sizes)) return nd_close(q), NULL;
+    if (!map_weights(p, path)) return nd_close(q), NULL;
+    const int sizes[] = {WIDTH, HEADS, MIDDLE, HEAD, UP, SPEAKERS}, *c = (const int*)need(p, "config", sizeof(int) + sizeof sizes);
+    if (p->incomplete || c[0] < 1 || c[0] > MOST_LAYERS || memcmp(c + 1, sizes, sizeof sizes)) return nd_close(q), damaged();
     q->layers = c[0], q->width = WIDTH, q->heads = HEADS, q->middle = MIDDLE;
     q->E = (Encoder*)calloc(q->layers, sizeof(Encoder));
     if (!q->E) return nd_close(q), NULL;
-    for (int i = 0; i < q->layers; i++) q->E[i] = encoder_layer(p, i);
-    q->in = (Norm){tensor(p, -1, "in.w"), tensor(p, -1, "in.b")}, q->post = (Norm){tensor(p, -1, "post.w"), tensor(p, -1, "post.b")};
-    q->proj = dense_layer(p, "proj"), q->up = dense_layer(p, "up"), q->dense = dense_layer(p, "dense"), q->out = dense_layer(p, "out");
-    if (p->incomplete || !groups_add_up(&q->E[0].qkv)) return nd_close(q), NULL;
+    for (int i = 0; i < q->layers; i++) q->E[i] = encoder_layer(q, i);
+    q->in = (Norm){tensor(p, -1, "in.w", WIDTH), tensor(p, -1, "in.b", WIDTH)}, q->post = (Norm){tensor(p, -1, "post.w", WIDTH), tensor(p, -1, "post.b", WIDTH)};
+    q->proj = dense_layer(p, "proj", HEAD, WIDTH), q->up = dense_layer(p, "up", UP * HEAD, 3 * HEAD);
+    q->dense = dense_layer(p, "dense", HEAD, HEAD), q->out = dense_layer(p, "out", 64, HEAD); /* its SPEAKERS outputs fill a block */
+    if (p->incomplete) return nd_close(q), damaged();
+    if (!groups_add_up(&q->E[0].qkv)) return nd_close(q), NULL;
     start_threads(p, threads);
     for (int i = 1; i < p->threads; i++) SetThreadPriority(p->workers[i], THREAD_PRIORITY_BELOW_NORMAL);
     return q;

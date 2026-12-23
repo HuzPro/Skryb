@@ -1,5 +1,6 @@
 """The Meetings window's endpoints over loopback HTTP, recording through fake devices and models."""
 
+import errno
 import http.client
 import io
 import json
@@ -542,6 +543,46 @@ def test_a_name_given_while_recording_shows_at_once_and_the_folder_takes_it_when
     assert _ids(rig) == ["2026-10-29 14-05 Retro – ٹیم"]
     assert rig.call("GET", "/api/meetings/2026-10-29 14-05 Retro – ٹیم")[1]["entries"]
     assert rig.call("GET", "/api/meetings/live")[1]["meeting"] is None
+
+
+def _refuse_as_windows_does_while_a_file_in_the_folder_is_open(self: Path, target: Path) -> None:
+    raise PermissionError(errno.EACCES, "Access is denied", str(self), 5, str(target))
+
+
+def test_a_name_that_a_saved_meeting_cant_get_is_refused_in_plain_words_and_stays_out_of_the_log(
+    rig: MeetingRig, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
+) -> None:
+    rig.saved_meeting("2026-10-16 20-20 Ops Onboarding", [("them", 0, 0.0, "Welcome aboard.")])
+    monkeypatch.setattr(Path, "rename", _refuse_as_windows_does_while_a_file_in_the_folder_is_open)
+
+    answer = rig.call("POST", "/api/meetings/2026-10-16 20-20 Ops Onboarding/name", {"name": "Salary talks – ٹیم"})
+
+    assert answer == (400, {"error": (
+        "Couldn't rename this meeting. Windows won't let Skryb use that file or folder. "
+        "Close any program that has it open, or pick another folder."
+    )})
+    assert "2026-10-16 20-20 Ops Onboarding" in app_caplog.text and "Salary" not in app_caplog.text
+
+
+def test_a_name_given_while_recording_that_the_folder_cant_get_stays_out_of_the_log(
+    rig: MeetingRig, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
+) -> None:
+    stream = rig.events()
+    rig.call("POST", "/api/meetings/start")
+    while stream.until("meeting")["type"] != "entry":
+        pass
+    rig.call("POST", "/api/meetings/2026-10-29 14-05/name", {"name": "Salary talks – ٹیم"})
+    monkeypatch.setattr(Path, "rename", _refuse_as_windows_does_while_a_file_in_the_folder_is_open)
+
+    rig.call("POST", "/api/meetings/stop")
+    saved = stream.until("meeting")
+    while saved["type"] != "saved":
+        saved = stream.until("meeting")
+    stream.close()
+
+    assert saved == {"type": "saved", "id": "2026-10-29 14-05"}
+    assert "the name it got while recording" in app_caplog.text and "Access is denied" in app_caplog.text
+    assert "Salary" not in app_caplog.text
 
 
 def test_the_last_name_given_while_recording_wins_and_a_blank_one_keeps_just_the_date(rig: MeetingRig) -> None:

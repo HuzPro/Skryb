@@ -8,6 +8,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Protocol
 
+from skryb.core.text_file import delete_folder_patiently, delete_patiently
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan, bytes_brought
 from skryb.downloads.failure import disk_is_full
 from skryb.downloads.hf_repo_resolver import ResolvedFile
@@ -148,13 +149,13 @@ class ModelDownloadJob:
         if self.beside_another:
             for target in self._fetched:
                 for path in (target, *target.parent.glob(f"{target.name}.part*")):
-                    path.unlink(missing_ok=True)
+                    delete_patiently(path)
             return
         if self._is_finished():
             if not self._fetched:
                 return
-            self.refs_main.unlink()  # first, so that a half-deleted model never passes for a downloaded one
-        shutil.rmtree(self.snapshot_dir, ignore_errors=True)
+            delete_patiently(self.refs_main)  # first, so that a half-deleted model never passes for a downloaded one
+        delete_folder_patiently(self.snapshot_dir)
         if self.snapshot_dir.exists():
             _logger.warning("Another program holds a file in %s, so it wasn't all deleted", self.snapshot_dir)
         for folder in (self.snapshot_dir.parent, self.refs_main.parent, self.repo_dir):

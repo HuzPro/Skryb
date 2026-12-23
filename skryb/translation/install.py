@@ -4,10 +4,12 @@ The model goes through the app's Hugging Face downloader into the models folder'
 layout, pinned to its commit. Only what is missing is downloaded.
 """
 
+import functools
 import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+from skryb.core.text_file import delete_folder_patiently, delete_patiently
 from skryb.downloads.archives import ArchivesJob, FileDownloader, JobsInOrder, has_size
 from skryb.downloads.download_manager import DownloadJob
 from skryb.downloads.hf_repo_resolver import ResolvedFile
@@ -51,7 +53,10 @@ class InstallJob(JobsInOrder):
         runtime, model = runtime_exe(models_dir, path), path.model
         missing: list[DownloadJob] = []
         if not runtime.is_file():
-            missing.append(ArchivesJob(INSTALL_JOB_ID, path.runtime, runtime.parent, _SERVER, downloader))
+            missing.append(ArchivesJob(
+                INSTALL_JOB_ID, path.runtime, runtime.parent, _SERVER, downloader,
+                then=functools.partial(delete_other_builds, models_dir, path),
+            ))
         if not model_installed(models_dir, model):
             missing.append(ModelDownloadJob(
                 job_id=INSTALL_JOB_ID, repo_id=model.repo_id, commit_sha=model.revision,
@@ -65,7 +70,9 @@ class InstallJob(JobsInOrder):
     def discard(self) -> None:
         super().discard()
         if not model_installed(self._models_dir, self._path.model):  # the program is no use without it
-            shutil.rmtree(runtime_exe(self._models_dir, self._path).parent, ignore_errors=True)
+            program = runtime_exe(self._models_dir, self._path)
+            delete_patiently(program)  # first, so that half of it never passes for a whole one
+            delete_folder_patiently(program.parent)
 
 
 def delete_other_builds(models_dir: Path, path: TranslationPath) -> None:

@@ -1,5 +1,6 @@
 """The model files of up to 4 GB that Skryb writes itself: there whole, or not at all."""
 
+import functools
 import os
 import shutil
 import uuid
@@ -29,6 +30,13 @@ def written_whole(target: Path) -> Iterator[Path]:
 def _put_in_place(written: Path, target: Path) -> None:
     with written.open("rb+") as file:
         os.fsync(file.fileno())  # else a power cut can leave the right length with nothing in it
+    from skryb.downloads.chunked_file_downloader import STILL_IN_USE, renamed_in_time
+
+    if not renamed_in_time(functools.partial(_take_the_name, written, target), stop_if_asked=lambda: None):
+        raise PermissionError(STILL_IN_USE)
+
+
+def _take_the_name(written: Path, target: Path) -> None:
     try:
         written.replace(target)
     except PermissionError:  # another Skryb was quicker and has its own open, which holds the same

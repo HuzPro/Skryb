@@ -79,7 +79,7 @@ class TorchHardwareDetector(HardwareDetector):
         return HardwareProfile(
             kind="amd_rocm",
             device_name=str(props.name),
-            gfx_arch=str(props.gcnArchName) or None,
+            gfx_arch=str(props.gcnArchName).split(":")[0] or None,
         )
 
     @staticmethod
@@ -129,4 +129,4 @@ def _has_kernels(torch: object, arch: str) -> bool:
     built = torch.cuda.get_arch_list()
     if arch.startswith("sm_"):  # code for 8.6 runs on 8.6 and every later 8.x
         return any(code[:-1] == arch[:-1] and code <= arch for code in built)
-    return arch.split(":")[0] in built
+    return arch in built

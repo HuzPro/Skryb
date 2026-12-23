@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
+from skryb.core.text_file import rename_patiently
 from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON
 from skryb.meetings.transcript import Transcript
 
@@ -62,12 +63,25 @@ def new_meeting_folder(root: Path, started: datetime, name: str = "") -> Path:
 
 
 def rename_meeting(folder: Path, name: str) -> Path:
-    """Call the meeting in *folder* *name*: its date and time stay, a blank name leaves only them. Returns the new folder."""
+    """Call the meeting in *folder* *name*: its date and time stay, a blank name leaves only them. Returns the new folder.
+
+    An ``OSError`` names only the folder as it was: it goes to the log, and what somebody has just typed stays out of there.
+    """
     stamp = _DATE_AND_TIME.match(folder.name)
-    target = _unused(folder.with_name(" ".join(part for part in (stamp and stamp.group(0), _folder_safe(name)) if part) or "Meeting"), folder)
+    wanted = folder.with_name(" ".join(part for part in (stamp and stamp.group(0), _folder_safe(name)) if part) or "Meeting")
+    try:
+        return _moved(folder, wanted)
+    except OSError as exc:
+        exc.filename = str(folder)
+        del exc.filename2
+        raise
+
+
+def _moved(folder: Path, wanted: Path) -> Path:
+    target = _unused(wanted, folder)
     # Compared by name: Windows paths are equal in any case, and a change of case is still a rename.
     if target.name != folder.name:
-        folder.rename(target)
+        rename_patiently(folder, target)
     return target
 
 

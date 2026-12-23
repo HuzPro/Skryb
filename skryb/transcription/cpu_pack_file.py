@@ -15,11 +15,12 @@ import zlib
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TypeVar
 
 import numpy as np
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
+from skryb.core.exceptions import SkrybError, TranscriptionError
 from skryb.transcription.whole_file import written_whole
 
 # Beside the download, so deleting the model deletes it too.
@@ -27,11 +28,18 @@ PACK_DIRECTORY_NAME = ".native-cpu"
 _MAGIC = b"PKCPU002"
 _HEADER = 131072
 _ENTRY = struct.Struct("<40sQQ")
+_MOST_TENSORS = (_HEADER - 20) // _ENTRY.size
 _ALIGN = 4096
 # A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
 _FROM_DISK_SECONDS = 40e-6
 # Startup and a settings change can load the same model at once.
 _ONE_PACK_AT_A_TIME = threading.Lock()
+# Windows' number for a damaged file, which an engine raises for one that doesn't hold what it reads.
+_FILE_CORRUPT = 1392
+# These say something about the PC. What else a load can end with comes from reading damaged bytes.
+_NOT_THE_FILE = (OSError, MemoryError, ImportError, RuntimeError, SkrybError)
+
+_Loaded = TypeVar("_Loaded")
 
 _logger = logging.getLogger(__name__)
 
@@ -74,6 +82,22 @@ def int8_scales(rows: np.ndarray) -> np.ndarray:
     pairs = np.pad(rows, ((0, 0), (0, rows.shape[1] % 2))).reshape(len(rows), -1, 2)
     largest = np.maximum(pairs.clip(min=0).sum(axis=2), -pairs.clip(max=0).sum(axis=2)).max(axis=1)
     return np.where(largest == 0, 1, largest / 127).astype(np.float32)
+
+
+def load_packed(target: Path, write: Callable[[PackWriter], None], load: Callable[[Path], _Loaded]) -> _Loaded:
+    """What *load* makes of *target*. A damaged one is made again; when that doesn't help, the download is damaged."""
+    is_new = not target.exists()
+    try:
+        return load(packed_once(target, write))
+    except Exception as exc:
+        if isinstance(exc, _NOT_THE_FILE) and getattr(exc, "winerror", None) != _FILE_CORRUPT:
+            raise
+        if is_new:
+            raise TranscriptionError("The model is damaged. Download it again on the Model page.") from exc
+        # As text: whoever kept the error itself would keep the file mapped, and Windows deletes no mapped file.
+        _logger.warning("%s is damaged, so the model is packed again: %s", target, repr(exc))
+    target.unlink(missing_ok=True)
+    return load_packed(target, write, load)
 
 
 def packed_once(target: Path, write: Callable[[PackWriter], None]) -> Path:
@@ -124,12 +148,15 @@ def _is_readable(path: Path) -> bool:
         length = file.seek(0, os.SEEK_END)
     if not header.startswith(_MAGIC) or zlib.crc32(header[:-4]) != int.from_bytes(header[-4:], "little"):
         return False
-    return all(at + size <= length for _, at, size in _entries(header))
+    return _count(header) <= _MOST_TENSORS and all(at + size <= length for _, at, size in _entries(header))
+
+
+def _count(header: bytes | np.ndarray) -> int:
+    return struct.unpack_from("<I", header, 8)[0]
 
 
 def _entries(header: bytes | np.ndarray) -> Iterator[tuple[bytes, int, int]]:
-    (count,) = struct.unpack_from("<I", header, 8)
-    return (_ENTRY.unpack_from(header, 16 + i * _ENTRY.size) for i in range(count))
+    return (_ENTRY.unpack_from(header, 16 + i * _ENTRY.size) for i in range(_count(header)))
 
 
 def read_pack(path: Path) -> dict[str, np.ndarray]:

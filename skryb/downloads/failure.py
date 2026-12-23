@@ -2,7 +2,6 @@
 
 import errno
 import logging
-import socket
 from collections.abc import Callable, Iterator
 
 from skryb.core.exceptions import EngineDependencyMissingError
@@ -10,8 +9,12 @@ from skryb.core.exceptions import EngineDependencyMissingError
 _logger = logging.getLogger(__name__)
 
 IN_THE_LOGS = "What went wrong is in Skryb's logs. You can open them in Settings."
-# The HTTP clients' own names for a connection that failed or broke, matched by name so this module does not import them.
-_UNREACHABLE = ("ConnectError", "ConnectionError", "ConnectTimeout", "ProxyError", "ChunkedEncodingError", "RemoteProtocolError")
+# What Skryb goes online with, and what that calls a connection that failed or broke. By name, so none of it is imported here.
+_NETWORK = ("requests", "httpx", "httpx2", "socket")
+_UNREACHABLE = (
+    "ConnectError", "ConnectionError", "ConnectTimeout", "ProxyError", "ChunkedEncodingError", "RemoteProtocolError",
+    "ReadError", "WriteError", "gaierror",
+)
 
 
 def disk_is_full(exc: BaseException | None) -> bool:
@@ -19,14 +22,11 @@ def disk_is_full(exc: BaseException | None) -> bool:
 
 
 def could_not_connect(exc: BaseException | None) -> bool:
-    """Whether *exc*, or what caused it, is a failure to reach the network at all."""
-    for _ in range(10):
-        if exc is None:
-            return False
-        if isinstance(exc, ConnectionError | TimeoutError | socket.gaierror) or type(exc).__name__ in _UNREACHABLE:
-            return True
-        exc = exc.__cause__ or exc.__context__
-    return False
+    """Whether *exc*, or what caused it, is a failure to reach the network at all.
+
+    Python's own TimeoutError and ConnectionError don't say so: a wait or a pipe on this PC raises them too.
+    """
+    return any(_package(error) in _NETWORK and type(error).__name__ in _UNREACHABLE for error in _with_causes(exc))
 
 
 def in_words(exc: BaseException) -> str:
@@ -45,13 +45,16 @@ def in_words(exc: BaseException) -> str:
     return said
 
 
-def _with_causes(exc: BaseException) -> Iterator[BaseException]:
-    error: BaseException | None = exc
+def _with_causes(error: BaseException | None) -> Iterator[BaseException]:
     for _ in range(10):
         if error is None:
             return
         yield error
         error = error.__cause__
+
+
+def _package(error: BaseException) -> str:
+    return type(error).__module__.partition(".")[0]
 
 
 def _said_of(error: BaseException) -> str:
@@ -61,7 +64,7 @@ def _said_of(error: BaseException) -> str:
 def _own_sentence(error: BaseException) -> str:
     """The text of *error* if Skryb wrote it for people, else ""."""
     text = str(error)
-    from_a_library = type(error).__module__.partition(".")[0] not in ("builtins", "skryb")
+    from_a_library = _package(error) not in ("builtins", "skryb")
     from_the_system = isinstance(error, ConnectionError) or getattr(error, "errno", None) is not None
     # An error that passes on what another one said has a colon before it. No sentence for people has one.
     is_a_sentence = text.endswith(".") and ": " not in text and "\n" not in text

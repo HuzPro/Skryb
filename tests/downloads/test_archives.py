@@ -2,6 +2,7 @@ import errno
 import hashlib
 import io
 import math
+import shutil
 import tarfile
 import threading
 import zipfile
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from skryb.downloads import archives
+from skryb.downloads import archives, chunked_file_downloader
 from skryb.downloads.archives import Archive, ArchivesJob, InstallError, JobsInOrder
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 
@@ -181,7 +182,7 @@ def scanned(monkeypatch: pytest.MonkeyPatch, times: float, meanwhile: Callable[[
         return rename(path, target)
 
     monkeypatch.setattr(Path, "rename", refuse_or_rename)
-    monkeypatch.setattr(archives, "_RETRY_SECONDS", 0)
+    monkeypatch.setattr(chunked_file_downloader, "_SECONDS_BETWEEN_RENAMES", 0)
 
 
 def test_a_virus_scanner_that_reads_the_new_files_only_delays_the_end(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,6 +192,33 @@ def test_a_virus_scanner_that_reads_the_new_files_only_delays_the_end(web: Web, 
 
     assert (tmp_path / "build" / "ggml-vulkan.dll").read_bytes() == bytes(range(256)) * 700
     assert [path.name for path in tmp_path.iterdir()] == ["build"]
+
+
+def test_a_broken_copy_with_a_file_in_use_only_delays_the_end(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    broken, delete, rename = tmp_path / "build", shutil.rmtree, Path.rename
+    broken.mkdir()
+    (broken / "ggml-base.dll").write_bytes(b"MZ")
+    tries: list[Path] = []
+
+    def delete_what_is_free(folder: Path, ignore_errors: bool = False) -> None:
+        if folder == broken and len(tries) < 7:
+            tries.append(folder)
+        else:
+            delete(folder, ignore_errors=ignore_errors)
+
+    def rename_as_windows_does(path: Path, target: Path) -> Path:
+        if target.exists():
+            raise FileExistsError(17, "Cannot create a file when that file already exists", str(path))
+        return rename(path, target)
+
+    monkeypatch.setattr(shutil, "rmtree", delete_what_is_free)
+    monkeypatch.setattr(Path, "rename", rename_as_windows_does)
+    monkeypatch.setattr(chunked_file_downloader, "_SECONDS_BETWEEN_RENAMES", 0)
+
+    run(job(web, tmp_path / "build"))
+
+    assert len(tries) == 7
+    assert sorted(path.name for path in broken.iterdir()) == ["ggml-base.dll", "ggml-vulkan.dll", "licences", "llama-server.exe"]
 
 
 def test_new_files_that_stay_in_use_end_the_download_with_a_sentence_and_the_next_try_fetches_nothing_again(

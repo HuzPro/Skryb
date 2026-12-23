@@ -16,7 +16,7 @@ import numpy as np
 from skryb.core.exceptions import TranscriptionError
 from skryb.meetings.cpu_diarizer_pack import pack
 from skryb.meetings.diarization import OFFLINE, DiarizerStream, NativeDiarizer, SpeakerCache, speaker_cache_settings
-from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, packed_once, read_pack
+from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, load_packed, read_pack
 from skryb.transcription.cpu_parakeet_adapter import engine_threads, processor_engine
 
 _FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
@@ -37,18 +37,22 @@ class CpuDiarizer(NativeDiarizer):
     def __init__(self, snapshot: Path, finished: bool = False) -> None:
         started_at = time.monotonic()
         dll = processor_engine("nd")
-        packed = packed_once(snapshot / PACK_DIRECTORY_NAME / "diarizer.bin", partial(pack, snapshot))
-        # Copies: a file that is still mapped can't be deleted.
-        self._embedder, self._silence = (
-            np.array(read_pack(packed)[name].view(np.float32).reshape(shape))
-            for name, shape in (("embedder", (_WIDTH, -1)), ("silence", (1, _WIDTH)))
-        )
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         self._cache = SpeakerCache(speaker_cache_settings(config | OFFLINE, finished))
-        self._engine = _Engine(dll, packed, engine_threads())
+        packed = snapshot / PACK_DIRECTORY_NAME / "diarizer.bin"
+        self._embedder, self._silence, self._engine = load_packed(packed, partial(pack, snapshot), partial(_open, dll))
         sizes = OFFLINE if finished else _live_sizes(self._engine)
         self._stream = DiarizerStream(snapshot, self._model_step, finished, sizes)
         _logger.info("[load diarizer cpu] %s in %.2fs, %d rows a step", dll.stem, time.monotonic() - started_at, sizes["chunk_length"])
+
+
+def _open(dll: Path, packed: Path) -> "tuple[np.ndarray, np.ndarray, _Engine]":
+    # Copies: a file that is still mapped can't be deleted.
+    embedder, silence = (
+        np.array(read_pack(packed)[name].view(np.float32).reshape(shape))
+        for name, shape in (("embedder", (_WIDTH, -1)), ("silence", (1, _WIDTH)))
+    )
+    return embedder, silence, _Engine(dll, packed, engine_threads())
 
 
 def _live_sizes(engine: "_Engine") -> dict[str, int]:

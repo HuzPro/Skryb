@@ -130,7 +130,28 @@ def test_an_import_finds_the_downloaded_pytorch_and_a_library_a_newer_skryb_was_
     assert sorted(sys.path) == sorted([str(libraries), str(brought)])
 
 
-def test_the_finished_download_is_used_without_a_restart(tmp_path: Path) -> None:
+def test_a_pytorch_that_was_installed_for_this_card_is_used_and_an_earlier_download_goes(installed: set[str], tmp_path: Path) -> None:
+    _downloaded(tmp_path, "amd_rocm")
+    installed.add(_RX_9070.device_name)
+
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+    delete_unneeded_pytorch(tmp_path, _RX_9070, needed=True)
+
+    assert str(tmp_path / "pytorch" / "amd_rocm") not in sys.path
+    assert _kinds_left(tmp_path) == []
+
+
+def test_one_that_is_in_use_stays_until_the_next_start(installed: set[str], tmp_path: Path) -> None:
+    _downloaded(tmp_path, "amd_rocm", "nvidia_cuda")
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+    installed.add(_RX_9070.device_name)  # it counts as installed from here on
+
+    delete_unneeded_pytorch(tmp_path, _RX_9070, needed=False)
+
+    assert _kinds_left(tmp_path) == ["amd_rocm"]
+
+
+def test_the_finished_download_is_used_without_a_restart(installed: set[str], tmp_path: Path) -> None:
     _downloaded(tmp_path, "amd_rocm")
     job = pytorch_job(tmp_path, _RX_9070, MagicMock())
     assert job is not None
@@ -148,7 +169,9 @@ def test_the_finished_download_is_used_without_a_restart(tmp_path: Path) -> None
     (_NO_CARD, True, ["amd_rocm", "downloads", "nvidia_cuda"]),  # the card is out for now
     (None, True, ["amd_rocm", "downloads", "nvidia_cuda"]),
 ])
-def test_what_no_model_and_no_card_needs_is_deleted(tmp_path: Path, card: HardwareProfile | None, needed: bool, left: list[str]) -> None:
+def test_what_no_model_and_no_card_needs_is_deleted(
+    installed: set[str], tmp_path: Path, card: HardwareProfile | None, needed: bool, left: list[str],
+) -> None:
     _downloaded(tmp_path, "amd_rocm", "nvidia_cuda")
     (tmp_path / "pytorch" / "downloads").mkdir()  # one that was paused
 
@@ -158,7 +181,7 @@ def test_what_no_model_and_no_card_needs_is_deleted(tmp_path: Path, card: Hardwa
     assert [folder.name for folder in tmp_path.iterdir()] == (["pytorch"] if left else [])
 
 
-def test_a_pc_that_never_downloaded_it_has_nothing_to_delete(tmp_path: Path) -> None:
+def test_a_pc_that_never_downloaded_it_has_nothing_to_delete(installed: set[str], tmp_path: Path) -> None:
     delete_unneeded_pytorch(tmp_path, _RX_9070, needed=False)
     delete_unneeded_pytorch(tmp_path, _RX_9070, needed=True)
 

@@ -53,7 +53,6 @@ def checked_card(after: HipRuntime | None = None) -> HardwareProfile | None:
     """
     if sys.platform != "win32":
         return None
-    hide_cards(False)
     runtimes: list[HipRuntime | None] = [*hip_runtimes()]
     left = runtimes[runtimes.index(after) + 1:] if after in runtimes else runtimes or [None]
     card, trouble = None, None
@@ -69,13 +68,16 @@ def checked_card(after: HipRuntime | None = None) -> HardwareProfile | None:
 
 def _trial(runtime: HipRuntime | None) -> tuple[HardwareProfile | None, str | None]:
     """The card that shows up with *runtime*, and what went wrong on it."""
-    said, ended = _run(_child_command(runtime), os.environ)
+    # A list that Skryb made isn't for the trial, but this process keeps it: Skryb.exe may be loading a model with it.
+    environment = {name: value for name, value in os.environ.items() if not value.endswith(_OURS)}
+    said, ended = _run(_child_command(runtime), environment)
     if _STARTED not in said:
         _logger.warning("Could not try the graphics card in a process of its own: %s", " ".join(said))
+        hide_cards(False)
         return native_card(runtime), None
     card = next((HardwareProfile(**json.loads(line)) for line in said if line.startswith("{")), None)
     if card is not None and _needs_a_new_process(card):
-        said, ended = _run(_child_command(runtime), {**os.environ, "HIP_VISIBLE_DEVICES": card.hip_device})
+        said, ended = _run(_child_command(runtime), {**environment, "HIP_VISIBLE_DEVICES": card.hip_device})
     if _PASSED in said:
         return card, None
     trouble = _WRONG if _WRONG in said else "stopped responding" if ended is None else "crashed"
@@ -103,12 +105,15 @@ def use_card(hardware: HardwareProfile | None) -> None:
     """Settle which card this whole process sees, PyTorch included, and whose copy of AMD's runtime it uses.
 
     Windows gives every later caller the copy that is loaded first, and that one reads its list of cards only once.
+    Skryb.exe may be loading a model right now, so a list that names this card already isn't taken away even for a moment.
     """
-    hide_cards(hardware is not None and hardware.problem is not None)
+    this_card = None if hardware is None or hardware.hip_device is None else hardware.hip_device + _OURS
+    if this_card is None or os.environ.get("HIP_VISIBLE_DEVICES") != this_card:
+        hide_cards(hardware is not None and hardware.problem is not None)
     if hardware is None or hardware.hip_runtime is None:
         return
-    if hardware.hip_device is not None and "HIP_VISIBLE_DEVICES" not in os.environ:
-        _tell_libraries("HIP_VISIBLE_DEVICES", hardware.hip_device + _OURS)
+    if this_card is not None and "HIP_VISIBLE_DEVICES" not in os.environ:
+        _tell_libraries("HIP_VISIBLE_DEVICES", this_card)
     _amds_runtime(hardware.hip_runtime)
     _logger.info("AMD's runtime: the %s one, card %s", hardware.hip_runtime, hardware.hip_device)
 
@@ -240,7 +245,7 @@ def _is_built_in(hip: Any, device: int) -> bool:
 def _name_and_chip(hip: Any, device: int) -> tuple[str, str]:
     properties = ctypes.create_string_buffer(4096)  # hipDeviceProp_tR0600: name[256] first, gcnArchName inside
     hip.hipGetDevicePropertiesR0600(properties, device)
-    chip = properties.raw[properties.raw.find(b"gfx"):].split(b"\0")[0]
+    chip = properties.raw[properties.raw.find(b"gfx"):].split(b"\0")[0].split(b":")[0]  # an RX 5700 is "gfx1010:xnack-"
     return properties.value.decode(errors="replace"), chip.decode(errors="replace")
 
 

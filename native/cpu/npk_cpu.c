@@ -43,19 +43,18 @@ typedef struct {
 } Pk;
 #define PK(p) ((Pk*)(p))
 
-static Lin linear(Pool* p, int layer, const char* name) {
+static Lin linear(Pool* p, int layer, const char* name, int outputs, int inputs) {
     char full[64], pre[48];
     if (layer < 0) snprintf(pre, 48, "%s", name); else snprintf(pre, 48, "L%d.%s", layer, name);
-    Lin l;
-    uint64_t q = 0, s = 0;
-    snprintf(full, 64, "%s.q", pre), l.q = (const int8_t*)find(p, full, &q);
-    snprintf(full, 64, "%s.q4", pre), l.q4 = l.q ? NULL : (const uint8_t*)need(p, full, &q), q *= l.q ? 1 : 2;
+    Lin l = {.blocks = outputs / 64, .groups = inputs / 4};
+    const uint64_t weights = (uint64_t)outputs * inputs, floats = (uint64_t)outputs * 4;
+    snprintf(full, 64, "%s.q", pre), l.q = (const int8_t*)may_have(p, full, weights);
+    snprintf(full, 64, "%s.q4", pre), l.q4 = l.q ? NULL : (const uint8_t*)need(p, full, weights / 2);
     l.small = NO_VNNI && l.q4;
-    snprintf(full, 64, l.small ? "%s.lut15" : "%s.lut", pre), l.lut = l.q ? NULL : (const int8_t*)need(p, full, NULL);
-    snprintf(full, 64, l.small ? "%s.s15" : "%s.s", pre), l.s = (const float*)need(p, full, &s);
-    snprintf(full, 64, l.small ? "%s.z15" : "%s.z", pre), l.z = (const float*)need(p, full, NULL);
-    snprintf(full, 64, "%s.b", pre), l.b = (const float*)need(p, full, NULL);
-    l.blocks = (int)(s / 256), l.groups = s ? (int)(q / (s / 4) / 4) : 0;
+    snprintf(full, 64, l.small ? "%s.lut15" : "%s.lut", pre), l.lut = l.q ? NULL : (const int8_t*)need(p, full, floats);
+    snprintf(full, 64, l.small ? "%s.s15" : "%s.s", pre), l.s = (const float*)need(p, full, floats);
+    snprintf(full, 64, l.small ? "%s.z15" : "%s.z", pre), l.z = (const float*)need(p, full, floats);
+    snprintf(full, 64, "%s.b", pre), l.b = (const float*)need(p, full, floats);
     return l;
 }
 
@@ -512,23 +511,25 @@ EXPORT Pk* pk_open(const wchar_t* path, int threads) {
     Pk* p = (Pk*)calloc(1, sizeof(Pk));
     if (!p) return NULL;
     if (!map_weights((Pool*)p, path)) return pk_close(p), NULL;
-    p->c0w = tensor((Pool*)p, -1, "sub.conv0.w"), p->c0b = tensor((Pool*)p, -1, "sub.conv0.b");
-    p->d1w = tensor((Pool*)p, -1, "sub.dw1.w"), p->d1b = tensor((Pool*)p, -1, "sub.dw1.b");
-    p->d2w = tensor((Pool*)p, -1, "sub.dw2.w"), p->d2b = tensor((Pool*)p, -1, "sub.dw2.b");
-    p->pw1 = linear((Pool*)p, -1, "sub.pw1"), p->pw2 = linear((Pool*)p, -1, "sub.pw2"), p->subout = linear((Pool*)p, -1, "sub.out");
+    p->c0w = tensor((Pool*)p, -1, "sub.conv0.w", 9 * 256), p->c0b = tensor((Pool*)p, -1, "sub.conv0.b", 256);
+    p->d1w = tensor((Pool*)p, -1, "sub.dw1.w", 9 * 256), p->d1b = tensor((Pool*)p, -1, "sub.dw1.b", 256);
+    p->d2w = tensor((Pool*)p, -1, "sub.dw2.w", 9 * 256), p->d2b = tensor((Pool*)p, -1, "sub.dw2.b", 256);
+    p->pw1 = linear((Pool*)p, -1, "sub.pw1", 256, 256), p->pw2 = linear((Pool*)p, -1, "sub.pw2", 256, 256), p->subout = linear((Pool*)p, -1, "sub.out", D, 4096);
     for (int i = 0; i < LAYERS; i++) {
         Layer* l = &p->L[i];
-        l->ln_ff1.w = tensor((Pool*)p, i, "ff1.ln.w"), l->ln_ff1.b = tensor((Pool*)p, i, "ff1.ln.b");
-        l->ln_att.w = tensor((Pool*)p, i, "ln_att.w"), l->ln_att.b = tensor((Pool*)p, i, "ln_att.b");
-        l->ln_conv.w = tensor((Pool*)p, i, "ln_conv.w"), l->ln_conv.b = tensor((Pool*)p, i, "ln_conv.b");
-        l->ln_ff2.w = tensor((Pool*)p, i, "ff2.ln.w"), l->ln_ff2.b = tensor((Pool*)p, i, "ff2.ln.b");
-        l->ln_out.w = tensor((Pool*)p, i, "ln_out.w"), l->ln_out.b = tensor((Pool*)p, i, "ln_out.b");
-        l->ff1a = linear((Pool*)p, i, "ff1.w1"), l->ff1b = linear((Pool*)p, i, "ff1.w2"), l->ff2a = linear((Pool*)p, i, "ff2.w1"), l->ff2b = linear((Pool*)p, i, "ff2.w2");
-        l->qkv = linear((Pool*)p, i, "qkv"), l->pos = linear((Pool*)p, i, "pos"), l->out = linear((Pool*)p, i, "out");
-        l->pw1 = linear((Pool*)p, i, "pw1"), l->pw2 = linear((Pool*)p, i, "pw2");
-        l->u = tensor((Pool*)p, i, "u"), l->v = tensor((Pool*)p, i, "v"), l->dw = tensor((Pool*)p, i, "dw.w"), l->dwb = tensor((Pool*)p, i, "dw.b");
+        l->ln_ff1.w = tensor((Pool*)p, i, "ff1.ln.w", D), l->ln_ff1.b = tensor((Pool*)p, i, "ff1.ln.b", D);
+        l->ln_att.w = tensor((Pool*)p, i, "ln_att.w", D), l->ln_att.b = tensor((Pool*)p, i, "ln_att.b", D);
+        l->ln_conv.w = tensor((Pool*)p, i, "ln_conv.w", D), l->ln_conv.b = tensor((Pool*)p, i, "ln_conv.b", D);
+        l->ln_ff2.w = tensor((Pool*)p, i, "ff2.ln.w", D), l->ln_ff2.b = tensor((Pool*)p, i, "ff2.ln.b", D);
+        l->ln_out.w = tensor((Pool*)p, i, "ln_out.w", D), l->ln_out.b = tensor((Pool*)p, i, "ln_out.b", D);
+        l->ff1a = linear((Pool*)p, i, "ff1.w1", FF, D), l->ff1b = linear((Pool*)p, i, "ff1.w2", D, FF);
+        l->ff2a = linear((Pool*)p, i, "ff2.w1", FF, D), l->ff2b = linear((Pool*)p, i, "ff2.w2", D, FF);
+        l->qkv = linear((Pool*)p, i, "qkv", 3 * D, D), l->pos = linear((Pool*)p, i, "pos", D, D), l->out = linear((Pool*)p, i, "out", D, D);
+        l->pw1 = linear((Pool*)p, i, "pw1", 2 * D, D), l->pw2 = linear((Pool*)p, i, "pw2", D, D);
+        l->u = tensor((Pool*)p, i, "u", D), l->v = tensor((Pool*)p, i, "v", D), l->dw = tensor((Pool*)p, i, "dw.w", 9 * D), l->dwb = tensor((Pool*)p, i, "dw.b", D);
     }
-    if (p->incomplete || !adds_up(&p->L[0].ff1a)) return pk_close(p), NULL;
+    if (p->incomplete) return pk_close(p), damaged();
+    if (!adds_up(&p->L[0].ff1a)) return pk_close(p), NULL;
     start_threads((Pool*)p, threads);
     const size_t sub = ((size_t)(4 * SUB + 3) * 65 * 256 + (size_t)(2 * SUB + 1) * 33 * 256 + 48 * 256 + 4096 + 64) * 4 + 32 * 256;
     for (int i = 0; i < p->threads; i++) { /* not with alloc, which would leave the threads and the file behind */

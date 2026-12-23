@@ -63,7 +63,7 @@ from skryb.recording.audio_segment import AudioSegment  # noqa: E402
 from skryb.transcription.driver_hardware_detector import native_card  # noqa: E402
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir  # noqa: E402
 from skryb.transcription.model_info import get_model_info  # noqa: E402
-from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, rocm_runtime_dir  # noqa: E402
+from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, open_native_engine  # noqa: E402
 from skryb.transcription.native_jais_asr_adapter import NativeJaisAsrAdapter  # noqa: E402
 from skryb.transcription.native_parakeet_adapter import NativeParakeetAdapter  # noqa: E402
 from skryb.transcription.native_qwen3_asr_adapter import NativeQwen3AsrAdapter  # noqa: E402
@@ -339,8 +339,6 @@ def _file_fingerprint(path: Path) -> str:
 def self_check(bench: Bench) -> None:
     """What Skryb does before it trusts a card: each engine compares its answers with the processor's, and only then says
     that this model isn't there."""
-    if hip := rocm_runtime_dir():
-        os.add_dll_directory(str(hip))
     one_tensor = (ctypes.c_char_p * 1)(b"none"), (ctypes.c_uint64 * 1)(0), 1, 1
     for name, load, model in (("qasr", "qasr_load", ()), ("npk", "npk_load", ()), ("nd", "nd_load", one_tensor)):
         if bench.library(name).exists():
@@ -349,7 +347,7 @@ def self_check(bench: Bench) -> None:
 
 def _check_one(bench: Bench, name: str, load: str, model: tuple) -> None:
     started, why = time.monotonic(), ctypes.create_string_buffer(1024)
-    ctypes.CDLL(str(bench.library(name)))[load](b"no model", *model, why, len(why))
+    open_native_engine(bench.library(name))[load](b"no model", *model, why, len(why))
     said = why.value.decode(errors="replace")
     bench.note(checked=name, passed=said.startswith("cannot open"), said=said, seconds=round(time.monotonic() - started, 1))
 

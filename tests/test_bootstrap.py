@@ -744,6 +744,7 @@ class TestLicenceGateAtStartupLoad:
             lambda model_info, paths: engine,
         )
         monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: True)
         config = FakeConfig(
             {"transcription.model_size": "nemotron-speech-streaming-en-0.6b"},
         )
@@ -1200,6 +1201,19 @@ class TestTextWhileYouTalkOnACardThatCannot:
             )
 
 
+    def test_on_a_card_that_came_after_skryb_was_installed_it_says_which_model_brings_what_is_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(bootstrap, "_build_streaming_engine_for", lambda *_args: pytest.fail("it loaded"))
+        monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: False)
+        card = HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89")
+
+        with pytest.raises(ConfigurationError, match="Download Nemotron Streaming on the Model page"):
+            _load_streaming_engine(
+                FakeConfig({"transcription.model_size": "parakeet-ultra"}), SimpleNamespace(models_dir=tmp_path),
+                FakeHardwareDetector(card), _ALLOW_ALL_LICENCES, MagicMock(spec=SessionDiagnostics),
+            )
+
+
 class TestThePytorchAModelBroughtAlong:
     @pytest.mark.parametrize(("mode", "model", "kept"), [
         ("batch", "nvidia--nemotron-speech-streaming-en-0.6b", True),
@@ -1207,7 +1221,8 @@ class TestThePytorchAModelBroughtAlong:
         ("batch", "moondream--parakeet-ultra", False),
         ("streaming", "moondream--parakeet-ultra", True),  # which runs on it while it writes along
     ])
-    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, tmp_path, mode, model, kept):
+    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, monkeypatch, tmp_path, mode, model, kept):
+        monkeypatch.setattr("skryb.transcription.pytorch_files.pytorch_runs_on", lambda _hardware: False)  # the installed one
         pytorch = tmp_path / "pytorch" / "amd_rocm"
         pytorch.mkdir(parents=True)
         (tmp_path / f"models--{model}").mkdir()
@@ -1785,6 +1800,33 @@ class TestAppAwareOutputChain:
         assert hooks.last_dictation.paste() is True
         assert windows.clipboard.set_text.call_args == call("Meeting moved to Thursday. ")
         assert len(failures) == 1
+
+    @pytest.mark.parametrize("live", [True, False], ids=["live text", "copying the last dictation"])
+    def test_a_clipboard_that_stays_busy_is_told_for_live_text_and_copying_too_once_the_window_thread_finds_out(
+        self, windows: SimpleNamespace, live: bool,
+    ) -> None:
+        told: list[str] = []
+        wake_up: list[Callable[[], None]] = []
+        window_thread = TkGuiThreadDispatcher(
+            SimpleNamespace(wake=lambda: None, pump_once=lambda _wait: False, set_wake_callback=wake_up.append),
+        )
+        hooks = replace(self._hooks([]), on_clipboard_failed=lambda error: told.append(str(error)))
+        windows.clipboard.set_text.side_effect = ClipboardWriteError("Another app is using the clipboard.")
+
+        output = _build_output(
+            OutputMode.DIRECT_PASTE, window_thread,
+            pipeline_mode=PipelineMode.STREAMING if live else PipelineMode.BATCH, hooks=hooks,
+        )
+        if live:
+            output.output("Zoë, the figures")
+        else:
+            hooks.last_dictation.remember("Zoë, the figures are in cell B12. ")
+            hooks.last_dictation.copy()
+        assert told == []
+        wake_up[0]()
+
+        assert told == ["Another app is using the clipboard."]
+        windows.keys.send_paste.assert_not_called()
 
     def test_clipboard_only_and_streaming_never_ask_about_text_fields(self, windows: SimpleNamespace) -> None:
         hooks = self._hooks([])
