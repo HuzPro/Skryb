@@ -657,7 +657,10 @@ export function MeetingModels({ overview, compact = false }: { overview: Meeting
         <div>
           <h2 className="text-[13.5px] font-medium">{overview.models_ready ? "Meeting models" : "Meetings need these models"}</h2>
           <p className="mt-0.5 max-w-[560px] text-[12.5px] text-muted-foreground">
-            One tells people apart and the others write down what they say. They all run on this PC.
+            {overview.models.some((model) => model.label === "Speaker labels")
+              ? "One tells people apart and the others write down what they say."
+              : "They write down what people say."}{" "}
+            They all run on this PC.
           </p>
         </div>
         {allInstalled ? null : (
