@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 LAYER_NORM_EPS = 1e-5
+_ROWS_AT_A_TIME = 1024
 
 
 class Safetensors:
@@ -37,15 +38,17 @@ class Safetensors:
         start, end = info["data_offsets"]
         return self._data[start:end].view(np.uint16).reshape(info["shape"])
 
-    def __getitem__(self, name: str) -> np.ndarray:
+    def rows(self, name: str, start: int, stop: int) -> np.ndarray:
+        """Rows *start* to *stop* as float32."""
         info = self.header[name]
-        start, end = info["data_offsets"]
-        raw = self._data[start:end]
         if info["dtype"] == "BF16":
-            values = (raw.view(np.uint16).astype(np.uint32) << 16).view(np.float32)
-        else:
-            values = raw.view({"F32": np.float32, "F16": np.float16}[info["dtype"]]).astype(np.float32)
-        return values.reshape(info["shape"])
+            return widen_bf16(self.bf16_rows(name)[start:stop])
+        first, end = info["data_offsets"]
+        kind = {"F32": np.float32, "F16": np.float16}[info["dtype"]]
+        return self._data[first:end].view(kind).reshape(info["shape"])[start:stop].astype(np.float32)
+
+    def __getitem__(self, name: str) -> np.ndarray:
+        return self.rows(name, 0, self.shape(name)[0])
 
 
 class ShardedSafetensors:
@@ -60,6 +63,9 @@ class ShardedSafetensors:
 
     def bf16_rows(self, name: str) -> np.ndarray:
         return self._where[name].bf16_rows(name)
+
+    def rows(self, name: str, start: int, stop: int) -> np.ndarray:
+        return self._where[name].rows(name, start, stop)
 
     def __getitem__(self, name: str) -> np.ndarray:
         return self._where[name][name]
@@ -90,10 +96,17 @@ def opset(openvino: object) -> object:
     return importlib.import_module(f"{openvino.__name__}.opset13")
 
 
-def _int8_rows(weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    scale = np.abs(weight).max(axis=1, keepdims=True) / 127
-    scale = np.where(scale == 0, 1, scale).astype(np.float32)
-    return np.clip(np.round(weight / scale), -127, 127).astype(np.int8), scale
+def _int8_rows(weights: "Safetensors | ShardedSafetensors", name: str) -> tuple[np.ndarray, np.ndarray]:
+    """A matrix as int8 with one scale per row, a block at a time: whole, Qwen's word table takes 3.5 GB to widen."""
+    rows, columns = weights.shape(name)
+    q, scales = np.empty((rows, columns), np.int8), np.empty((rows, 1), np.float32)
+    for at in range(0, rows, _ROWS_AT_A_TIME):
+        weight = weights.rows(name, at, at + _ROWS_AT_A_TIME)
+        scale = np.abs(weight).max(axis=1, keepdims=True) / 127
+        scale = np.where(scale == 0, 1, scale).astype(np.float32)
+        block = slice(at, at + _ROWS_AT_A_TIME)
+        q[block], scales[block] = np.clip(np.round(weight / scale), -127, 127), scale
+    return q, scales
 
 
 class Graph:
@@ -108,7 +121,7 @@ class Graph:
         return self.ops.constant(value)
 
     def int8_linear(self, x: object, name: str) -> object:
-        q, scale = _int8_rows(self.weights[name])
+        q, scale = _int8_rows(self.weights, name)
         w = self.ops.multiply(self.ops.convert(self.const(q), self.ov.Type.f32), self.const(scale))
         return self.ops.matmul(x, w, transpose_a=False, transpose_b=True)
 
