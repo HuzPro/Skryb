@@ -5,21 +5,18 @@ from skryb.transcription.result import TranscriptionResult
 
 
 class PlaceholderEngine(TranscriptionEngine):
-    """Inert engine returned while the real engine is being constructed.
+    """Stands in where no engine is loaded.
 
     Bootstrap moves the real engine load off the main thread so the
     tray comes up immediately. The use case still needs a non-None
     ``TranscriptionEngine`` reference at construction time - this is
-    that reference. The use case also blocks recording attempts while
-    the state machine is in ``LOADING``, so ``transcribe`` should
-    never actually be invoked; raising rather than returning empty
-    output makes any future bug here loud instead of silent.
+    that reference. A recording made meanwhile waits for the real one, so
+    ``transcribe`` is only reached when that failed to load, or with live
+    text on, whose own engine leaves this slot empty.
     """
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
-        raise TranscriptionError(
-            "The model is still loading. Try again in a moment."
-        )
+        raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
 
     def load_model(self) -> None:
         return None

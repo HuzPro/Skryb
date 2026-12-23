@@ -1054,6 +1054,7 @@ def _load_engine_and_attach(
     then flips ``LOADING → IDLE``. Failures publish
     :class:`EngineLoadFailedEvent` and recover to ``IDLE`` (via ``ERROR``)
     so the app stays swappable - see :func:`_recover_from_failed_load`.
+    A recording that began meanwhile goes on either way.
     Exceptions never escape - daemon threads silently drop them.
 
     A settings swap that finishes first has already ended ``LOADING`` with
@@ -1099,11 +1100,11 @@ def _load_and_attach_startup_engine(
         preload,
     )
     with _ENGINE_INSTALL:
-        if state_machine.state is not AppState.LOADING:
+        if not state_machine.is_loading():
             installer.discard()
             return False
         installer(use_case)
-        state_machine.transition_to(AppState.IDLE)
+        state_machine.end_loading()
     return True
 
 
@@ -1114,7 +1115,7 @@ def _recover_unless_replaced(
     event_bus: EventBus,
 ) -> None:
     with _ENGINE_INSTALL:
-        if state_machine.state is AppState.LOADING:
+        if state_machine.is_loading():
             _recover_from_failed_load(exc, config, state_machine, event_bus)
             return
     _logger.warning("The startup engine failed after a settings change replaced it: %s", exc)
@@ -1133,8 +1134,7 @@ def _ending_startup_load(
     def install(use_case: object) -> None:
         with _ENGINE_INSTALL:
             installer(use_case)
-            if state_machine.state is AppState.LOADING:
-                state_machine.transition_to(AppState.IDLE)
+            state_machine.end_loading()
 
     return install
 
@@ -1169,8 +1169,7 @@ def _recover_from_failed_load(
             error=str(exc),
         )
     )
-    state_machine.transition_to(AppState.ERROR)
-    state_machine.transition_to(AppState.IDLE)
+    state_machine.end_loading(failed=True)
 
 
 def _spawn_engine_load_thread(
@@ -1949,7 +1948,7 @@ def build_app(
     model_name = config.get("transcription.model_size")
     _logger.info(
         "Tray online. Loading '%s' in the background. "
-        "Dictation shortcuts %s will queue until ready.",
+        "Dictation shortcuts %s record already.",
         model_name, _describe_dictation_shortcuts(config),
     )
 

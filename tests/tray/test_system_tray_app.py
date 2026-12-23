@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from skryb.core import host_bridge
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     MicrophoneConnectedEvent,
@@ -15,6 +16,7 @@ from skryb.core.events import (
     StateChangedEvent,
     TranscriptionFailedEvent,
 )
+from skryb.core.host_bridge import EarlyHotkeyHandoff
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.tray.app import SystemTrayApp, format_duration
 
@@ -567,6 +569,27 @@ class TestEngineLoadFailureNotification:
         app.run()
 
         icon.update_state.assert_called_with(AppState.IDLE, "Ready")
+
+
+class TestAShortcutPressedWhileSkrybWasStillBooting:
+    @pytest.mark.parametrize(("presses", "ends", "starts"), [
+        pytest.param(1, 0, 1, id="pressed once, or still held"),
+        pytest.param(2, 1, 1, id="pressed three times"),
+        pytest.param(1, 1, 0, id="held and let go, or pressed twice"),
+        pytest.param(0, 0, 0, id="never pressed"),
+    ])
+    def test_starts_one_recording_unless_it_is_already_over(self, presses, ends, starts, monkeypatch):
+        monkeypatch.setattr(
+            host_bridge, "handoff_early_hotkey", lambda: EarlyHotkeyHandoff(True, presses, ends, False),
+        )
+        icon = MagicMock()
+        icon.run.side_effect = lambda setup: setup(icon)
+        app = _build_app(tray_factory=lambda **_kwargs: icon)
+
+        app.run()
+
+        assert app._use_case.on_hotkey_activated.call_count == starts
+        app._use_case.on_hotkey_deactivated.assert_not_called()
 
 
 class TestErrorIconStickiness:

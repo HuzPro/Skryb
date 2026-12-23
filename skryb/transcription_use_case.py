@@ -154,12 +154,10 @@ class RecordAndTranscribeUseCase:
         # A retry from history runs beside live dictation, and a meeting can
         # share the model; one model must never decode two recordings at once.
         self.engine_turns = engine_turns or EngineTurns()
-        # Latched signal: did the user press the hotkey while the
-        # engine was still loading? On ``LOADING → IDLE`` we replay
-        # exactly one activation so the user's first hotkey is honoured
-        # rather than swallowed. Multiple presses during LOADING
-        # coalesce to a single replay - the user's intent is "start
-        # the moment you're ready", not "start N times".
+        # Live text can't start before its model is there. A press that
+        # comes earlier is replayed on ``LOADING → IDLE``, once however
+        # often it came: the user's intent is "start the moment you're
+        # ready", not "start N times".
         self._queued_activation = False
         # ``threading.Timer`` is one-shot: scheduled at recording start
         # to enforce the duration cap, cancelled when the user stops
@@ -311,6 +309,7 @@ class RecordAndTranscribeUseCase:
         return self._read(self._prepare_audio(audio))
 
     def _read(self, heard: AudioSegment, so_far: TextSoFar | None = None) -> TranscriptionResult:
+        self._state_machine.wait_until_loaded()
         with self.engine_turns.dictation():
             try:
                 return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
@@ -413,13 +412,13 @@ class RecordAndTranscribeUseCase:
     def _handle_activate(self) -> None:
         with self._action_lock:
             state = self._state_machine.state
-            if state == AppState.LOADING:
+            if state == AppState.LOADING and self._is_streaming_mode():
                 self._queued_activation = True
-                _logger.info("Hotkey queued - engine still loading.")
+                _logger.info("Hotkey queued - the live text model is still loading.")
                 return
             if self._opening is not None:
                 self._give_up_on_sound()
-            elif state == AppState.IDLE:
+            elif state in (AppState.IDLE, AppState.LOADING):
                 self._begin_capture()
             elif state == AppState.RECORDING:
                 self._end_capture()
@@ -522,10 +521,6 @@ class RecordAndTranscribeUseCase:
         return self._engine
 
     def set_engine(self, engine: TranscriptionEngine) -> None:
-        # Permit ``LOADING`` so bootstrap can attach the real engine to
-        # the placeholder that the use case was constructed with on a
-        # background thread, before the state machine flips to
-        # ``IDLE``.
         self._require_swappable_state()
         # Under the engine lock, so a wake or a history retry still
         # decoding finishes before its engine is disposed.
@@ -556,7 +551,9 @@ class RecordAndTranscribeUseCase:
             old_engine.dispose()
 
     def _require_swappable_state(self) -> None:
-        if self._opening is not None or self._state_machine.state not in {AppState.IDLE, AppState.LOADING}:
+        if self._state_machine.is_loading():
+            return  # a recording begun before the first model was there waits for the engine
+        if self._opening is not None or self._state_machine.state is not AppState.IDLE:
             raise EngineSwapError("Can only swap engine when idle or loading")
 
     def set_output(self, output: TextOutputHandler) -> None:
@@ -916,7 +913,7 @@ class RecordAndTranscribeUseCase:
         ))
 
     def _may_hold_words(self, audio: AudioSegment) -> bool:
-        if isinstance(self._engine, PlaceholderEngine):
+        if isinstance(self._engine, PlaceholderEngine) and not self._state_machine.is_loading():
             return False  # with live text on, no other model is loaded to try it with
         return audio.duration_seconds >= _KEEP_SECONDS and not has_no_sound(audio)
 

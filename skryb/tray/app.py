@@ -216,14 +216,10 @@ class SystemTrayApp:
     def _replay_early_host_input(self, handoff: object) -> None:
         activations = getattr(handoff, "dictate_activations", 0)
         deactivations = getattr(handoff, "dictate_deactivations", 0)
-        # If the user pressed (or pressed & released) their dictation shortcut while Skryb
-        # was still booting, replay the net activation so recording queues or starts at once.
+        # A dictation shortcut pressed while Skryb was still booting starts a recording now,
+        # unless it was let go, or pressed again, before anybody could listen.
         if activations > deactivations:
             self._use_case.on_hotkey_activated()
-        elif activations > 0 and activations == deactivations:
-            # Pressed and released a toggle/hold shortcut before Python finished booting.
-            self._use_case.on_hotkey_activated()
-            self._use_case.on_hotkey_deactivated()
         if getattr(handoff, "open_settings_requested", False):
             self._handle_settings_clicked()
 

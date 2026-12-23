@@ -476,6 +476,43 @@ class TestLoadEngineAndAttach:
         )
 
 
+class TestAStartupLoadThatEndsDuringARecording:
+    """The recording began before the model was there, and goes on whatever becomes of the model."""
+
+    def _load(self, engine: MagicMock) -> tuple[AppStateMachine, MagicMock, list[str]]:
+        bus = SimpleEventBus()
+        state_machine = AppStateMachine(bus, initial_state=AppState.LOADING)
+        state_machine.transition_to(AppState.RECORDING)
+        use_case, failures = MagicMock(), []
+        bus.subscribe(EngineLoadFailedEvent, lambda event: failures.append(event.error))
+        with patch("skryb.bootstrap.create_engine_for_active_model", return_value=engine):
+            _load_engine_and_attach(
+                MagicMock(), MagicMock(), _REGISTRY, _HARDWARE, _ALLOW_ALL_LICENCES, _DIAGNOSTICS,
+                use_case=use_case, state_machine=state_machine, event_bus=bus,
+            )
+        return state_machine, use_case, failures
+
+    def test_the_engine_is_installed_for_it(self):
+        engine = MagicMock()
+
+        state_machine, use_case, failures = self._load(engine)
+
+        use_case.set_engine.assert_called_once_with(engine)
+        engine.dispose.assert_not_called()
+        assert (state_machine.state, state_machine.is_loading(), failures) == (AppState.RECORDING, False, [])
+
+    def test_a_failure_is_reported_at_once(self):
+        engine = MagicMock()
+        engine.load_model.side_effect = OSError(5, "Access is denied")
+
+        state_machine, use_case, failures = self._load(engine)
+
+        use_case.set_engine.assert_not_called()
+        assert (state_machine.state, state_machine.is_loading()) == (AppState.RECORDING, False)
+        [reason] = failures
+        assert "Access is denied" in reason
+
+
 class TestASettingsSwapDuringTheStartupLoad:
     """The NPU engine's first startup load takes minutes. An engine picked
     in settings meanwhile must go live at once, and the startup engine

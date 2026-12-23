@@ -62,6 +62,7 @@ def _build_use_case(
     initial_state: AppState = AppState.IDLE,
     max_recording_seconds: float = 600.0,
     warn_before_cap_seconds: float = 0.0,
+    live_text: bool = False,
 ):
     event_bus = SimpleEventBus()
     state_machine = AppStateMachine(event_bus, initial_state=initial_state)
@@ -78,6 +79,7 @@ def _build_use_case(
         diagnostics=MagicMock(spec=SessionDiagnostics),
         max_recording_seconds=lambda: max_recording_seconds,
         warn_before_cap_seconds=lambda: warn_before_cap_seconds,
+        is_streaming_mode=lambda: live_text,
     )
     return use_case, recorder, engine, output, event_bus, state_machine
 
@@ -521,10 +523,10 @@ class TestWakeAfterIdle:
 
 class TestLoadingStateBehaviour:
     """While the engine is loading on a background thread, the use case
-    holds a :class:`PlaceholderEngine` and must (a) accept the real
-    engine via ``set_engine`` and (b) ignore hotkey presses safely -
-    queueing one for replay so the user's "press hotkey the moment
-    the app starts" expectation works once the engine is ready.
+    holds a :class:`PlaceholderEngine` and must accept the real engine
+    via ``set_engine``. Live text can't start without its engine, so a
+    press that comes earlier waits for it. Without live text the press
+    records at once: ``tests/test_recording_while_the_model_loads.py``.
     """
 
     def test_should_allow_set_engine_during_loading(self):
@@ -537,11 +539,9 @@ class TestLoadingStateBehaviour:
 
         old_engine.dispose.assert_called_once()
 
-    def test_should_not_start_recording_when_hotkey_pressed_during_loading(
-        self,
-    ):
+    def test_live_text_does_not_start_before_its_model_is_there(self):
         use_case, recorder, _, _, _, state_machine = _build_use_case(
-            initial_state=AppState.LOADING,
+            initial_state=AppState.LOADING, live_text=True,
         )
 
         use_case.on_hotkey_activated()
@@ -549,9 +549,9 @@ class TestLoadingStateBehaviour:
         recorder.start_recording.assert_not_called()
         assert state_machine.state == AppState.LOADING
 
-    def test_should_replay_queued_hotkey_when_loading_completes(self):
+    def test_live_text_asked_for_too_early_starts_as_soon_as_its_model_is_there(self):
         use_case, recorder, _, _, _, state_machine = _build_use_case(
-            initial_state=AppState.LOADING,
+            initial_state=AppState.LOADING, live_text=True,
         )
         use_case.on_hotkey_activated()
 
@@ -572,9 +572,9 @@ class TestLoadingStateBehaviour:
         recorder.start_recording.assert_not_called()
         assert state_machine.state == AppState.IDLE
 
-    def test_should_coalesce_repeated_hotkey_presses_during_loading(self):
+    def test_live_text_asked_for_several_times_too_early_starts_once(self):
         use_case, recorder, _, _, _, state_machine = _build_use_case(
-            initial_state=AppState.LOADING,
+            initial_state=AppState.LOADING, live_text=True,
         )
 
         use_case.on_hotkey_activated()
@@ -1160,8 +1160,8 @@ class TestLockingThePcOrPuttingItToSleep:
         assert state_machine.state == AppState.IDLE
 
     @pytest.mark.parametrize("left", [SessionChange.LOCKED, SessionChange.ASLEEP])
-    def test_a_shortcut_pressed_while_the_model_loads_starts_no_recording_behind_the_lock_screen(self, left) -> None:
-        use_case, _, _, _, event_bus, state_machine = _build_use_case(initial_state=AppState.LOADING)
+    def test_live_text_asked_for_too_early_does_not_start_behind_the_lock_screen(self, left) -> None:
+        use_case, _, _, _, event_bus, state_machine = _build_use_case(initial_state=AppState.LOADING, live_text=True)
         use_case.on_hotkey_activated()
 
         event_bus.publish(SessionChangedEvent(change=left))

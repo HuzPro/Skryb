@@ -65,12 +65,12 @@ class HistoryPruner:
         self._disposed = False
 
     def start_when_ready(self, event_bus: EventBus) -> None:
-        """Prune for the first time once the app leaves ``LOADING``."""
+        """Prune for the first time once the model is there and nobody dictates."""
 
         def on_state_changed(event: DomainEvent) -> None:
             if not isinstance(event, StateChangedEvent):
                 return
-            if event.old_state != AppState.LOADING.value:
+            if event.new_state != AppState.IDLE.value:
                 return
             event_bus.unsubscribe(StateChangedEvent, on_state_changed)
             self.prune_now()

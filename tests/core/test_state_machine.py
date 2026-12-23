@@ -139,12 +139,59 @@ class TestAppStateMachineInvalidTransitions:
         with pytest.raises(ValueError):
             machine.transition_to(AppState.LOADING)
 
-    def test_should_reject_loading_to_recording(self):
+
+class TestARecordingBegunWhileTheFirstModelLoads:
+    def _recording(self) -> tuple[AppStateMachine, list[tuple[str, str]]]:
         bus = SimpleEventBus()
         machine = AppStateMachine(bus, initial_state=AppState.LOADING)
+        machine.transition_to(AppState.RECORDING)
+        changes: list[tuple[str, str]] = []
+        bus.subscribe(StateChangedEvent, lambda event: changes.append((event.old_state, event.new_state)))
+        return machine, changes
 
-        with pytest.raises(ValueError):
-            machine.transition_to(AppState.RECORDING)
+    @pytest.mark.parametrize("through", [[], [AppState.TRANSCRIBING], [AppState.ERROR]])
+    def test_goes_back_to_loading_when_it_ends_first(self, through: list[AppState]) -> None:
+        machine, _ = self._recording()
+
+        for state in [*through, AppState.IDLE]:
+            machine.transition_to(state)
+
+        assert machine.state is AppState.LOADING
+        assert machine.is_loading()
+        machine.end_loading()
+        assert machine.state is AppState.IDLE
+
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_goes_on_when_the_model_comes_or_fails_and_ends_ready(self, failed: bool) -> None:
+        machine, changes = self._recording()
+
+        machine.end_loading(failed=failed)
+
+        assert machine.state is AppState.RECORDING
+        assert not machine.is_loading()
+        assert changes == []
+        machine.transition_to(AppState.IDLE)
+        assert changes == [("recording", "idle")]
+
+
+class TestTheEndOfLoading:
+    @pytest.mark.parametrize(("failed", "steps"), [
+        (False, [("loading", "idle")]),
+        (True, [("loading", "error"), ("error", "idle")]),
+    ])
+    def test_a_failure_passes_through_the_error_state_so_nobody_takes_it_for_ready(
+        self, failed: bool, steps: list[tuple[str, str]],
+    ) -> None:
+        bus = SimpleEventBus()
+        machine = AppStateMachine(bus, initial_state=AppState.LOADING)
+        changes: list[tuple[str, str]] = []
+        bus.subscribe(StateChangedEvent, lambda event: changes.append((event.old_state, event.new_state)))
+
+        machine.end_loading(failed=failed)
+        machine.end_loading(failed=failed)
+
+        assert changes == steps
+        assert machine.state is AppState.IDLE
 
 
 class TestAppStateMachinePublishesEvents:

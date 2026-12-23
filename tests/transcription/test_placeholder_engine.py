@@ -38,7 +38,7 @@ class TestPlaceholderEngineBehaviour:
     def test_should_raise_when_transcribe_invoked(self) -> None:
         engine = PlaceholderEngine()
 
-        with pytest.raises(TranscriptionError, match="loading"):
+        with pytest.raises(TranscriptionError, match="isn't loaded"):
             engine.transcribe(_make_audio())
 
     def test_should_no_op_on_load_model(self) -> None:

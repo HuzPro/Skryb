@@ -68,6 +68,7 @@ class EventHub:
         self._clients: list[queue.Queue[SseEvent]] = []
         self._api: Snapshots | None = None
         self._engine: Json = {"loading": False, "ready": False, "error": None, "model": ""}
+        self._first_load = False
         self._downloads: dict[str, Json] = {}
         self._last_progress: dict[str, tuple[str, float]] = {}
         handlers: dict[type[DomainEvent], Callable[[DomainEvent], None]] = {
@@ -93,6 +94,7 @@ class EventHub:
         with self._lock:
             self._api = api
             self._engine = {"loading": loading, "ready": False, "error": None, "model": model}
+            self._first_load = loading
         self.publish("app", api.app_info())
 
     # -- clients -----------------------------------------------------------
@@ -150,8 +152,11 @@ class EventHub:
 
     def _on_state_changed(self, event: DomainEvent) -> None:
         assert isinstance(event, StateChangedEvent)
-        if event.old_state == AppState.LOADING.value and event.new_state == AppState.IDLE.value:
-            self._set_engine(loading=False, ready=True, error=None)
+        # The app is idle for the first time once its first model is there, or has failed and said so.
+        if self._first_load and event.new_state == AppState.IDLE.value:
+            self._first_load = False
+            if self._engine["error"] is None:
+                self._set_engine(loading=False, ready=True)
         self._publish_app()
 
     def _on_engine_event(self, event: DomainEvent) -> None:
