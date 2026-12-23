@@ -30,8 +30,8 @@ export function timeLeft({ state, minutes_left: minutes }: Download): string {
 
 /** How far a running or paused download has got. */
 export function downloadLine(download: Download): string {
-  const share = download.bytes_total ? download.bytes_done / download.bytes_total : 0;
-  const got = `${Math.round(share * 100)}% (${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)})`;
+  if (!download.bytes_total) return download.state === "paused" ? "Paused" : "Downloading"; // its size comes with the first piece
+  const got = `${Math.round((download.bytes_done / download.bytes_total) * 100)}% (${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)})`;
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 

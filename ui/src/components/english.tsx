@@ -54,7 +54,9 @@ export function englishStatusLine(status: TranslationStatus, on: boolean): strin
   if (status.error) return `${status.label} didn't start. ${status.error}`;
   if (download?.state === "failed") return `${status.label} didn't download. ${download.error}`;
   if (download && IN_FLIGHT.has(download.state)) {
-    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}, ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}${timeLeft(download)}.`;
+    if (download.state === "queued") return `${status.label} is waiting to download.`;
+    const got = download.bytes_total ? `, ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}` : "";
+    return `Downloading ${status.label}${got}${timeLeft(download)}.`;
   }
   if (!status.installed) return on ? `This needs ${status.label}, which is a ${status.display_size} download.` : `Turning this on downloads ${status.label}, ${status.display_size}.`;
   if (!status.device) return `${status.label} is ready, and loads when there's Arabic to translate.`;
