@@ -503,6 +503,7 @@ def _build_output(
     # decorator means the worker never touches Win32 directly.
     gui_output: TextOutputHandler = GuiThreadOutputDecorator(
         inner=inner, dispatcher=gui_dispatcher,
+        on_clipboard_failed=hooks.on_clipboard_failed if hooks is not None else None,
     )
     # Streaming pastes fragments: none is a dictation to repeat, and each
     # would read as a paste that the next one pushed out of place.
@@ -652,6 +653,7 @@ def _deliver_with_hooks(
         paste=delivery,
         copy=GuiThreadOutputDecorator(
             inner=ClipboardAdapter(writer=writer), dispatcher=gui_dispatcher,
+            on_clipboard_failed=hooks.on_clipboard_failed,
         ),
         erase=erase,
         paste_memory=_paste_memory,
@@ -1652,6 +1654,7 @@ def build_app(
         paste_method=functools.partial(_foreground_paste_method, config),
         has_paste_rule=functools.partial(_foreground_has_paste_rule, config),
         on_failed=functools.partial(_publish_delivery_failure, event_bus),
+        on_clipboard_failed=lambda error: notice.show(in_words(error), warning=True),
         on_pasted=lambda: event_bus.publish(TextPastedEvent()),
         reliable_paste=lambda: config.get("output.reliable_paste", False) is True,
         keep_out_of_clipboard_history=(

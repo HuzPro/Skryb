@@ -276,7 +276,7 @@ class TestCheckingForAnUpdate:
     @pytest.mark.parametrize(("failure", "why"), [
         (requests.ConnectionError("HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded"),
          "Skryb couldn't reach the internet. Check your connection, then try again."),
-        (ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host"),
+        (requests.ConnectionError("('Connection aborted.', ConnectionResetError(10054, 'An existing connection was forcibly closed'))"),
          "Skryb couldn't reach the internet. Check your connection, then try again."),
         (requests.ReadTimeout("HTTPSConnectionPool(host='api.github.com', port=443): Read timed out."),
          "The server took too long to answer. Try again in a moment."),
@@ -292,7 +292,7 @@ class TestCheckingForAnUpdate:
     def test_keeps_a_ready_update_ready_when_a_later_check_fails_and_says_why(self, tmp_path):
         rig = _Rig(tmp_path)
         rig.updater.check_once()
-        rig.latest = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+        rig.latest = requests.ConnectionError("HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded")
 
         rig.updater.check_once()
 

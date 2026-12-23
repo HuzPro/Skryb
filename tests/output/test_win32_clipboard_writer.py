@@ -179,6 +179,24 @@ class TestAFrozenAppCopiedLast:
             _CF_UNICODETEXT: "Tell Zoë the figures are in cell B12 🙂\0".encode("utf-16-le"),
         }
 
+    def test_when_it_never_lets_go_the_error_says_what_happened_and_what_to_do(
+        self, fake_clipboard: _FakeWin32Clipboard, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        app_closed, text_there_after_all = threading.Event(), threading.Event()
+        monkeypatch.setattr("skryb.output.sleeper._LONGEST_WAIT_SECONDS", 0.05)
+        monkeypatch.setattr(f"{_MODULE}._user32.EmptyClipboard", lambda: app_closed.wait(5))
+        monkeypatch.setattr(f"{_MODULE}._user32.CloseClipboard", text_there_after_all.set)
+
+        with pytest.raises(ClipboardWriteError) as refused:
+            Win32ClipboardWriter(InstantSleeper()).set_text("Tell Zoë the figures are in cell B12 🙂")
+        app_closed.set()
+
+        assert text_there_after_all.wait(5)  # by the thread that stayed behind, which must not outlive this stand-in
+        assert str(refused.value) == (
+            "The app you copied from last isn't responding, so Skryb couldn't use the clipboard. "
+            "Give it a moment or close it, then try again."
+        )
+
 
 class TestWin32ClipboardWriterFailures:
     def test_should_raise_when_open_clipboard_fails(

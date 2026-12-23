@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
+from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.output.handler import TextOutputHandler
 from skryb.output.last_dictation import LastDictation
@@ -35,6 +36,8 @@ class DeliveryHooks:
     last_dictation: LastDictation
     paste_method: Callable[[], PasteMethod]
     on_failed: OnDeliveryFailed
+    # For live text and copying the last dictation, which don't go through AppAwareDelivery.
+    on_clipboard_failed: Callable[[ClipboardWriteError], None] | None = None
     # Whether someone has said how to paste into the app in front, which also says that text can go there.
     has_paste_rule: Callable[[], bool] = lambda: False
     on_pasted: Callable[[], None] = lambda: None
