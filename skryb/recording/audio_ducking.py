@@ -73,15 +73,19 @@ class SessionDucker:
     def duck_new_sessions(self) -> None:
         if self._keep is None:
             return
-        new = [
-            session for session in self._list_sessions()
+        lowering = [
+            (session, lowered)
+            for session in self._list_sessions()
             if session.pid != self._own_pid and session.key not in self._ducked
+            and (lowered := _lowered(session, self._keep, _noted(self._ducked, session.key)))
         ]
-        already = dict(self._ducked)
-        for session in new:
-            self._lower(session, self._keep, already)
-        if new:
-            _write_notes(self._notes, self._ducked)
+        if not lowering:
+            return
+        # Noted first: Skryb closing in between may leave a note too many, never an app too quiet.
+        self._ducked.update({session.key: lowered for session, lowered in lowering})
+        _write_notes(self._notes, self._ducked)
+        for session, (_before, volume) in lowering:
+            _set_volume(session, volume)
 
     def restore(self) -> None:
         self._keep = None
@@ -95,12 +99,6 @@ class SessionDucker:
             key: lowered for key, lowered in self._ducked.items() if _app(key) not in playing
         }
         _write_notes(self._notes, self._ducked)
-
-    def _lower(self, session: AudioSession, keep: float, already: dict[str, Lowered]) -> None:
-        try:
-            self._ducked[session.key] = _turn_down(session, keep, _noted(already, session.key))
-        except Exception:  # an app that closed meanwhile must not stop the rest
-            _logger.debug("Lowering an app's volume failed.", exc_info=True)
 
 
 def _app(key: str) -> str:
@@ -137,13 +135,22 @@ def _write_notes(notes: Path, ducked: dict[str, Lowered]) -> None:
         _logger.warning("Noting which apps are lowered failed.", exc_info=True)
 
 
-def _turn_down(session: AudioSession, keep: float, noted: list[Lowered]) -> Lowered:
-    volume = session.volume()
+def _lowered(session: AudioSession, keep: float, noted: list[Lowered]) -> Lowered | None:
+    try:
+        volume = session.volume()
+    except Exception:  # an app that closed meanwhile must not stop the rest
+        _logger.debug("Reading an app's volume failed.", exc_info=True)
+        return None
     # Already at the lowered volume: Windows kept it from last time.
     before = next((before for before, lowered in noted if _same(volume, lowered)), volume)
-    lowered = before * keep
-    session.set_volume(lowered)
-    return before, lowered
+    return before, before * keep
+
+
+def _set_volume(session: AudioSession, volume: float) -> None:
+    try:
+        session.set_volume(volume)
+    except Exception:  # an app that closed meanwhile must not stop the rest
+        _logger.debug("Lowering an app's volume failed.", exc_info=True)
 
 
 def _restore(session: AudioSession, noted: list[Lowered]) -> None:

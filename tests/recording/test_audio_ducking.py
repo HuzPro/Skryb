@@ -30,6 +30,7 @@ class Mixer:
         self.volumes: dict[str, float] = {}
         self.pids: dict[str, int] = {}
         self.closed: set[str] = set()
+        self.power_fails = False
         self.lock = threading.Lock()
 
     def play(self, key: str, pid: int, volume: float) -> None:
@@ -61,6 +62,8 @@ class Mixer:
         def set_volume(level: float) -> None:
             self._check_open(key)
             self.volumes[key] = float(np.float32(level))
+            if self.power_fails:
+                raise SystemExit
 
         return AudioSession(key, self.pids[key], volume, set_volume)
 
@@ -191,6 +194,19 @@ class TestVolumesLeftLow:
 
         assert mixer.volumes[SPOTIFY + "7001"] == pytest.approx(0.8)
         assert mixer.volumes["Müller Player"] == pytest.approx(1.0)
+        assert not mixer.notes.exists()
+
+    def test_a_crash_after_the_first_app_is_lowered_leaves_nothing_quiet(self, mixer):
+        before = dict(mixer.volumes)
+        mixer.power_fails = True
+        with pytest.raises(SystemExit):
+            SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).duck(0.2)
+        assert mixer.volumes != before
+
+        mixer.power_fails = False
+        SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).restore()
+
+        assert mixer.volumes == before
         assert not mixer.notes.exists()
 
     def test_after_a_crash_a_volume_the_user_moved_since_stays_where_they_put_it(self, mixer):
