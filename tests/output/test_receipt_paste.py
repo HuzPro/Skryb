@@ -6,7 +6,6 @@ from tests.fakes import FakeTextOutputHandler, InstantSleeper
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.paste_method import PasteMethod
 from skryb.output.receipt_paste import (
-    FAILED_PASTE_TIMEOUT_SECONDS,
     QUIET_SECONDS,
     RESTORE_TIMEOUT_SECONDS,
     UNSEEN_READ_WAIT_SECONDS,
@@ -62,13 +61,6 @@ class TestWhenTheClipboardMayComeBack:
 
     def test_with_no_read_at_all_it_is_over_at_the_timeout(self) -> None:
         assert _pasted().is_over(now=10.0 + RESTORE_TIMEOUT_SECONDS)
-
-    def test_when_the_paste_keys_failed_it_is_over_within_half_a_second(self) -> None:
-        receipts = _pasted()
-        receipts.paste_failed = True
-
-        assert not receipts.is_over(now=10.0 + FAILED_PASTE_TIMEOUT_SECONDS - 0.001)
-        assert receipts.is_over(now=10.0 + FAILED_PASTE_TIMEOUT_SECONDS)
 
     @pytest.mark.parametrize("flag", ["ownership_lost", "cancelled"])
     def test_a_newer_copy_or_the_next_paste_ends_it_at_once(self, flag: str) -> None:
@@ -175,9 +167,7 @@ class TestReceiptPaste:
 
         rig.paste.output(_DICTATED)
 
-        receipts = rig.clipboard.receipts[0]
-        assert receipts.paste_sent_at == 50.0
-        assert not receipts.paste_failed
+        assert rig.clipboard.receipts[0].paste_sent_at == 50.0
 
     def test_when_the_promise_cannot_be_published_the_usual_paste_still_delivers_the_dictation(self) -> None:
         rig = _Rig()
@@ -197,15 +187,15 @@ class TestReceiptPaste:
         assert rig.usual.outputs == [_DICTATED]
         assert rig.clipboard.published == []
 
-    def test_keys_that_cannot_be_sent_are_reported_so_the_clipboard_comes_back_quickly(self) -> None:
+    def test_keys_that_cannot_be_sent_fail_the_paste_and_are_not_reported_as_pasted(self) -> None:
         rig = _Rig()
         rig.keys.fails = True
 
-        rig.paste.output(_DICTATED)
+        with pytest.raises(OSError, match="SendInput sent 0 of 4 events"):
+            rig.paste.output(_DICTATED)
 
-        receipts = rig.clipboard.receipts[0]
-        assert receipts.paste_failed and receipts.paste_sent_at == 50.0
-        assert rig.pasted_reports == 1
+        assert rig.pasted_reports == 0
+        assert rig.usual.outputs == []
 
     def test_a_failing_delivery_record_never_blocks_the_paste(self) -> None:
         rig = _Rig()

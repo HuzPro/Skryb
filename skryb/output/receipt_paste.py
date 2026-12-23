@@ -33,8 +33,6 @@ QUIET_SECONDS = 0.2
 # The longest the dictation may sit on the clipboard when nothing reads it. Long enough for a
 # loaded app to get to its paste; the cost of waiting is only that the old clipboard returns later.
 RESTORE_TIMEOUT_SECONDS = 8.0
-# The paste keys could not be sent, so no read is coming.
-FAILED_PASTE_TIMEOUT_SECONDS = 0.5
 # Windows asks for promised text once. When some other program read it before the paste keys,
 # the target's own read goes unseen, and all that is left is the usual paste's fixed wait.
 UNSEEN_READ_WAIT_SECONDS = 0.25
@@ -48,7 +46,6 @@ class PasteReceipts:
     # When the call that sends the paste keys came back; it first waits for the hotkey's own
     # keys to be let go, so this is the earliest the target can have seen the paste.
     paste_sent_at: float | None = None
-    paste_failed: bool = False
     read_at: list[float] = field(default_factory=list)
     # Another program put something on the clipboard: that is newer than what was saved.
     ownership_lost: bool = False
@@ -72,8 +69,7 @@ class PasteReceipts:
         if last_read is None and self.read_at and self.paste_sent_at is not None:
             if now - self.paste_sent_at >= UNSEEN_READ_WAIT_SECONDS:
                 return True
-        limit = FAILED_PASTE_TIMEOUT_SECONDS if self.paste_failed else RESTORE_TIMEOUT_SECONDS
-        return now - self.published_at >= limit
+        return now - self.published_at >= RESTORE_TIMEOUT_SECONDS
 
 
 class DelayedClipboard(Protocol):
@@ -134,7 +130,10 @@ class ReceiptPaste(TextOutputHandler):
             return
         self._record_quietly(text)
         let_clipboard_observers_settle(self._sleeper, self._clipboard_owner)
-        self._send_paste(method, text, receipts)
+        self._key_sender.send_paste(method, text)
+        # A target quick enough to read before this line is taken for another program,
+        # which costs nothing: the clipboard then comes back after the usual fixed wait.
+        receipts.paste_sent_at = self._clock()
         self._on_pasted()
 
     def _try_publish(self, text: str) -> PasteReceipts | None:
@@ -149,14 +148,3 @@ class ReceiptPaste(TextOutputHandler):
             self._record(text)
         except Exception as exc:  # noqa: BLE001 - never block a transcription
             _logger.warning("Could not record the delivery (%s).", exc)
-
-    def _send_paste(self, method: PasteMethod, text: str, receipts: PasteReceipts) -> None:
-        try:
-            self._key_sender.send_paste(method, text)
-        except Exception as exc:  # noqa: BLE001 - the clipboard still has to come back
-            receipts.paste_failed = True
-            _logger.warning("Auto-paste failed (%s); the clipboard comes back shortly.", exc)
-        finally:
-            # A target quick enough to read before this line is taken for another program,
-            # which costs nothing: the clipboard then comes back after the usual fixed wait.
-            receipts.paste_sent_at = self._clock()

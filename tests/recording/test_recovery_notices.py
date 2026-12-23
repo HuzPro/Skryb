@@ -1,11 +1,14 @@
 from collections.abc import Callable, Sequence
 
+import pytest
+
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
     RecordingCancelledEvent,
     TranscriptionFailedEvent,
 )
+from skryb.output.app_aware_delivery import DeliveryFailure
 from skryb.recording.notice import NoticeAction
 from skryb.recording.recovery_notices import RecoveryNotices
 
@@ -39,6 +42,7 @@ class Setup:
             self.notice,
             self.scheduled.append,
             retry=lambda: self.calls.append("retry"),
+            paste_again=lambda: self.calls.append("paste"),
             open_history=lambda: self.calls.append("history"),
         )
 
@@ -69,14 +73,32 @@ def test_a_failure_with_nothing_to_retry_only_offers_history() -> None:
     assert setup.notice.labels() == ["Open history"]
 
 
-def test_nothing_to_paste_into_says_where_the_text_went() -> None:
+@pytest.mark.parametrize(("reason", "message", "button"), [
+    ("no_text_field", "No text box here, so it's on your clipboard.", "Paste again"),
+    ("paste_failed", "Couldn't paste it, so it's on your clipboard.", "Paste again"),
+    ("clipboard_busy", "Another app is using the clipboard, so your text isn't there yet.", "Try again"),
+])
+def test_text_that_was_not_pasted_says_where_it_is_and_can_be_pasted_again(
+    reason: str, message: str, button: str,
+) -> None:
     setup = Setup()
 
-    setup.publish_on_worker(DeliveryFailedEvent(reason="no_text_field", text="Hi — ✓"))
-    setup.notice.press("Open history")
+    setup.publish_on_worker(DeliveryFailedEvent(reason=reason, text="Hi — ✓"))
+    setup.notice.press(button)
 
-    assert setup.notice.shown[0][0] == "No text box here, so it's on your clipboard."
-    assert setup.calls == ["history"]
+    assert setup.notice.shown[0][0] == message
+    assert setup.notice.labels() == [button]
+    assert setup.calls == ["paste"]
+
+
+def test_every_way_a_paste_can_fail_has_a_sentence_of_its_own() -> None:
+    messages = set()
+    for failure in DeliveryFailure:
+        setup = Setup()
+        setup.publish_on_worker(DeliveryFailedEvent(reason=failure.value, text="Zoë"))
+        messages.add(setup.notice.shown[0][0])
+
+    assert len(messages) == len(DeliveryFailure)
 
 
 def test_a_cancel_offers_transcribe_anyway_only_when_there_is_audio() -> None:

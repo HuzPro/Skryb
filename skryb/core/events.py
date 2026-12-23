@@ -208,7 +208,8 @@ class DeliveryFailedEvent(DomainEvent):
     """Dictated text did not reach a text field; ``reason`` says why.
 
     ``reason`` is a :class:`skryb.output.app_aware_delivery.DeliveryFailure`
-    value: ``no_text_field`` (the text went to the clipboard instead).
+    value. Published on the GUI thread, once the text is on the clipboard or
+    could not be put there either (``clipboard_busy``).
     """
 
     reason: str = ""

@@ -63,7 +63,9 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
         if threading.current_thread() is not threading.main_thread():
             time.sleep(seconds)
             return
-        deadline = time.monotonic() + seconds
+        # Not ``monotonic``: on Windows it moves in 16 ms steps before Python 3.13,
+        # which made every 5 ms poll of a paste three times as long.
+        deadline = time.perf_counter() + seconds
         if self._pump_once is not None:
             self._sleep_win32(deadline)
             return
@@ -71,7 +73,7 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
 
     def _sleep_win32(self, deadline: float) -> None:
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = deadline - time.perf_counter()
             if remaining <= 0.0:
                 return
             handled = self._pump_once(0)
@@ -82,11 +84,11 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
         import _tkinter
         import tkinter
 
-        while time.monotonic() < deadline:
+        while time.perf_counter() < deadline:
             try:
                 handled = self._root.tk.dooneevent(_tkinter.DONT_WAIT)
             except tkinter.TclError:
-                time.sleep(max(0.0, deadline - time.monotonic()))
+                time.sleep(max(0.0, deadline - time.perf_counter()))
                 return
             if not handled:
                 time.sleep(_PUMP_INTERVAL_SECONDS)

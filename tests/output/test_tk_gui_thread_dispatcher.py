@@ -8,6 +8,7 @@ failing action is logged and swallowed without stopping the drain.
 import logging
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -111,6 +112,20 @@ class TestTkGuiThreadDispatcherSleep:
             root.update()
 
         assert took < 0.5
+
+    def test_many_short_waits_take_about_as_long_as_they_ask_for(self) -> None:
+        # Waiting for a busy clipboard is a hundred waits of 5 ms. Rounded up to
+        # the 16 ms steps of a coarse clock, half a second became one and a half.
+        dispatcher = TkGuiThreadDispatcher(SimpleNamespace(
+            wake=lambda: None, pump_once=lambda _wait: False, set_wake_callback=lambda _callback: None,
+        ))
+
+        started = time.perf_counter()
+        for _ in range(40):
+            dispatcher.sleep(0.005)
+        took = time.perf_counter() - started
+
+        assert 0.2 <= took < 0.4
 
     def test_a_frame_loop_keeps_drawing_every_few_milliseconds_while_a_paste_waits(
         self, root, dispatcher,

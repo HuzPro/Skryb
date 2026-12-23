@@ -51,9 +51,8 @@ _HWND_MESSAGE = -3
 _CLASS_NAME = "SkrybPaste"
 _TICK_MILLISECONDS = 25
 _PUBLISH_WAIT_SECONDS = 2.0
-_POLL_FOR_THE_TARGET_SECONDS = 0.005
-_POLLS_FOR_THE_TARGET = 50
 _SETTLE_WAIT_SECONDS = 1.0
+_POLL_SECONDS = 0.005
 
 _LRESULT = ctypes.c_ssize_t
 _WNDPROC = ctypes.WINFUNCTYPE(_LRESULT, _wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM)
@@ -211,8 +210,6 @@ class _Transaction:
             return f"read {round((last_read - receipts.paste_sent_at) * 1000)} ms after the paste keys"
         if receipts.cancelled:
             return "the next paste started before any read"
-        if receipts.paste_failed:
-            return "the paste keys could not be sent"
         if receipts.read_at:
             return "another program read the text before the paste keys, so the usual wait was used"
         return "nothing read the clipboard in time"
@@ -224,7 +221,7 @@ class _Transaction:
             return
         self.receipts.cancelled = True
         _user32.PostMessageW(self._hwnd, _WM_SETTLE_NOW, 0, 0)
-        if not self.finished.wait(_SETTLE_WAIT_SECONDS):
+        if not self.wait_until(self.finished.is_set, _SETTLE_WAIT_SECONDS):
             _logger.warning("reliable paste: the paste before this one did not settle in time")
 
     def _let_the_target_finish_reading(self) -> None:
@@ -234,10 +231,18 @@ class _Transaction:
         sent = self.receipts.paste_sent_at
         if sent is None:
             return
-        for _ in range(_POLLS_FOR_THE_TARGET):
-            if self.finished.is_set() or self._clock() - sent >= UNSEEN_READ_WAIT_SECONDS:
-                return
-            self._sleeper.sleep(_POLL_FOR_THE_TARGET_SECONDS)
+        self.wait_until(
+            lambda: self.finished.is_set() or self._clock() - sent >= UNSEEN_READ_WAIT_SECONDS,
+            UNSEEN_READ_WAIT_SECONDS,
+        )
+
+    def wait_until(self, done: Callable[[], bool], seconds: float) -> bool:
+        """Waits on the caller's thread, which is the one that moves the pill: never without the sleeper."""
+        for _ in range(round(seconds / _POLL_SECONDS)):
+            if done():
+                return True
+            self._sleeper.sleep(_POLL_SECONDS)
+        return done()
 
 
 # The windows share one procedure, so each message is matched to its paste by window.
@@ -326,12 +331,11 @@ def _run_on_its_own_thread(transaction: _Transaction) -> None:
     threading.Thread(
         target=_pump, args=(transaction, published), name="skryb-paste", daemon=True,
     ).start()
-    try:
-        error = published.get(timeout=_PUBLISH_WAIT_SECONDS)
-    except queue.Empty:
+    if not transaction.wait_until(lambda: not published.empty(), _PUBLISH_WAIT_SECONDS):
         # Should it publish after all, it gives the clipboard straight back.
         transaction.receipts.cancelled = True
-        raise ClipboardWriteError("The paste thread did not publish in time.") from None
+        raise ClipboardWriteError("The paste thread did not publish in time.")
+    error = published.get()
     if error is not None:
         raise ClipboardWriteError(str(error)) from error
 
@@ -345,7 +349,8 @@ class Win32DelayedClipboard:
         run: Callable[[_Transaction], None] = _run_on_its_own_thread,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        # Used on the paste's thread, so it must be a plain sleep, never one that runs the GUI.
+        # Used on the paste's thread and on the caller's, which is the GUI thread, so it has to
+        # keep the GUI going on that one and be a plain sleep on any other.
         self._sleeper = sleeper
         self._run = run
         self._clock = clock

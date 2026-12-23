@@ -26,28 +26,24 @@ class TestClipboardIsPreserved:
 
 
 class TestClipboardFailures:
-    def test_restore_runs_even_when_paste_fails(
+    def test_a_paste_that_fails_keeps_the_dictation_on_the_clipboard(
         self, voice_to_text_app: SkrybApp
     ):
         voice_to_text_app.output_fails_with(RuntimeError("paste crashed"))
 
-        # The decorator re-raises the inner failure; tests shouldn't
-        # crash the suite over it.
-        try:
-            voice_to_text_app.press_hotkey()
-            voice_to_text_app.press_hotkey()
-        except RuntimeError:
-            pass
+        voice_to_text_app.press_hotkey()
+        voice_to_text_app.press_hotkey()
 
-        assert voice_to_text_app.clipboard_restored_count == 1
+        assert voice_to_text_app.clipboard_saved_count == 1
+        assert voice_to_text_app.clipboard_restored_count == 0
 
-    def test_save_failure_aborts_paste_and_does_not_type_anything(
+    def test_a_clipboard_that_cannot_be_saved_does_not_cost_the_dictation(
         self, voice_to_text_app: SkrybApp
     ):
+        voice_to_text_app.user_speaks("hello")
         voice_to_text_app.clipboard_save_fails_with(OSError("locked"))
 
         voice_to_text_app.press_hotkey()
         voice_to_text_app.press_hotkey()
 
-        assert voice_to_text_app.typed_text is None
-        assert voice_to_text_app.clipboard_restored_count == 0
+        assert voice_to_text_app.typed_text == "hello"

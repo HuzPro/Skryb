@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from skryb.core.exceptions import OutputError
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.clipboard_writer import ClipboardWriter
 from skryb.output.handler import TextOutputHandler
@@ -40,13 +41,14 @@ class TestPasteAndClipboardAdapterOutput:
 
         key_sender.send_paste.assert_called_once_with(PasteMethod.SHIFT_INSERT, "ls -la")
 
-    def test_keeps_the_text_on_the_clipboard_when_the_app_cannot_be_identified(self):
+    def test_an_app_that_cannot_be_identified_fails_the_paste_with_the_text_on_the_clipboard(self):
         def unknown_app() -> PasteMethod:
             raise OSError("access denied")
 
         adapter, _, writer, key_sender = _adapter(unknown_app)
 
-        adapter.output("hello world")
+        with pytest.raises(OSError, match="access denied"):
+            adapter.output("hello world")
 
         writer.set_text.assert_called_once_with("hello world")
         key_sender.send_paste.assert_not_called()
@@ -58,19 +60,26 @@ class TestPasteAndClipboardAdapterOutput:
 
         sleeper.sleep.assert_called_once()
 
-    def test_polls_briefly_when_another_window_holds_the_clipboard_open(self) -> None:
-        owners = iter([101, 101, 0])
+    @pytest.mark.parametrize(("held_for", "keys_at"), [(0.0, 0.015), (0.03, 0.03), (0.4, 0.4), (60.0, 0.515)])
+    def test_the_keys_wait_up_to_half_a_second_for_a_clipboard_tool_to_let_go(
+        self, held_for: float, keys_at: float,
+    ) -> None:
+        now = [0.0]
+        sent_at: list[float] = []
         sleeper = MagicMock(spec=Sleeper)
+        sleeper.sleep.side_effect = lambda seconds: now.append(now[-1] + seconds)
+        key_sender = MagicMock(spec=KeySender)
+        key_sender.send_paste.side_effect = lambda _method, _text: sent_at.append(now[-1])
         adapter = PasteAndClipboardAdapter(
             sleeper=sleeper,
             writer=MagicMock(spec=ClipboardWriter),
-            key_sender=MagicMock(spec=KeySender),
-            clipboard_owner=lambda: next(owners, 0),
+            key_sender=key_sender,
+            clipboard_owner=lambda: 0x5042E if now[-1] < held_for else 0,
         )
 
         adapter.output("queued text")
 
-        assert sleeper.sleep.call_count == 3
+        assert sent_at == [pytest.approx(keys_at, abs=0.006)]
 
     def test_reports_the_paste_right_after_ctrl_v_goes_out(self):
         calls = MagicMock()
@@ -89,26 +98,20 @@ class TestPasteAndClipboardAdapterOutput:
             "set_text", "send_paste", "pasted",
         ]
 
-    def test_still_reports_when_the_paste_could_not_be_sent(self):
+    def test_keys_that_windows_refuses_fail_the_paste_and_are_not_reported_as_pasted(self):
         pasted = MagicMock()
+        writer = MagicMock(spec=ClipboardWriter)
         key_sender = MagicMock(spec=KeySender)
-        key_sender.send_paste.side_effect = OSError("SendInput blocked")
+        key_sender.send_paste.side_effect = OutputError("SendInput injected 0 of 4 paste key events.")
         adapter = PasteAndClipboardAdapter(
-            sleeper=MagicMock(spec=Sleeper), writer=MagicMock(spec=ClipboardWriter),
-            key_sender=key_sender, on_pasted=pasted,
+            sleeper=MagicMock(spec=Sleeper), writer=writer, key_sender=key_sender, on_pasted=pasted,
         )
 
-        adapter.output("text stays on the clipboard")
+        with pytest.raises(OutputError):
+            adapter.output("text stays on the clipboard")
 
-        pasted.assert_called_once()
-
-    def test_should_log_warning_and_keep_text_when_paste_fails(self):
-        adapter, _, writer, key_sender = _adapter()
-        key_sender.send_paste.side_effect = RuntimeError("paste failed")
-
-        adapter.output("hello world")
-
-        writer.set_text.assert_called_once_with("hello world")
+        writer.set_text.assert_called_once_with("text stays on the clipboard")
+        pasted.assert_not_called()
 
     def test_should_not_attempt_paste_when_clipboard_write_fails(self):
         adapter, _, writer, key_sender = _adapter()

@@ -1,10 +1,11 @@
 import ctypes
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from skryb.core.exceptions import OutputError
-from skryb.hotkeys import win32_keyboard_hook as wkh
+from skryb.hotkeys import keys, win32_keyboard_hook as wkh
 from skryb.output import win32_key_sender as wks
 from skryb.output.key_sender import KeySender
 from skryb.output.paste_method import PasteMethod
@@ -13,7 +14,17 @@ from skryb.output.win32_key_sender import Win32KeySender
 
 _VK_CONTROL = 0x11
 _VK_V = 0x56
+_VK_NONE = 0xFF
+_KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
+
+
+@pytest.fixture(autouse=True)
+def held(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The modifier keys still down when the paste goes out. None, unless a test adds some."""
+    keys: list[int] = []
+    monkeypatch.setattr(wks, "_held_modifiers", lambda: keys)
+    return keys
 
 
 class TestWin32KeySenderSendCtrlV:
@@ -66,6 +77,67 @@ class TestWin32KeySenderSendCtrlV:
 
         with pytest.raises(OutputError):
             Win32KeySender().send_paste(PasteMethod.CTRL_V, "")
+
+
+class TestKeysStillHeldDown:
+    """A shortcut held past the wait, or a key Windows wrongly believes is down."""
+
+    @patch.object(wks, "_user32")
+    def test_held_keys_are_let_go_behind_the_menu_mask_in_the_same_batch_as_the_paste(self, mock_user32, held):
+        held.extend([keys.VK_LCONTROL, keys.VK_LMENU])
+        mock_user32.SendInput.side_effect = lambda count, events, size: count
+
+        Win32KeySender().send_paste(PasteMethod.CTRL_V, "")
+
+        mock_user32.SendInput.assert_called_once()
+        count, events, _ = mock_user32.SendInput.call_args.args
+        sent = [(events[i].union.ki.wVk, events[i].union.ki.dwFlags) for i in range(count)]
+        assert sent == [
+            (_VK_NONE, 0),
+            (_VK_NONE, _KEYEVENTF_KEYUP),
+            (keys.VK_LCONTROL, _KEYEVENTF_KEYUP),
+            (keys.VK_LMENU, _KEYEVENTF_KEYUP),
+            (_VK_CONTROL, 0),
+            (_VK_V, 0),
+            (_VK_V, _KEYEVENTF_KEYUP),
+            (_VK_CONTROL, _KEYEVENTF_KEYUP),
+        ]
+        assert {events[i].union.ki.dwExtraInfo for i in range(count)} == {wks.SKRYB_INPUT_TAG}
+
+    @pytest.mark.parametrize("vk", [keys.VK_RCONTROL, keys.VK_RMENU, keys.VK_LWIN, keys.VK_RWIN])
+    @patch.object(wks, "_user32")
+    def test_a_right_hand_or_win_key_is_let_go_as_itself_and_not_as_its_left_twin(self, mock_user32, held, vk):
+        held.append(vk)
+        mock_user32.SendInput.side_effect = lambda count, events, size: count
+
+        Win32KeySender().send_paste(PasteMethod.CTRL_V, "")
+
+        _, events, _ = mock_user32.SendInput.call_args.args
+        release = events[2].union.ki
+        assert (release.wVk, release.dwFlags) == (vk, _KEYEVENTF_KEYUP | _KEYEVENTF_EXTENDEDKEY)
+
+    @pytest.mark.parametrize("send", [
+        lambda sender: sender.send_paste(PasteMethod.TYPE, "Zoë 🙂"),
+        lambda sender: sender.send_backspaces(3),
+    ])
+    @patch.object(wks, "_user32")
+    def test_typed_text_and_backspaces_never_go_out_with_ctrl_held(self, mock_user32, held, send):
+        held.append(keys.VK_LCONTROL)
+        mock_user32.SendInput.side_effect = lambda count, events, size: count
+
+        send(Win32KeySender())
+
+        _, events, _ = mock_user32.SendInput.call_args.args
+        assert (events[2].union.ki.wVk, events[2].union.ki.dwFlags) == (keys.VK_LCONTROL, _KEYEVENTF_KEYUP)
+
+    def test_every_modifier_that_is_down_is_found_and_no_other(self, monkeypatch):
+        monkeypatch.undo()
+        down = {keys.VK_RMENU, keys.VK_LSHIFT, _VK_V}
+        monkeypatch.setattr(
+            wks, "_user32", SimpleNamespace(GetAsyncKeyState=lambda vk: -0x8000 if vk in down else 1),
+        )
+
+        assert set(wks._held_modifiers()) == {keys.VK_RMENU, keys.VK_LSHIFT}
 
 
 class TestMenuMask:

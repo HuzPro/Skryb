@@ -28,11 +28,20 @@ class TestOpenClipboardWithRetry:
         assert open_clipboard_with_retry(fake, InstantSleeper()) is True
         assert fake.calls == 3
 
-    def test_should_give_up_after_max_attempts(self) -> None:
-        fake = _FakeUser32(fail_first=99)
+    def test_a_clipboard_another_app_holds_for_four_tenths_of_a_second_is_waited_for(self) -> None:
+        sleeper = InstantSleeper()
 
-        assert open_clipboard_with_retry(fake, InstantSleeper()) is False
-        assert fake.calls == win32_clipboard_open._OPEN_ATTEMPTS
+        class _BusyFor400Ms:
+            def OpenClipboard(self, hwnd: object) -> int:  # noqa: N802 (Win32 name)
+                return int(sleeper.total_requested >= 0.4)
+
+        assert open_clipboard_with_retry(_BusyFor400Ms(), sleeper) is True
+
+    def test_a_clipboard_that_is_never_let_go_is_given_up_after_about_half_a_second(self) -> None:
+        sleeper = InstantSleeper()
+
+        assert open_clipboard_with_retry(_FakeUser32(fail_first=10_000), sleeper) is False
+        assert 0.4 <= sleeper.total_requested <= 0.6
 
     def test_should_wait_via_injected_sleeper_between_failed_attempts(self) -> None:
         fake = _FakeUser32(fail_first=2)

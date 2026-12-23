@@ -8,9 +8,19 @@ from skryb.core.events import (
     RecordingCancelledEvent,
     TranscriptionFailedEvent,
 )
+from skryb.output.app_aware_delivery import DeliveryFailure
 from skryb.recording.notice import NoticeAction
 
 ScheduleOnGuiThread = Callable[[Callable[[], None]], None]
+
+# What happened, and the button that tries again.
+_NOT_PASTED = {
+    DeliveryFailure.NO_TEXT_FIELD: ("No text box here, so it's on your clipboard.", "Paste again"),
+    DeliveryFailure.PASTE_FAILED: ("Couldn't paste it, so it's on your clipboard.", "Paste again"),
+    DeliveryFailure.CLIPBOARD_BUSY: (
+        "Another app is using the clipboard, so your text isn't there yet.", "Try again",
+    ),
+}
 
 
 class NoticeDisplay(Protocol):
@@ -33,11 +43,13 @@ class RecoveryNotices:
         schedule: ScheduleOnGuiThread,
         *,
         retry: Callable[[], None],
+        paste_again: Callable[[], None],
         open_history: Callable[[], None],
     ) -> None:
         self._notice = notice
         self._schedule = schedule
         self._retry = retry
+        self._paste_again = paste_again
         self._open_history = open_history
         event_bus.subscribe(TranscriptionFailedEvent, self._on_transcription_failed)
         event_bus.subscribe(DeliveryFailedEvent, self._on_delivery_failed)
@@ -55,11 +67,8 @@ class RecoveryNotices:
     def _on_delivery_failed(self, event: DomainEvent) -> None:
         if not isinstance(event, DeliveryFailedEvent):
             return
-        self._show(
-            "No text box here, so it's on your clipboard.",
-            [("Open history", self._open_history)],
-            warning=True,
-        )
+        message, button = _NOT_PASTED[DeliveryFailure(event.reason)]
+        self._show(message, [(button, self._paste_again)], warning=True)
 
     def _on_recording_cancelled(self, event: DomainEvent) -> None:
         if isinstance(event, RecordingCancelledEvent) and event.recoverable:

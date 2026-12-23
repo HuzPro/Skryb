@@ -13,7 +13,8 @@ _logger = logging.getLogger(__name__)
 # ~150ms later. The target application then sees Ctrl+Shift+Alt+V and
 # drops the paste. Poll until the user's fingers are off the modifiers,
 # but never stall the pipeline longer than the timeout - a stuck or
-# remapped key must not swallow the transcription entirely.
+# remapped key must not swallow the transcription entirely. The key sender
+# lets go of whatever is still down by then.
 _POLL_INTERVAL_SECONDS = 0.01
 _MAX_WAIT_SECONDS = 1.0
 _MAX_POLLS = int(_MAX_WAIT_SECONDS / _POLL_INTERVAL_SECONDS)
@@ -47,6 +48,6 @@ class ModifierReleaseWaitingKeySender(KeySender):
                 return
             self._sleeper.sleep(_POLL_INTERVAL_SECONDS)
         _logger.warning(
-            "Modifier keys still held after %.1fs; pasting anyway.",
+            "Modifier keys still held after %.1fs; letting go of them to paste.",
             _MAX_WAIT_SECONDS,
         )

@@ -14,7 +14,11 @@ _logger = logging.getLogger(__name__)
 
 
 class DeliveryFailure(Enum):
+    """Why a dictation wasn't pasted. The text is on the clipboard after every one but the last."""
+
     NO_TEXT_FIELD = "no_text_field"
+    PASTE_FAILED = "paste_failed"
+    CLIPBOARD_BUSY = "clipboard_busy"
 
 
 OnDeliveryFailed = Callable[[DeliveryFailure, str], None]
@@ -34,13 +38,14 @@ class DeliveryHooks:
 
 
 class AppAwareDelivery(TextOutputHandler):
-    """Pastes only into a text field.
+    """Pastes only into a text field, and never loses a dictation it couldn't paste.
 
     Runs on the transcription worker, before the hop to the GUI thread:
     asking UI Automation about the focused control can take longer than
     the GUI thread may block. Without a text field the text goes to the
     clipboard and nothing is typed, so a menu, the desktop or a game never
-    receives a stray paste.
+    receives a stray paste. It goes there too when the paste itself fails,
+    and either way the person is told only once it is there.
 
     A paste is not read back afterwards. Some chat boxes read as empty to
     UI Automation whatever they hold, so a check there reported pastes
@@ -55,17 +60,35 @@ class AppAwareDelivery(TextOutputHandler):
         on_failed: OnDeliveryFailed,
         *,
         text_field_focused: Callable[[], bool],
+        forget_paste: Callable[[], object],
     ) -> None:
         self._paste = paste
         self._copy = copy
         self._gui = gui
         self._on_failed = on_failed
         self._text_field_focused = text_field_focused
+        self._forget_paste = forget_paste
 
     def output(self, text: str) -> None:
-        if not self._text_field_focused():
-            _logger.info("No text field has the focus; the text went to the clipboard.")
-            self._gui.dispatch(lambda: self._copy.output(text))
-            self._on_failed(DeliveryFailure.NO_TEXT_FIELD, text)
-            return
-        self._gui.dispatch(lambda: self._paste.output(text))
+        if self._text_field_focused():
+            self._gui.dispatch(lambda: self._paste_or_copy(text))
+        else:
+            self._gui.dispatch(lambda: self._copy_and_report(text, DeliveryFailure.NO_TEXT_FIELD))
+
+    def _paste_or_copy(self, text: str) -> None:
+        try:
+            self._paste.output(text)
+        except Exception as exc:  # noqa: BLE001 - whatever went wrong, the words have to survive it
+            _logger.warning("The paste failed (%s).", exc)
+            # It was noted before the keys went out; undo would delete that many of the person's own letters.
+            self._forget_paste()
+            self._copy_and_report(text, DeliveryFailure.PASTE_FAILED)
+
+    def _copy_and_report(self, text: str, failure: DeliveryFailure) -> None:
+        try:
+            self._copy.output(text)
+        except Exception as exc:  # noqa: BLE001 - reported below: the tray still has the text
+            _logger.error("The text could not be put on the clipboard (%s).", exc)
+            failure = DeliveryFailure.CLIPBOARD_BUSY
+        _logger.info("Not pasted: %s.", failure.value)
+        self._on_failed(failure, text)

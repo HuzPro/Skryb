@@ -1,7 +1,11 @@
 from collections.abc import Callable
 
+import pytest
+
 from tests.fakes import FakeTextOutputHandler
+from skryb.core.exceptions import OutputError
 from skryb.output.app_aware_delivery import AppAwareDelivery, DeliveryFailure
+from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.output.last_dictation import LastDictation, LastDictationDecorator
 
@@ -22,13 +26,18 @@ class Harness:
         self.pasted = FakeTextOutputHandler()
         self.copied = FakeTextOutputHandler()
         self.failures: list[tuple[DeliveryFailure, str]] = []
+        self.forgotten = 0
         self.delivery = AppAwareDelivery(
             self.pasted,
             self.copied,
             InlineGui(),
             lambda failure, text: self.failures.append((failure, text)),
             text_field_focused=lambda: text_field,
+            forget_paste=self._forget,
         )
+
+    def _forget(self) -> None:
+        self.forgotten += 1
 
 
 def test_a_target_without_a_text_field_gets_the_clipboard_and_no_paste() -> None:
@@ -52,6 +61,42 @@ def test_a_paste_into_a_text_field_is_pasted_once_and_never_reported_as_lost() -
     assert harness.pasted.outputs == ["Zoë said ✓ ", "", "   ", "Grüße aus 東京 🎙️ " * 200]
     assert harness.copied.outputs == []
     assert harness.failures == []
+    assert harness.forgotten == 0
+
+
+@pytest.mark.parametrize("error", [OutputError("SendInput injected 0 of 4"), OSError("access denied")])
+def test_a_paste_that_fails_leaves_the_text_on_the_clipboard_and_says_so(error: Exception) -> None:
+    harness = Harness()
+    harness.pasted.will_fail(error)
+    dictated = ["Send it to Zoë — naïve café ✓ ", "Grüße aus 東京 🎙️ " * 2_000]
+
+    for text in dictated:
+        harness.delivery.output(text)
+
+    assert harness.copied.outputs == dictated
+    assert harness.failures == [(DeliveryFailure.PASTE_FAILED, text) for text in dictated]
+
+
+def test_undo_forgets_a_paste_that_failed_so_it_cannot_delete_other_text() -> None:
+    harness = Harness()
+    harness.pasted.will_fail(OutputError("SendInput injected 0 of 4"))
+
+    harness.delivery.output("Never reached the document.")
+
+    assert harness.forgotten == 1
+
+
+@pytest.mark.parametrize("text_field", [True, False])
+def test_text_that_cannot_even_be_put_on_the_clipboard_is_never_said_to_be_there(text_field: bool) -> None:
+    harness = Harness(text_field=text_field)
+    busy = ClipboardWriteError("Another app is using the clipboard.")
+    harness.pasted.will_fail(busy)
+    harness.copied.will_fail(busy)
+
+    harness.delivery.output("Meeting moved to Thursday.")
+
+    assert harness.failures == [(DeliveryFailure.CLIPBOARD_BUSY, "Meeting moved to Thursday.")]
+
 
 def test_paste_last_resends_the_final_text_through_the_chain_without_the_pipeline(
 ) -> None:

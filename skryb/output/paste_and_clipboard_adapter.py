@@ -14,8 +14,10 @@ _logger = logging.getLogger(__name__)
 # Win32 CloseClipboard is synchronous; 15 ms lets clipboard observers settle
 # while avoiding the old 100 ms stall on every dictation.
 _CLIPBOARD_SETTLE_DELAY_SECONDS = 0.015
+# A clipboard tool reads each change as it comes, and an app that can't open the clipboard when the
+# keys arrive pastes nothing. So the keys wait for it, about half a second in all.
 _CLIPBOARD_OWNER_POLL_SECONDS = 0.005
-_CLIPBOARD_OWNER_MAX_POLLS = 4
+_CLIPBOARD_OWNER_MAX_POLLS = 100
 
 
 def _always_ctrl_v() -> PasteMethod:
@@ -73,17 +75,8 @@ class PasteAndClipboardAdapter(TextOutputHandler):
         self._writer.set_text(text)
         _logger.debug("paste_and_clipboard: settle sleep")
         let_clipboard_observers_settle(self._sleeper, self._clipboard_owner)
-        self._paste(text)
-        self._on_pasted()
-        _logger.debug("paste_and_clipboard: done")
-
-    def _paste(self, text: str) -> None:
-        try:
-            self._send_paste(text)
-        except Exception as e:
-            _logger.warning("Auto-paste failed (%s), text is in clipboard.", e)
-
-    def _send_paste(self, text: str) -> None:
         method = self._paste_method()
         _logger.debug("paste_and_clipboard: send %s", method.value)
         self._key_sender.send_paste(method, text)
+        self._on_pasted()
+        _logger.debug("paste_and_clipboard: done")

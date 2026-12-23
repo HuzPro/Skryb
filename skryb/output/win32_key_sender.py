@@ -2,10 +2,14 @@ import ctypes
 import ctypes.wintypes as _wt
 
 from skryb.core.exceptions import OutputError
+from skryb.hotkeys.keys import MODIFIER_VKS, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RWIN
 from skryb.output.paste_method import TYPE_CHUNK_UNITS, PasteMethod, utf16_chunks
 
 
 _user32 = ctypes.windll.user32
+
+_user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+_user32.GetAsyncKeyState.restype = ctypes.c_short
 
 _INPUT_KEYBOARD = 1
 _KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -21,8 +25,12 @@ _VK_V = 0x56
 _VK_NONE = 0xFF
 
 # Insert sits on the navigation block; without the extended flag an app
-# reading the scan code sees numpad 0.
-_EXTENDED_KEYS = frozenset({_VK_INSERT})
+# reading the scan code sees numpad 0. A right-hand Ctrl or Alt sent without
+# it is taken for the left one.
+_EXTENDED_KEYS = frozenset({_VK_INSERT, VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN})
+
+# The high bit of the key state: down right now.
+_KEY_DOWN_FLAG = 0x8000
 
 _COMBINATIONS = {
     PasteMethod.CTRL_V: (_VK_CONTROL, _VK_V),
@@ -109,10 +117,27 @@ class Win32KeySender:
 def send_menu_mask() -> None:
     """Tap a key that does nothing, so releasing a held Win or Alt is not a
     lone tap that opens the Start menu or the focused app's menu bar."""
-    _send(
-        [_key_event(_VK_NONE, key_up=False), _key_event(_VK_NONE, key_up=True)],
-        "menu mask",
-    )
+    _send(_menu_mask(), "menu mask")
+
+
+def _menu_mask() -> list[_Input]:
+    return [_key_event(_VK_NONE, key_up=False), _key_event(_VK_NONE, key_up=True)]
+
+
+def _held_modifiers() -> list[int]:
+    return [vk for vk in sorted(MODIFIER_VKS) if _user32.GetAsyncKeyState(vk) & _KEY_DOWN_FLAG]
+
+
+def _send_bare(inputs: list[_Input], what: str) -> None:
+    """Send *inputs* with every modifier up, whatever is still held down.
+
+    A shortcut held too long, or a key Windows wrongly believes is down,
+    would turn Ctrl+V into Ctrl+Alt+V, which most apps ignore. Everything
+    goes out as one batch, so a held key repeating can't get in between.
+    """
+    held = _held_modifiers()
+    let_go = [*_menu_mask(), *(_key_event(vk, key_up=True) for vk in held)] if held else []
+    _send([*let_go, *inputs], what)
 
 
 def _key_event(virtual_key: int, *, key_up: bool) -> _Input:
@@ -147,12 +172,12 @@ def _unicode_event(code_unit: int, *, key_up: bool) -> _Input:
 def _send_combination(virtual_keys: tuple[int, ...]) -> None:
     presses = [_key_event(vk, key_up=False) for vk in virtual_keys]
     releases = [_key_event(vk, key_up=True) for vk in reversed(virtual_keys)]
-    _send([*presses, *releases], "paste")
+    _send_bare([*presses, *releases], "paste")
 
 
 def _type_text(text: str) -> None:
     for chunk in utf16_chunks(text):
-        _send(
+        _send_bare(
             [
                 event
                 for unit in chunk
@@ -169,7 +194,7 @@ def _send_backspaces(count: int) -> None:
     remaining = count
     while remaining > 0:
         batch = min(remaining, TYPE_CHUNK_UNITS)
-        _send(
+        _send_bare(
             [
                 event
                 for _ in range(batch)

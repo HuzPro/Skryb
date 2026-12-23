@@ -19,6 +19,13 @@ _PASTE_CONSUME_DELAY_SECONDS = 0.25
 
 
 class ClipboardPreservingDecorator(TextOutputHandler):
+    """Pastes, then puts back what was on the clipboard before.
+
+    Not after a paste that failed: then the clipboard is where the text waits
+    for the person to paste it by hand. A clipboard that can't be saved
+    doesn't stop the paste. Holding the text back would lose the words and
+    still not bring the old clipboard back.
+    """
 
     def __init__(
         self,
@@ -32,32 +39,22 @@ class ClipboardPreservingDecorator(TextOutputHandler):
 
     def output(self, text: str) -> None:
         _logger.debug("clipboard_preserving: save snapshot")
-        if not self._try_save():
-            _logger.error(
-                "Clipboard snapshot failed; transcription not pasted (%d chars). "
-                "Consider switching to 'Paste and copy to clipboard' mode.",
-                len(text),
-            )
-            return
-        try:
-            _logger.debug("clipboard_preserving: inner.output")
-            self._inner.output(text)
-            _logger.debug("clipboard_preserving: consume sleep")
-            self._sleeper.sleep(_PASTE_CONSUME_DELAY_SECONDS)
-        finally:
-            _logger.debug("clipboard_preserving: restore snapshot")
-            self._try_restore()
-            _logger.debug("clipboard_preserving: done")
+        self._save()
+        _logger.debug("clipboard_preserving: inner.output")
+        self._inner.output(text)
+        _logger.debug("clipboard_preserving: consume sleep")
+        self._sleeper.sleep(_PASTE_CONSUME_DELAY_SECONDS)
+        _logger.debug("clipboard_preserving: restore snapshot")
+        self._restore()
+        _logger.debug("clipboard_preserving: done")
 
-    def _try_save(self) -> bool:
+    def _save(self) -> None:
         try:
             self._preserver.save()
-            return True
         except Exception as exc:
-            _logger.warning("Clipboard save failed (%s).", exc)
-            return False
+            _logger.warning("Clipboard save failed (%s); pasting without it.", exc)
 
-    def _try_restore(self) -> None:
+    def _restore(self) -> None:
         try:
             self._preserver.restore()
         except Exception as exc:

@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -38,6 +39,7 @@ from skryb.core.exceptions import (
     EngineWarmupError,
     GpuEngineError,
     LicenseNotAcceptedError,
+    OutputError,
 )
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths
@@ -55,12 +57,15 @@ from skryb.output.clipboard_adapter import ClipboardAdapter
 from skryb.output.clipboard_preserving_decorator import (
     ClipboardPreservingDecorator,
 )
+from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.gui_thread_output_decorator import (
     GuiThreadOutputDecorator,
 )
+from skryb.output.last_dictation import UndoOutcome
 from skryb.output.output_mode import OutputMode
 from skryb.output.paste_and_clipboard_adapter import PasteAndClipboardAdapter
 from skryb.output.paste_memory import PasteMemory
+from skryb.output.receipt_paste import PasteReceipts
 from skryb.output.text_filter_decorator import TextFilterDecorator
 from skryb.output.text_pipeline import PipelineMode
 from skryb.output.tk_gui_thread_dispatcher import TkGuiThreadDispatcher
@@ -1715,23 +1720,80 @@ class TestAppAwareOutputChain:
         assert actions.for_action(BindingAction.UNDO_LAST) == (use_case.undo_last, None)
         assert actions.for_action(BindingAction.RESTORE_RAW) == (use_case.restore_raw, None)
 
-    def test_clipboard_only_and_streaming_never_ask_about_text_fields(self):
-        from skryb.output.app_aware_delivery import AppAwareDelivery
-        from skryb.output.last_dictation import LastDictationDecorator
+    @pytest.fixture()
+    def windows(self, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+        """The clipboard, the keys and the text box, all working until a test breaks one."""
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = lambda action: action()
+        fakes = SimpleNamespace(
+            dispatcher=dispatcher,
+            clipboard=MagicMock(),
+            preserver=MagicMock(),
+            promises=MagicMock(),
+            keys=MagicMock(),
+            text_field_focused=MagicMock(return_value=True),
+        )
+        fakes.promises.publish.side_effect = lambda text: PasteReceipts(published_at=0.0)
+        for name, stand_in in {
+            "Win32ClipboardWriter": lambda **_: fakes.clipboard,
+            "Win32ClipboardPreserver": lambda **_: fakes.preserver,
+            "Win32DelayedClipboard": lambda **_: fakes.promises,
+            "Win32KeySender": lambda: fakes.keys,
+            "Win32ModifierKeyStateReader": lambda: MagicMock(any_modifier_down=lambda: False),
+            "text_field_focused": fakes.text_field_focused,
+            "read_caret_context": lambda: NO_CONTEXT,
+            "caps_lock_enabled": lambda: False,
+            "_paste_memory": PasteMemory(lambda: 101, lambda: 0, 0),
+        }.items():
+            monkeypatch.setattr(f"skryb.bootstrap.{name}", stand_in)
+        return fakes
 
+    @pytest.mark.parametrize("reliable", [False, True])
+    def test_when_windows_refuses_the_keys_the_text_stays_on_the_clipboard_and_undo_touches_nothing(
+        self, windows: SimpleNamespace, reliable: bool,
+    ) -> None:
+        failures: list = []
+        hooks = replace(self._hooks(failures), reliable_paste=lambda: reliable)
+        windows.keys.send_paste.side_effect = OutputError("SendInput injected 0 of 4 paste key events.")
+
+        output = _build_output(OutputMode.DIRECT_PASTE, windows.dispatcher, hooks=hooks)
+        output.output("Meeting moved to Thursday.")
+
+        assert windows.clipboard.set_text.call_args == call("Meeting moved to Thursday. ")
+        windows.preserver.restore.assert_not_called()
+        assert failures == [("paste_failed", "Meeting moved to Thursday. ")]
+        assert hooks.last_dictation.undo() is not UndoOutcome.UNDONE
+        windows.keys.send_backspaces.assert_not_called()
+
+    @pytest.mark.parametrize("mode", list(OutputMode))
+    def test_a_clipboard_that_stays_busy_is_reported_in_every_mode_and_the_dictation_can_be_pasted_later(
+        self, windows: SimpleNamespace, mode: OutputMode,
+    ) -> None:
+        failures: list = []
+        hooks = self._hooks(failures)
+        windows.clipboard.set_text.side_effect = ClipboardWriteError("Another app is using the clipboard.")
+
+        output = _build_output(mode, windows.dispatcher, hooks=hooks)
+        output.output("Meeting moved to Thursday.")
+
+        assert failures == [("clipboard_busy", "Meeting moved to Thursday. ")]
+        windows.keys.send_paste.assert_not_called()
+        windows.clipboard.set_text.side_effect = None
+        assert hooks.last_dictation.paste() is True
+        assert windows.clipboard.set_text.call_args == call("Meeting moved to Thursday. ")
+        assert len(failures) == 1
+
+    def test_clipboard_only_and_streaming_never_ask_about_text_fields(self, windows: SimpleNamespace) -> None:
         hooks = self._hooks([])
 
-        clipboard = _build_output(OutputMode.CLIPBOARD_ONLY, MagicMock(), hooks=hooks)
-        streaming = _build_output(
-            OutputMode.DIRECT_PASTE, MagicMock(), pipeline_mode=PipelineMode.STREAMING,
-            hooks=hooks,
-        )
-        batch = _build_output(OutputMode.DIRECT_PASTE, MagicMock(), hooks=hooks)
+        _build_output(OutputMode.CLIPBOARD_ONLY, windows.dispatcher, hooks=hooks).output("Buy milk.")
+        _build_output(
+            OutputMode.DIRECT_PASTE, windows.dispatcher, pipeline_mode=PipelineMode.STREAMING, hooks=hooks,
+        ).output("buy milk")
+        windows.text_field_focused.assert_not_called()
 
-        assert isinstance(clipboard._inner, LastDictationDecorator)
-        assert isinstance(clipboard._inner._inner, GuiThreadOutputDecorator)
-        assert isinstance(streaming._inner, GuiThreadOutputDecorator)
-        assert isinstance(batch._inner._inner, AppAwareDelivery)
+        _build_output(OutputMode.DIRECT_PASTE, windows.dispatcher, hooks=hooks).output("Buy milk.")
+        windows.text_field_focused.assert_called_once_with()
 
     def test_a_changed_retention_restarts_history_pruning(self):
         pruner = MagicMock()

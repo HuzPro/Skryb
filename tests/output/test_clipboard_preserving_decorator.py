@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
+from skryb.core.exceptions import OutputError
 from skryb.output.clipboard_preserver import ClipboardPreserver
 from skryb.output.clipboard_preserving_decorator import (
     ClipboardPreservingDecorator,
@@ -78,58 +79,24 @@ class TestClipboardPreservingDecoratorOutput:
         restore_index = parent.mock_calls.index(call.preserver.restore())
         assert output_index < restore_index
 
-    def test_should_restore_even_when_inner_raises(self):
-        decorator, inner, preserver, _ = _build_decorator()
-        inner.output.side_effect = RuntimeError("paste failed")
+    def test_a_paste_that_failed_keeps_the_text_on_the_clipboard_and_is_reported_at_once(self):
+        decorator, inner, preserver, sleeper = _build_decorator()
+        inner.output.side_effect = OutputError("SendInput injected 0 of 4 paste key events.")
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(OutputError):
             decorator.output("text")
 
-        preserver.restore.assert_called_once()
-
-    def test_should_skip_restore_when_save_fails(self, log_capture):
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        preserver.save.side_effect = OSError("clipboard locked")
-        sleeper = MagicMock(spec=Sleeper)
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
-
-        decorator.output("text")
-
         preserver.restore.assert_not_called()
+        sleeper.sleep.assert_not_called()
+
+    def test_a_clipboard_that_cannot_be_saved_does_not_hold_the_dictation_back(self, log_capture):
+        decorator, inner, preserver, _ = _build_decorator()
+        preserver.save.side_effect = OSError("clipboard locked")
+
+        decorator.output("text")
+
+        inner.output.assert_called_once_with("text")
         assert "save failed" in log_capture.text.lower()
-
-    def test_should_not_delegate_when_save_fails(self):
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        preserver.save.side_effect = OSError("clipboard locked")
-        sleeper = MagicMock(spec=Sleeper)
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
-
-        decorator.output("text")
-
-        inner.output.assert_not_called()
-
-    def test_should_log_error_when_save_fails(self, log_capture):
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        preserver.save.side_effect = OSError("clipboard locked")
-        sleeper = MagicMock(spec=Sleeper)
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
-
-        decorator.output("text")
-
-        assert "snapshot failed" in log_capture.text.lower()
-        error_records = [
-            record for record in log_capture.records if record.levelname == "ERROR"
-        ]
-        assert len(error_records) >= 1
 
     def test_should_log_error_when_restore_fails(self, log_capture):
         inner = MagicMock(spec=TextOutputHandler)
@@ -160,24 +127,6 @@ class TestClipboardPreservingDecoratorOutput:
         decorator.output("text")
 
         assert call_order == ["save", "inner.output", "sleep", "restore"]
-
-    def test_should_skip_consume_delay_when_inner_raises(self):
-        call_order: list[str] = []
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        sleeper = MagicMock(spec=Sleeper)
-        preserver.save.side_effect = lambda: call_order.append("save")
-        inner.output.side_effect = RuntimeError("boom")
-        sleeper.sleep.side_effect = lambda d: call_order.append("sleep")
-        preserver.restore.side_effect = lambda: call_order.append("restore")
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
-
-        with pytest.raises(RuntimeError):
-            decorator.output("text")
-
-        assert call_order == ["save", "restore"]
 
     def test_should_give_target_at_least_a_quarter_second_to_consume_the_paste(self):
         # The target app reads the clipboard asynchronously after the

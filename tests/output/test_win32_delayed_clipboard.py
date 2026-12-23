@@ -13,12 +13,12 @@ import pytest
 from tests.fakes import InstantSleeper
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.receipt_paste import (
-    FAILED_PASTE_TIMEOUT_SECONDS,
     QUIET_SECONDS,
     RESTORE_TIMEOUT_SECONDS,
     UNSEEN_READ_WAIT_SECONDS,
     PasteReceipts,
 )
+from skryb.output.win32_clipboard_writer import Win32ClipboardWriter
 from skryb.output.win32_delayed_clipboard import Win32DelayedClipboard
 
 _CF_TEXT = 1
@@ -297,14 +297,14 @@ class TestGivingTheClipboardBack:
 
         assert windows.contents == _what_the_preserver_can_put_back()
 
-    def test_when_the_paste_keys_could_not_be_sent_it_comes_back_within_half_a_second(self, windows: _FakeWindows) -> None:
-        receipts = _clipboard(windows).publish(_DICTATED)
-        receipts.paste_sent_at = windows.now
-        receipts.paste_failed = True
+    def test_the_dictation_copied_after_a_paste_that_failed_stays_for_pasting_by_hand(self, windows: _FakeWindows) -> None:
+        _clipboard(windows).publish(_DICTATED)  # and the paste keys were refused
 
-        windows.tick(FAILED_PASTE_TIMEOUT_SECONDS)
+        Win32ClipboardWriter(InstantSleeper()).set_text(_DICTATED)
+        windows.tick(RESTORE_TIMEOUT_SECONDS)
 
-        assert windows.contents == _what_the_preserver_can_put_back()
+        assert windows.an_app_reads_the_text() == _DICTATED
+        assert windows.transaction.finished.is_set()
 
     def test_a_clipboard_that_was_empty_keeps_the_dictation_as_the_usual_paste_does(self, windows: _FakeWindows) -> None:
         windows.contents.clear()

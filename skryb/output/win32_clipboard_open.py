@@ -3,14 +3,12 @@ from typing import Protocol
 from skryb.output.sleeper import Sleeper
 
 
-# OpenClipboard fails when another window currently holds the clipboard
-# open. That is common during streaming dictation, where a delta is pasted
-# every cadence while the user keeps typing elsewhere - the two race for the
-# single global clipboard. The owner releases within a millisecond or two,
-# so a short bounded retry turns a spurious "could not open clipboard"
-# failure into a brief wait. The total budget is kept small (~20 ms) because
-# this runs on the GUI thread.
-_OPEN_ATTEMPTS = 5
+# OpenClipboard fails while another program has the clipboard open. Most let go
+# within a millisecond or two, but a clipboard manager, a remote desktop or a
+# virtual machine can hold it for a few hundred, and a dictation that can't get
+# onto the clipboard can't be pasted. So this waits for it, about half a second
+# in all, on a sleeper that keeps the windows of the calling thread alive.
+_OPEN_ATTEMPTS = 100
 _RETRY_SECONDS = 0.005
 
 
@@ -19,7 +17,7 @@ class _User32(Protocol):
 
 
 def open_clipboard_with_retry(user32: _User32, sleeper: Sleeper, hwnd: int | None = None) -> bool:
-    """Open the clipboard, retrying briefly on contention.
+    """Open the clipboard, waiting for a program that has it open to let go.
 
     *hwnd* is the window that will own the clipboard if the caller empties it; without one
     nobody owns it.

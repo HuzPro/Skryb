@@ -106,7 +106,6 @@ from skryb.output.paste_memory import (
     read_twice,
 )
 from skryb.output.paste_method import PasteMethod, paste_method_for
-from skryb.output.sleeper import TimeSleeper
 from skryb.output.text_filter_decorator import (
     TextFilterDecorator,
     load_dictionary,
@@ -448,17 +447,17 @@ def _build_output(
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
 ) -> TextOutputHandler:
-    sleeper = TimeSleeper()
+    # Everything below waits on the GUI thread, so it waits with that thread's
+    # events going: a plain sleep there froze the pill mid-animation on every
+    # dictation.
     writer = (
-        Win32ClipboardWriter(sleeper=sleeper, keep_out_of_history=hooks.keep_out_of_clipboard_history)
+        Win32ClipboardWriter(sleeper=gui_dispatcher, keep_out_of_history=hooks.keep_out_of_clipboard_history)
         if hooks is not None
-        else Win32ClipboardWriter(sleeper=sleeper)
+        else Win32ClipboardWriter(sleeper=gui_dispatcher)
     )
     # Waiting for the hotkey's physical modifiers to come up keeps the
     # injected Ctrl+V from reaching the target as Ctrl+Shift+Alt+V,
-    # which most apps silently drop. This wait and the clipboard settle
-    # run on the GUI thread, so they keep Tk's events going: a plain sleep
-    # there froze the pill mid-animation on every dictation.
+    # which most apps silently drop.
     key_sender = ModifierReleaseWaitingKeySender(
         inner=Win32KeySender(),
         modifier_state=Win32ModifierKeyStateReader(),
@@ -484,7 +483,7 @@ def _build_output(
         # which is also the target when the settings window has the focus.
         usual = ClipboardPreservingDecorator(
             inner=pasting_adapter(),
-            preserver=Win32ClipboardPreserver(sleeper=sleeper),
+            preserver=Win32ClipboardPreserver(sleeper=gui_dispatcher),
             sleeper=gui_dispatcher,
         )
         if hooks is None:
@@ -493,8 +492,7 @@ def _build_output(
         return ReceiptPaste(
             usual=usual,
             enabled=hooks.reliable_paste,
-            # Its clipboard work runs on a thread of its own, so it gets the plain sleeper.
-            clipboard=Win32DelayedClipboard(sleeper=sleeper),
+            clipboard=Win32DelayedClipboard(sleeper=gui_dispatcher),
             key_sender=key_sender,
             sleeper=gui_dispatcher,
             paste_method=hooks.paste_method,
@@ -522,7 +520,7 @@ def _build_output(
     # would read as a paste that the next one pushed out of place.
     if hooks is not None and pipeline_mode is not PipelineMode.STREAMING:
         gui_output = _deliver_with_hooks(
-            hooks, gui_output, inner, writer, gui_dispatcher,
+            hooks, inner, writer, gui_dispatcher,
             app_aware=mode is not OutputMode.CLIPBOARD_ONLY,
             erase=(
                 functools.partial(_erase_on_gui, gui_dispatcher, key_sender)
@@ -645,7 +643,6 @@ def _erase_on_gui(
 
 def _deliver_with_hooks(
     hooks: DeliveryHooks,
-    gui_output: TextOutputHandler,
     inner: TextOutputHandler,
     writer: Win32ClipboardWriter,
     gui_dispatcher: GuiThreadDispatcher,
@@ -653,16 +650,15 @@ def _deliver_with_hooks(
     app_aware: bool,
     erase: Callable[[int], None] | None = None,
 ) -> TextOutputHandler:
-    """Remember each dictation for paste-last, and paste only into text fields."""
-    delivery = gui_output
-    if app_aware:
-        delivery = AppAwareDelivery(
-            paste=inner,
-            copy=ClipboardAdapter(writer=writer),
-            gui=gui_dispatcher,
-            on_failed=hooks.on_failed,
-            text_field_focused=text_field_focused,
-        )
+    """Remember each dictation for paste-last, paste only into text fields, and report what failed."""
+    delivery = AppAwareDelivery(
+        paste=inner,
+        copy=ClipboardAdapter(writer=writer),
+        gui=gui_dispatcher,
+        on_failed=hooks.on_failed,
+        text_field_focused=text_field_focused if app_aware else _no_text_field_needed,
+        forget_paste=_paste_memory.take_last_paste,
+    )
     hooks.last_dictation.route(
         paste=delivery,
         copy=GuiThreadOutputDecorator(
@@ -683,6 +679,10 @@ def _foreground_paste_method(config: JsonConfigAdapter) -> PasteMethod:
 
 def _no_paste_report() -> None:
     return None
+
+
+def _no_text_field_needed() -> bool:
+    return True
 
 
 def _publish_delivery_failure(
@@ -1866,6 +1866,7 @@ def build_app(
         notice,
         gui_dispatcher.dispatch,
         retry=record_and_transcribe_use_case.retry_last_recording,
+        paste_again=record_and_transcribe_use_case.paste_last,
         open_history=functools.partial(show_page, "history"),
     )
     MicrophoneNotices(
