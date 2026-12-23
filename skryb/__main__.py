@@ -505,7 +505,13 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
         )
 
     if needs_setup and not _configured_model_installed(config, model_manager):
+        from skryb.tray.app import _exit_now
+
         root.destroy()
+        download_manager.shutdown()
+        # Returning would let the next copy of Skryb start, and only then wait for a download still running into
+        # the same files.
+        _exit_now()
         return
 
     from skryb.bootstrap import build_app

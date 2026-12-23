@@ -1,5 +1,6 @@
 import io
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -562,6 +563,61 @@ def test_a_card_that_takes_skryb_down_as_the_model_loads_is_left_alone_from_the_
     assert _hardware_without_pytorch(config) == left_alone
     driver = "AMD Radeon RX 7800 XT 32.0.2"
     assert _hardware_without_pytorch(config).kind == "amd_rocm"
+
+
+_SETUP_CLOSED_WHILE_A_MODEL_DOWNLOADS = """
+import sys, threading, time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from skryb.__main__ import _run
+from skryb.downloads.download_manager import DownloadManager
+
+class StuckDownload:
+    job_id, total_bytes = "qwen3-asr-1.7b", 4_100_000_000
+    started = threading.Event()
+    def run(self, on_progress, cancel_event, pause_event):
+        self.started.set()
+        time.sleep(120)  # a read that never comes back
+
+class Manager(DownloadManager):
+    def __init__(self, **arguments):
+        super().__init__(**arguments)
+        Manager.made = self
+
+def setup_closed(*_arguments, **_options):
+    Manager.made.enqueue(StuckDownload())
+    assert StuckDownload.started.wait(10)
+
+folder = Path(sys.argv[1])
+paths = SimpleNamespace(config_path=folder / "config.json", models_dir=folder, dictionary_path=folder / "dictionary.json",
+                        diagnostics_dir=folder, is_first_run=lambda: True)
+startup = SimpleNamespace(config=MagicMock(), registry=MagicMock(), model_was_configured=True, await_torch_prewarm=lambda: None)
+model_manager = MagicMock()
+model_manager.is_installed.return_value = False
+with (
+    patch("skryb.core.win32_event_loop.create_gui_loop", return_value=MagicMock()),
+    patch("skryb.__main__._start_api_server"),
+    patch("skryb.downloads.download_manager.DownloadManager", Manager),
+    patch("skryb.transcription.engine_factory.create_model_manager", return_value=model_manager),
+    patch("skryb.__main__._run_first_time_setup", setup_closed),
+    patch("skryb.core.single_instance.LaunchSignal"),
+):
+    _run(paths, startup)
+print("still here")
+"""
+
+
+@windows_startup_only
+def test_closing_setup_while_a_model_downloads_ends_skryb_at_once(tmp_path: Path) -> None:
+    """The next copy of Skryb would write to the same files, so this one can't stay behind, even for a stuck read."""
+    ended = subprocess.run(
+        [sys.executable, "-c", _SETUP_CLOSED_WHILE_A_MODEL_DOWNLOADS, str(tmp_path)],
+        cwd=Path(__file__).parents[1], env={**os.environ, "LOCALAPPDATA": str(tmp_path), "APPDATA": str(tmp_path)},
+        capture_output=True, text=True, timeout=60,
+    )
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, "", "")
 
 
 @windows_startup_only
