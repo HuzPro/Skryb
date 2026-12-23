@@ -80,6 +80,8 @@ class FakeNoticeWindow:
         self._handler = None
         self.can_follow = False
         self.behind = None
+        # How many of the next frames Windows won't take.
+        self.refuses = 0
 
     def work_area_for_foreground(self) -> tuple[int, int, int, int]:
         self.scale = self.screen_scale
@@ -101,6 +103,9 @@ class FakeNoticeWindow:
     def push_frame(self, pixels: bytes) -> None:
         width, height = (round(side * self.scale) for side in self.size)
         assert len(pixels) == width * height * 4
+        if self.refuses:
+            self.refuses -= 1
+            raise OSError("UpdateLayeredWindow failed")
         self.frames.append(pixels)
 
     def hide(self) -> None:
@@ -459,6 +464,31 @@ def test_pointing_at_a_notice_keeps_it_from_fading(setup) -> None:
     setup.window.cursor = None
     setup.root.run(4.0)
     assert not setup.notice.visible
+
+
+@pytest.mark.parametrize("refused", [1, 5, 60])
+def test_frames_windows_refuses_as_it_opens_are_drawn_again_until_it_is_there_whole(setup, refused) -> None:
+    whole = Setup()
+    whole.notice.show("Transcription failed.", [("Retry", whole.action("retry"))])
+    whole.root.run(2.0)
+    setup.window.refuses = refused
+
+    setup.notice.show("Transcription failed.", [("Retry", setup.action("retry"))])
+    setup.root.run(2.0)
+
+    assert setup.window.frames[-1] == whole.window.frames[-1]
+
+
+def test_a_notice_windows_never_draws_still_goes_away_on_time_and_says_so(setup) -> None:
+    gone = []
+    setup.window.refuses = 100_000
+
+    setup.notice.show("Transcription failed.", on_gone=lambda: gone.append(True))
+    setup.root.run(12.0)
+
+    assert not setup.notice.visible
+    assert setup.window.hidden == 1
+    assert gone == [True]
 
 
 class TestWhileThePillIsUp:

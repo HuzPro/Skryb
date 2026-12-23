@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import time
@@ -382,9 +383,11 @@ class Notice:
             rows = faded.shape[0] / self._layout.height
             faded = faded.copy()
             faded[round(hidden[0] * rows):round(hidden[1] * rows)] = 0
-        self._api().push_frame(faded.tobytes())
-        self._pushed = (self._hovered, level, hidden)
-        self._pushed_behind = behind
+        # One that Windows refuses is drawn again with the next tick.
+        with contextlib.suppress(OSError):
+            self._api().push_frame(faded.tobytes())
+            self._pushed = (self._hovered, level, hidden)
+            self._pushed_behind = behind
 
     def _on_mouse(self, is_down: bool, x: int, y: int) -> None:
         # Runs in the window procedure, in the middle of Tk's own event

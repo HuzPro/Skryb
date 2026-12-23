@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.wintypes as wintypes
 import functools
@@ -121,6 +122,7 @@ _WM_SETCURSOR = 0x0020
 _WM_MOUSEACTIVATE = 0x0021
 _WM_LBUTTONDOWN = 0x0201
 _WM_LBUTTONUP = 0x0202
+_WM_DISPLAYCHANGE = 0x007E
 _WM_DPICHANGED = 0x02E0
 _MA_NOACTIVATE = 3
 _IDC_HAND = 32649
@@ -240,6 +242,7 @@ class OverlayWindowApi(Protocol):
     def hide(self) -> None: ...
     def dispose(self) -> None: ...
     def set_mouse_handler(self, handler: MouseHandler) -> None: ...
+    def set_screens_handler(self, handler: Callable[[], None]) -> None: ...
     def cursor_position(self) -> tuple[int, int] | None: ...
     def set_hand_cursor(self, hand: bool) -> None: ...
     def wait_for_frame(self) -> bool: ...
@@ -330,6 +333,8 @@ class Win32LayeredOverlayWindow:
         self._kernel32 = ctypes.WinDLL("kernel32")
         self._declare_signatures()
         self._mouse_handler: MouseHandler | None = None
+        self._screens_handler: Callable[[], None] | None = None
+        self._refused = False
         self._hand_cursor = False
         self._origin = (0, 0)
         self._scale = 1.0
@@ -493,7 +498,10 @@ class Win32LayeredOverlayWindow:
         info.cbSize = ctypes.sizeof(info)
         if not self._user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
             raise OSError("GetMonitorInfoW failed")
-        self._scale = monitor_scale(monitor)
+        scale = monitor_scale(monitor)
+        if scale != self._scale:
+            self.hide()  # what it still shows was drawn for the last screen's scaling
+            self._scale = scale
         work = info.rcWork
         left, top = self._in_design(work.left, work.top)
         right, bottom = self._in_design(work.right, work.bottom)
@@ -526,7 +534,7 @@ class Win32LayeredOverlayWindow:
         size = wintypes.SIZE(*self._screen_size())
         source = wintypes.POINT(0, 0)
         blend = BlendFunction(_AC_SRC_OVER, 0, 255, _AC_SRC_ALPHA)
-        if not self._user32.UpdateLayeredWindow(
+        if self._user32.UpdateLayeredWindow(
             self._hwnd,
             self._screen_dc,
             None,
@@ -537,7 +545,12 @@ class Win32LayeredOverlayWindow:
             ctypes.byref(blend),
             _ULW_ALPHA,
         ):
-            raise OSError("UpdateLayeredWindow failed")
+            self._refused = False
+            return
+        if not self._refused:
+            self._refused = True
+            _logger.warning("UpdateLayeredWindow failed (%s).", self._kernel32.GetLastError())
+        raise OSError("UpdateLayeredWindow failed")
 
     def resize(self, width: int, height: int) -> None:
         """Takes effect from the next ``show_at``; a window showing is hidden first."""
@@ -586,6 +599,9 @@ class Win32LayeredOverlayWindow:
     def set_mouse_handler(self, handler: MouseHandler) -> None:
         self._mouse_handler = handler
 
+    def set_screens_handler(self, handler: Callable[[], None]) -> None:
+        self._screens_handler = handler
+
     def cursor_position(self) -> tuple[int, int] | None:
         point = wintypes.POINT()
         if not self._user32.GetCursorPos(ctypes.byref(point)):
@@ -621,6 +637,8 @@ class Win32LayeredOverlayWindow:
             return _MA_NOACTIVATE
         if message == _WM_DPICHANGED:
             return 0  # already placed and drawn for the screen it is moving to
+        if message == _WM_DISPLAYCHANGE and self._screens_handler is not None:
+            self._screens_handler()
         if message == _WM_SETCURSOR and self._hand_cursor:
             self._user32.SetCursor(self._user32.LoadCursorW(None, _IDC_HAND))
             return 1
@@ -702,8 +720,11 @@ class Win32LayeredOverlayWindow:
     def _frost_what_is_behind(self, stop: threading.Event) -> None:
         frost = self._frost
         pixels = self._copy_screen_behind()
-        if frost is not None and pixels is not None and not stop.is_set():
-            self._behind = frost(pixels)
+        if frost is None or pixels is None:
+            return
+        behind = frost(pixels)
+        if not stop.is_set():
+            self._behind = behind
 
     def _copy_screen_behind(self) -> numpy.ndarray | None:
         width, height = self._screen_size()
@@ -773,7 +794,8 @@ class RecordingOverlay:
     Dragging the pill by anything but its buttons moves it, and it comes
     back there next time; a double click puts it back at the bottom centre.
     Each recording reads ``skin`` and ``wanted`` afresh, so a new theme, or the
-    switch that hides the pill, counts from the next one.
+    switch that hides the pill, counts from the next one. When a screen comes
+    or goes while it is up, it moves to the screen of the app in front.
     """
 
     def __init__(
@@ -846,6 +868,7 @@ class RecordingOverlay:
         self._last_click_check = float("-inf")
         self._after_id: str | None = None
         self._window_api.set_mouse_handler(self._on_mouse)
+        self._window_api.set_screens_handler(self._on_screens_changed)
         self._subscriptions: tuple[
             tuple[type[DomainEvent], Callable[[DomainEvent], None]], ...
         ] = (
@@ -874,14 +897,12 @@ class RecordingOverlay:
         return self._frame
 
     def show(self) -> None:
-        """Grow the pill in for a new recording."""
-        if not self._visible:
+        """Grow the pill in for a new recording, or back out of the last one's fading away."""
+        if self._mode is Mode.CLOSED:
             if not self._wanted():
                 return
-            self._work_area = self._window_api.work_area_for_foreground()
-            self._take_skin_and_scale()
-            self._origin = pill_origin(self._load_position(), self._work_area)
-            self._window_api.show_at(*self._origin)
+            self._put_on_screen()
+        if not self._visible:
             self._visible = True
             self._switch_interval = sys.getswitchinterval()
             sys.setswitchinterval(_ANIMATING_SWITCH_INTERVAL)
@@ -913,6 +934,18 @@ class RecordingOverlay:
         self._restore_switch_interval()
         self._visible = False
         self._window_api.dispose()
+
+    def _put_on_screen(self) -> None:
+        """Onto the screen of the app in front, drawn for that screen."""
+        self._work_area = self._window_api.work_area_for_foreground()
+        self._take_skin_and_scale()
+        self._origin = pill_origin(self._load_position(), self._work_area)
+        self._window_api.show_at(*self._origin)
+
+    def _on_screens_changed(self) -> None:
+        if self._visible:
+            self._window_api.hide()  # with all it drew for the screens as they were
+            self._put_on_screen()
 
     def _take_skin_and_scale(self) -> None:
         drawn = self._skin, self._scale
@@ -1102,7 +1135,9 @@ class RecordingOverlay:
         behind = self._window_api.backdrop() if self._skin.glass else None
         if behind is not None:
             base = glaze_pill(base, behind, self._frame, self._scale, self._skin)
-        self._window_api.push_frame(shimmered(base, self._frame, self._skin).tobytes())
+        # Windows can refuse one while a screen or the desktop changes, and the next is due in a moment.
+        with contextlib.suppress(OSError):
+            self._window_api.push_frame(shimmered(base, self._frame, self._skin).tobytes())
         if self._mode is Mode.CLOSED and self._opacity.value < 0.01:
             self._visible = False
             self._window_api.hide()

@@ -38,6 +38,7 @@ from skryb.recording.pill import (
     PillSkin,
     button_centres,
     pill_box,
+    pill_origin,
     pill_skin,
     render,
     settled_label_frame,
@@ -79,6 +80,9 @@ class FakeWindowApi:
         self.can_follow = False
         self.followed: list[object] = []
         self.behind = None
+        # How many of the next frames Windows won't take.
+        self.refuses = 0
+        self.screens_changed = None
 
     def work_area_for_foreground(self) -> tuple[int, int, int, int]:
         self.scale = self.screen_scale
@@ -103,6 +107,9 @@ class FakeWindowApi:
 
     def push_frame(self, pixels: bytes) -> None:
         assert len(pixels) == round(CANVAS_WIDTH * self.scale) * round(CANVAS_HEIGHT * self.scale) * 4
+        if self.refuses:
+            self.refuses -= 1
+            raise OSError("UpdateLayeredWindow failed")
         self.frames.append(pixels)
 
     def hide(self) -> None:
@@ -113,6 +120,9 @@ class FakeWindowApi:
 
     def set_mouse_handler(self, handler) -> None:
         self.mouse = handler
+
+    def set_screens_handler(self, handler) -> None:
+        self.screens_changed = handler
 
     def cursor_position(self) -> tuple[int, int] | None:
         return self.cursor
@@ -613,7 +623,7 @@ class TestLeaving:
         harness.start_recording()
 
         assert harness.overlay.mode is Mode.RECORDING
-        assert len(harness.api.shown_at) == 1
+        assert len(set(harness.api.shown_at)) == 1
         assert harness.overlay.frame.width == pytest.approx(
             target_size(Mode.RECORDING)[0], abs=0.5,
         )
@@ -681,6 +691,93 @@ class TestScreensWithTheirOwnScaling:
         harness.start_recording()
 
         assert harness.api.followed[-1].keywords["screen_scale"] == 1.5
+
+
+class TestScreensThatComeAndGo:
+    LAPTOP, BESIDE_IT = (0, 0, 1920, 1040), (1920, 0, 3626, 912)
+
+    def _at(self, harness: Harness, work_area: tuple[int, int, int, int], scale: float) -> None:
+        harness.api.work_area, harness.api.screen_scale = work_area, scale
+
+    def _size(self, scale: float) -> int:
+        return round(CANVAS_WIDTH * scale) * round(CANVAS_HEIGHT * scale) * 4
+
+    @pytest.mark.parametrize("refused", [1, 45, 100_000])
+    def test_frames_windows_refuses_neither_freeze_the_pill_nor_keep_it_after_the_dictation(self, refused):
+        before = sys.getswitchinterval()
+        harness = Harness()
+        harness.start_recording()
+        drawn = len(harness.api.frames)
+        harness.api.refuses = refused
+
+        harness.root.run(1.0)
+        assert (len(harness.api.frames) > drawn) == (refused < 60)
+        harness.state("recording", "transcribing")
+        harness.root.run(0.5)
+        harness.state("transcribing", "idle")
+        harness.root.run(1.0)
+
+        assert harness.overlay.visible is False
+        assert harness.api.hidden == 1
+        assert sys.getswitchinterval() == pytest.approx(before)
+
+    def test_unplugging_its_screen_takes_the_pill_to_the_one_that_is_left(self):
+        harness = Harness()
+        self._at(harness, self.BESIDE_IT, 1.5)
+        harness.start_recording()
+
+        self._at(harness, self.LAPTOP, 1.0)
+        harness.api.screens_changed()
+        harness.root.run(0.5)
+
+        assert harness.origin() == pill_origin(DEFAULT_PILL_POSITION, self.LAPTOP)
+        assert len(harness.api.frames[-1]) == self._size(1.0)
+        harness.click(Button.FINISH)
+        assert harness.actions == ["finish"]
+        harness.drag_by(-300, -200)
+        assert harness.origin() == tuple(
+            at - by for at, by in zip(pill_origin(DEFAULT_PILL_POSITION, self.LAPTOP), (300, 200), strict=True)
+        )
+
+    def test_a_screen_that_changes_while_there_is_no_pill_brings_none_up(self):
+        harness = Harness()
+        harness.start_recording()
+        harness.state("recording", "idle")
+        harness.root.run(1.0)
+
+        harness.api.screens_changed()
+        harness.root.run(0.5)
+
+        assert len(harness.api.shown_at) == 1
+        assert harness.overlay.visible is False
+
+    def test_a_recording_that_starts_while_the_last_pill_fades_gets_the_screen_and_the_theme_of_the_moment(self):
+        harness = Harness()
+        self._at(harness, self.BESIDE_IT, 1.5)
+        harness.start_recording()
+        harness.state("recording", "idle")
+        harness.root.run(0.05)
+        assert harness.overlay.visible
+
+        self._at(harness, self.LAPTOP, 1.0)
+        harness.skin = pill_skin("paper", True)
+        harness.start_recording()
+
+        assert harness.origin() == pill_origin(DEFAULT_PILL_POSITION, self.LAPTOP)
+        assert len(harness.api.frames[-1]) == self._size(1.0)
+        assert _pill_colour(harness.api.frames[-1]) == pytest.approx(harness.skin.fill, abs=2)
+
+    def test_a_pill_switched_off_while_the_last_one_fades_stays_away(self):
+        harness = Harness()
+        harness.start_recording()
+        harness.state("recording", "idle")
+        harness.root.run(0.05)
+        harness.wanted = False
+
+        harness.start_recording()
+
+        assert harness.overlay.visible is False
+        assert harness.overlay.mode is Mode.CLOSED
 
 
 class TestDragging:
@@ -1053,6 +1150,7 @@ class TestWin32Window:
         window._user32 = MagicMock()
         window._kernel32 = MagicMock()
         window._mouse_handler = None
+        window._screens_handler = None
         window._hand_cursor = False
         window._origin = (0, 0)
         window._scale = scale
@@ -1155,6 +1253,43 @@ class TestWin32Window:
 
         assert window.handle_message(0x02E0, 0) == 0
         window._user32.SetWindowPos.assert_not_called()
+
+    @pytest.mark.parametrize(("scaling_there", "lets_go"), [(1.5, False), (1.0, True)])
+    def test_on_a_screen_with_another_scaling_it_lets_go_of_what_it_drew_for_the_last_one(
+        self, monkeypatch, scaling_there, lets_go,
+    ):
+        window = self._window(scale=1.5)
+        window._winmm = MagicMock()
+        window._bitmap = 5
+        window._release_surface = MagicMock()
+        window._following = following = threading.Event()
+        window._behind = numpy.zeros((3, 3, 4), dtype=numpy.uint8)
+        monkeypatch.setattr(overlay_module, "monitor_scale", lambda _monitor: scaling_there)
+
+        window.work_area_for_foreground()
+
+        assert window.scale == scaling_there
+        assert window._release_surface.called == following.is_set() == lets_go
+        assert (window.backdrop() is None) == lets_go
+
+    def test_a_backdrop_that_was_still_being_blurred_when_it_let_go_never_turns_up(self):
+        window = self._window()
+        stop = threading.Event()
+        window._copy_screen_behind = lambda: numpy.zeros((3, 3, 4), dtype=numpy.uint8)
+        window._frost = lambda pixels: stop.set() or pixels
+
+        window._frost_what_is_behind(stop)
+
+        assert window.backdrop() is None
+
+    def test_passes_on_that_the_screens_changed_and_lets_windows_do_its_part_too(self):
+        window, told = self._window(), []
+
+        assert window.handle_message(0x007E, 0) is None
+        window.set_screens_handler(lambda: told.append(True))
+
+        assert window.handle_message(0x007E, 0) is None
+        assert told == [True]
 
     @pytest.mark.parametrize(("swapped", "button"), [(0, 0x01), (1, 0x02)])
     def test_reads_the_primary_button_even_when_the_buttons_are_swapped(
@@ -1359,6 +1494,7 @@ class TestWindowPixels:
         window._scale = 1.0
         window._user32 = MagicMock()
         window._hwnd = 1
+        window._refused = False
         window._screen_dc = window._memory_dc = 0
         frame = bytes(range(256)) * (len(target) // 256)
 
@@ -1366,6 +1502,25 @@ class TestWindowPixels:
 
         assert target.tobytes() == frame
         window._user32.UpdateLayeredWindow.assert_called_once()
+
+    def test_says_once_that_windows_refuses_its_frames_and_again_after_one_that_worked(self, caplog):
+        window = Win32LayeredOverlayWindow.__new__(Win32LayeredOverlayWindow)
+        window._pixels = numpy.zeros(CANVAS_WIDTH * CANVAS_HEIGHT * 4, dtype=numpy.uint8)
+        window._scale, window._hwnd, window._screen_dc, window._memory_dc = 1.0, 1, 0, 0
+        window._refused = False
+        window._user32, window._kernel32 = MagicMock(), MagicMock()
+        window._user32.UpdateLayeredWindow.side_effect = [0, 0, 0, 1, 0, 0]
+        raised = []
+
+        for _ in range(6):
+            try:
+                window.push_frame(bytes(len(window._pixels)))
+                raised.append(False)
+            except OSError:
+                raised.append(True)
+
+        assert raised == [True, True, True, False, True, True]
+        assert len(caplog.records) == 2
 
     def test_draws_nothing_before_it_has_a_bitmap(self):
         window = Win32LayeredOverlayWindow.__new__(Win32LayeredOverlayWindow)
