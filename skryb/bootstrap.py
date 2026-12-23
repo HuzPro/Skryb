@@ -29,6 +29,7 @@ from skryb.core.events import (
     DeliveryFailedEvent,
     DictationBroughtBackEvent,
     DownloadCompletedEvent,
+    EngineLoadCompletedEvent,
     EngineLoadFailedEvent,
     EngineLoadStartedEvent,
     MicrophoneMissingEvent,
@@ -216,7 +217,7 @@ from skryb.transcription.engine_install import (
 from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_types import EngineId, HardwareProfile
 from skryb.transcription.hardware_detector import HardwareDetector
-from skryb.transcription.hardware_files import bring_what_the_hardware_needs, delete_unneeded_amds_runtime
+from skryb.transcription.hardware_files import HardwareFiles, delete_unneeded_amds_runtime
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
@@ -2031,6 +2032,10 @@ def build_app(
         api_server.hub.publish("hardware", {})
         settings_service.trigger_engine_swap()
 
+    hardware_files = HardwareFiles(paths.models_dir, config, hardware_detector, registry, use_what_the_hardware_needed)
+    event_bus.subscribe(EngineLoadStartedEvent, hardware_files.model_loads)
+    event_bus.subscribe(EngineLoadCompletedEvent, hardware_files.model_has_loaded)
+
     def put_dictation_on_pytorch(event: DownloadCompletedEvent) -> None:
         if event.job_id == PYTORCH:
             settings_service.trigger_engine_swap()
@@ -2244,7 +2249,7 @@ def build_app(
             functools.partial(delete_libraries_nothing_needs, config, paths.models_dir, hardware_detector.peek()),
         ),
         functools.partial(_tidy_up_later, config, paths.models_dir, hardware_detector, registry),
-        functools.partial(bring_what_the_hardware_needs, paths.models_dir, hardware_detector, registry, use_what_the_hardware_needed),
+        hardware_files.model_has_loaded,
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,
@@ -2252,6 +2257,7 @@ def build_app(
         stagger_seconds=0.06,
     )
     milestone("build-app-done")
+    hardware_files.model_loads()
     _spawn_engine_load_thread(
         config, paths, registry, hardware_detector, license_policy, diagnostics,
         use_case=record_and_transcribe_use_case,

@@ -795,11 +795,12 @@ def test_what_the_card_needs_comes_while_setup_is_open_and_setup_hears_of_it(tmp
         config_path=tmp_path / "config.json", models_dir=tmp_path, dictionary_path=tmp_path / "dictionary.json",
         diagnostics_dir=tmp_path / "diagnostics", is_first_run=lambda: True,
     )
-    with patch("skryb.transcription.hardware_files.bring_what_the_hardware_needs") as bring:
+    with patch("skryb.transcription.hardware_files.HardwareFiles") as files:
         _, setup, _ = _run_on_stand_ins(paths, _startup(build_engine_registry()))
 
-    models_dir, _detector, _registry, then = bring.call_args.args
+    models_dir, _config, _detector, _registry, then = files.call_args.args
     assert models_dir == tmp_path
+    files.return_value.bring.assert_called_once_with()
     then()
     setup.call_args.kwargs["api_server"].hub.publish.assert_called_once_with("hardware", {})
 

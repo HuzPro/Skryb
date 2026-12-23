@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
@@ -19,7 +20,7 @@ from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader
 from skryb.transcription.engine_selector import rank_engines
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.hf_model_manager import delete_whole
-from skryb.transcription.model_info import ALL_MODELS, ModelInfo
+from skryb.transcription.model_info import ALL_MODELS, DEFAULT_MODEL, ModelInfo, get_model_info
 from skryb.transcription.pytorch_files import FOR_THIS_PYTHON, is_downloaded
 
 FILES = Path(__file__).with_name("openvino_files.json")
@@ -45,6 +46,17 @@ def runs_only_on_openvino(info: ModelInfo, hardware: HardwareProfile) -> bool:
 
     engines = [candidate.engine_id for candidate in rank_engines(info, hardware, descriptors_here())]
     return bool(engines) and all(engine.startswith("openvino") for engine in engines)
+
+
+def runs_best_on_openvino(config: ConfigurationStore, hardware: HardwareProfile) -> bool:
+    """Whether the chosen model would run on OpenVINO if that were here. On most NPUs the smallest model is faster without."""
+    from skryb.transcription.engine_factory import descriptors_here
+
+    if (chosen := config.get("transcription.engine") or "auto") != "auto":
+        return str(chosen).startswith("openvino")
+    with_it = [replace(engine, available=True) if engine.engine_id.startswith("openvino") else engine for engine in descriptors_here()]
+    ranked = rank_engines(get_model_info(config.get("transcription.model_size", DEFAULT_MODEL)), hardware, with_it)
+    return bool(ranked) and ranked[0].engine_id.startswith("openvino")
 
 
 def openvino_is_needed(config: ConfigurationStore, models_dir: Path, hardware: HardwareProfile | None) -> bool:

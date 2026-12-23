@@ -1,5 +1,6 @@
 """What a Radeon or an NPU needs besides Skryb comes by itself, and is used without a restart."""
 
+import importlib.util
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,10 +10,10 @@ import pytest
 
 from skryb.downloads.archives import InstallError
 from skryb.downloads.chunked_file_downloader import STILL_IN_USE
-from skryb.transcription import amd_runtime, cached_hardware_detector, hardware_files
+from skryb.transcription import amd_runtime, cached_hardware_detector, engine_factory, hardware_files
 from skryb.transcription.cached_hardware_detector import CachedHardwareDetector
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.hardware_files import bring_what_the_hardware_needs, delete_unneeded_amds_runtime
+from skryb.transcription.hardware_files import HardwareFiles, delete_unneeded_amds_runtime
 from tests.fakes.amd_package import RUNTIME, AmdsServer
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
@@ -20,7 +21,8 @@ from tests.fakes.hardware import FakeHardwareDetector
 _RX_6600 = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032", hip_runtime="installed", hip_device="0")
 _WAITS_FOR_AMDS = HardwareProfile("cpu", "CPU", None, problem="Skryb needs another 44 MB to use your AMD Radeon RX 6600.")
 _NO_CARD = HardwareProfile("cpu", "CPU", None)
-_CORE_ULTRA = HardwareProfile("cpu", "CPU", None, npu="FD3E", has_npu=True)
+_CORE_SERIES_3 = HardwareProfile("cpu", "CPU", None, npu="FD3E", has_npu=True)
+_CORE_ULTRA = HardwareProfile("cpu", "CPU", None, has_npu=True)
 
 
 class PC:
@@ -32,6 +34,7 @@ class PC:
         self.waited: list[float] = []
         self.used: list[HardwareProfile | None] = []
         self.registry = MagicMock()
+        self.settings = FakeConfig()
         self.told = 0
         self.comes_from(AmdsServer())
         self.has("AMD Radeon RX 6600", _WAITS_FOR_AMDS)
@@ -53,12 +56,32 @@ class PC:
         )
         self.detector.detect()
 
-    def goes_on(self, tmp_path: Path) -> None:
-        """Until nothing more happens in the background."""
+    def comes_from_intel(self, tmp_path: Path) -> list[Path]:
+        """OpenVINO can be downloaded, and is found once it has been; where it was put."""
+        brought: list[Path] = []
+        find_spec = importlib.util.find_spec
+        self._monkeypatch.setattr(
+            importlib.util, "find_spec", lambda name, *rest: (MagicMock() if brought else None) if name == "openvino" else find_spec(name, *rest),
+        )
+        self._monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda engine: Path(f"{engine}_cpu_avx2.dll"))
+        self._monkeypatch.setattr(hardware_files, "openvino_job", lambda models_dir, _downloader: SimpleNamespace(
+            job_id="openvino", archives=[SimpleNamespace(url="https://example.org/openvino.whl")], done=bool(brought),
+            run=lambda *_: brought.append(models_dir),
+        ))
+        return brought
+
+    def files(self, tmp_path: Path) -> HardwareFiles:
         def then() -> None:
             self.told += 1
 
-        bring_what_the_hardware_needs(tmp_path, self.detector, self.registry, then)
+        return HardwareFiles(tmp_path, self.settings, self.detector, self.registry, then)
+
+    def goes_on(self, tmp_path: Path) -> None:
+        self.files(tmp_path).bring()
+        self.is_through()
+
+    def is_through(self) -> None:
+        """Until nothing more happens in the background."""
         for thread in threading.enumerate():
             if thread.name == "hardware-files":
                 thread.join(30)
@@ -150,18 +173,62 @@ def test_a_pc_that_needs_nothing_or_has_tried_it_fetches_nothing(
     assert (server.asked_for, pc.told, pc.used) == ([], 0, [])
 
 
-@pytest.mark.parametrize("is_here", [True, False])
-def test_a_pc_with_an_npu_gets_openvino_unless_it_has_it(pc: PC, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, is_here: bool) -> None:
-    pc.has(None, _CORE_ULTRA)
-    ran: list[Path] = []
-    monkeypatch.setattr(hardware_files, "openvino_job", lambda models_dir, _downloader: SimpleNamespace(
-        job_id="openvino", archives=[SimpleNamespace(url="https://example.org/openvino.whl")], done=is_here, run=lambda *_: ran.append(models_dir),
-    ))
+@pytest.mark.parametrize(("npu", "model", "engine", "comes"), [
+    (_CORE_SERIES_3, "phonon-2.5-english", "auto", True),
+    (_CORE_ULTRA, "phonon-2.5-english", "auto", False),  # the processor is faster there
+    (_CORE_ULTRA, "parakeet-ultra", "auto", True),
+    (_CORE_ULTRA, "qwen3-asr-1.7b", "auto", True),
+    (_CORE_ULTRA, "phonon-2.5-english", "openvino_parakeet", True),
+    (_CORE_SERIES_3, "parakeet-ultra", "cpu_parakeet", False),
+])
+def test_a_pc_with_an_npu_gets_openvino_once_when_its_model_runs_best_there(
+    pc: PC, tmp_path: Path, npu: HardwareProfile, model: str, engine: str, comes: bool,
+) -> None:
+    pc.has(None, npu)
+    pc.settings = FakeConfig({"transcription.model_size": model, "transcription.engine": engine})
+    brought = pc.comes_from_intel(tmp_path)
 
     pc.goes_on(tmp_path)
+    pc.goes_on(tmp_path)
 
-    assert ran == ([] if is_here else [tmp_path])
-    assert pc.registry.update.call_count == pc.told == len(ran)
+    assert brought == [tmp_path] * comes
+    assert pc.registry.update.call_count == pc.told == comes
+
+
+def test_a_model_chosen_later_that_runs_best_on_the_npu_has_openvino_brought_then(pc: PC, tmp_path: Path) -> None:
+    pc.has(None, _CORE_ULTRA)
+    pc.settings = FakeConfig({"transcription.model_size": "phonon-2.5-english"})
+    brought, files = pc.comes_from_intel(tmp_path), pc.files(tmp_path)
+    files.model_loads()
+    files.model_has_loaded()
+    pc.is_through()
+    assert brought == []
+
+    pc.settings.set("transcription.model_size", "qwen3-asr-1.7b")
+    files.model_loads()
+    files.model_has_loaded()
+    pc.is_through()
+
+    assert (brought, pc.told) == ([tmp_path], 1)
+
+
+@pytest.mark.parametrize("what", ["AMD's runtime", "OpenVINO"])
+def test_what_the_first_setup_had_begun_to_fetch_and_came_while_the_model_loaded_is_used_right_after(pc: PC, tmp_path: Path, what: str) -> None:
+    if what == "OpenVINO":
+        pc.has(None, _CORE_SERIES_3)
+        pc.comes_from_intel(tmp_path)
+    files = pc.files(tmp_path)
+    files.model_loads()
+    pc.goes_on(tmp_path)  # setup's
+    assert pc.told == 1
+
+    files.model_has_loaded()
+    assert pc.told == 2
+
+    files.model_loads()
+    files.model_has_loaded()
+    pc.is_through()
+    assert pc.told == 2
 
 
 @pytest.mark.parametrize(("hardware", "stays"), [
