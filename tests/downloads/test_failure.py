@@ -1,11 +1,18 @@
 """What people read when something fails, and that the error's own text stays in the log."""
 
+import contextlib
 import errno
 import logging
 import socket
+import struct
+import sys
+import tarfile
+import threading
+from collections.abc import Callable, Iterator
 
 import pytest
 import requests
+from huggingface_hub.utils import get_session
 
 from skryb.core.exceptions import ConfigurationError, EngineDependencyMissingError, GpuEngineError
 from skryb.downloads.chunked_file_downloader import FileDownloadError
@@ -28,6 +35,8 @@ REFUSED = "The server refused. Try again later."
 
 class ConnectError(Exception):
     """Named as the HTTP client behind the model hub names its own failure to connect."""
+
+    __module__ = "httpx2"
 
 
 class SSLCertVerificationError(OSError):
@@ -64,9 +73,13 @@ def caused_by(error: Exception, cause: BaseException) -> Exception:
         (requests.ConnectionError("Failed to establish a new connection: [WinError 10051]"), True),
         (requests.exceptions.ProxyError("Unable to connect to proxy: Tunnel connection failed: 407 Proxy Authentication Required"), True),
         (requests.exceptions.ChunkedEncodingError("('Connection broken: IncompleteRead(4096 bytes read, 8192 more expected)')"), True),
-        (TimeoutError("timed out"), True),
-        (ConnectionResetError(10054, "An existing connection was forcibly closed"), True),
         (socket.gaierror(11001, "getaddrinfo failed"), True),
+        (requests.ReadTimeout("HTTPSConnectionPool(host='example.com', port=443): Read timed out. (read timeout=15)"), False),
+        # What a wait in Skryb, another program on the same PC, a pipe and a damaged file raise.
+        (TimeoutError("no answer within 10 seconds"), False),
+        (ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host"), False),
+        (BrokenPipeError(32, "The pipe has been ended"), False),
+        (tarfile.ReadError("not a gzip file"), False),
         (RuntimeError("wrapped"), False),
         (ValueError("404 Client Error: Not Found for url"), False),
         (PermissionError(13, "Access is denied"), False),
@@ -75,6 +88,36 @@ def caused_by(error: Exception, cause: BaseException) -> Exception:
 )
 def test_only_a_failure_to_reach_the_network_counts_as_no_connection(error: BaseException | None, unreachable: bool) -> None:
     assert could_not_connect(error) is unreachable
+
+
+@contextlib.contextmanager
+def server_that_breaks_off(after: bytes, *, reset: bool) -> Iterator[str]:
+    """The address of a server on this PC that takes one request, sends *after* of its answer and is gone."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def serve() -> None:
+            connection, _address = server.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(after)
+                if reset:
+                    at_once = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
+                    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, at_once)
+
+        threading.Thread(target=serve, daemon=True).start()
+        yield f"http://127.0.0.1:{server.getsockname()[1]}/api/models/example"
+
+
+@pytest.mark.parametrize("ask", [requests.get, lambda url: get_session().get(url)], ids=["requests", "the model hub's client"])
+@pytest.mark.parametrize(("after", "reset"), [
+    (b"", False), (b"", True), (b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n" + bytes(4096), False),
+], ids=["no answer", "a reset", "half an answer"])
+def test_a_connection_that_really_breaks_is_no_connection_in_whichever_client_it_breaks(
+    ask: Callable[[str], object], after: bytes, reset: bool,
+) -> None:
+    with server_that_breaks_off(after, reset=reset) as url, pytest.raises(Exception) as broken:
+        ask(url)
+
+    assert could_not_connect(broken.value) and in_words(broken.value) == OFFLINE
 
 
 def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:
@@ -92,7 +135,10 @@ def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:
     [
         (OSError(errno.ENOSPC, "No space left on device"), FULL),
         (requests.ConnectionError("HTTPSConnectionPool(host='example.com', port=443): Max retries exceeded"), OFFLINE),
-        (caused_by(FileDownloadError("Chunk download failed: The connection was closed."), ConnectionResetError("The connection was closed.")), OFFLINE),
+        (caused_by(
+            FileDownloadError("Chunk download failed: The connection was closed."),
+            requests.exceptions.ChunkedEncodingError("The connection was closed."),
+        ), OFFLINE),
         (requests.ReadTimeout("HTTPSConnectionPool(host='example.com', port=443): Read timed out. (read timeout=15)"), TOO_SLOW),
         (requests.exceptions.SSLError("certificate verify failed: unable to get local issuer certificate"), NOT_SECURE),
         (caused_by(ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]"), SSLCertVerificationError(1, "certificate has expired")), NOT_SECURE),
@@ -131,6 +177,8 @@ def test_a_failure_with_a_remedy_is_told_in_a_sentence_and_its_own_text_goes_to_
     KeyError("assets"),
     RuntimeError("Exception from src\\plugins\\npu.cpp:53:\n[ NOT_FOUND ] ZE_RESULT_ERROR_UNSUPPORTED."),
     LibsndfileError("Error opening 'D:\\Meetings\\them.flac': System error."),
+    TimeoutError("no answer within 10 seconds"),
+    BrokenPipeError(32, "The pipe has been ended"),
     windows_error(1400, "Invalid window handle."),
     FileDownloadError("Downloaded size 1048576 != expected 2097152"),
     ModelDownloadError("Failed to download model.safetensors: The file changed on the server."),
@@ -166,14 +214,22 @@ def test_the_nearest_error_that_has_words_wins_over_what_wraps_it_and_what_is_un
     assert all(str(error) in app_caplog.text for error in (outer, told, held, reset))
 
 
-def test_a_file_that_was_missing_before_something_else_failed_is_not_the_reason() -> None:
+@pytest.mark.parametrize("before", [
+    FileNotFoundError(2, "No such file or directory", "D:\\Skryb\\models\\encoder.pack"),
+    requests.ConnectionError("HTTPSConnectionPool(host='example.com', port=443): Max retries exceeded"),
+    TimeoutError("no answer within 10 seconds"),
+])
+def test_what_went_wrong_before_something_else_failed_is_not_the_reason_but_it_is_in_the_log(
+    before: Exception, app_caplog: pytest.LogCaptureFixture,
+) -> None:
     try:
         try:
-            raise FileNotFoundError(2, "No such file or directory", "D:\\Skryb\\models\\encoder.pack")
-        except FileNotFoundError:
+            raise before
+        except type(before):
             raise RuntimeError("the packed weights are 12 bytes short")
     except RuntimeError as later:
         assert in_words(later) == IN_THE_LOGS
+    assert str(before) in app_caplog.text and "12 bytes short" in app_caplog.text
 
 
 def test_an_error_that_names_itself_as_its_cause_still_gets_an_answer() -> None:

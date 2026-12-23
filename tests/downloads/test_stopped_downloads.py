@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import DownloadFailedEvent
@@ -52,7 +53,7 @@ class Server:
             if dripping:
                 time.sleep(0.002)
                 if self.hangs_up:
-                    raise ConnectionResetError("The connection was closed.")
+                    raise requests.exceptions.ChunkedEncodingError("The connection was closed.")
                 if self.fills_the_disk:  # as writing the piece would
                     raise OSError(errno.ENOSPC, "No space left on device")
             piece = FILES[url][start:min(end + 1, start + (1 if dripping else 16_384))]
