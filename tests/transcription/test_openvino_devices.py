@@ -1,12 +1,96 @@
-"""What compiled models are called on disk, and when one is believed without asking the CPU again."""
+"""Which Intel devices are used, what compiled models are called on disk, and when one is believed."""
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from skryb.transcription.openvino_devices import compared_before, same_output, saved_as, trusted
+from skryb.transcription.openvino_devices import compared_before, same_output, saved_as, surviving, trusted
+from skryb.transcription.openvino_qwen3_asr_adapter import devices
+
+
+class _Computer:
+    """OpenVINO's Core on a computer with these devices: per graphics its vendor, kind, units and matrix units."""
+
+    def __init__(self, npu: bool = False, **graphics: tuple[str, str, int, bool]) -> None:
+        self._graphics = {name.replace("_", "."): about for name, about in graphics.items()}
+        self.available_devices = ["CPU", *self._graphics, *(["NPU"] if npu else [])]
+
+    def get_property(self, device: str, name: str) -> object:
+        vendor, kind, units, matrix_units = self._graphics[device]
+        return {
+            "DEVICE_ARCHITECTURE": f"GPU: vendor={vendor} arch=v12.71.4",
+            "DEVICE_TYPE": f"Type.{kind}",
+            "GPU_EXECUTION_UNITS_COUNT": units,
+            "OPTIMIZATION_CAPABILITIES": ["FP32", "FP16", "INT8", *(["GPU_HW_MATMUL"] if matrix_units else [])],
+        }[name]
+
+
+_INTEL, _AMD, _NVIDIA = "0x8086", "0x1002", "0x10de"
+
+
+@pytest.mark.parametrize(("computer", "order"), [
+    pytest.param(_Computer(), ["CPU"], id="no graphics and no NPU"),
+    pytest.param(_Computer(npu=True), ["NPU", "CPU"], id="only an NPU"),
+    pytest.param(_Computer(GPU=(_INTEL, "INTEGRATED", 96, False)), ["GPU", "CPU"], id="Iris Xe"),
+    pytest.param(_Computer(GPU=(_INTEL, "INTEGRATED", 32, False)), ["CPU"], id="UHD is slower than the CPU"),
+    pytest.param(_Computer(npu=True, GPU=(_INTEL, "INTEGRATED", 16, True)), ["NPU", "GPU", "CPU"],
+                 id="few units, but with matrix units"),
+    pytest.param(_Computer(npu=True, GPU_0=(_INTEL, "INTEGRATED", 64, True), GPU_1=(_INTEL, "DISCRETE", 160, True)),
+                 ["GPU.1", "NPU", "GPU.0", "CPU"], id="a card of its own goes first"),
+    pytest.param(_Computer(GPU_0=(_AMD, "DISCRETE", 32, False), GPU_1=(_NVIDIA, "DISCRETE", 36, False)), ["CPU"],
+                 id="other makers' graphics run Intel's kernels wrong or not at all"),
+])
+def test_qwen_tries_the_fastest_intel_device_first_and_the_cpu_last(computer: _Computer, order: list[str]) -> None:
+    assert devices(computer) == order
+
+
+class TestGraphicsThatTakeSkrybDown:
+    @pytest.fixture
+    def saved(self, tmp_path: Path) -> Path:
+        return tmp_path / "compiled" / "123.blob"
+
+    @staticmethod
+    def _start_and_crash(device: str, saved: Path) -> None:
+        code = (
+            "import os, sys\nfrom pathlib import Path\n"
+            "from skryb.transcription.openvino_devices import surviving\n"
+            "with surviving(sys.argv[1], Path(sys.argv[2])):\n    os._exit(3)\n"
+        )
+        assert subprocess.run([sys.executable, "-c", code, device, str(saved)], timeout=120).returncode == 3
+
+    def test_after_the_second_start_in_a_row_that_never_finished_they_are_refused(self, saved: Path) -> None:
+        self._start_and_crash("GPU", saved)
+        self._start_and_crash("GPU", saved)
+
+        with pytest.raises(RuntimeError, match="closed twice"), surviving("GPU", saved):
+            pytest.fail("the graphics were tried a third time")
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("CL_OUT_OF_RESOURCES")])
+    def test_a_start_that_comes_to_an_end_even_in_an_error_starts_the_count_anew(self, saved: Path, error) -> None:
+        self._start_and_crash("GPU.1", saved)
+        try:
+            with surviving("GPU.1", saved):
+                if error:
+                    raise error
+        except RuntimeError as seen:
+            assert seen is error
+
+        self._start_and_crash("GPU.1", saved)
+        with surviving("GPU.1", saved):
+            pass
+
+        assert not list(saved.parent.iterdir())
+
+    def test_an_npu_whose_first_compile_was_cut_short_again_and_again_is_still_tried(self, saved: Path) -> None:
+        for _ in range(3):
+            self._start_and_crash("NPU", saved)
+
+        with surviving("NPU", saved):
+            pass
 
 
 @pytest.fixture

@@ -102,8 +102,8 @@ _QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
 # The encoder on an Intel NPU through OpenVINO, the rest of Parakeet in
 # NumPy on the CPU, with no torch. Only offered on machines without a GPU;
 # available once the optional openvino package is installed
-# (pip install skryb[npu]). With no NPU it runs the encoder on OpenVINO's CPU
-# device.
+# (pip install skryb[npu]). With no NPU it runs the encoder on Intel graphics
+# (experimental), else on OpenVINO's CPU device.
 _OPENVINO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_parakeet",
     display_name="NPU or processor",
@@ -114,8 +114,8 @@ _OPENVINO_PARAKEET_DESCRIPTOR = EngineDescriptor(
 
 
 # Qwen3-ASR on an Intel NPU through OpenVINO, int8 decoder, no torch: built from the
-# safetensors in seconds. Without an NPU it runs on OpenVINO's CPU device, still
-# about 3x faster than transformers there.
+# safetensors in seconds. Without an NPU it runs on Intel graphics (experimental), else
+# on OpenVINO's CPU device, still about 3x faster than transformers there.
 _OPENVINO_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_qwen3_asr",
     display_name="NPU or processor",
@@ -136,8 +136,8 @@ _NATIVE_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
 )
 
 
-# Jais-ASR on an Intel NPU through OpenVINO, int8 decoder, the same graphs as Qwen3-ASR's; on OpenVINO's CPU
-# device without one.
+# Jais-ASR on an Intel NPU through OpenVINO, int8 decoder, the same graphs as Qwen3-ASR's; on Intel graphics
+# (experimental) or OpenVINO's CPU device without one.
 _OPENVINO_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_jais_asr",
     display_name="NPU or processor",

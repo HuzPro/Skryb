@@ -273,11 +273,14 @@ def _on_cpu(monkeypatch) -> None:
 
 
 class _WithAnNpu:
-    """OpenVINO on a computer whose NPU is really its CPU; *refuses* and *flips* name the graphs it won't take or gets wrong."""
+    """OpenVINO on a computer whose NPU, or other *device*, is really its CPU.
 
-    def __init__(self, refuses: tuple[str, ...] = (), flips: tuple[str, ...] = ()) -> None:
+    *refuses* and *flips* name the graphs that device won't take or gets wrong.
+    """
+
+    def __init__(self, refuses: tuple[str, ...] = (), flips: tuple[str, ...] = (), device: str = "NPU") -> None:
         self._core, self._refuses, self._flips = openvino.Core(), refuses, flips
-        self.available_devices = ["CPU", "NPU"]
+        self.available_devices = ["CPU", device]
         self.compiled: list[tuple[str, str]] = []
         self.options: dict[tuple[str, str], dict] = {}
 
@@ -290,14 +293,18 @@ class _WithAnNpu:
     def read_model(self, path: str) -> object:
         return self._core.read_model(path)
 
+    def get_property(self, device: str, name: str) -> object:
+        """Graphics here are an Arc card."""
+        return {"DEVICE_ARCHITECTURE": "GPU: vendor=0x8086 arch=v20.1.0", "DEVICE_TYPE": "Type.DISCRETE"}[name]
+
     def compile_model(self, graph: object, device: str, options: dict | None = None) -> object:
         model = self.read_model(graph) if isinstance(graph, str) else graph
         name = ENCODER_FILENAME if model.get_friendly_name() == "qwen3-asr-audio" else DECODER_FILENAME
         self.compiled.append((name, device))
         self.options[name, device] = options or {}
-        if device == "NPU" and name in self._refuses:
+        if device != "CPU" and name in self._refuses:
             raise RuntimeError("ZE_RESULT_ERROR_UNSUPPORTED")
-        if device == "NPU" and name in self._flips:
+        if device != "CPU" and name in self._flips:
             _flip_the_sign_of_the_output(model)
         own_names = {name: value for name, value in (options or {}).items() if name.startswith("CACHE_")}
         compiled = self._core.compile_model(model, "CPU", own_names)
@@ -347,7 +354,7 @@ def _flip_the_sign_of_the_output(model: object) -> None:
 def engine_with_npu(models_dir, tmp_path, monkeypatch):
     """The engine on such a computer, compiling everything afresh."""
     def build(
-        draft_engine: TranscriptionEngine | None = None, language: str = "en", **npu: tuple[str, ...],
+        draft_engine: TranscriptionEngine | None = None, language: str = "en", **npu: object,
     ) -> tuple[OpenVinoQwen3AsrAdapter, _WithAnNpu]:
         computer = _WithAnNpu(**npu)
         monkeypatch.setattr(adapter_module, "import_openvino", lambda: computer)
@@ -601,19 +608,39 @@ def test_both_graphs_run_at_full_clock_and_ahead_of_other_npu_work(engine_with_n
         assert computer.options[graph, "NPU"].items() >= {"NPU_TURBO": "YES", "MODEL_PRIORITY": "HIGH"}.items()
 
 
+def test_intel_graphics_run_both_graphs_and_draft_and_write_what_the_cpu_writes(engine, engine_with_npu) -> None:
+    clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
+    expected = engine.transcribe(clip).text
+    small = _SmallEngine()
+    small.ready.set()
+    other, computer = engine_with_npu(draft_engine=small, device="GPU.1")
+
+    other.load_model()
+    _eventually(lambda: other.drafter is not None)
+
+    assert other.encoder_device == "GPU" and other.device_note is None
+    assert other.transcribe(clip).text == expected != ""
+    assert {graph for graph, device in computer.compiled if device == "GPU.1"} == {ENCODER_FILENAME, DECODER_FILENAME}
+    assert "NPU_TURBO" not in computer.options[DECODER_FILENAME, "GPU.1"]
+
+
+_CALLED = {"NPU": "NPU", "GPU.1": "Intel graphics"}
+
+
+@pytest.mark.parametrize("device", _CALLED)
 @pytest.mark.parametrize("wrong", [{"flips": (DECODER_FILENAME,)}, {"refuses": (DECODER_FILENAME,)}])
-def test_an_npu_that_refuses_the_decoder_or_gets_it_wrong_leaves_it_to_the_cpu_which_says_why(
-    engine, engine_with_npu, wrong,
+def test_a_device_that_refuses_the_decoder_or_gets_it_wrong_leaves_it_to_the_cpu_which_says_why(
+    engine, engine_with_npu, wrong, device,
 ) -> None:
     clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
     expected = engine.transcribe(clip).text
-    other, _ = engine_with_npu(**wrong)
+    other, _ = engine_with_npu(**wrong, device=device)
 
     other.load_model()
 
     assert other.encoder_device == "CPU"
     reason = "Its results were wrong." if "flips" in wrong else "ZE_RESULT_ERROR_UNSUPPORTED"
-    assert other.device_note == f"Qwen3-ASR runs on your processor, because your NPU couldn't run it. {reason}"
+    assert other.device_note == f"Qwen3-ASR runs on your processor, because your {_CALLED[device]} couldn't run it. {reason}"
     assert other.transcribe(clip).text == expected != ""
 
 
@@ -638,11 +665,14 @@ class _Lost:
     infer_new_request = infer
 
 
+@pytest.mark.parametrize("device", _CALLED)
 @pytest.mark.parametrize("lost", [ENCODER_FILENAME, DECODER_FILENAME])
-def test_when_the_npu_stops_working_mid_session_the_dictation_is_redone_on_the_cpu(engine, engine_with_npu, lost) -> None:
+def test_when_the_device_stops_working_mid_session_the_dictation_is_redone_on_the_cpu(
+    engine, engine_with_npu, lost, device,
+) -> None:
     clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
     expected = engine.transcribe(clip).text
-    other, _ = engine_with_npu()
+    other, _ = engine_with_npu(device=device)
     other.load_model()
     if lost == ENCODER_FILENAME:
         other._encoder = _Lost()
@@ -651,7 +681,7 @@ def test_when_the_npu_stops_working_mid_session_the_dictation_is_redone_on_the_c
 
     assert other.transcribe(clip).text == expected != ""
     assert other.encoder_device == "CPU"
-    assert other.device_note == "Qwen3-ASR runs on your processor, because your NPU stopped working. ZE_RESULT_ERROR_DEVICE_LOST"
+    assert other.device_note == f"Qwen3-ASR runs on your processor, because your {_CALLED[device]} stopped working. ZE_RESULT_ERROR_DEVICE_LOST"
 
 
 @pytest.mark.parametrize("audio_device", ["CPU", None])  # None: an engine built on this one that doesn't split the work

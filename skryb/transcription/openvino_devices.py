@@ -1,16 +1,17 @@
-"""How the OpenVINO engines keep the models they compiled for a device, and when they believe one.
+"""Which Intel devices the OpenVINO engines use, how they keep what they compiled for one, and when they believe it.
 
 Compiling for an NPU takes a minute or more, so OpenVINO saves what it compiled. The name it gives the file covers
 the NPU driver's version and the folder, so each driver update and a moved models folder compiled everything again,
 and it reads all the weights on every start to make that name. Ours says only what decides the contents.
 
-A wrong kernel doesn't raise, it types wrong words, and Skryb was tried on one NPU only. So what a device computes is
-compared with the CPU once per compiled file.
+A wrong kernel doesn't raise, it types wrong words, and Skryb was tried on one NPU and on no Intel graphics. So what
+a device computes is compared with the CPU once per compiled file.
 """
 
 import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -22,8 +23,55 @@ NPU, CPU = "NPU", "CPU"
 # back takes 107-132 ms after a pause; with it, 62 ms either way. High priority keeps other NPU work, such as camera
 # effects, from queueing ahead of dictation.
 NPU_CONFIG = {"NPU_TURBO": "YES", "MODEL_PRIORITY": "HIGH"}
+_INTEL_VENDOR = "0x8086"
+# Built-in graphics with fewer and without matrix units, such as UHD's 16 to 32, take over a second for Qwen's prompt
+# alone, going by Intel's measurements of a model of that size: not worth leaving the CPU for.
+_FEWEST_EXECUTION_UNITS = 48
 # Rounding to 16 or 8 bits leaves two outputs over 0.99 alike; a broken kernel's is noise or one number repeated.
 _ALIKE = 0.9
+
+
+def intel_graphics(core: object) -> tuple[list[str], list[str]]:
+    """The Intel graphics worth using, as OpenVINO names them: cards of their own, and built-in ones.
+
+    OpenVINO lists AMD and NVIDIA graphics as "GPU" too, which its kernels aren't written for.
+    """
+    cards, built_in = [], []
+    for device in core.available_devices:
+        if not device.startswith("GPU") or _INTEL_VENDOR not in core.get_property(device, "DEVICE_ARCHITECTURE"):
+            continue
+        if "DISCRETE" in str(core.get_property(device, "DEVICE_TYPE")):
+            cards.append(device)
+        elif (core.get_property(device, "GPU_EXECUTION_UNITS_COUNT") >= _FEWEST_EXECUTION_UNITS
+              or "GPU_HW_MATMUL" in core.get_property(device, "OPTIMIZATION_CAPABILITIES")):
+            built_in.append(device)
+    return cards, built_in
+
+
+def shown(device: str) -> str:
+    """The device without the number OpenVINO gives graphics when there are several: "GPU" for "GPU.1"."""
+    return device.partition(".")[0]
+
+
+@contextmanager
+def surviving(device: str, saved: Path) -> Iterator[None]:
+    """Refuse graphics that took all of Skryb down the last two times it brought *saved* up on them.
+
+    A fault in a graphics driver ends the process, so no error handling sees it, and Skryb would close on every start.
+    """
+    if not device.startswith("GPU"):
+        yield
+        return
+    unfinished = saved.with_suffix(".starting")
+    if unfinished.is_file() and unfinished.stat().st_size >= 2:
+        raise RuntimeError("Skryb closed twice while starting on it.")
+    unfinished.parent.mkdir(parents=True, exist_ok=True)
+    with unfinished.open("ab") as starts:
+        starts.write(b".")
+    try:
+        yield
+    finally:
+        unfinished.unlink()
 
 
 def saved_as(folder: Path, graph: Path, device: str, config: dict, changed: object = None) -> tuple[dict, Path]:
@@ -68,7 +116,7 @@ def _note_beside(saved: Path) -> Path:
 
 def called(device: str) -> str:
     """What Skryb calls *device* when it talks to the user."""
-    return "processor" if device == CPU else device
+    return {CPU: "processor", NPU: NPU}.get(device, "Intel graphics")
 
 
 def same_output(device: np.ndarray, cpu: np.ndarray) -> bool:

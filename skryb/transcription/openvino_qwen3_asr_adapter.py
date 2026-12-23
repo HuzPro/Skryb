@@ -1,4 +1,4 @@
-"""Qwen3-ASR-1.7B on an Intel NPU through OpenVINO, with no torch.
+"""Qwen3-ASR-1.7B on an Intel NPU or Intel graphics through OpenVINO, with no torch.
 
 The audio encoder runs one 8 s window at a time at fp16 and Qwen3's text decoder runs with int8 weights in
 the NPU plugin's own LLM pipeline (NPUW), which keeps the K/V cache on the device. Both graphs are built from
@@ -12,8 +12,10 @@ decoder would have written itself are kept. The text is exactly what greedy deco
 passes. On a Core 5 320 a 10 s clip takes about 0.6 s this way against 2.5 s token by token, and 9 s through
 transformers on the CPU.
 
-Without an NPU, or when the NPU refuses the decoder, computes something else than the CPU or stops working
-mid-session, it all runs on OpenVINO's CPU device and the engine says so in ``device_note``.
+Intel graphics run the same graphs when there is no NPU, or before it when they are a card of their own. That is
+experimental: the graphs were never run on any. A device that refuses the decoder, computes something else than the
+CPU or stops working mid-session hands over to the next one, in the end OpenVINO's CPU device, and the engine says
+so in ``device_note``.
 """
 
 import logging
@@ -29,7 +31,9 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.openvino_devices import CPU, NPU, NPU_CONFIG, called, same_output, saved_as, trusted
+from skryb.transcription.openvino_devices import (
+    CPU, NPU, NPU_CONFIG, called, intel_graphics, same_output, saved_as, shown, surviving, trusted,
+)
 from skryb.transcription.openvino_parakeet_adapter import (
     delete_cache_directory, delete_graph, import_openvino, split_at_pauses,
 )
@@ -121,7 +125,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
 
     @property
     def encoder_device(self) -> str | None:
-        return self._device
+        return self._device and shown(self._device)
 
     @property
     def device_note(self) -> str | None:
@@ -174,6 +178,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             (self._encoder, self._audio_device), (compiled, self._device) = encoder.result(), decoder.result()
         self._note = self._why_here()
         self._decoder = _Decoder(compiled, on_npu=self._device == NPU)
+        if self._device not in (NPU, CPU):
+            _logger.warning("Running %s on Intel graphics, which is experimental", self.name)
 
     def _compiled(
         self, path: Path, npu_config: dict, answer: Callable[[object, str], np.ndarray],
@@ -196,9 +202,11 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         graph = self._graph_for(device, path)
         changed = None if isinstance(graph, str) else f"scores the last {PASS_WIDTH}"
         options, saved = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config, changed)
-        compiled = self._core.compile_model(graph, device, options)
-        if device != CPU and not trusted(saved, lambda: same_output(answer(compiled, device), self._on_cpu(path, answer))):
-            raise RuntimeError("Its results were wrong.")
+        with surviving(device, saved):
+            compiled = self._core.compile_model(graph, device, options)
+            agrees = lambda: same_output(answer(compiled, device), self._on_cpu(path, answer))
+            if device != CPU and not trusted(saved, agrees):
+                raise RuntimeError("Its results were wrong.")
         return compiled
 
     def _on_cpu(self, path: Path, answer: Callable[[object, str], np.ndarray]) -> np.ndarray:
@@ -413,8 +421,9 @@ def _load_embedding(snapshot: Path) -> np.ndarray:
 
 
 def devices(core: object) -> list[str]:
-    """Where to try a graph, best first."""
-    return [*(device for device in core.available_devices if device == NPU), CPU]
+    """Where to try a graph, best first. On paper built-in graphics beat the NPU too, but the NPU was measured."""
+    cards, built_in = intel_graphics(core)
+    return [*cards, *(device for device in core.available_devices if device == NPU), *built_in, CPU]
 
 
 def score_last_rows_only(ops: object, decoder: object) -> None:

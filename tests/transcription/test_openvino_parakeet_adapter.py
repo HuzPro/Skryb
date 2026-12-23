@@ -103,8 +103,8 @@ class _FakeCompiled:
 
     def get_property(self, name: str) -> str | list[str]:
         assert name == "EXECUTION_DEVICES"
-        # As the real plugins answer: the NPU's a bare string, the others a list.
-        return self.device if self.device == "NPU" else [self.device]
+        # As the real plugins answer: the NPU's a bare string, the others a list, and graphics are always numbered.
+        return self.device if self.device == "NPU" else ["GPU.0" if self.device == "GPU" else self.device]
 
 
 class TestFixedLengths:
@@ -142,6 +142,7 @@ class TestFixedLengths:
     def test_the_device_shown_is_the_one_openvino_says_the_graph_runs_on(self) -> None:
         assert CompiledEncoder({FIRST_BUCKET_FRAMES: _FakeCompiled("NPU")}).device == "NPU"
         assert CompiledEncoder({0: _FakeCompiled("CPU")}).device == "CPU"
+        assert CompiledEncoder({FIRST_BUCKET_FRAMES: _FakeCompiled("GPU.1")}).device == "GPU"
 
     def test_a_length_added_later_takes_the_audio_that_no_longer_has_to_be_cut(self) -> None:
         encoder = CompiledEncoder({FIRST_BUCKET_FRAMES: _FakeCompiled()})
@@ -203,6 +204,11 @@ class _FakeCore:
 
     def read_model(self, path: str) -> _FakeModel:
         return _FakeModel()
+
+    def get_property(self, device: str, name: str) -> object:
+        """Any graphics here are an Iris Xe."""
+        return {"DEVICE_ARCHITECTURE": "GPU: vendor=0x8086 arch=v12.0.0", "DEVICE_TYPE": "Type.INTEGRATED",
+                "GPU_EXECUTION_UNITS_COUNT": 96}[name]
 
     def compile_model(self, model: _FakeModel, device: str, config: dict) -> _FakeCompiled:
         if device == "CPU" and "CACHE_DIR" not in config:
@@ -689,6 +695,64 @@ class TestWhenTheNpuWillNotRunIt:
 
         assert result.text == "from openvino"
         assert engine.encoder_device == "CPU"
+
+
+class TestIntelGraphics:
+    @pytest.mark.parametrize("name", ["GPU", "GPU.1"])
+    def test_without_an_npu_they_run_the_encoder_at_the_same_two_lengths_compared_once_with_the_cpu(
+        self, engine_on, name: str,
+    ) -> None:
+        for compared in (2, 0):
+            core = _FakeCore({name: "ok", "CPU": "ok"})
+            engine, _, _ = engine_on(core)
+
+            engine.load_model()
+            _eventually(lambda: engine.lengths_up == 2)
+
+            assert core.compiled == [(name, 1024), (name, 2048)] and core.compared_on_cpu == compared
+            assert engine.encoder_device == "GPU" and engine.device_note is None
+            assert engine.transcribe(_speech(3)).text == "from openvino"
+
+    def test_a_working_npu_keeps_the_encoder_and_its_start_does_not_wait_for_a_look_at_the_graphics(
+        self, engine_on, monkeypatch,
+    ) -> None:
+        monkeypatch.setattr(openvino_parakeet_adapter, "intel_graphics", lambda core: pytest.fail("looked for graphics"))
+        engine, _, _ = engine_on(_FakeCore({"NPU": "ok", "GPU": "ok", "CPU": "ok"}))
+
+        engine.load_model()
+
+        assert engine.encoder_device == "NPU"
+
+    def test_they_take_over_from_an_npu_that_refuses_the_model(self, engine_on) -> None:
+        engine, _, _ = engine_on(_FakeCore({"NPU": "refuse", "GPU": "ok", "CPU": "ok"}))
+
+        engine.load_model()
+
+        assert engine.encoder_device == "GPU"
+
+    @pytest.mark.parametrize(("trouble", "why"), [
+        ("refuse", "GPU cannot compile this graph"), ("nan", "non-finite"), ("wrong", "Its results were wrong."),
+    ])
+    def test_when_they_will_not_run_it_or_get_it_wrong_the_cpu_does_and_says_why(self, engine_on, trouble, why) -> None:
+        engine, _, _ = engine_on(_FakeCore({"GPU": trouble, "CPU": "ok"}))
+
+        engine.load_model()
+
+        assert engine.encoder_device == "CPU"
+        assert engine.device_note.startswith("Your Intel graphics couldn't run the model, so your processor took over. ")
+        assert why in engine.device_note
+        assert engine.transcribe(_speech(3)).text == "from openvino"
+
+    def test_when_they_stop_working_mid_session_the_dictation_is_redone_on_the_cpu(self, engine_on) -> None:
+        engine, _, _ = engine_on(_FakeCore({"GPU": "ok", "CPU": "ok"}))
+        engine.load_model()
+        _eventually(lambda: engine.lengths_up == 2)
+        for compiled in engine._model._encoder._compiled_by_frames.values():
+            compiled.broken = "CL_OUT_OF_RESOURCES"
+
+        assert engine.transcribe(_speech(3)).text == "from openvino"
+        assert engine.encoder_device == "CPU"
+        assert engine.device_note == "Your Intel graphics stopped working, so your processor took over. CL_OUT_OF_RESOURCES"
 
 
 class TestDictatingWhileItComesUp:
