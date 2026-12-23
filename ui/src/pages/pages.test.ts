@@ -287,12 +287,24 @@ describe("settings helpers", () => {
 
   it("picking Arabic picks the best downloaded model that hears it, in batch mode, and English leaves the model alone", () => {
     const live = { language: "en", model_size: "nemotron-b", transcription_mode: "streaming", engine: "nemotron_streaming" } as Settings;
-    const only = (...names: string[]) => names.map((name) => ({ name, installed: true }) as Model);
+    const only = (...names: string[]) => names.map((name) => ({ name, installed: true, supports_batch: true }) as Model);
     expect(withLanguage(live, "ar", only("qwen3-asr-1.7b"))).toMatchObject({ language: "ar", model_size: "qwen3-asr-1.7b", transcription_mode: "batch", engine: "auto" });
     expect(withLanguage(live, "ar", only("qwen3-asr-1.7b", "jais-asr"))).toMatchObject({ model_size: "jais-asr" });
     const onQwen = { ...live, model_size: "qwen3-asr-1.7b", transcription_mode: "batch", engine: "native_qwen3_asr" } as Settings;
     expect(withLanguage(onQwen, "ar", only("qwen3-asr-1.7b", "jais-asr"))).toMatchObject({ model_size: "qwen3-asr-1.7b", engine: "native_qwen3_asr" });
     expect(withLanguage(onQwen, "en", only("jais-asr"))).toMatchObject({ language: "en", model_size: "qwen3-asr-1.7b" });
+  });
+
+  it("picking English on Jais-ASR, which hears only Arabic, picks the biggest downloaded model that hears it, and changes nothing without one", () => {
+    const onJais = { language: "ar", model_size: "jais-asr", transcription_mode: "batch", engine: "native_jais_asr" } as Settings;
+    const model = (name: string, tier: string | null, extra: Partial<Model> = {}) => ({ name, tier, installed: true, supports_batch: true, ...extra }) as Model;
+    const jais = model("jais-asr", null);
+    const live = model("nemotron-speech-streaming-en-0.6b", null, { supports_batch: false });
+    const qwen = model("qwen3-asr-1.7b", "Large", { installed: false });
+    const downloaded = [model("phonon-2.5-english", "Small"), live, qwen, jais, model("parakeet-ultra", "Medium")];
+
+    expect(withLanguage(onJais, "en", downloaded)).toMatchObject({ language: "en", model_size: "parakeet-ultra", transcription_mode: "batch", engine: "auto" });
+    expect(withLanguage(onJais, "en", [jais, live, qwen])).toEqual(onJais);
   });
 
   it("Jais-ASR means Arabic, and Arabic goes back to English only on a model that can't hear it", () => {

@@ -19,12 +19,18 @@ export const LANGUAGES = [
 const ARABIC_MODELS = ["jais-asr", "qwen3-asr-1.7b"];
 const ARABIC_ONLY = "jais-asr";
 
-/** Picking Arabic keeps a downloaded model that hears it, else picks the best one downloaded; both run in batch mode. */
+/** The downloaded models that write `language` once you stop, best first: Jais-ASR for Arabic, else the biggest. */
+function writersOf(language: string, models: Model[]): string[] {
+  const names = byTier(models.filter((model) => model.installed && model.supports_batch)).map((model) => model.name);
+  return language === "ar" ? ARABIC_MODELS.filter((name) => names.includes(name)) : names.filter((name) => name !== ARABIC_ONLY).reverse();
+}
+
+/** Picking a language keeps a model that hears it, else picks the best one downloaded that does; with none, nothing changes. */
 export function withLanguage(settings: Settings, language: string, models: Model[]): Settings {
-  if (language !== "ar") return { ...settings, language };
-  const installed = ARABIC_MODELS.filter((name) => models.some((model) => model.name === name && model.installed));
-  if (installed.includes(settings.model_size)) return { ...settings, language, transcription_mode: "batch" };
-  return { ...settings, language, transcription_mode: "batch", model_size: installed[0] ?? settings.model_size, engine: "auto" };
+  if (language !== "ar" && settings.model_size !== ARABIC_ONLY) return { ...settings, language };
+  const writers = writersOf(language, models);
+  if (writers.includes(settings.model_size)) return { ...settings, language, transcription_mode: "batch" };
+  return writers[0] ? { ...settings, language, transcription_mode: "batch", model_size: writers[0], engine: "auto" } : settings;
 }
 
 /** Jais-ASR means Arabic; any other model that can't hear Arabic means English. */
@@ -80,8 +86,8 @@ export function TranscriptionPage() {
       ? ""
       : "Needs an NVIDIA or AMD graphics card.";
   const shown = byTier(models.filter((model) => fitsMode(model, draft.transcription_mode)));
-  const arabicReady = models.some((model) => ARABIC_MODELS.includes(model.name) && model.installed);
-  const languages = LANGUAGES.map((language) => (language.value === "ar" && !arabicReady ? { ...language, disabled: true } : language));
+  const arabicReady = writersOf("ar", models).length > 0;
+  const languages = LANGUAGES.map((language) => (language.value === draft.language || writersOf(language.value, models).length ? language : { ...language, disabled: true }));
   const candidates = engines?.candidates ?? [];
   const engineOptions = [
     { value: "auto", label: "Automatic" },
