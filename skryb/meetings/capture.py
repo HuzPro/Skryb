@@ -7,7 +7,6 @@ import math
 import os
 import threading
 import time
-import warnings
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, Protocol
 
@@ -376,20 +375,36 @@ def _by_windows_id(inputs: list[DeviceInfo]) -> Iterator[tuple[str, DeviceInfo]]
             yield device.id, info
 
 
-def _devices(kind: str) -> Any:
+def _devices(kind: str) -> list[Any]:
     from pycaw.constants import DEVICE_STATE, EDataFlow
-    from pycaw.pycaw import AudioUtilities
+    from pycaw.utils import AudioUtilities
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # pycaw warns on every unreadable device property
-        return AudioUtilities.GetAllDevices(EDataFlow[kind].value, DEVICE_STATE.ACTIVE.value)
+    found = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(EDataFlow[kind].value, DEVICE_STATE.ACTIVE.value)
+    return [_named(found.Item(number)) for number in range(found.GetCount())]
+
+
+def _named(device: Any) -> Any:
+    """With its name alone. pycaw's own way reads all of a device's seventy properties, and a meeting looks at
+    every device each two seconds."""
+    from comtypes import GUID, COMError
+    from pycaw.api.mmdeviceapi import PROPERTYKEY
+    from pycaw.constants import STGM
+    from pycaw.utils import AudioDevice
+
+    friendly_name = PROPERTYKEY(GUID("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), 14)
+    properties: dict[str, object] = {}
+    with contextlib.suppress(COMError):  # one without a name is there all the same
+        value = device.OpenPropertyStore(STGM.STGM_READ.value).GetValue(friendly_name)
+        properties[str(friendly_name)] = value.GetValue()
+        value.clear()
+    return AudioDevice(device.GetId(), None, properties, device)
 
 
 def _output_state() -> tuple[list[str], str | None, str | None, list[str]]:
     """Output devices another process is playing on, the communications and normal defaults, and all there are."""
     from pycaw.api.audiopolicy import IAudioSessionControl2
     from pycaw.constants import EDataFlow, ERole
-    from pycaw.pycaw import AudioUtilities
+    from pycaw.utils import AudioUtilities
 
     me = os.getpid()
     busy: list[str] = []
@@ -407,8 +422,7 @@ def _output_state() -> tuple[list[str], str | None, str | None, list[str]]:
     enumerator = AudioUtilities.GetDeviceEnumerator()
     defaults: list[str | None] = []
     for role in (ERole.eCommunications, ERole.eConsole):
-        device = AudioUtilities.CreateDevice(enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender.value, role.value))
-        defaults.append(str(device.FriendlyName) if device else None)
+        defaults.append(str(_named(enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender.value, role.value)).FriendlyName))
     return busy, defaults[0], defaults[1], [str(device.FriendlyName) for device in devices]
 
 

@@ -637,3 +637,35 @@ def test_a_meeting_told_to_leave_the_microphone_out_never_opens_one(start_meetin
 
     assert pc.recorded == [SPEAKERS]
     assert meeting.warning is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pycaw is only there on Windows")
+def test_of_a_device_with_seventy_properties_only_the_name_is_read(monkeypatch) -> None:
+    from comtypes import GUID, COMError
+    from pycaw.api.mmdeviceapi import PROPERTYKEY
+
+    from skryb.meetings.capture import _devices
+
+    asked, given_back = [], []
+
+    def device(one: str, name: str | None) -> SimpleNamespace:
+        def read(key: PROPERTYKEY) -> SimpleNamespace:
+            asked.append((one, key.pid))
+            if name is None:
+                raise COMError(-2147023728, "Element not found", (None, None, None, 0, None))
+            return SimpleNamespace(GetValue=lambda: name if key.pid == 14 else "", clear=lambda: given_back.append(one))
+
+        properties = SimpleNamespace(
+            GetCount=lambda: 70, GetAt=lambda number: PROPERTYKEY(GUID("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), number), GetValue=read,
+        )
+        return SimpleNamespace(GetId=lambda: one, GetState=lambda: 1, OpenPropertyStore=lambda _access: properties)
+
+    devices = [device("{speakers}", SPEAKERS), device("{headphones}", HEADPHONES), device("{nameless}", None)]
+    found = SimpleNamespace(GetCount=lambda: len(devices), Item=devices.__getitem__)
+    monkeypatch.setattr("comtypes.CoCreateInstance", lambda *_args: SimpleNamespace(EnumAudioEndpoints=lambda *_which: found))
+
+    listed = _devices("eRender")
+
+    assert [(one.id, one.FriendlyName) for one in listed] == [("{speakers}", SPEAKERS), ("{headphones}", HEADPHONES), ("{nameless}", None)]
+    assert asked == [("{speakers}", 14), ("{headphones}", 14), ("{nameless}", 14)]
+    assert given_back == ["{speakers}", "{headphones}"]
