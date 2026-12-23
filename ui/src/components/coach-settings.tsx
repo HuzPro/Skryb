@@ -259,7 +259,7 @@ export function MeetingCoachSettings() {
           />
         </Row>
 
-        <Row title="Spending limit" description="The coach stops when a meeting has cost about this much.">
+        <Row title="Spending limit" description="The coach stops at about this amount.">
           <Select
             label="Spending limit"
             className="w-[224px]"
