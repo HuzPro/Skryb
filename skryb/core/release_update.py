@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Protocol
 
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
+from skryb.downloads.failure import in_words
 
 _logger = logging.getLogger(__name__)
 
@@ -505,5 +506,5 @@ def _failure(what: str, exc: Exception) -> str:
 
 
 def _plain_reason(exc: Exception) -> str:
-    text = str(exc).strip() or type(exc).__name__
+    text = in_words(exc).strip() or type(exc).__name__
     return text[0].upper() + text[1:] + ("" if text.endswith(".") else ".")

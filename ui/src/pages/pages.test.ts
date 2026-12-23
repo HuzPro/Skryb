@@ -222,8 +222,12 @@ describe("a model that's downloading", () => {
     expect(downloadLine(download())).toBe("Downloading, 45% (1.8 GB of 4.1 GB)");
     expect(downloadLine(download({ minutes_left: null }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB)");
     expect(downloadLine(download({ minutes_left: 3 }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB), about 3 minutes left");
-    expect(downloadLine(download({ bytes_done: 0, bytes_total: 0 }))).toBe("Downloading, 0% (0.0 GB of 0.0 GB)");
     expect(downloadLine(download({ bytes_done: 61_500_000, bytes_total: 164_000_000 }))).toBe("Downloading, 38% (62 MB of 164 MB)");
+  });
+
+  it("names no size before it knows one", () => {
+    expect(downloadLine(download({ bytes_done: 0, bytes_total: 0 }))).toBe("Downloading");
+    expect(downloadLine(download({ bytes_done: 0, bytes_total: 0, state: "paused" }))).toBe("Paused");
   });
 
   it("counts in minutes, then in hours", () => {

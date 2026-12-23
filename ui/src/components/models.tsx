@@ -19,7 +19,7 @@ export function useModels(): Model[] | undefined {
 
 /** "1.8 GB of 4.1 GB", or in MB for a download under a gigabyte. */
 export function sizeSoFar({ bytes_done: done, bytes_total: total }: Download): string {
-  const small = total > 0 && total < GB;
+  const small = total < GB;
   const size = (bytes: number) => (small ? `${Math.round(bytes / MB)} MB` : `${(bytes / GB).toFixed(1)} GB`);
   return `${size(done)} of ${size(total)}`;
 }
@@ -34,8 +34,8 @@ export function timeLeft({ state, minutes_left: minutes }: Download): string {
 
 /** How far a running or paused download has got. */
 export function downloadLine(download: Download): string {
-  const share = download.bytes_total ? download.bytes_done / download.bytes_total : 0;
-  const got = `${Math.round(share * 100)}% (${sizeSoFar(download)})`;
+  if (!download.bytes_total) return download.state === "paused" ? "Paused" : "Downloading"; // its size comes with the first piece
+  const got = `${Math.round((download.bytes_done / download.bytes_total) * 100)}% (${sizeSoFar(download)})`;
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 
