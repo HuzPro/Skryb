@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
+from skryb.core.text_file import rename_patiently
 from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON
 from skryb.meetings.transcript import Transcript
 
@@ -67,7 +68,7 @@ def rename_meeting(folder: Path, name: str) -> Path:
     target = _unused(folder.with_name(" ".join(part for part in (stamp and stamp.group(0), _folder_safe(name)) if part) or "Meeting"), folder)
     # Compared by name: Windows paths are equal in any case, and a change of case is still a rename.
     if target.name != folder.name:
-        folder.rename(target)
+        rename_patiently(folder, target)
     return target
 
 

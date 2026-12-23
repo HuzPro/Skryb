@@ -23,8 +23,8 @@ def lock(monkeypatch: pytest.MonkeyPatch, *names: str, times: float = math.inf) 
 
 def scan_new_files(monkeypatch: pytest.MonkeyPatch, *files: Path, looks: int = 3) -> None:
     """A virus scanner opens every file somebody has just written to or moved, and *files* before that. As on Windows
-    nobody else can write to it, move it or delete it meanwhile, which here means the next *looks* times."""
-    open_, replace, unlink = Path.open, os.replace, os.unlink
+    nobody else can write to it, move it, delete it or rename its folder meanwhile: the next *looks* times, here."""
+    open_, replace, unlink, rename = Path.open, os.replace, os.unlink, os.rename
     looking = {path.name: looks for path in files}
 
     def refuse_while_it_looks(path: Path | str) -> None:
@@ -51,7 +51,13 @@ def scan_new_files(monkeypatch: pytest.MonkeyPatch, *files: Path, looks: int = 3
         refuse_while_it_looks(path)
         unlink(path, **options)
 
+    def rename_once_free(source: Path, target: Path) -> None:
+        for name in looking:
+            refuse_while_it_looks(name)
+        rename(source, target)
+
     monkeypatch.setattr(Path, "open", open_and_be_seen)
     monkeypatch.setattr(os, "replace", replace_and_be_seen)
     monkeypatch.setattr(os, "unlink", unlink_once_free)
+    monkeypatch.setattr(os, "rename", rename_once_free)
     monkeypatch.setattr(text_file, "_RETRY_SECONDS", 0)

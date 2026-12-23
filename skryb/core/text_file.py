@@ -45,6 +45,11 @@ def replace_patiently(source: Path, target: Path) -> None:
     _patiently(functools.partial(os.replace, source, target))
 
 
+def rename_patiently(source: Path, target: Path) -> None:
+    """*source* can be a folder, which Windows renames only while no program has a file in it open."""
+    _patiently(functools.partial(source.rename, target))
+
+
 def delete_patiently(path: Path) -> None:
     _patiently(functools.partial(path.unlink, missing_ok=True))
 
