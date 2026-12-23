@@ -51,7 +51,7 @@ from skryb.people.terms import (
     update_people,
     with_terms,
 )
-from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones
+from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones, default_microphone
 from skryb.recording.microphone_trouble import (
     PRIVACY_PAGE,
     SOUND_PAGE,
@@ -787,18 +787,13 @@ class CoreApi:
 
     # -- microphones and shortcuts -------------------------------------------------
 
-    def _microphone_names(self, rescan: bool) -> tuple[list[str], dict[str, str]]:
-        if hasattr(self._microphones, "names_and_labels"):
-            return self._microphones.names_and_labels(rescan=rescan)
-        names = self._microphones.names(rescan=rescan)
-        return names, self._microphones.labels(names)
-
     def _list_microphones(self, request: ApiRequest) -> ApiResponse:
-        names, labels = self._microphone_names(request.query.get("rescan") == "1")
+        names, labels = self._microphones.names_and_labels(rescan=request.query.get("rescan") == "1")
         chosen = self._service.current_draft().input_device
         # The shell offers "Windows default" itself; the devices come from here.
+        default = default_microphone()
         microphones: list[Json] = [
-            {"name": name, "label": labels.get(name, name), "connected": True, "is_default": False}
+            {"name": name, "label": labels.get(name, name), "connected": True, "is_default": name == default}
             for name in names
         ]
         # A chosen microphone that is unplugged stays listed, so saving

@@ -673,6 +673,16 @@ def test_microphones_list_the_connected_ones_and_a_chosen_one_now_unplugged_but_
     assert rig.microphones.rescans == 1
 
 
+def test_the_microphone_list_says_which_one_windows_uses_right_now(rig: Rig, monkeypatch) -> None:
+    names = ["Microphone (Maono PD300X)", "Headset (Jabra Evolve2 65 Mon"]
+    rig.config.set("audio.input_device", "USB Mic (unplugged) ✓")
+
+    for default in (1, 0, -1):
+        monkeypatch.setattr("skryb.recording.input_devices._windows_inputs", lambda number=default: (number, names))
+        listed = rig.call("GET", "/api/microphones")[1]
+        assert [microphone["is_default"] for microphone in listed] == [default == 0, default == 1, False]
+
+
 def _microphone(name: str, label: str, *, connected: bool) -> dict[str, Any]:
     return {"name": name, "label": label, "connected": connected, "is_default": False}
 
