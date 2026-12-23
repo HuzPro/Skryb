@@ -55,7 +55,7 @@ class TestGatedModels:
             _policy().assert_accepted(_SMALL)
 
         assert "example-small" in str(failure.value)
-        assert "example-nc" in str(failure.value)
+        assert "https://example.com/small/LICENSE.md" in str(failure.value)
 
     def test_should_stop_requiring_acceptance_once_accepted(self) -> None:
         policy = _policy()
