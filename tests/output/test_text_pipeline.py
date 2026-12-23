@@ -248,7 +248,7 @@ class TestFillerRemoval:
         ("The parcel went to the depot the depot on Friday.", "The parcel went to the depot on Friday. "),
         ("Grab the blue folder, the blue folder from the shelf.", "Grab the blue folder from the shelf. "),
         ("It wasn't the, the cable.", "It wasn't the cable. "),
-        ("Ünïcode café café now.", "Ünïcode café now. "),
+        ("The Ünïcode café café is open.", "The Ünïcode café is open. "),
         ("Paint paint the fence.", "Paint the fence. "),
     ])
     def test_any_short_repeat_said_straight_after_itself_is_kept_once(self, spoken: str, expected: str) -> None:
@@ -1301,6 +1301,41 @@ class TestSpokenVersionNumbers:
         assert typed.count("version 1.1.0") == 500
         assert typed.count("version 9.9.0") == 500
         assert " dot " not in typed
+
+
+class TestOtherLanguages:
+    _EVERYTHING = DictionaryOptions(remove_fillers=True, numbers=True, trailing_off=True)
+
+    @pytest.mark.parametrize("spoken", [
+        "Este é um bom livro para as crianças.",
+        "Um momento, por favor.",
+        "Ich fahre nach Hause, um mit den Kindern zu essen.",
+        "Das sind Leute, die die Regeln kennen.",
+        "Wir fangen damit an. Wie geht es weiter?",
+        "Nous nous sommes levés tôt.",
+        "Dat zijn de mensen die die regels kennen.",
+        "W ten sposób zrobimy to jutro.",
+        "Il faut faire faire les travaux avant le six mai.",
+    ])
+    def test_a_right_sentence_in_another_language_stays_as_it_is(self, spoken: str) -> None:
+        config = DictionaryConfig(options=self._EVERYTHING)
+
+        assert _batch(spoken, options=self._EVERYTHING) == spoken + " "
+        assert TextPipeline.for_streaming(config).process(spoken) == spoken
+
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("Um, send the résumé to Zoë by the the end of June.", "Send the résumé to Zoë by the end of June. "),
+        ("Uh, the die is cast, so call the the van der Berg team at nine thirty.",
+         "The die is cast, so call the van der Berg team at 9:30. "),
+        ("Fix the bugs, um, run tests, push.", "Fix the bugs, run tests, push. "),
+    ])
+    def test_an_english_text_with_a_word_or_a_name_from_elsewhere_is_still_cleaned_up(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, options=self._EVERYTHING) == typed
+
+    def test_a_long_text_in_another_language_loses_no_word(self) -> None:
+        spoken = " ".join(["Ele comprou um carro e um barco com o dinheiro."] * 2000)
+
+        assert _batch(spoken, options=self._EVERYTHING) == spoken + " "
 
 
 class TestStreamingPipeline:

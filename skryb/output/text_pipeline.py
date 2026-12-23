@@ -4,7 +4,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 
 from skryb.output.caret_context import (
@@ -136,6 +136,14 @@ _PHRASE_STUTTER_WORDS = _STUTTER_WORDS | frozenset({
     "because", "while", "since", "until", "unless", "not", "also", "still",
 })
 _PHRASE_WORD = r"[^\W\d_][\w'’]*"
+# Where fewer than one word in so many is one of those or a number, and there is one of these or a letter with an accent, the text
+# isn't English.
+_ENGLISH_IS_ONE_IN = 4
+_NOT_ENGLISH = frozenset(
+    "der die das und den ich sie wir es ist ein eine nicht zu mit auf de het een van dat niet zijn ik je le la les un une des et est "
+    "nous vous il pas que pour dans el los las por una con para di che non sono o os da em uma com w z na nie jest se og och det som "
+    "az hogy ja ir bir ve".split())
+_ACCENT = re.compile("[\u00c0-\u024f\u1e00-\u1eff]")
 # Any 1-4 word repeat said straight after itself ("I want, I want to go"), past the lists above. Tuned on
 # 3,095 of Huz's dictations (2026-12): it left all 500 plain ones alone. Every guard below came from a
 # real harm. Repeats that are grammatical or deliberate stay ("no no", "so so", "haan haan").
@@ -552,17 +560,17 @@ class TextPipeline:
                 backend = create_punctuation_backend(models_dir)
             stages.append(PunctuationStage(backend).apply)
         if options.remove_fillers:
-            stages.append(remove_fillers)
-            stages.append(collapse_stutters)
+            stages.append(_in_english(remove_fillers))
+            stages.append(_in_english(collapse_stutters))
         # Before spoken commands, so a full stop the speaker asked for by
         # saying "period" is never taken for a pause.
-        stages.append(partial(join_pause_breaks, trail_off=options.trailing_off))
+        stages.append(_in_english(partial(join_pause_breaks, trail_off=options.trailing_off)))
         if options.spoken_commands:
             stages.append(apply_spoken_commands)
         stages.append(add_trailing_sentence_space)
         # Before the dictionary, so rules match what the numbers stage types ("V 3 lab", not "V three lab").
         if options.numbers:
-            stages.append(format_numbers)
+            stages.append(_in_english(format_numbers))
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
             options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
@@ -576,8 +584,8 @@ class TextPipeline:
     ) -> "TextPipeline":
         stages: list[Callable[[str], str]] = []
         if config.options.in_effect().remove_fillers:
-            stages.append(remove_fillers)
-            stages.append(collapse_stutters)
+            stages.append(_in_english(remove_fillers))
+            stages.append(_in_english(collapse_stutters))
         safe = [
             (safe_rule, rule)
             for rule in config.rules + people_rules(terms)
@@ -593,6 +601,24 @@ class TextPipeline:
         for stage in self._stages:
             result = _run_or_keep(stage, result)
         return result
+
+
+def _in_english(stage: Callable[[str], str]) -> Callable[[str], str]:
+    """*stage* but for texts in other languages. There its words mean something else: "um" is Portuguese for "a", "ten" is Polish for
+    "this", and "nous nous" is no stutter."""
+    @wraps(stage)
+    def careful(text: str) -> str:
+        return text if _is_another_language(text) else stage(text)
+    return careful
+
+
+def _is_another_language(text: str) -> bool:
+    words = [word.replace("’", "'") for word in re.findall(_PHRASE_WORD, text.casefold())]
+    if len(words) < 3 or not any(word in _NOT_ENGLISH or _ACCENT.search(word) for word in words):
+        return False
+    # Not the short numbers: "ten" and "six" are words elsewhere too.
+    english = sum(word in _PHRASE_STUTTER_WORDS or (len(word) > 3 and _NUMBER_WORD.match(word) is not None) for word in words)
+    return _ENGLISH_IS_ONE_IN * english < len(words)
 
 
 def _run_or_keep(stage: Callable[[str], str], text: str) -> str:
