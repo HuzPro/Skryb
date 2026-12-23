@@ -611,12 +611,15 @@ class TestTheProcessorEngine:
         )
         return built[0]
 
-    @pytest.mark.parametrize(("model", "engine"), [("parakeet-ultra", "cpu_parakeet"), ("qwen3-asr-1.7b", "cpu_qwen3_asr")])
+    @pytest.mark.parametrize(("model", "engine"), [
+        ("phonon-2.5-english", "cpu_parakeet"), ("parakeet-ultra", "cpu_parakeet"), ("qwen3-asr-1.7b", "cpu_qwen3_asr"),
+    ])
     def test_a_computer_without_a_gpu_runs_the_model_on_it(self, model: str, engine: str) -> None:
         assert self._picked(model, self._CPU_ONLY) == engine
 
     @pytest.mark.parametrize(("model", "engine"), [
-        ("parakeet-ultra", "openvino_parakeet"), ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
+        ("phonon-2.5-english", "openvino_parakeet"), ("parakeet-ultra", "openvino_parakeet"),
+        ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
     ])
     def test_a_tuned_npu_still_comes_first(self, model: str, engine: str) -> None:
         assert self._picked(model, self._TUNED_NPU) == engine
@@ -633,12 +636,17 @@ class TestTheProcessorEngine:
     def test_it_takes_over_where_openvino_does_not_load(self, model: str, engine: str) -> None:
         assert self._picked(model, self._OTHER_NPU, override="cpu") == engine
 
+    def test_phonon_ran_on_the_processor_before_with_such_an_npu_so_it_comes_first_and_the_npu_next(self) -> None:
+        assert self._picked("phonon-2.5-english", self._OTHER_NPU) == "cpu_parakeet"
+        assert self._picked("phonon-2.5-english", self._OTHER_NPU, override="cpu") == "openvino_parakeet"
+
     @pytest.mark.parametrize("kind", ["amd_rocm", "nvidia_cuda"])
     def test_a_computer_with_a_gpu_never_starts_on_it(self, kind: str) -> None:
         assert self._picked("parakeet-ultra", HardwareProfile(kind=kind, device_name="GPU", gfx_arch=None)) == "nano_parakeet"
 
     @pytest.mark.parametrize(("model", "next_best"), [
-        ("parakeet-ultra", "openvino_parakeet"), ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
+        ("phonon-2.5-english", "phonon2_cpu"), ("parakeet-ultra", "openvino_parakeet"),
+        ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
     ])
     def test_when_it_does_not_load_the_next_best_engine_is_tried_instead_of_the_same_one(
         self, model: str, next_best: str,
@@ -672,7 +680,7 @@ class TestTheProcessorEngine:
         assert (engine.draft_engine is not None) is phonon_downloaded
 
     def test_startup_loads_it_without_torch(self, tmp_path: Path) -> None:
-        config = FakeConfig({"transcription.model_size": "parakeet-ultra", "transcription.engine": "auto"})
+        config = FakeConfig({"transcription.model_size": "phonon-2.5-english", "transcription.engine": "auto"})
 
         assert startup_requires_torch(config, build_engine_registry(), tmp_path, self._CPU_ONLY) is False
 

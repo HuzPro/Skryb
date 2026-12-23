@@ -41,7 +41,7 @@ class ModelInfo:
     engine_priorities: Mapping[EngineId, int] = field(default_factory=lambda: _EMPTY_PRIORITIES)
     # Overrides for a computer with an Intel NPU the NPU engine was tuned on (``intel_npu``).
     npu_engine_priorities: Mapping[EngineId, int] = field(default_factory=lambda: _EMPTY_PRIORITIES)
-    # The same with any other Intel NPU: OpenVINO tries it, so Skryb's own processor engines come after OpenVINO there.
+    # The same with any other Intel NPU, which OpenVINO tries too.
     other_npu_engine_priorities: Mapping[EngineId, int] = field(default_factory=lambda: _EMPTY_PRIORITIES)
     # Where it sits in the dictation lineup (Small, Medium, Large) and roughly what it needs to run well.
     tier: str = ""
@@ -97,11 +97,12 @@ PARAKEET_MODELS: dict[str, ModelInfo] = {
 
 
 # Phonon is Parakeet v3's network, so the native Parakeet engine runs it on an
-# RX 9060 XT, packed once from Fermion's dense expansion. The NPU engine runs
-# it too. On the Intel NPUs it was measured on it beats Fermion's CPU engine
-# and leads; elsewhere it ranks below it, and Settings can still pick it.
+# RX 9060 XT, packed once from Fermion's dense expansion, and the native CPU
+# engine on a processor with AVX2, in half the time of Fermion's own. The NPU
+# engine runs it too. On the Intel NPUs it was measured on it leads; elsewhere
+# it ranks below both, and Settings can still pick it.
 _PHONON2_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
-    {"native_parakeet": 120, "phonon2_cpu": 100, "openvino_parakeet": 90},
+    {"native_parakeet": 120, "cpu_parakeet": 105, "phonon2_cpu": 100, "openvino_parakeet": 90},
 )
 _PHONON2_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_parakeet": 110},
@@ -119,9 +120,10 @@ PHONON2_MODELS: dict[str, ModelInfo] = {
         description="Fast on any PC. English only.",
         repo_id="FermionResearch/Phonon-2.5-English",
         revision="da200358d638886bc96c758c672ad5568828b119",
-        compatible_engines=("phonon2_cpu", "native_parakeet", "openvino_parakeet"),
+        compatible_engines=("phonon2_cpu", "native_parakeet", "openvino_parakeet", "cpu_parakeet"),
         engine_priorities=_PHONON2_ENGINE_PRIORITIES,
         npu_engine_priorities=_PHONON2_NPU_ENGINE_PRIORITIES,
+        other_npu_engine_priorities=MappingProxyType({"openvino_parakeet": 102}),
         tier="Small",
         needs="under 1 GB of memory, and no graphics card",
     ),

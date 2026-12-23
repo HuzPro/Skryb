@@ -63,7 +63,7 @@ _NEMOTRON_STREAMING_DESCRIPTOR = EngineDescriptor(
 # Runs on the CPU whatever the hardware, so every hardware kind can select it.
 _PHONON2_CPU_DESCRIPTOR = EngineDescriptor(
     engine_id="phonon2_cpu",
-    display_name="Processor",
+    display_name="Processor (slower)",
     supported_hardware=("nvidia_cuda", "amd_rocm", "cpu"),
     base_priority=80,
 )
@@ -645,7 +645,7 @@ def create_engine_for_active_model(
     )
     if device_override == "cpu" and registry.descriptor(engine_id).supported_hardware == ("cpu",):
         # It has just failed there, so the retry gets the next one.
-        engine_id = _cpu_engine_for(model_info, registry, installed, failed=engine_id) or engine_id
+        engine_id = _cpu_engine_for(model_info, registry, installed, hardware_detector.detect(), engine_id) or engine_id
     if device_override == "cpu" and "cpu" not in registry.descriptor(engine_id).supported_hardware:
         engine_id = _cpu_engine_for(model_info, registry, installed) or engine_id
     elif device_override == "cuda" and registry.descriptor(engine_id).supported_gfx:
@@ -675,12 +675,13 @@ def _cpu_engine_for(
     model_info: ModelInfo,
     registry: EngineRegistry,
     installed: frozenset[EngineId],
+    hardware: HardwareProfile = _UNPROBED_HARDWARE,
     failed: EngineId | None = None,
 ) -> EngineId | None:
     """The engine the CPU fallback runs after a GPU-only engine, or *failed*, did not load, if the model has one."""
     ranked = [
         candidate.engine_id
-        for candidate in rank_engines(model_info, _UNPROBED_HARDWARE, registry.all_descriptors())
+        for candidate in rank_engines(model_info, hardware, registry.all_descriptors())
         if candidate.engine_id != failed
     ]
     return next((e for e in ranked if e in installed), ranked[0] if ranked else None)
