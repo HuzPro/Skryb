@@ -2,6 +2,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { ArrowDown, ArrowLeft, Circle, CircleAlert, Download, Ellipsis, FileAudio, FolderOpen, LoaderCircle, PencilLine, Search, Square, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
+import { CopyButton } from "../components/copy-button";
 import { EnglishStatus } from "../components/english";
 import { BriefEditorCard, LiveCoachCard, SavedCoachCard } from "../components/meeting-coach";
 import { NotesCard } from "../components/meeting-notes";
@@ -17,7 +18,7 @@ import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
 import { useMeetingEvents } from "../lib/meeting-events";
 import { afterLeavingLivePage, colourOf, droppedMedia, inOrder, labelOf, MEDIA_EXTENSIONS, meetingName, meetingStats, percent, talkShares } from "../lib/meetings";
-import { chooseFolder, chooseMediaFile, onFileDrag } from "../lib/platform";
+import { chooseFolder, chooseMediaFile, chooseSavePath, onFileDrag } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { FileLanguage, LiveMeeting, MeetingLanguage, MeetingModel, MeetingOverview, MeetingSettings, MeetingSummary, MeetingTranscript } from "../lib/types";
@@ -916,6 +917,32 @@ function weekBars(weeks: number[], now: Date = new Date()): Bar[] {
 
 // -- a saved meeting --------------------------------------------------------------------
 
+/** The transcript to paste somewhere, or as a file: text, Markdown or subtitles, picked in the save dialog. */
+function TakeTheText({ id }: { id: string }) {
+  const path = `/api/meetings/${encodeURIComponent(id)}`;
+  const [note, setNote] = useState({ text: "", error: false });
+  const save = async () => {
+    try {
+      const chosen = await chooseSavePath("Save the transcript as", `${id}.txt`, "Text", "txt", [["Markdown", "md"], ["Subtitles (SRT)", "srt"], ["Subtitles (WebVTT)", "vtt"]]);
+      if (!chosen) return;
+      await api.post(`${path}/export`, { path: chosen });
+      setNote({ text: `Saved ${chosen.split(/[\\/]/).at(-1)}.`, error: false });
+    } catch (error) {
+      setNote({ text: errorText(error), error: true });
+    }
+  };
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-2 pl-3">
+      {note.text ? <span role="status" className={cn("max-w-[320px] truncate text-[12.5px]", note.error ? "text-destructive" : "text-muted-foreground")} title={note.text}>{note.text}</span> : null}
+      <CopyButton label="Copy" read={async () => (await api.get<{ text: string }>(`${path}/text`)).text} />
+      <Button variant="outline" onClick={() => void save()}>
+        <Download />
+        Save as…
+      </Button>
+    </div>
+  );
+}
+
 export function SavedMeetingPage() {
   const id = useParams().id ?? "";
   const client = useQueryClient();
@@ -937,6 +964,7 @@ export function SavedMeetingPage() {
         />
         {transcript ? <span className="text-[13px] text-muted-foreground">{when(transcript.started)}</span> : null}
       </div>
+      {transcript?.entries.length ? <TakeTheText id={id} /> : null}
     </div>
   );
   if (!transcript) {

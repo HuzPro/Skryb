@@ -14,9 +14,11 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+from skryb.agents.formats import FORMATS, render
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.recycle_bin import move_to_recycle_bin
 from skryb.meetings.model_files import MeetingModelFiles
+from skryb.meetings.query import Meeting, read_meeting
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import MeetingSummaryCache, meeting_folder, rename_meeting
 from skryb.meetings.transcript import EditRefused, English, Transcript, is_speaker_key
@@ -82,6 +84,8 @@ class MeetingApi:
             ("GET", "/api/meetings/{id}", self._read),
             ("GET", "/api/meetings/{id}/thumbnail", self._thumbnail),
             ("GET", "/api/meetings/{id}/audio.wav", self._audio),
+            ("GET", "/api/meetings/{id}/text", self._text),
+            ("POST", "/api/meetings/{id}/export", self._export),
             ("POST", "/api/meetings/{id}/english", self._request_english),
             ("POST", "/api/meetings/{id}/rename", self._rename),
             ("POST", "/api/meetings/{id}/name", self._rename_meeting),
@@ -175,6 +179,31 @@ class MeetingApi:
         except OSError as exc:
             raise ApiError(404, "This meeting has no thumbnail.") from exc
         return ApiResponse(200, jpeg, "image/jpeg")
+
+    def _text(self, request: ApiRequest) -> ApiResponse:
+        """The whole transcript as plain text, for the clipboard."""
+        meeting = self._written(request)
+        return ApiResponse(200, {"text": render(meeting, meeting.lines, "txt")})
+
+    def _export(self, request: ApiRequest) -> ApiResponse:
+        """The transcript written to the file asked for, as the kind of file its name ends in."""
+        (chosen,) = _text_fields(request.body, ("path",), "Say which file to save.")
+        path = Path(chosen)
+        kind = path.suffix.lower().lstrip(".")
+        if kind not in FORMATS:
+            raise ApiError(400, "Save it as a .txt, .md, .srt or .vtt file.")
+        meeting = self._written(request)
+        try:
+            path.write_text(render(meeting, meeting.lines, kind), encoding="utf-8")
+        except OSError as exc:
+            raise ApiError(400, f"Couldn't save {path.name}. {exc.strerror or exc}") from exc
+        return _NO_CONTENT
+
+    def _written(self, request: ApiRequest) -> Meeting:
+        try:
+            return read_meeting(self._meeting_folder(request))
+        except (OSError, ValueError) as exc:
+            raise ApiError(400, f"Couldn't read this meeting's text. {exc}") from exc
 
     def _audio(self, request: ApiRequest) -> ApiResponse:
         """The whole saved meeting, every track mixed, as a WAV read as it is sent; a ``Range`` header gets

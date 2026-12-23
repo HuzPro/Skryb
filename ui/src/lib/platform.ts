@@ -153,9 +153,10 @@ export function guardClose(onClose: () => Promise<void>): () => void {
   };
 }
 
-export async function chooseSavePath(title: string, defaultPath: string, name: string, extension: string): Promise<string | null> {
+export async function chooseSavePath(title: string, defaultPath: string, name: string, extension: string, others: [name: string, extension: string][] = []): Promise<string | null> {
   if (!inTauri) return window.prompt(title, defaultPath);
-  return save({ title, defaultPath, filters: [{ name, extensions: [extension] }] });
+  const kinds: [string, string][] = [[name, extension], ...others];
+  return save({ title, defaultPath, filters: kinds.map(([kind, ending]) => ({ name: kind, extensions: [ending] })) });
 }
 
 export async function chooseOpenPath(title: string, name: string, extension: string): Promise<string | null> {

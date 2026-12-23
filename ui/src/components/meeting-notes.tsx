@@ -13,6 +13,7 @@ import { cn } from "../lib/utils";
 import { SaveCue } from "../pages/dictionary";
 import { formatDuration } from "../pages/history";
 import { useMeetingPlayer } from "../pages/meeting-player";
+import { CopyButton } from "./copy-button";
 import { Card, InlineError } from "./parts";
 import { useOpenTranscript, type Landing } from "./transcript-tools";
 import { Button } from "./ui/button";
@@ -293,6 +294,9 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
         )}
         <div className="ml-auto flex min-w-0 items-center gap-2">
           {tab === "notes" ? <SaveCue save={save} onRetry={retry} /> : null}
+          {withSummary && (tab === "summary" || lines.some((line) => line.text.trim())) ? (
+            <CopyButton small label={tab === "summary" ? "Copy the summary" : "Copy the notes"} read={() => (tab === "summary" || !notes ? summary : serializeNotes(notes))} />
+          ) : null}
           {canSummarize && (!summary || tab === "summary") ? (
             <Button
               size="sm"

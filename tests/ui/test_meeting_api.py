@@ -255,6 +255,53 @@ def test_a_rename_that_names_no_real_speaker_is_refused(rig: MeetingRig, body: o
     assert rig.call("POST", "/api/meetings/2026-10-21 Harbor sailing plans/rename", body)[0] == 400
 
 
+_SPOKEN = "2026-11-05 14-10 Café opening – März"
+_SAID = [("them", 0, 2.0, "Shall we start?"), ("me", 0, 3665.0, "نعم، let's.")]
+
+
+def test_a_meetings_text_is_given_for_the_clipboard_with_who_said_it_and_when(rig: MeetingRig) -> None:
+    rig.saved_meeting(_SPOKEN, _SAID)
+    rig.call("POST", f"/api/meetings/{_SPOKEN}/rename", {"key": "them:0", "name": "Zoë"})
+
+    assert rig.call("GET", f"/api/meetings/{_SPOKEN}/text") == (200, {
+        "text": "[00:00:02] Zoë: Shall we start?\n[01:01:05] Me: نعم، let's.\n",
+    })
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("Planning – März.txt", "[00:00:02] Speaker 1: Shall we start?"),
+    ("Planning.MD", "**Speaker 1** [00:00:02]"),
+    ("Planning.srt", "1\n00:00:02,000 --> 00:00:04,000\nSpeaker 1: Shall we start?"),
+    ("Planning.vtt", "<v Speaker 1>Shall we start?"),
+])
+def test_a_meetings_text_is_saved_as_the_kind_of_file_its_name_ends_in(
+    rig: MeetingRig, tmp_path: Path, name: str, expected: str,
+) -> None:
+    rig.saved_meeting(_SPOKEN, _SAID)
+
+    status, _ = rig.call("POST", f"/api/meetings/{_SPOKEN}/export", {"path": str(tmp_path / name)})
+
+    written = (tmp_path / name).read_text(encoding="utf-8")
+    assert status == 204
+    assert expected in written and "نعم، let's." in written
+
+
+@pytest.mark.parametrize(("path", "message"), [
+    ("notes.docx", "Save it as a .txt, .md, .srt or .vtt file."),
+    ("notes", "Save it as a .txt, .md, .srt or .vtt file."),
+    ("no such folder/notes.txt", "Couldn't save notes.txt."),
+])
+def test_a_file_the_text_cant_go_into_is_refused_with_a_sentence(
+    rig: MeetingRig, tmp_path: Path, path: str, message: str,
+) -> None:
+    rig.saved_meeting(_SPOKEN, _SAID)
+
+    status, answer = rig.call("POST", f"/api/meetings/{_SPOKEN}/export", {"path": str(tmp_path / path)})
+
+    assert status == 400
+    assert answer["error"].startswith(message)
+
+
 @pytest.mark.parametrize("meeting_id", ["..", "missing", "vocabulary.txt"])
 def test_only_meetings_in_the_meetings_folder_can_be_read_or_opened(rig: MeetingRig, meeting_id: str) -> None:
     rig.root.mkdir(parents=True)

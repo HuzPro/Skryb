@@ -1606,8 +1606,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(400, "Pick English, Urdu or Arabic for the file.")
             elif not str(body.get("path") or "").strip():
                 self._error(400, "Say which file to transcribe and in which language.")
-            elif str(body["path"]).lower().endswith((".ogg", ".opus")):
-                self._error(400, "Skryb can't read .ogg files yet. It reads MP4, MOV, MKV, WebM, M4A, WMV, AVI, MP3, AAC, FLAC and WAV.")
+            elif str(body["path"]).lower().endswith(".amr"):
+                self._error(400, "Skryb can't read .amr files yet. MP4, MOV, MKV, WebM, M4A, WMV, AVI, MP3, AAC, FLAC, WAV, OGG and Opus files work.")
             elif core.app["meeting_recording"]:
                 self._error(400, "A meeting is being recorded. Stop it before transcribing a file.")
             else:
@@ -1668,6 +1668,13 @@ class Handler(BaseHTTPRequestHandler):
             core.meetings[renamed] = core.meetings.pop(rest[0])
             core.move_papers(rest[0], renamed)
             self._send(200, {"id": renamed})
+        elif len(rest) == 2 and rest[1] == "text" and method == "GET":
+            meeting = core.meetings.get(rest[0]) or {"entries": [], "names": {}}
+            said = (f"[{int(e['start']) // 3600:02}:{int(e['start']) // 60 % 60:02}:{int(e['start']) % 60:02}] "
+                    f"{meeting['names'].get(e['key'], e['key'])}: {e['text']}\n" for e in meeting["entries"])
+            self._send(200, {"text": "".join(said)})
+        elif len(rest) == 2 and rest[1] == "export":
+            self._send(204)
         elif len(rest) == 2 and rest[1] == "audio.wav" and method == "GET":
             self._meeting_audio(rest[0])
         elif len(rest) >= 2 and rest[1] in ("lines", "replace", "speakers", "undo"):

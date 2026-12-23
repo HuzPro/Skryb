@@ -60,7 +60,8 @@ prints in your bug report.
   spelling every time.
 - **Meetings.** It records your microphone and what your PC plays, writes down
   who said what, and keeps the recording next to the text. It reads audio and
-  video files too.
+  video files too, and the voice notes people send you on WhatsApp and Telegram.
+  Copy the text, or save it as a text file, Markdown or subtitles.
 - **Text while you talk (experimental).** This needs a graphics card, and fewer
   models can do it.
 - **Stays out of the way.** There's an icon by the clock, and a small pill on the
