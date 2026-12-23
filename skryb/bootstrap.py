@@ -244,6 +244,11 @@ def show_english(config: JsonConfigAdapter) -> bool:
     return config.get("translation.show_english", False) is True
 
 
+def catch_up_show_english(config: JsonConfigAdapter, translation: TranslationService) -> None:
+    if show_english(config):
+        translation.catch_up()
+
+
 def english_for_meetings(config: JsonConfigAdapter, translation: TranslationService) -> English | None:
     """Where a meeting sends its Arabic lines for English: nowhere while Show English is off or still downloading."""
     return translation.submit if show_english(config) and translation.installed() else None
@@ -2001,6 +2006,7 @@ def build_app(
                 meeting_settings_from(config).folder / "vocabulary.txt",
             ),
         ),
+        lambda: action_dispatcher.dispatch(functools.partial(catch_up_show_english, config, translation)),
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,

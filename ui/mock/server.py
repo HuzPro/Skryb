@@ -85,7 +85,7 @@ USB_MICROPHONE = {"name": "USB Microphone (Røde NT-USB Mi", "label": "USB Micro
 HOT_PLUG_AFTER_SECONDS = 45.0
 
 MEETINGS_FOLDER = "D:\\Meetings"
-TRANSLATION_BYTES = 3_423_683_334
+TRANSLATION_BYTES = 3_194_289_487
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".3gp", ".3g2", ".wmv", ".asf", ".avi")
 MEETING_LINE_SECONDS = 1.6
 MEETING_MODELS = [
@@ -695,7 +695,7 @@ class Core:
         self.coaches = self._initial_coaches()
         # Show English's model, as GET /api/translation reports it; downloaded already unless --first-run.
         self.translation = {"name": "translation", "label": "Jais-3 3.7B", "description": "Translates Arabic into English on your graphics card.",
-                            "display_size": "3.4 GB", "size": TRANSLATION_BYTES, "installed": not first_run,
+                            "display_size": "3.2 GB", "size": TRANSLATION_BYTES, "installed": not first_run,
                             "device": None if first_run else "GPU", "device_name": None if first_run else "AMD Radeon RX 9060 XT",
                             "error": None, "download": None}
         self.live_meeting = None

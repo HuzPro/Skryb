@@ -123,8 +123,8 @@ def hide_cards(hidden: bool) -> None:
 
 
 def _tell_libraries(variable: str, value: str) -> None:
-    """Set it for the libraries in this process and not in ``os.environ``, which the translation server is started with:
-    that one has its own copy of AMD's runtime, and the copies can number the cards differently."""
+    """Set it for the libraries in this process and not in ``os.environ``, which programs that Skryb starts inherit:
+    one with its own copy of AMD's runtime can number the cards differently."""
     ctypes.WinDLL("kernel32").SetEnvironmentVariableW(variable, value)
 
 
