@@ -115,7 +115,7 @@ def test_a_draft_changes_no_token_however_wrong_it_is_with_names_to_listen_for_o
     nonsense = random.integers(_FIRST_WORD, len(_PIECES), 90).tolist()
     drafts = [[], expected, expected[:3], a_word_off, expected[4:], [*expected, *expected], nonsense]
 
-    assert [writer.write(_Engine().read, prompt, 40, draft) for draft in drafts] == [expected] * len(drafts)
+    assert [writer.write(_Engine().read, prompt, 40, draft).tokens for draft in drafts] == [expected] * len(drafts)
 
 
 def test_names_the_model_nearly_writes_are_written() -> None:
@@ -124,7 +124,7 @@ def test_names_the_model_nearly_writes_are_written() -> None:
     writer.listen_for(_NAMES)
     for seed in range(25):
         prompt = np.random.default_rng(seed).integers(0, _FIRST_WORD, 6).tolist()
-        changed += writer.write(_Engine().read, prompt, 40) != _one_by_one(prompt, 40)
+        changed += writer.write(_Engine().read, prompt, 40).tokens != _one_by_one(prompt, 40)
 
     assert changed > 12
 
@@ -145,7 +145,7 @@ def test_a_right_draft_is_read_in_one_pass_and_looking_at_names_adds_none_but_th
     writer.write(engine.read, prompt, 25, text)
 
     with_the_end = len(text) + 1
-    assert [read for read in engine.reads if read not in of_names] == [(0, len(prompt) + with_the_end, 1 + with_the_end)]
+    assert [read for read in engine.reads if read not in of_names] == [(0, len(prompt) + with_the_end, 2 + with_the_end)]
     assert bool(names) == bool(of_names)
 
 
@@ -161,8 +161,8 @@ def test_a_name_of_many_pieces_is_read_in_one_pass(writer) -> None:
     writer.listen_for(["Ngozi"])
     engine = _Engine(close_behind)
 
-    assert writer.text(writer.write(engine.read, [1, 2], 40)) == "Ngozi"
-    assert engine.reads == [(0, 2, 1), (2, 3, 3), (2, 3, 1)]
+    assert writer.text(writer.write(engine.read, [1, 2], 40).tokens) == "Ngozi"
+    assert engine.reads == [(0, 2, 2), (2, 3, 3), (2, 3, 1)]
 
 
 def test_a_name_is_tried_in_the_tokenizers_own_pieces_though_another_beginning_is_likelier(writer) -> None:
@@ -170,14 +170,14 @@ def test_a_name_is_tried_in_the_tokenizers_own_pieces_though_another_beginning_i
     after = {"": {"▁the": 0.6, "▁N": 0.3, "▁Ng": 0.1}, "▁N": {"▁is": 1}, "▁Ng": {"o": 1}, "▁Ngo": {"zi": 1}}
     writer.listen_for(["Ngozi"])
 
-    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "Ngozi"
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40).tokens) == "Ngozi"
 
 
 def test_a_name_with_a_letter_the_model_has_no_piece_for_is_listened_for_in_its_bytes(writer) -> None:
     after = {"": {"▁is": 0.8, "▁Z": 0.2}, "▁Z": {"o": 0.9, "<0xC3>": 0.1}, "▁Z<0xC3>": {"<0xB8>": 1}, "▁Z<0xC3><0xB8>": {"e": 1}}
     writer.listen_for(["Zøe"])
 
-    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "Zøe"
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40).tokens) == "Zøe"
 
 
 @pytest.mark.parametrize("nothing", ["▁", "<|endoftext|>"])
@@ -185,7 +185,7 @@ def test_no_name_is_written_where_the_model_hears_nobody(writer, nothing: str) -
     writer.listen_for(_NAMES)
     engine = _Engine(_written_after({"": {nothing: 0.7, "▁Ada": 0.2, "▁the": 0.1}}))
 
-    assert writer.text(writer.write(engine.read, [1, 2], 40)) == "" and len(engine.reads) <= 2
+    assert writer.text(writer.write(engine.read, [1, 2], 40).tokens) == "" and len(engine.reads) <= 2
 
 
 def test_a_text_can_begin_with_a_name_whose_first_letter_has_no_piece_with_a_word_mark(writer) -> None:
@@ -193,7 +193,7 @@ def test_a_text_can_begin_with_a_name_whose_first_letter_has_no_piece_with_a_wor
     after = {"": {"▁": 0.9, "▁Ada": 0.1}, "▁": {"b": 0.6, "<0xC3>": 0.4}, "▁<0xC3>": {"<0xB8>": 1}, "▁<0xC3><0xB8>": {"b": 1}}
     writer.listen_for(["Ada", "øb"])
 
-    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "øb"
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40).tokens) == "øb"
 
 
 def test_a_name_is_not_taken_from_the_list_twice_in_a_row(writer) -> None:
@@ -207,14 +207,14 @@ def test_a_name_is_not_taken_from_the_list_twice_in_a_row(writer) -> None:
 
     writer.listen_for(["Ngozi"])
 
-    assert writer.text(writer.write(_Engine(heard_the).read, [1, 2], 40)) == "Ngozi the"
+    assert writer.text(writer.write(_Engine(heard_the).read, [1, 2], 40).tokens) == "Ngozi the"
 
 
 def test_the_model_never_gets_more_than_the_512_tokens_it_can_read_however_long_the_text_and_the_names(writer) -> None:
     engine = _Engine()
     writer.listen_for(["ø" * 29, "ø" * 50, "ø" * 200, "Obi " * 20])
 
-    text = writer.write(engine.read, writer.prompt("en", False), MOST_WRITTEN)
+    text = writer.write(engine.read, writer.prompt("en", False), MOST_WRITTEN).tokens
 
     assert len(text) == MOST_WRITTEN
     assert 480 < max(start + count for start, count, _ in engine.reads) <= 512
@@ -231,7 +231,7 @@ def test_two_names_that_fit_the_same_sound_do_not_take_turns_until_the_text_is_f
 
     writer.listen_for(["Ada", "Zoë"])
 
-    assert writer.text(writer.write(_Engine(heard_three_words).read, [1, 2], 40)) == "Ada the is met"
+    assert writer.text(writer.write(_Engine(heard_three_words).read, [1, 2], 40).tokens) == "Ada the is met"
 
 
 @pytest.mark.parametrize(("name", "each", "text"), [
@@ -249,7 +249,7 @@ def test_a_name_may_cost_eight_points_and_a_long_one_as_many_as_it_has_letters(w
 
     writer.listen_for([name])
 
-    assert writer.text(writer.write(_Engine(nearly).read, [1, 2], 40)) == text
+    assert writer.text(writer.write(_Engine(nearly).read, [1, 2], 40).tokens) == text
 
 
 def test_a_model_stuck_on_two_words_is_stopped_halfway_to_its_limit(writer) -> None:
@@ -258,7 +258,7 @@ def test_a_model_stuck_on_two_words_is_stopped_halfway_to_its_limit(writer) -> N
     def stuck(tokens: list[int]) -> np.ndarray:
         return np.eye(len(_PIECES), dtype=np.float32)[words[len(tokens) % 2]]
 
-    text = writer.write(_Engine(stuck).read, [1, 2], eight_seconds)
+    text = writer.write(_Engine(stuck).read, [1, 2], eight_seconds).tokens
 
     assert text == (words * eight_seconds)[:eight_seconds // 2 + 1]
 
@@ -286,7 +286,7 @@ def _heard(chance: float, windows: int = 30) -> Callable[[], np.ndarray]:
 def test_words_the_model_doubts_are_only_written_where_there_may_be_a_voice(writer, doubt: float, voice, text: str) -> None:
     engine = _Engine(_written_after({"": {"▁the": 1 - doubt, "▁": doubt}}))
 
-    assert writer.text(writer.write(engine.read, [1, 2], 40, voice=voice)) == text
+    assert writer.text(writer.write(engine.read, [1, 2], 40, voice=voice).tokens) == text
 
 
 @pytest.mark.parametrize(("doubt", "voice", "text"), [
@@ -297,7 +297,7 @@ def test_a_japanese_text_begins_with_the_same_lone_mark_as_silence_and_is_judged
 ) -> None:
     after = {"": {"▁": 0.99, "▁the": 0.01}, "▁": {"日本": 1 - doubt, _PIECES[_END]: doubt}}
 
-    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40, voice=voice)) == text
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40, voice=voice).tokens) == text
 
 
 def _lost(words: list[str], sure_of_silence: float = 0.96) -> Callable[[list[int]], np.ndarray]:
@@ -320,7 +320,7 @@ def test_a_sentence_the_model_lost_is_written_after_all_and_what_it_finds_in_lau
     lost, prompt = _lost(words, sure_of_silence), writer.prompt("en", clean)
     engine = _Engine(lambda tokens: lost(tokens[len(prompt) - 2:]))
 
-    assert writer.text(writer.write(engine.read, prompt, 40, voice=_heard(0.95, windows))) == text
+    assert writer.text(writer.write(engine.read, prompt, 40, voice=_heard(0.95, windows)).tokens) == text
 
 
 def test_an_um_stays_out_of_a_clean_text(writer) -> None:
@@ -332,7 +332,7 @@ def test_an_um_stays_out_of_a_clean_text(writer) -> None:
             return lost(tokens[4:])
         return _chances({"▁a": 1} if len(tokens) == 6 else {_PIECES[_END]: 1})
 
-    written = lambda clean: writer.write(_Engine(an_um).read, writer.prompt("en", clean), 40, voice=_heard(0.95))
+    written = lambda clean: writer.write(_Engine(an_um).read, writer.prompt("en", clean), 40, voice=_heard(0.95)).tokens
 
     assert writer.text(written(False)) == "a" and writer.text(written(True)) == ""
 
@@ -357,9 +357,37 @@ def test_the_prompt_names_the_mode_and_the_language_or_leaves_it_to_the_model(
     assert pieces == ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", *last_two]
 
 
+@pytest.mark.parametrize(("told", "named", "language", "text"), [
+    ("en", {"<|de|>": 0.995, "<|en|>": 0.005}, "de", "met"),
+    ("en", {"<|de|>": 0.985, "<|en|>": 0.015}, "en", "the"),
+    ("de", {"<|en|>": 0.01, "▁a": 0.99}, "en", "the"),  # only the languages are compared
+    ("en", {"<|hi|>": 1}, "en", "the"),  # one it can't write
+    ("en", {"<|unklang|>": 1}, "en", "the"),
+    (None, {"<|de|>": 0.9, "<|en|>": 0.1}, None, "is"),
+])
+def test_it_writes_in_the_language_it_is_sure_to_hear_and_else_in_the_one_it_is_told(
+    told: str | None, named: dict[str, float], language: str | None, text: str,
+) -> None:
+    pieces, end = [*_PIECES, "<|hi|>"], {_PIECES[_END]: 1}
+    behind = {"<|verbatim|>": named, "<|en|>": {"▁the": 1}, "<|de|>": {"▁met": 1}, "<|unklang|>": {"▁is": 1}}
+    writer = CohereWriter(pieces)
+
+    def model(tokens: list[int]) -> np.ndarray:
+        scores = np.full(len(pieces), -50.0, np.float32)
+        for piece, chance in behind.get(pieces[tokens[-1]], end).items():
+            scores[pieces.index(piece)] = np.log(chance)
+        return scores
+
+    engine = _Engine(model)
+    written = writer.write(engine.read, writer.prompt(told, False), 40)
+
+    assert (writer.text(written.tokens), written.language) == (text, language)
+    assert len(engine.reads) == (2 if language == told else 3)
+
+
 @pytest.mark.parametrize("name", ["", "   ", "Kübra", "a" * 200, "Ngozi " * 30])
 def test_a_name_that_is_none_or_too_long_or_nothing_like_what_was_said_changes_nothing(writer, name: str) -> None:
     prompt = [2, 7, 1]
     writer.listen_for([name])
 
-    assert writer.write(_Engine().read, prompt, 40) == _one_by_one(prompt, 40)
+    assert writer.write(_Engine().read, prompt, 40).tokens == _one_by_one(prompt, 40)

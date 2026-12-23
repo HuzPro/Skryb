@@ -1,4 +1,7 @@
-"""Cohere Transcribe reads a long recording in parts and ends each like a finished text. The whole still reads on as it was said."""
+"""Cohere Transcribe from a recording to its text, whatever its network runs on.
+
+It reads a long one in parts and ends each like a finished text. The whole still reads on as it was said.
+"""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,6 +10,7 @@ import numpy as np
 
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.cohere_adapter import CohereAdapter
+from skryb.transcription.cohere_writer import Written
 from skryb.transcription.work_ahead import TextSoFar
 
 _RATE = 16_000
@@ -25,9 +29,10 @@ class _Listener(CohereAdapter):
     def load_model(self) -> None:
         """It is there from the start."""
 
-    def _tokens(self, samples: np.ndarray, *_: object) -> list[int]:
+    def _written(self, samples: np.ndarray, *_: object) -> Written:
         self.read.append(samples.size // _RATE)
-        return [round(float(loudness) * 1000) - 1 for loudness in samples[::_RATE]]
+        words = [round(float(loudness) * 1000) - 1 for loudness in samples[::_RATE]]
+        return Written(words, "de")
 
     def _text(self, tokens: list[int]) -> str:
         text = " ".join(_SAID[at] for at in tokens)
