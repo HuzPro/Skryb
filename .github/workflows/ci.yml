@@ -311,6 +311,32 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # What the Linux tests skip: the processor engines and the CPU decoder that go into the installer, on a real processor.
+  engine-tests:
+    name: Tests of the processor engines (Windows)
+    needs: rocm
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rocm
+          path: native
+      - name: Install dependencies
+        run: |
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
+          uv pip install --system -e ".[dev]"
+      - name: Run tests
+        run: |
+          (Get-CimInstance Win32_Processor).Name
+          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py
+
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
   # redistributable archives, and the runner's Visual Studio. No GPU.
