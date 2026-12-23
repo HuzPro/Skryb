@@ -661,6 +661,7 @@ class RecordAndTranscribeUseCase:
     def _start_recording(self) -> None:
         self._paused = False
         self._reset_cap()
+        self._engine.recording_begins()
         self._wake_engine_if_idle()
         try:
             self._open_microphone()

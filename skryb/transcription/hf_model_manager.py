@@ -284,6 +284,10 @@ class HuggingFaceModelManager(ModelManager):
             models_dir=self._models_dir,
             file_downloader=self._file_downloader,
             others_to_come=lambda: self._download_manager.others_to_come(name),
+            beside_another=any(
+                other.repo_id == info.repo_id and self.is_installed(other.name)
+                for other in self._models.values() if other is not info
+            ),
         )
         if name in self._post_install:
             job.post_install = self._post_install[name]

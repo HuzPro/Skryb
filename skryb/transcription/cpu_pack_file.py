@@ -5,6 +5,7 @@ u64 offset and u64 bytes for each, and in its last 4 bytes the CRC-32 of all bef
 boundaries. The engine maps the file read-only, so the weights cost no commit and Windows can drop and re-read them.
 """
 
+import ctypes
 import logging
 import os
 import struct
@@ -12,11 +13,13 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
 import numpy as np
 
+from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.transcription.whole_file import written_whole
 
 # Beside the download, so deleting the model deletes it too.
@@ -25,6 +28,8 @@ _MAGIC = b"PKCPU002"
 _HEADER = 131072
 _ENTRY = struct.Struct("<40sQQ")
 _ALIGN = 4096
+# A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
+_FROM_DISK_SECONDS = 40e-6
 # Startup and a settings change can load the same model at once.
 _ONE_PACK_AT_A_TIME = threading.Lock()
 
@@ -83,6 +88,31 @@ def packed_once(target: Path, write: Callable[[PackWriter], None]) -> Path:
                 out.finish()
             _logger.info("Packed %s (once per download) in %.1fs", target, time.monotonic() - started_at)
     return target
+
+
+def fetch(path: Path) -> None:
+    """Have *path* back in memory where Windows dropped it, on a thread of its own."""
+    ThreadedActionDispatcher().dispatch(partial(read_in_one_go, path))
+
+
+def read_in_one_go(path: Path) -> bool:
+    """A run would read what is missing 32 KB at a time. False if Windows couldn't be asked, which leaves it to the run."""
+    raw = np.memmap(path, np.uint8, "r")
+    if _is_in_memory(raw):
+        return True
+    whole_file = (ctypes.c_size_t * 2)(raw.ctypes.data, raw.size)  # a WIN32_MEMORY_RANGE_ENTRY
+    this_process = ctypes.c_void_p(-1)
+    return bool(ctypes.windll.kernel32.PrefetchVirtualMemory(this_process, ctypes.c_size_t(1), whole_file, 0))
+
+
+def _is_in_memory(raw: np.ndarray) -> bool:
+    """Judged by one page in every MB. Asking for all of 2 GB keeps a core busy for 0.1 s even when all of it is there."""
+    for at in range(_HEADER, raw.size, 1 << 20):
+        started_at = time.perf_counter()
+        raw.item(at)
+        if time.perf_counter() - started_at > _FROM_DISK_SECONDS:
+            return False
+    return True
 
 
 def _is_readable(path: Path) -> bool:

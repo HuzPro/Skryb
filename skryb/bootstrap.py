@@ -754,8 +754,9 @@ def _chosen_microphone(config: JsonConfigAdapter) -> str:
 def _wake_after_idle_seconds(
     config: JsonConfigAdapter, diagnostics: SessionDiagnostics,
 ) -> float:
-    # A CPU engine has no clocked-down GPU to wake, and its warmup decode
-    # is slow enough to hold up the dictation behind it.
+    # PyTorch on a processor has no clocked-down GPU to wake, and its warmup decode
+    # is slow enough to hold up the dictation behind it. Skryb's own engines for
+    # processors are noted as "auto", and are woken.
     if diagnostics.active_device == "cpu":
         return 0.0
     return _seconds(config, "transcription.wake_after_idle_seconds", _WAKE_AFTER_IDLE_SECONDS)

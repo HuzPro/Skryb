@@ -1,6 +1,9 @@
 """Parakeet's packed file and engine for the processor. The packing is checked by unpacking it again in NumPy; the DLL
 itself needs real weights, so here it only has to refuse what it can't run."""
 
+import ctypes
+import itertools
+import sys
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +15,7 @@ from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import cpu_pack_file, cpu_qwen3_asr_pack, native_engine_dll
-from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_pack
+from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_in_one_go, read_pack
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 from skryb.transcription.cpu_parakeet_pack import linear
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
@@ -131,6 +134,34 @@ def test_a_pack_another_version_wrote_is_made_again_and_its_room_is_free_by_then
 def _two_tensors(out: PackWriter) -> None:
     out.tensor("first", np.arange(2000, dtype=np.int32))
     out.tensor("last", np.arange(10, dtype=np.float32))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="these engines are for Windows")
+def test_a_pack_can_be_had_back_in_memory_and_is_not_held_open_afterwards(tmp_path, monkeypatch) -> None:
+    target = packed_once(tmp_path / "pack.bin", _two_tensors)
+    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda _raw: False)
+
+    assert read_in_one_go(target)
+
+    target.unlink()
+
+
+@pytest.mark.parametrize(("seconds_for_a_page", "asked_for"), [(0.000_002, []), (0.000_1, ["all of it"])])
+def test_windows_is_asked_for_a_pack_only_when_a_page_of_it_takes_as_long_as_a_disk_does(
+    tmp_path, monkeypatch, seconds_for_a_page, asked_for,
+) -> None:
+    target, asked = packed_once(tmp_path / "pack.bin", _two_tensors), []
+
+    def prefetch(_process, _ranges, whole_file, _flags) -> int:
+        asked.append("all of it" if whole_file[1] == target.stat().st_size else whole_file[1])
+        return 1
+
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(PrefetchVirtualMemory=prefetch)), raising=False)
+    monkeypatch.setattr(cpu_pack_file.time, "perf_counter", itertools.count(0, seconds_for_a_page).__next__)
+
+    assert read_in_one_go(target)
+
+    assert asked == asked_for
 
 
 def test_a_pack_that_fails_half_way_leaves_nothing_behind(tmp_path) -> None:

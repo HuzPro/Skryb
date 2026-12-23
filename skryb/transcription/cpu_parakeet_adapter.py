@@ -15,7 +15,7 @@ import numpy as np
 
 from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, PackWriter, packed_once, read_pack
+from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, PackWriter, fetch, packed_once, read_pack
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.native_engine_dll import native_cpu_dll, native_tdt_dll
 from skryb.transcription.native_tdt_decoder import NativeTdtDecoder
@@ -54,10 +54,10 @@ class CpuParakeetAdapter(TranscriptionEngine):
     def load_model(self) -> None:
         started_at = time.monotonic()
         dll = processor_engine("npk")
-        packed = packed_once(self._snapshot / PACK_DIRECTORY_NAME / "parakeet.bin", self._pack)
-        tensors, self._pieces = decoding_half(read_pack(packed))
+        self._packed = packed_once(self._snapshot / PACK_DIRECTORY_NAME / "parakeet.bin", self._pack)
+        tensors, self._pieces = decoding_half(read_pack(self._packed))
         self._decoder = NativeTdtDecoder(native_tdt_dll(), tensors)
-        self._encoder = _Encoder(dll, packed)
+        self._encoder = _Encoder(dll, self._packed)
         _logger.info("[load_model parakeet cpu] %s in %.2fs", self._encoder.build, time.monotonic() - started_at)
 
     def _pack(self, out: PackWriter) -> None:
@@ -69,6 +69,9 @@ class CpuParakeetAdapter(TranscriptionEngine):
 
     def is_model_loaded(self) -> bool:
         return self._encoder is not None
+
+    def recording_begins(self) -> None:
+        fetch(self._packed)
 
     def set_hotwords(self, words: Sequence[str]) -> None:
         """Names the decoder tries to spell where the audio is close."""

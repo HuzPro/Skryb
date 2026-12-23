@@ -234,6 +234,22 @@ def test_phonon_is_let_go_when_qwen_was_while_it_still_loaded(qwen_with) -> None
     assert let_go.wait(10) and qwen.drafter is None
 
 
+def test_when_a_recording_begins_qwen_is_had_back_in_memory_and_phonon_with_it_once_it_is_up(qwen_with, monkeypatch) -> None:
+    phonon, had_back = _Phonon(), []
+    phonon.recording_begins = lambda: had_back.append("phonon")
+    monkeypatch.setattr(cpu_qwen3_asr_adapter, "fetch", lambda path: had_back.append(path.name))
+    qwen = qwen_with(phonon)
+    qwen.load_model()
+
+    qwen.recording_begins()
+    assert had_back == ["qwen3-asr.bin"]
+    phonon.may_go_on.set()
+    _eventually(lambda: qwen.drafter is not None)
+    qwen.recording_begins()
+
+    assert had_back[1:] == ["phonon", "qwen3-asr.bin"]
+
+
 def test_phonon_is_not_loaded_when_qwen_does_not_load(qwen_with, monkeypatch) -> None:
     def refuse(_dll: Path, _packed: Path) -> None:
         raise OSError("can't run")
