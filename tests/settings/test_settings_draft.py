@@ -68,13 +68,13 @@ class TestChangeSetFromDrafts:
 
         assert changes.engine_reload_required is True
 
-    def test_should_flag_engine_reload_required_when_language_differs(self):
+    def test_a_new_language_needs_no_reload_since_every_dictation_names_its_own(self):
         original = _make_draft(language="en")
         updated = _make_draft(language="fr")
 
         changes = ChangeSet.between(original, updated)
 
-        assert changes.engine_reload_required is True
+        assert changes.engine_reload_required is False
         assert changes.hotkey_changed is False
         assert changes.output_changed is False
 

@@ -93,7 +93,6 @@ class ChangeSet:
         engine_reload_required = (
             original.model_size != updated.model_size
             or original.device != updated.device
-            or original.language != updated.language
             or original.engine != updated.engine
             or original.transcription_mode != updated.transcription_mode
             or original.question_marks != updated.question_marks
