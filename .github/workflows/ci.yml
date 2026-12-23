@@ -146,6 +146,35 @@ jobs:
           SKRYB_TEST_SHARD: ${{ matrix.shard }}/4
         run: xvfb-run -a python -m pytest -q -n auto --dist worksteal
 
+  # The same suite where Skryb runs, with the Windows-only modules that Linux leaves out.
+  test-windows:
+    name: Tests on Windows (part ${{ matrix.shard }} of 2)
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Install dependencies
+        env:
+          UV_COMPILE_BYTECODE: "1"
+        run: |
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
+          uv pip install --system -e ".[dev,npu]"
+      - name: Build the CPU TDT decoder
+        run: python native/tdt/build.py
+      - name: Run tests
+        env:
+          SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
+        run: python -m pytest -q -n auto --dist worksteal
+
   # The settings window (Tauri), rebuilt only when its sources or the Rust compiler
   # changed; otherwise the DLL from the last build of the same sources. (An installed
   # Skryb.exe loads the window as skryb_ui.dll; skryb-ui.exe is for a source checkout.)
@@ -456,7 +485,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [gate, test, installer]
+    needs: [gate, test, test-windows, engine-tests, installer]
     if: needs.gate.outputs.should_release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
