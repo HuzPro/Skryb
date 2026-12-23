@@ -12,6 +12,8 @@ import shutil
 import stat
 import threading
 import time
+from collections.abc import Iterator
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -440,12 +442,10 @@ def test_an_update_replaces_only_the_decoder_and_deletes_the_old_one(models_dir,
     assert (files / ENCODER_FILENAME).stat().st_mtime_ns == encoder
 
 
-def test_after_an_update_the_old_decoder_takes_dictation_while_the_new_one_gets_ready_for_the_next_start(
-    models_dir, tmp_path, monkeypatch,
-) -> None:
-    computer, may_build = _WithAnNpu(), threading.Event()
-    monkeypatch.setattr(adapter_module, "import_openvino", lambda: computer)
-    monkeypatch.setattr(adapter_module, "build", lambda *where: may_build.wait(20) and build(*where))
+@pytest.fixture
+def after_an_update(models_dir, tmp_path, monkeypatch) -> Iterator[SimpleNamespace]:
+    """A computer with an NPU and the files Skryb 0.32 left on it; the new decoder isn't made before *may_build* is set."""
+    computer, building, may_build = _WithAnNpu(), threading.Event(), threading.Event()
     root = tmp_path / "models"
     shutil.copytree(models_dir, root, ignore=shutil.ignore_patterns(".openvino"))
     files = next(root.glob("*/snapshots/*")) / ".openvino"
@@ -453,24 +453,98 @@ def test_after_an_update_the_old_decoder_takes_dictation_while_the_new_one_gets_
     old, new = files / REPLACED_DECODER_FILENAME, files / DECODER_FILENAME
     for suffix in (".xml", ".bin"):
         new.with_suffix(suffix).rename(old.with_suffix(suffix))
+
+    def build_when_allowed(*where: object) -> None:
+        building.set()
+        assert may_build.wait(60)
+        build(*where)
+
+    def wait_for_the_new_decoder() -> None:
+        may_build.set()
+        _eventually(lambda: len([*files.glob("compiled/*.compared")]) == 2, 60)
+
+    monkeypatch.setattr(adapter_module, "import_openvino", lambda: computer)
+    monkeypatch.setattr(adapter_module, "build", build_when_allowed)
+    yield SimpleNamespace(
+        engine=lambda: OpenVinoQwen3AsrAdapter(root, _REPO), computer=computer, files=files, old=old, new=new,
+        building=building, may_build=may_build, wait_for_the_new_decoder=wait_for_the_new_decoder,
+    )
+    may_build.set()
+
+
+def test_after_an_update_the_old_decoder_takes_dictation_while_the_new_one_gets_ready_for_the_next_start(after_an_update) -> None:
     clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
-    updated = OpenVinoQwen3AsrAdapter(root, _REPO)
+    updated = after_an_update.engine()
 
     updated.load_model()
     text = updated.transcribe(clip).text
 
-    assert text != "" and updated.encoder_device == "NPU" and not new.is_file()
-    may_build.set()
-    _eventually(lambda: len([*files.glob("compiled/*.compared")]) == 2, 60)
+    assert text != "" and updated.encoder_device == "NPU" and not after_an_update.new.is_file()
+    after_an_update.wait_for_the_new_decoder()
     assert updated.transcribe(clip).text == text
     updated.dispose()
     gc.collect()
-    computer.compiled.clear()
-    next_start = OpenVinoQwen3AsrAdapter(root, _REPO)
+    after_an_update.computer.compiled.clear()
+    next_start = after_an_update.engine()
     next_start.load_model()
     assert next_start.transcribe(clip).text == text
-    assert sorted(computer.compiled) == [(ENCODER_FILENAME, "NPU"), (DECODER_FILENAME, "NPU")], "nothing left to compare"
-    assert not old.is_file()
+    assert sorted(after_an_update.computer.compiled) == [(ENCODER_FILENAME, "NPU"), (DECODER_FILENAME, "NPU")], "nothing left to compare"
+    assert not after_an_update.old.is_file()
+
+
+def test_an_npu_that_stops_working_while_the_new_decoder_is_made_costs_no_dictation(after_an_update) -> None:
+    clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
+    updated = after_an_update.engine()
+    updated.load_model()
+    text = updated.transcribe(clip).text
+    updated._decoder._request = _Lost()
+
+    assert updated.transcribe(clip).text == text != ""
+    assert updated.encoder_device == "CPU" and "your NPU stopped working" in updated.device_note
+    assert not after_an_update.new.is_file()
+    assert len([*after_an_update.files.glob("compiled/*.blob")]) == 1, "only the encoder is kept, which stays the same"
+
+    after_an_update.wait_for_the_new_decoder()
+    updated.dispose()
+    gc.collect()
+    next_start = after_an_update.engine()
+    next_start.load_model()
+    assert next_start.encoder_device == "NPU" and next_start.transcribe(clip).text == text
+
+
+def test_picking_another_model_while_the_new_decoder_is_made_lets_it_finish_for_the_next_time(after_an_update, caplog) -> None:
+    updated = after_an_update.engine()
+    updated.load_model()
+    assert after_an_update.building.wait(10)
+
+    updated.dispose()
+    after_an_update.wait_for_the_new_decoder()
+
+    assert "dispatched action failed" not in caplog.text
+
+
+def test_the_same_model_loaded_twice_at_once_is_built_once_and_comes_up_twice(models_dir, tmp_path, monkeypatch) -> None:
+    root = tmp_path / "models"
+    shutil.copytree(models_dir, root, ignore=shutil.ignore_patterns(".openvino"))
+    building, built = threading.Event(), []
+
+    def slow_build(*where: object) -> None:
+        building.set()
+        time.sleep(0.3)
+        build(*where)
+        built.append(where)
+
+    monkeypatch.setattr(adapter_module, "import_openvino", _WithAnNpu)
+    monkeypatch.setattr(adapter_module, "build", slow_build)
+    at_the_start, after_a_settings_change = (OpenVinoQwen3AsrAdapter(root, _REPO) for _ in range(2))
+    first = threading.Thread(target=at_the_start.load_model)
+    first.start()
+    assert building.wait(10)
+
+    after_a_settings_change.load_model()
+    first.join(60)
+
+    assert at_the_start.encoder_device == after_a_settings_change.encoder_device == "NPU" and len(built) == 1
 
 
 def test_compiled_files_an_older_version_left_are_deleted_even_when_read_only(models_dir, snapshot, monkeypatch) -> None:
@@ -504,7 +578,7 @@ def test_a_drafter_changes_no_word_of_the_transcript_even_when_it_is_wrong_or_fa
 
 
 class _SmallEngine(TranscriptionEngine):
-    """An engine to draft with: up once *ready* is set, and it writes *text* for every clip."""
+    """An engine to draft with: up once *ready* is set, unless it was disposed of before, and it writes *text* for every clip."""
 
     def __init__(self, text: str = "w1 w2 w3 w4 w5") -> None:
         self.ready = threading.Event()
@@ -516,6 +590,8 @@ class _SmallEngine(TranscriptionEngine):
     def load_model(self) -> None:
         self.asked_to_load.set()
         self.ready.wait(20)
+        if self.disposed:
+            raise RuntimeError("disposed of while loading")
 
     def is_model_loaded(self) -> bool:
         return self.ready.is_set()
@@ -576,6 +652,28 @@ def test_the_smaller_engine_is_not_loaded_where_its_guess_would_not_be_used_or_n
     qwen.load_model()
 
     assert not small.asked_to_load.wait(0.2)
+
+
+@pytest.mark.parametrize("smaller_engine", ["is drafting", "is still loading", "belongs to a meeting"])
+def test_when_qwen_has_to_leave_the_npu_the_smaller_engine_goes_unless_a_meeting_lent_it(engine_with_npu, smaller_engine) -> None:
+    small = _SmallEngine()
+    lent = smaller_engine == "belongs to a meeting"
+    qwen, _ = engine_with_npu(draft_engine=None if lent else small)
+    if lent:
+        qwen.drafter = lambda clip: small.transcribe(clip).text
+    qwen.load_model()
+    if smaller_engine == "is drafting":
+        small.ready.set()
+        _eventually(lambda: qwen.drafter is not None)
+    qwen._decoder._request = _Lost()
+
+    assert qwen.transcribe(AudioSegment(_speechlike(3.0, seed=2), 16000)).text != "" and qwen.encoder_device == "CPU"
+    small.ready.set()
+    for thread in threading.enumerate():
+        if thread.name == "drafter":
+            thread.join(10)
+
+    assert (qwen.drafter is not None, small.disposed) == (lent, not lent)
 
 
 def test_the_smaller_engine_loads_with_the_first_english_clip_after_starting_in_hindi(engine_with_npu) -> None:

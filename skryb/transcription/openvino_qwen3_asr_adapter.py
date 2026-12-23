@@ -13,16 +13,18 @@ passes. On a Core 5 320 a 10 s clip takes about 0.6 s this way against 2.5 s tok
 transformers on the CPU.
 
 Intel graphics run the same graphs when there is no NPU, or before it when they are a card of their own. That is
-experimental: the graphs were never run on any. A device that refuses the decoder, computes something else than the
-CPU or stops working mid-session hands over to the next one, in the end OpenVINO's CPU device, and the engine says
-so in ``device_note``.
+experimental: the graphs were never run on any. A device that refuses the decoder or computes something else than the
+CPU hands over to the next one, in the end OpenVINO's CPU device. One that stops working mid-session hands over to the
+CPU at once, because somebody is waiting for the text. The engine says so in ``device_note``.
 """
 
 import logging
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -82,6 +84,9 @@ _NPU_DECODER_CONFIG = {
     "NPUW_LLM_PREFILL_ATTENTION_HINT": "STATIC",
 }
 _ASR_TEXT_MARK = "<asr_text>"
+# Per model folder. A settings change during a start, or a model picked again while its new decoder is still being made,
+# would write the same files from two threads.
+_ONE_LOAD_AT_A_TIME: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
 
 class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
@@ -141,9 +146,11 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         with ThreadPoolExecutor(1) as beside:
             tokenizer = beside.submit(_tokenizer, snapshot)
             if self._goes_on_with_the_old_decoder():
-                ThreadedActionDispatcher().dispatch(lambda: self._prepare_the_new_decoder(openvino, snapshot))
+                ThreadedActionDispatcher().dispatch(
+                    partial(self._prepare_the_new_decoder, openvino, snapshot, partial(_word_scores, self._embedding)))
             else:
-                self._build_and_bring_up(openvino, snapshot)
+                with _ONE_LOAD_AT_A_TIME[str(self._files)]:
+                    self._build_and_bring_up(openvino, snapshot)
             self._tokenizer, self._eos = tokenizer.result()
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
         if self._language == "en":
@@ -156,7 +163,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             build_started = time.monotonic()
             build(openvino, snapshot, self._files)
             _logger.info("Built in %.1fs", time.monotonic() - build_started)
-        self._bring_up()
+        self._bring_up(devices(self._core))
         for stale in _STALE_CACHE_DIRECTORY_NAMES:
             delete_cache_directory(self._files / stale)
         delete_graph(self._files / REPLACED_DECODER_FILENAME)
@@ -179,11 +186,17 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         decoder = self._core.compile_model(str(self._files / REPLACED_DECODER_FILENAME), NPU, {**config, **saved})
         self._decoder, self._device, self._audio_device = _Decoder(decoder, on_npu=True), NPU, NPU
 
-    def _prepare_the_new_decoder(self, openvino: object, snapshot: Path) -> None:
-        """For the next start, which waits for whatever isn't done when this fails or Skryb is closed before."""
-        build(openvino, snapshot, self._files)
-        self._compiled_on(NPU, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
-        self._compiled_on(NPU, self._files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
+    def _prepare_the_new_decoder(
+        self, openvino: object, snapshot: Path, word_scores: Callable[[object, str], np.ndarray],
+    ) -> None:
+        """For the next start, which waits for whatever isn't done when this fails or Skryb is closed before.
+
+        It goes on when another model is picked, so nothing here may need what dispose() lets go of.
+        """
+        with _ONE_LOAD_AT_A_TIME[str(self._files)]:
+            build(openvino, snapshot, self._files)
+            self._compiled_on(NPU, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
+            self._compiled_on(NPU, self._files / DECODER_FILENAME, _NPU_DECODER_CONFIG, word_scores)
         _logger.info("%s's new decoder is ready for the next start", self.name)
 
     def _ask_for_drafter(self) -> None:
@@ -202,11 +215,15 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         else:
             self.drafter = lambda clip: self._draft_engine.transcribe(clip).text
 
-    def _bring_up(self) -> None:
-        """Both graphs, each on the first device that takes it and computes what the CPU does."""
+    def _bring_up(self, candidates: list[str]) -> None:
+        """Both graphs, each on the first of *candidates* that takes it and computes what the CPU does."""
+        decoder_file = self._files / DECODER_FILENAME
+        if not decoder_file.is_file():  # still being made
+            decoder_file = self._files / REPLACED_DECODER_FILENAME
+        word_scores = partial(_word_scores, self._embedding)
         with ThreadPoolExecutor(2) as pool:
-            encoder = pool.submit(self._compiled, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
-            decoder = pool.submit(self._compiled, self._files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
+            encoder = pool.submit(self._compiled, candidates, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
+            decoder = pool.submit(self._compiled, candidates, decoder_file, _NPU_DECODER_CONFIG, word_scores)
             (self._encoder, self._audio_device), (compiled, self._device) = encoder.result(), decoder.result()
         self._note = self._why_here()
         self._decoder = _Decoder(compiled, on_npu=self._device == NPU)
@@ -214,11 +231,9 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             _logger.warning("Running %s on Intel graphics, which is experimental", self.name)
 
     def _compiled(
-        self, path: Path, npu_config: dict, answer: Callable[[object, str], np.ndarray],
+        self, candidates: list[str], path: Path, npu_config: dict, answer: Callable[[object, str], np.ndarray],
     ) -> tuple[object, str]:
-        for device in devices(self._core):
-            if (path.name, device) in self._refused:
-                continue
+        for device in candidates:
             try:
                 return self._compiled_on(device, path, npu_config if device == NPU else {}, answer), device
             except RuntimeError as refusal:
@@ -234,6 +249,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         graph = self._graph_for(device, path)
         changed = None if isinstance(graph, str) else f"scores the last {PASS_WIDTH}"
         options, saved = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config, changed)
+        if path.name == REPLACED_DECODER_FILENAME:
+            options = config  # gone by the next start, so OpenVINO needn't keep 1.7 GB of it for the CPU
         with surviving(device, saved):
             compiled = self._core.compile_model(graph, device, options)
             on_cpu = lambda: self._on_cpu(path, answer)
@@ -247,24 +264,12 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             return answer(self._core.compile_model(self._graph_for(CPU, path), CPU), CPU)
 
     def _graph_for(self, device: str, path: Path) -> object:
-        """The file as it is, except the decoder on anything but the NPU, whose own pipeline trims the scores itself."""
-        if device == NPU or path.name != DECODER_FILENAME:
+        """The file as it is, except a decoder on anything but the NPU, whose own pipeline trims the scores itself."""
+        if device == NPU or path.name == ENCODER_FILENAME:
             return str(path)
         decoder = self._core.read_model(str(path))
         score_last_rows_only(self._ops, decoder)
         return decoder
-
-    def _word_scores(self, decoder: object, device: str) -> np.ndarray:
-        """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used.
-
-        The prompt goes past three chunks, where NPUW's scores have been wrong. The one row it gives counts as much as
-        the pass's sixteen.
-        """
-        run = _Decoder(decoder, on_npu=device == NPU)
-        run.start_over()
-        prompt, drafted = (self._embeds(list(range(100, 100 + n))) for n in (3 * PREFILL_CHUNK + 16, PASS_WIDTH))
-        after_prompt = np.repeat(run.scores(prompt, 0)[-1:], PASS_WIDTH, axis=0)
-        return np.concatenate([after_prompt, run.scores(drafted, len(prompt))[-PASS_WIDTH:]])
 
     def _why_here(self) -> str | None:
         """Why the engine isn't on the first choice of device, for the user to see."""
@@ -307,15 +312,16 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         )
 
     def _leave_the_device(self, failure: RuntimeError) -> None:
-        """Bring both graphs up on what is left when a device stops working mid-session."""
+        """Bring both graphs up on the CPU when a device stops working mid-session."""
         in_use = {self._device, self._audio_device} - {CPU, None}
         if not in_use:
             raise failure
-        _logger.warning("%s stopped working on the %s, moving on", self.name, " and ".join(in_use), exc_info=failure)
-        for graph in (ENCODER_FILENAME, DECODER_FILENAME):
-            self._refused.update({(graph, device): f"stopped working. {failure}" for device in in_use})
+        _logger.warning("%s stopped working on the %s, moving to the CPU", self.name, " and ".join(in_use), exc_info=failure)
+        self._refused = {(DECODER_FILENAME, device): f"stopped working. {failure}" for device in in_use}
         self._encoder = self._decoder = None
-        self._bring_up()
+        self._bring_up([CPU])
+        if self._drafter_asked_for:
+            self._drop_the_smaller_engine()
 
     def _text(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
         longest = HINDI_PIECE_SECONDS if language in ("hi", None) else PIECE_SECONDS
@@ -380,8 +386,10 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             self._encoder = None
             self._decoder = None
             self._embedding = None
-            self.drafter = None
-            self._drafter_asked_for = False
+            self._drop_the_smaller_engine()
+
+    def _drop_the_smaller_engine(self) -> None:
+        self.drafter, self._drafter_asked_for = None, False
         if self._draft_engine is not None:
             self._draft_engine.dispose()
 
@@ -481,6 +489,19 @@ def _encoded_noise(encoder: object, device: str) -> np.ndarray:
     valid = window_tokens(WINDOW_FRAMES * 2 // 3)
     result = encoder.infer_new_request({"mel": mel, "valid": np.array([valid], np.int64)})
     return np.asarray(next(iter(result.values())))[:valid]
+
+
+def _word_scores(embedding: np.ndarray, decoder: object, device: str) -> np.ndarray:
+    """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used.
+
+    The prompt goes past three chunks, where NPUW's scores have been wrong. The one row it gives counts as much as the
+    pass's sixteen.
+    """
+    run = _Decoder(decoder, on_npu=device == NPU)
+    run.start_over()
+    prompt = widen_bf16(embedding[100:100 + 3 * PREFILL_CHUNK + 16])
+    after_prompt = np.repeat(run.scores(prompt, 0)[-1:], PASS_WIDTH, axis=0)
+    return np.concatenate([after_prompt, run.scores(prompt[:PASS_WIDTH], len(prompt))[-PASS_WIDTH:]])
 
 
 def _tokenizer(snapshot: Path) -> tuple[object, tuple[int, ...]]:
