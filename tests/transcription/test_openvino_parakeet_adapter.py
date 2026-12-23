@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 
 import numpy as np
 import pytest
@@ -31,6 +32,15 @@ from skryb.transcription.openvino_parakeet_export import MaskedEncoder
 
 _RATE = 16_000
 _LONGEST = 30 * _RATE
+
+
+@pytest.fixture(autouse=True)
+def no_load_outlives_its_test(monkeypatch) -> Iterator[None]:
+    """One that did would go on with the real functions once *monkeypatch* has put them back."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name in ("npu-bring-up", "cpu-stand-in"):
+            thread.join(10)
 
 
 def _small_encoder() -> torch.nn.Module:
