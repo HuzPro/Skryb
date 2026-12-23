@@ -4,6 +4,7 @@ The model goes through the app's Hugging Face downloader into the models folder'
 layout, pinned to its commit. Only what is missing is downloaded.
 """
 
+import functools
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -51,7 +52,10 @@ class InstallJob(JobsInOrder):
         runtime, model = runtime_exe(models_dir, path), path.model
         missing: list[DownloadJob] = []
         if not runtime.is_file():
-            missing.append(ArchivesJob(INSTALL_JOB_ID, path.runtime, runtime.parent, _SERVER, downloader))
+            missing.append(ArchivesJob(
+                INSTALL_JOB_ID, path.runtime, runtime.parent, _SERVER, downloader,
+                then=functools.partial(delete_other_builds, models_dir, path),
+            ))
         if not model_installed(models_dir, model):
             missing.append(ModelDownloadJob(
                 job_id=INSTALL_JOB_ID, repo_id=model.repo_id, commit_sha=model.revision,
