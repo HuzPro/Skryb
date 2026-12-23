@@ -708,7 +708,7 @@ static int spell(Tdt* m, const float* enc, int frames, int n, int from, const fl
         const int f = t - scored_from;
         if (done == letters) {
             out->t = t;
-            return t > from && (t >= frames || !names->goes_on[token[f]]);
+            return t >= frames || !names->goes_on[token[f]];
         }
         if (t >= frames) return 0;
         const int skip = kDurations[duration[f]], o = at[done];
@@ -1043,8 +1043,8 @@ EXPORT int tdt_set_names(void* handle, int count, const int* first, const int* a
 EXPORT int tdt_names_heard(void* handle) { return ((Tdt*)handle)->heard; }
 
 /* Token ids for *frames* joint-projected encoder frames (frames x HIDDEN), at most *capacity* of them; the
-   count written, or -1 when *capacity* ran out (frames * MAX_SYMBOLS_PER_FRAME always suffices). One call
-   at a time per decoder. */
+   count written, or -1 when *capacity* ran out. 3 * frames * MAX_SYMBOLS_PER_FRAME always suffices: a name may write
+   as many as the model does at the frame it begins on and at the one it ends on. One call at a time per decoder. */
 EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, int capacity) {
     Tdt* m = (Tdt*)handle;
     State* committed = (State*)calloc(1, 2 * sizeof(State) + 2 * sizeof(Spelled));
@@ -1080,7 +1080,9 @@ EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, i
                 *candidate = tried->state;
                 memcpy(pred, tried->pred, sizeof(pred));
                 have_scores = 0, window = FIRST_WINDOW;
-                break;
+                if (t > frame_start) break;
+                symbols += tried->count; /* the model writes on at this frame */
+                continue;
             } else {
                 if (count == capacity) {
                     free(committed);

@@ -99,6 +99,7 @@ class _Int8Reference:
         spellings = [_WORD_MARK + name for name in names]
         pred, state = self._step(_BLANK, [zeros] * 4)
         tokens: list[int] = []
+        self.names_within_a_frame = 0
         t = 0
         while t < len(enc):
             frame_start, symbols, need_loop = t, 0, True
@@ -110,7 +111,11 @@ class _Int8Reference:
                     if named is not None:
                         spelled, t, pred, state = named
                         tokens += spelled
-                        break
+                        if t > frame_start:
+                            break
+                        self.names_within_a_frame += 1
+                        symbols += len(spelled)
+                        continue
                 if token == _BLANK:
                     need_loop = False
                 else:
@@ -159,7 +164,7 @@ class _Int8Reference:
                     following = int(self._logits(enc[t], pred)[:_TOKENS].argmax())
                     if following != _BLANK and pieces[following][:1].isalpha() and pieces[following] not in ("s", "es", "ed", "er", "ing"):
                         return None
-                return (float(cost), spelled, t, pred, state) if t > start else None
+                return float(cost), spelled, t, pred, state
         return None
 
 
@@ -281,6 +286,22 @@ def test_names_are_tried_and_kept_exactly_as_the_numpy_walk_does(seed: int) -> N
     assert decoder.decode(encoded) == expected
     assert expected != plain and decoder.names_heard > 0
     assert any(name in "".join(pieces[token] for token in expected) for name in names)
+
+
+@pytest.mark.parametrize("seed", [4, 5])
+def test_a_name_of_one_piece_is_kept_too_where_the_model_has_more_to_write_at_the_same_moment(seed: int) -> None:
+    encoded, tensors = _parts(seed, frames=60)
+    for part in ("weight", "bias"):
+        tensors[f"joint.joint_net.2.{part}"] = tensors[f"joint.joint_net.2.{part}"] * _F(0.3)
+    names, pieces = list("abcdefghijklmnopqrstuvwxyz"), _vocabulary()
+
+    reference = _Int8Reference(tensors)
+    expected = reference.decode_with_names(encoded, names, pieces)
+    decoder = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
+    decoder.set_names(names, pieces)
+
+    assert decoder.decode(encoded) == expected
+    assert reference.names_within_a_frame > 0
 
 
 def test_names_the_speech_does_not_hold_change_nothing_and_an_empty_list_clears_them() -> None:

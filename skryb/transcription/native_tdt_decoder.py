@@ -91,7 +91,7 @@ class NativeTdtDecoder:
     def decode_projected(self, projected: np.ndarray) -> list[int]:
         """Token ids for ``[frames, 640]`` encoder output the joint has projected already."""
         enc = np.ascontiguousarray(projected, np.float32)
-        tokens = np.empty(max(1, len(enc) * _MAX_SYMBOLS_PER_FRAME), np.int32)
+        tokens = np.empty(max(1, 3 * len(enc) * _MAX_SYMBOLS_PER_FRAME), np.int32)  # see tdt_decode
         count = self._library.tdt_decode(self._handle, enc, len(enc), tokens, len(tokens))
         self.names_heard = self._library.tdt_names_heard(self._handle)
         if count < 0:
