@@ -330,8 +330,10 @@ class Transcript:
         with self._lock:
             if not self._undo:
                 raise EditRefused("Nothing to undo.")
-            self.entries, self.names = self._undo.pop()
-            self._save()
+            now = self.entries, self.names
+            self.entries, self.names = self._undo[-1]
+            self._save_or_put_back(now)
+            self._undo.pop()
 
     @contextmanager
     def _changing(self) -> Iterator[None]:
@@ -346,13 +348,21 @@ class Transcript:
             retexted = [e for e in self.entries if said.get(e.id, e.text) != e.text]
             for entry in retexted:
                 entry.english, entry.words = "", []
+            self._save_or_put_back(before)
             self._undo.append(before)
-            self._save()
             english = self.english
             arabic = [(e.id, e.text) for e in retexted if has_arabic(e.text)]
         if english is not None:
             for entry_id, text in arabic:
                 english(text, functools.partial(self.annotate, entry_id, text))
+
+    def _save_or_put_back(self, before: tuple[list[Entry], dict[str, str]]) -> None:
+        """Save a change. One that can't be saved is none, so the lines and names are what they were *before*."""
+        try:
+            self._save()
+        except OSError:
+            self.entries, self.names = before
+            raise
 
     def _line(self, entry_id: int) -> Entry:
         entry = next((e for e in self.entries if e.id == entry_id), None)

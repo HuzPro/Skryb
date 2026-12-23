@@ -275,6 +275,31 @@ def test_a_journal_that_cant_be_put_on_the_disk_itself_just_now_stops_nothing(
     assert Transcript.load(tmp_path).entries == meeting.entries
 
 
+@pytest.mark.parametrize("held", ["transcript.json", "transcript.md"])
+def test_a_name_that_cant_be_saved_while_the_meeting_runs_isnt_kept_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str,
+) -> None:
+    meeting = _running(tmp_path)
+    meeting.add("them", Segment(0.0, 1.0, 0), "First.")
+    replace = os.replace
+
+    def refuse_that_one(source: Path, target: Path) -> None:
+        if target.name == held:
+            raise PermissionError(errno.EACCES, "The file is in use")
+        replace(source, target)
+
+    with monkeypatch.context() as in_use, pytest.raises(PermissionError):
+        in_use.setattr(text_file, "_RETRY_SECONDS", 0)
+        in_use.setattr(os, "replace", refuse_that_one)
+        meeting.rename("them:0", "Omar")
+    assert meeting.names == {}
+    meeting.add("them", Segment(5.0, 6.0, 0), "Second.")
+    meeting.finish()
+
+    assert _saved(tmp_path)["names"] == {"them:0": "Speaker 1"}
+    assert _texts(tmp_path) == ["First.", "Second."]
+
+
 def test_a_name_with_half_an_emoji_doesnt_keep_a_meeting_from_being_saved(tmp_path: Path) -> None:
     meeting = _running(tmp_path)
     meeting.add("them", Segment(0.0, 1.0, 0), "First.")

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from skryb.core import text_file
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.storage import list_meetings
 from skryb.meetings.transcript import EditRefused, Entry, Transcript
@@ -324,16 +325,19 @@ def test_replacing_nothing_is_refused(tmp_path: Path, find: str) -> None:
 # -- undo -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("prepare", "change"), [
-    (lambda t: None, lambda t: t.edit(0, "Morning all.")),
-    (lambda t: t.edit(1, "Haan."), lambda t: t.revert(1)),
-    (lambda t: None, lambda t: t.delete(5)),
-    (lambda t: None, lambda t: t.move(3, "new")),
-    (lambda t: None, lambda t: t.join(4)),
-    (lambda t: None, lambda t: t.replace("okay", "Fine")),
-    (lambda t: t.rename("them:1", "Ines Varga"), lambda t: t.merge("them:1", "them:0")),
-    (lambda t: None, lambda t: t.rename("them:0", "Tomas Reil")),
-], ids=["edit", "revert", "delete", "move", "join", "replace", "merge", "rename"])
+CHANGES = {
+    "edit": (lambda t: None, lambda t: t.edit(0, "Morning all.")),
+    "revert": (lambda t: t.edit(1, "Haan."), lambda t: t.revert(1)),
+    "delete": (lambda t: None, lambda t: t.delete(5)),
+    "move": (lambda t: None, lambda t: t.move(3, "new")),
+    "join": (lambda t: None, lambda t: t.join(4)),
+    "replace": (lambda t: None, lambda t: t.replace("okay", "Fine")),
+    "merge": (lambda t: t.rename("them:1", "Ines Varga"), lambda t: t.merge("them:1", "them:0")),
+    "rename": (lambda t: None, lambda t: t.rename("them:0", "Tomas Reil")),
+}
+
+
+@pytest.mark.parametrize(("prepare", "change"), CHANGES.values(), ids=CHANGES.keys())
 def test_undo_puts_back_the_lines_names_and_files_as_before_each_kind_of_change(
     tmp_path: Path, prepare: Callable[[Transcript], None], change: Callable[[Transcript], None],
 ) -> None:
@@ -348,6 +352,30 @@ def test_undo_puts_back_the_lines_names_and_files_as_before_each_kind_of_change(
 
     assert ({k: v for k, v in t.view().items() if k != "undoable"}, saved(tmp_path), markdown(tmp_path)) == before
     assert t.view()["undoable"] == steps
+
+
+@pytest.mark.parametrize(("prepare", "change"), [
+    *CHANGES.values(), (lambda t: t.edit(0, "Morning all."), lambda t: t.undo()),
+], ids=[*CHANGES.keys(), "undo"])
+def test_a_change_that_cant_be_saved_is_none_and_can_be_made_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: Callable[[Transcript], None], change: Callable[[Transcript], None],
+) -> None:
+    def refuse(_source: Path, target: Path) -> None:
+        raise PermissionError(13, "The process cannot access the file", str(target))
+
+    t = meeting(tmp_path)
+    prepare(t)
+    before = (t.view(), saved(tmp_path), markdown(tmp_path))
+    with monkeypatch.context() as in_use, pytest.raises(PermissionError):
+        in_use.setattr(text_file, "_RETRY_SECONDS", 0)
+        in_use.setattr(os, "replace", refuse)
+        change(t)
+    assert (t.view(), saved(tmp_path), markdown(tmp_path)) == before
+
+    change(t)
+
+    assert Transcript.load(tmp_path).entries == t.entries
+    assert (t.view(), saved(tmp_path), markdown(tmp_path)) != before
 
 
 def test_undo_takes_back_one_change_at_a_time_then_says_there_is_nothing_left(tmp_path: Path) -> None:
