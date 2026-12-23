@@ -99,7 +99,11 @@ markers = [
     "slow: tests that take longer than 100ms (deselected by default; opt in via `-m slow`)",
     "performance: model performance benchmarks (very slow; opt in via `-m performance` and SKRYB_RUN_PERFORMANCE_TESTS=1)",
 ]
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # sentencepiece warns while it is imported. As an error that leaves it half imported, and its next use ends the process.
+    "ignore:builtin type .* has no __module__ attribute:DeprecationWarning",
+]
 
 # Only the application package ships in the wheel. Without an explicit
 # include, find() crawls the whole tree (venv, tests, release) and the
