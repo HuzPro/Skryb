@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import struct
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -717,6 +718,39 @@ def test_a_side_that_recorded_nothing_leaves_the_other_to_play(rig: MeetingRig) 
     audio = _wav(rig.sound(_PLAYED)[2])
 
     assert len(audio) == _RATE and audio == pytest.approx(0.25, abs=2e-3)
+
+
+def _cut_off_by_a_crash(path: Path, seconds: int) -> None:
+    """What is on disk while the recording is still open: a FLAC that doesn't say how long it is."""
+    import soundfile
+
+    with soundfile.SoundFile(path, "w", _RATE, 1, format="FLAC") as track:
+        track.write(np.full(seconds * _RATE, 0.25, np.float32))
+        track.flush()
+        left = path.read_bytes()
+    path.write_bytes(left)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Media Foundation is part of Windows")
+def test_a_recording_a_crash_cut_off_plays_up_to_where_it_stopped(rig: MeetingRig) -> None:
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
+    _cut_off_by_a_crash(folder / "them.flac", 3)
+
+    status, _headers, body = rig.sound(_PLAYED)
+
+    assert status == 200
+    audio = _wav(body)
+    assert 2 * _RATE < len(audio) <= 3 * _RATE and audio == pytest.approx(0.25, abs=2e-3)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Media Foundation is part of Windows")
+def test_a_recording_a_crash_left_without_any_sound_says_it_cant_be_played(rig: MeetingRig) -> None:
+    folder = rig.saved_meeting(_PLAYED, [("them", 0, 0.0, "Hi.")])
+    _cut_off_by_a_crash(folder / "them.flac", 0)
+
+    status, _headers, _body = rig.sound(_PLAYED)
+
+    assert status == 404
 
 
 def test_two_loud_sides_together_are_held_at_full_scale_instead_of_wrapping_round(rig: MeetingRig) -> None:

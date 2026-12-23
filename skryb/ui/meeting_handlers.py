@@ -227,12 +227,13 @@ class MeetingApi:
         )
 
     def _recording(self, request: ApiRequest) -> tuple[list[Path], int, int]:
+        from skryb.meetings.media_file import MediaFileError
         from skryb.meetings.playback import recording
 
         folder = self._meeting_folder(request)
         try:
             return recording(folder)
-        except (OSError, RuntimeError, ValueError) as exc:  # soundfile's errors are RuntimeErrors
+        except (OSError, RuntimeError, ValueError, MediaFileError) as exc:  # soundfile's errors are RuntimeErrors
             raise ApiError(404, "Couldn't play this meeting's recording.", str(exc)) from exc
 
     def _rename(self, request: ApiRequest) -> ApiResponse:

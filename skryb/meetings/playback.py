@@ -12,6 +12,8 @@ TRACKS = ("me", "them")
 WAV_HEADER_BYTES = 44
 # Samples read from each track at a time: about two seconds, so memory stays flat however long the meeting.
 _CHUNK_SAMPLES = 1 << 15
+# The length soundfile gives a FLAC that a crash left without one.
+_NO_LENGTH = (1 << 63) - 1
 
 
 def mixed(tracks: list[np.ndarray]) -> np.ndarray:
@@ -30,11 +32,26 @@ def recording(folder: Path) -> tuple[list[Path], int, int]:
     paths = [path for path in (folder / f"{track}.flac" for track in TRACKS) if path.is_file() and path.stat().st_size]
     if not paths:
         raise FileNotFoundError(f"{folder} has no recording.")
+    for path in paths:
+        if soundfile.info(str(path)).frames == _NO_LENGTH:
+            _write_missing_length(path)
     infos = [soundfile.info(str(path)) for path in paths]
     rates = {info.samplerate for info in infos}
     if len(rates) > 1:
         raise ValueError(f"{folder}'s tracks were recorded at different rates: {sorted(rates)}.")
     return paths, rates.pop(), max(info.frames for info in infos)
+
+
+def _write_missing_length(path: Path) -> None:
+    """A FLAC gets its length when it is closed, and soundfile can't read one without: count the sound a crash left, and write it in."""
+    from skryb.meetings.media_file import decode_audio
+
+    samples = len(decode_audio(path))
+    with path.open("r+b") as flac:
+        flac.seek(18)  # 28 bits of rate, channels and depth, then 36 bits of length
+        fields = int.from_bytes(flac.read(8), "big")
+        flac.seek(18)
+        flac.write((fields >> 36 << 36 | samples).to_bytes(8, "big"))
 
 
 def wav_header(rate: int, samples: int) -> bytes:
