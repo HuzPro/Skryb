@@ -1,6 +1,8 @@
 import threading
 import time
 
+import pytest
+
 from skryb.transcription.engine_turns import EngineTurns
 
 _WAIT_SECONDS = 5.0
@@ -11,7 +13,7 @@ def _waiting_for_turn(turns: EngineTurns, kind: str, log: list[str], name: str) 
         with getattr(turns, kind)():
             log.append(name)
 
-    thread = threading.Thread(target=run)
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
     return thread
 
@@ -47,6 +49,32 @@ def test_a_dictation_waits_only_for_the_meeting_clip_already_decoding_and_goes_b
 
     assert log[:3] == ["clip 1 started", "clip 1 done", "dictation"]
     assert sorted(log[3:]) == ["clip 2", "clip 3", "clip 4"]
+
+
+@pytest.mark.parametrize("kind", ["dictation", "meeting"])
+def test_once_skryb_closes_the_model_can_go_and_nobody_gets_to_it_any_more(kind: str) -> None:
+    turns = EngineTurns()
+    log: list[str] = []
+
+    assert turns.close()
+
+    _waiting_for_turn(turns, kind, log, "too late")
+    time.sleep(0.05)
+    assert log == []
+
+
+def test_a_model_somebody_is_still_using_when_skryb_closes_has_to_stay_and_nobody_follows() -> None:
+    turns = EngineTurns()
+    log: list[str] = []
+    with turns.meeting():
+        _waiting_for_turn(turns, "dictation", log, "dictation")
+        _waiting_for_turn(turns, "meeting", log, "clip")
+        _until(lambda: turns._dictations_waiting == 1)
+
+        assert not turns.close()
+
+    time.sleep(0.05)
+    assert log == []
 
 
 def test_meeting_clips_wait_while_any_dictation_is_decoding() -> None:

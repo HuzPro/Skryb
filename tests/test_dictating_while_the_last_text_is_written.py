@@ -706,6 +706,25 @@ def test_quitting_in_the_middle_of_it_waits_for_nobody_and_takes_no_model_from_a
     desk.finish_writing()
 
 
+@pytest.mark.parametrize("read_along", [False, True])
+def test_a_text_still_in_line_when_skryb_closes_never_gets_to_the_model_that_was_let_go(read_along: bool) -> None:
+    window = WindowThread()
+    desk = Desk(once_typed=window.dispatch)
+    desk.engine.slow, desk.engine.works_ahead = False, read_along
+    window.free.clear()
+    desk.dictate(FIRST, SECOND)
+    _until(lambda: desk.typed.outputs == [FIRST])
+
+    desk.skryb.dispose()
+    assert desk.engine.dispose_called
+    window.free.set()
+    _until(lambda: desk.events.events_of(TranscriptionCompletedEvent) != [])
+    time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
+
+    assert desk.engine.asked == [FIRST]
+    assert desk.events.events_of(TranscriptionFailedEvent) == []
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_whatever_somebody_presses_every_dictation_lands_once_in_order_and_skryb_ends_up_ready(seed: int) -> None:
     chance = random.Random(seed)

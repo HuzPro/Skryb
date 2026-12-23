@@ -599,7 +599,7 @@ class RecordAndTranscribeUseCase:
         self._stop_working_ahead(wait=True)
         self._diagnostics.dispose()
         # Taking the model away from a run still going crashes in the graphics driver. Windows frees it with the process.
-        if not self.engine_turns.busy:
+        if self.engine_turns.close():
             self.dispose_current_engine()
         if self._streaming is not None:
             self._streaming.set_engine(None)

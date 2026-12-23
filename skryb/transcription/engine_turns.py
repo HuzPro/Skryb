@@ -15,18 +15,21 @@ class EngineTurns:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._busy = False
+        self._closed = False
         self._dictations_waiting = 0
 
-    @property
-    def busy(self) -> bool:
-        return self._busy
+    def close(self) -> bool:
+        """Skryb closes, so nobody gets another turn. Whether the last one is over and the model can go."""
+        with self._changed:
+            self._closed = True
+            return not self._busy
 
     @contextmanager
     def dictation(self) -> Iterator[None]:
         with self._changed:
             self._dictations_waiting += 1
             try:
-                self._changed.wait_for(lambda: not self._busy)
+                self._changed.wait_for(lambda: not self._busy and not self._closed)
             finally:
                 self._dictations_waiting -= 1
             self._busy = True
@@ -38,7 +41,7 @@ class EngineTurns:
     @contextmanager
     def meeting(self) -> Iterator[None]:
         with self._changed:
-            self._changed.wait_for(lambda: not self._busy and not self._dictations_waiting)
+            self._changed.wait_for(lambda: not self._busy and not self._closed and not self._dictations_waiting)
             self._busy = True
         try:
             yield
