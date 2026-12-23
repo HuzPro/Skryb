@@ -15,6 +15,7 @@ from skryb.meetings.diarization import (
     SpeakerCache,
     StreamingFeatures,
     slaney_mel_filters,
+    speaker_cache_settings,
 )
 from skryb.meetings.segmenter import SILENCE
 
@@ -25,12 +26,13 @@ _STREAMING = {"fifo_length": 264, "speaker_cache_length": 264, "speaker_cache_up
               "speaker_cache_silence_frames_per_speaker": 1, "prediction_score_threshold": 0.25,
               "latest_frames_score_boost": 0.05, "min_positive_scores_rate": 0.5, "strong_boost_rate": 0.75,
               "weak_boost_rate": 1.5, "num_speakers": 8, "subsampling_factor": 8}
+_OFFLINE = {"chunk_length": 340, "chunk_right_context": 40, "fifo_length": 40, "speaker_cache_update_period": 300}
 _FIRST_CHUNK_SAMPLES = 103 * 160 + 200  # 104 mel frames with centred windows
 _LATER_CHUNK_SAMPLES = 104 * 160 + 400  # 104 mel frames without
 
 
 def _snapshot(tmp_path: Path) -> Path:
-    config = {"audio_config": {"subsampling_factor": 8, "num_hidden_layers": 31}, "streaming_config": _STREAMING}
+    config = {"audio_config": {"subsampling_factor": 8, "num_hidden_layers": 31}, "streaming_config": _STREAMING, **_OFFLINE}
     processor = {"feature_extractor": _FEATURES, "streaming_mode": "low_latency",
                  "streaming_modes": {"low_latency": [9, 4], "very_low_latency": [6, 2]}}
     (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
@@ -120,6 +122,20 @@ class TestDiarizerStream:
         assert len(labels) == pytest.approx(6000, abs=8)  # one label per 10 ms
         assert set(labels) == {2, SILENCE}
 
+    def test_a_finished_recording_is_cut_into_the_models_offline_chunks_and_every_10_ms_gets_one_label(self, tmp_path: Path) -> None:
+        step = _RecordingStep(speaker=5)
+        stream = DiarizerStream(_snapshot(tmp_path), step, finished=True)
+        audio = _speech(200.0)
+
+        labels = []
+        for start in range(0, len(audio), 160000):
+            labels += stream.push(audio[start:start + 160000], last=start + 160000 >= len(audio))
+
+        assert step.calls[:-1] == [(3040, 40)] * 7  # 27.2 s of new sound and 3.2 s ahead of it, seven times
+        assert step.calls[-1][1] == 0
+        assert len(labels) == pytest.approx(20000, abs=8)
+        assert set(labels) == {5, SILENCE}
+
     def test_audio_already_scored_is_let_go_of(self, tmp_path: Path) -> None:
         stream = DiarizerStream(_snapshot(tmp_path), _RecordingStep(speaker=0))
 
@@ -148,6 +164,26 @@ def _embeds(rows: int, start: int = 0) -> np.ndarray:
 
 
 class TestSpeakerCache:
+    def test_a_finished_recording_uses_the_models_offline_queue_and_a_live_meeting_the_streaming_one(self) -> None:
+        config = {"streaming_config": _STREAMING, **_OFFLINE}
+
+        live, finished = SpeakerCache(speaker_cache_settings(config, False)), SpeakerCache(speaker_cache_settings(config, True))
+
+        assert (live.fifo_length, live.update_period, live.cache_length) == (264, 222, 264)
+        assert (finished.fifo_length, finished.update_period, finished.cache_length) == (40, 300, 264)
+
+    def test_the_offline_chunks_of_an_hour_long_recording_never_outgrow_what_the_engine_takes(self) -> None:
+        cache = SpeakerCache(speaker_cache_settings({"streaming_config": _STREAMING, **_OFFLINE}, True))
+
+        rows = []
+        for step in range(133):  # an hour of 27.2 s chunks, three people taking turns
+            step_input = np.concatenate([cache.get_embeds(), _embeds(380, step * 340)])
+            rows.append(len(step_input))
+            cache.update(step_input, _logits(len(step_input), {step % 3: slice(0, len(step_input))}), np.zeros(512), 340)
+
+        assert max(rows) == 264 + 40 + 380
+        assert cache.is_compressed and cache.num_cache_frames == 264
+
     def test_chunks_fill_the_fifo_before_anything_reaches_the_cache(self) -> None:
         cache = SpeakerCache(_STREAMING)
 

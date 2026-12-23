@@ -37,15 +37,20 @@ class DiarizerStream:
     each chunk's speaker logits into labels: the strongest speaker per 10 ms frame, or SILENCE.
 
     *step* runs the model on one chunk's mel features and returns the logits of its own frames; it is given
-    how many trailing encoder frames are look-ahead only (none for the last chunk).
+    how many trailing encoder frames are look-ahead only (none for the last chunk). For a *finished* recording it
+    cuts the model's offline chunks, 27 s with 3 s of look-ahead, instead of a live meeting's 0.7 s with 0.3 s.
     """
 
-    def __init__(self, snapshot: Path, step: Callable[[np.ndarray, int], np.ndarray]) -> None:
+    def __init__(
+        self, snapshot: Path, step: Callable[[np.ndarray, int], np.ndarray], finished: bool = False,
+    ) -> None:
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         processor = json.loads((snapshot / "processor_config.json").read_text(encoding="utf-8"))
         self.features = StreamingFeatures(processor["feature_extractor"])
         self.factor = int(config["audio_config"]["subsampling_factor"])
         chunk, lookahead = processor["streaming_modes"][processor["streaming_mode"]]
+        if finished:
+            chunk, lookahead = config["chunk_length"], config["chunk_right_context"]
         self._chunk, self._lookahead = int(chunk), int(lookahead)
         self._step_model = step
         self._audio = np.zeros(0, np.float32)
@@ -100,14 +105,14 @@ class NativeDiarizer:
 
     frame_seconds = 0.01
 
-    def __init__(self, snapshot: Path, dll_path: Path | None = None) -> None:
+    def __init__(self, snapshot: Path, dll_path: Path | None = None, finished: bool = False) -> None:
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         weights = snapshot / "model.safetensors"
         header, data_start = _safetensors_header(weights)
         self._embedder = _read_tensor(weights, header, data_start, "model.audio_tower.embedder.projection.weight")
         self._silence = _read_tensor(weights, header, data_start, "silence_embeds")
-        self._cache = SpeakerCache(config["streaming_config"])
-        self._stream = DiarizerStream(snapshot, self._model_step)
+        self._cache = SpeakerCache(speaker_cache_settings(config, finished))
+        self._stream = DiarizerStream(snapshot, self._model_step, finished)
         self._engine = _Engine(dll_path or native_diarizer_dll() or Path("nd.dll"), weights, header, data_start,
                                int(config["audio_config"]["num_hidden_layers"]))
 
@@ -203,6 +208,13 @@ def slaney_mel_filters(sample_rate: int, n_fft: int, n_mels: int) -> np.ndarray:
         weights[i] = np.maximum(0, np.minimum(lower, upper))
     weights *= (2.0 / (mel_freqs[2:n_mels + 2] - mel_freqs[:n_mels]))[:, None]
     return weights
+
+
+def speaker_cache_settings(config: dict, finished: bool) -> dict:
+    """The model's settings for a live meeting, or the ones its offline chunks for a finished recording go with."""
+    if not finished:
+        return config["streaming_config"]
+    return config["streaming_config"] | {name: config[name] for name in ("fifo_length", "speaker_cache_update_period")}
 
 
 class SpeakerCache:

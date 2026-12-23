@@ -104,6 +104,7 @@ class FakeModels:
         self.voice_asked = 0
         self.released = 0
         self.speakers: LevelLabeller | None = None
+        self.finished: bool | None = None
         self.loaded: list[str] = []
         self._fails = fails
         self._warning = warning
@@ -113,12 +114,12 @@ class FakeModels:
         self.loaded.append("speech detection")
         return LevelLabeller(0.032, speech_only=True)
 
-    def speaker_labeller(self) -> tuple[LevelLabeller, str | None]:
+    def speaker_labeller(self, finished: bool = False) -> tuple[LevelLabeller, str | None]:
         if self._fails is not None:
             raise self._fails
         time.sleep(0.2)  # loading takes a while; the microphone must wait for it
         self.loaded.append("speaker labels")
-        self.speakers = LevelLabeller(0.01)
+        self.speakers, self.finished = LevelLabeller(0.01), finished
         return self.speakers, self._warning
 
     def transcribe(self, audio: np.ndarray, context: str | None) -> str:

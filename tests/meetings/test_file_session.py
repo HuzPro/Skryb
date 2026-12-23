@@ -73,6 +73,7 @@ def test_a_file_with_two_voices_becomes_a_meeting_with_a_line_per_turn(tmp_path:
     sound, rate = soundfile.read(rig.session.folder / "them.flac")
     assert rate == RATE and len(sound) == 12 * RATE
     assert rig.session.status == "Saved" and rig.session.warning is None
+    assert rig.models.finished  # the labeller may look far ahead: all of the sound is there
     assert rig.models.released == 1
 
 

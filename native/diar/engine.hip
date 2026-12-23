@@ -27,7 +27,7 @@
 namespace {
 
 constexpr int kD = 512, kHeads = 8, kHeadDim = 64, kFF = 2048, kHead = 192, kUp = 8, kSpeakers = 8;
-constexpr int kMaxRows = 2048;  // a step holds the speaker cache, the FIFO and one chunk: about 541 rows
+constexpr int kMaxRows = 2048;  // a step holds the speaker cache, the FIFO and one chunk: up to 541 rows live, 684 for a finished recording
 constexpr float kScale = 0.125f;
 
 using Clock = std::chrono::steady_clock;

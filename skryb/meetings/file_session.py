@@ -19,7 +19,7 @@ from skryb.meetings.session import Models
 from skryb.meetings.thumbnail import Grab, grab_shell_thumbnail, save_thumbnail
 from skryb.meetings.transcript import Publish, Transcript, asr_context
 
-# The speaker labeller hears the file in pieces this long, as it would hear a live meeting.
+# The speaker labeller is handed the file in pieces this long.
 _PIECE_SECONDS = 10
 # Quitting keeps every line already saved without waiting for the rest.
 _QUIT_WAIT_SECONDS = 1.0
@@ -136,7 +136,7 @@ class FileSession:
         if not len(audio):
             raise MediaFileError(f"{self.source.name} has no sound to transcribe.")
         self._set_status("Loading models")
-        labeller, warning = self._models.speaker_labeller()
+        labeller, warning = self._models.speaker_labeller(finished=True)
         self._set_status("Transcribing", warning, progress=0.0)
         segmenter = Segmenter(labeller.frame_seconds)
         seconds = len(audio) / RATE

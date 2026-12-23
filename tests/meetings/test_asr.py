@@ -335,11 +335,11 @@ def test_loading_the_speech_detector_leaves_torch_on_every_thread_it_had() -> No
 
 
 class _FakeNativeDiarizer(LevelLabeller):
-    def __init__(self, snapshot: Path, dll: Path | None = None, fail: bool = False) -> None:
+    def __init__(self, snapshot: Path, dll: Path | None = None, finished: bool = False, fail: bool = False) -> None:
         if fail:
             raise asr.TranscriptionError("hipMalloc: out of memory")
         super().__init__(0.01)
-        self.snapshot, self.dll, self.disposed = snapshot, dll, False
+        self.snapshot, self.dll, self.finished, self.disposed = snapshot, dll, finished, False
 
     def dispose(self) -> None:
         self.disposed = True
@@ -358,8 +358,19 @@ def test_on_an_rx_9060_xt_the_native_diarizer_tells_the_speakers_apart(monkeypat
     assert warning is None
 
 
+@pytest.mark.parametrize("finished", [True, False])
+def test_the_native_diarizer_is_told_whether_the_recording_is_finished(monkeypatch: pytest.MonkeyPatch, finished: bool) -> None:
+    monkeypatch.setattr(asr, "NativeDiarizer", _FakeNativeDiarizer)
+    models, _built = _models(FakeQwen())
+    models._native_diarizer = lambda: Path("nd.dll")
+
+    labeller, _ = models.speaker_labeller(finished=finished)
+
+    assert labeller.finished is finished
+
+
 def test_a_native_diarizer_that_fails_to_load_leaves_the_pytorch_one_to_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(asr, "NativeDiarizer", lambda snapshot, dll: _FakeNativeDiarizer(snapshot, dll, fail=True))
+    monkeypatch.setattr(asr, "NativeDiarizer", lambda *given: _FakeNativeDiarizer(*given, fail=True))
     models, _built = _models(FakeQwen())
     models._native_diarizer = lambda: Path("nd.dll")
 

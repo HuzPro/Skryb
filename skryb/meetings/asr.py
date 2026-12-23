@@ -132,8 +132,9 @@ class MeetingModels:
     def voice_detector(self) -> Labeller:
         return Vad()
 
-    def speaker_labeller(self) -> tuple[Labeller, str | None]:
-        """Who is talking on the speakers, and a warning when that cannot be told."""
+    def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]:
+        """Who is talking on the speakers, and a warning when that cannot be told. The native diarizer goes
+        through a *finished* recording in bigger steps, about 8 times faster; the others label it as if live."""
         if not self._borrowed_engine_is_prompted():
             self._own_engine()
         if self._urdu:
@@ -141,7 +142,7 @@ class MeetingModels:
         native_dll = self._native_diarizer()
         if native_dll is not None:
             try:
-                self._diarizer = NativeDiarizer(self._diarizer_snapshot(), native_dll)
+                self._diarizer = NativeDiarizer(self._diarizer_snapshot(), native_dll, finished)
                 return self._diarizer, None
             except TranscriptionError as error:
                 _logger.warning("The native diarizer didn't load, so the PyTorch one runs: %s", error)
