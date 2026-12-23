@@ -109,6 +109,15 @@ def test_a_real_card_is_chosen_before_one_built_into_the_processor_wherever_it_i
     assert (amd_card("driver").device_name, amd_card("driver").hip_device) == ("AMD Radeon 780M Graphics", "0")
 
 
+def test_an_rx_5000_card_is_chosen_though_amds_runtime_puts_a_setting_behind_the_name_of_its_chip(drivers):
+    built_in, real = (b"AMD Radeon 780M Graphics", b"gfx1103", True), (b"AMD Radeon RX 5700 XT", b"gfx1010:xnack-", False)
+    drivers["amdhip64_7.dll"] = _AmdDriver(built_in, real)
+
+    assert native_card("driver") == HardwareProfile(
+        "amd_rocm", "AMD Radeon RX 5700 XT", "gfx1010", hip_runtime="driver", hip_device="1",
+    )
+
+
 def test_a_card_built_into_the_processor_is_better_than_a_real_one_the_engines_have_no_code_for(drivers):
     drivers["amdhip64_7.dll"] = _AmdDriver((b"AMD Radeon RX 580", b"gfx803", False), (b"AMD Radeon 890M Graphics", b"gfx1150", True))
 

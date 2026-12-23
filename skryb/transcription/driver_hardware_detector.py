@@ -240,7 +240,7 @@ def _is_built_in(hip: Any, device: int) -> bool:
 def _name_and_chip(hip: Any, device: int) -> tuple[str, str]:
     properties = ctypes.create_string_buffer(4096)  # hipDeviceProp_tR0600: name[256] first, gcnArchName inside
     hip.hipGetDevicePropertiesR0600(properties, device)
-    chip = properties.raw[properties.raw.find(b"gfx"):].split(b"\0")[0]
+    chip = properties.raw[properties.raw.find(b"gfx"):].split(b"\0")[0].split(b":")[0]  # an RX 5700 is "gfx1010:xnack-"
     return properties.value.decode(errors="replace"), chip.decode(errors="replace")
 
 
