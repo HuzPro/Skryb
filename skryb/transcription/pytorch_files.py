@@ -4,7 +4,7 @@ Text while you talk and the Urdu model are all that still needs it. It is 2 GB t
 a PC that uses neither never gets it. It sits beside the models, in a folder for the maker of the card, because AMD's and
 NVIDIA's builds differ. Where Skryb was installed with a PyTorch that runs on the card, that one is used.
 
-``scripts/list_pytorch_files.py`` writes the list of files.
+``scripts/list_packages.py`` writes the list of files.
 """
 
 import functools

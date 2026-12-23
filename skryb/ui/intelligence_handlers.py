@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from skryb.core.installed_versions import IN_A_TERMINAL, program
 from skryb.downloads.failure import in_words
 from skryb.meetings.query import NOTES_MD, MeetingLibrary, read_notes, read_summary, write_atomic
 from skryb.meetings.storage import meeting_folder
@@ -34,8 +35,8 @@ def live_meeting_folder(recorder: "MeetingRecorder", meeting_id: str) -> Path | 
 
 
 def mcp_command(executable: Path) -> tuple[str, list[str]]:
-    """How an agent starts ``skryb mcp``: ``skryb-cli.exe`` beside an installed app's Python, else that Python."""
-    cli = executable.with_name("skryb-cli.exe")
+    """How an agent starts ``skryb mcp``: an installed app's ``skryb-cli.exe``, which no update moves, else this Python."""
+    cli = program(IN_A_TERMINAL, executable.parent)
     if cli.is_file():
         return str(cli), ["mcp"]
     console = executable.with_name("python.exe")

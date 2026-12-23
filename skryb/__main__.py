@@ -469,6 +469,7 @@ def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | N
 
 def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None:
     from skryb.core.event_bus import SimpleEventBus
+    from skryb.core.installed_versions import it_works
     from skryb.core.startup_log import milestone
     from skryb.core.win32_event_loop import create_gui_loop
     from skryb.downloads.download_manager import DownloadManager
@@ -529,6 +530,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
 
     root = create_gui_loop()
     root.withdraw()
+    root.after(0, it_works)  # with the loop's first turn: the tray icon is there by then, or the setup window
     milestone("loop-created")
     from skryb.core.single_instance import LaunchSignal, SecondLaunches
 

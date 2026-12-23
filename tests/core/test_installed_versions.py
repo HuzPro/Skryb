@@ -1,0 +1,286 @@
+"""Which version of an installed Skryb starts, on a folder laid out as Setup leaves it, with empty files for the big ones."""
+
+import os
+import re
+import time
+from pathlib import Path
+
+import pytest
+
+from skryb.core import installed_versions
+from skryb.core.installed_versions import (
+    did_not_come_up,
+    it_works,
+    packages_of_035,
+    program,
+    put_programs_in_place,
+    take_over,
+    tidy_up,
+)
+
+_A_DAY_AND_A_BIT = 25 * 3600
+
+
+@pytest.fixture
+def app(tmp_path: Path) -> Path:
+    folder = tmp_path / "Zoë O'Hara" / "Programs" / "Skryb"
+    folder.mkdir(parents=True)
+    (folder / "unins000.exe").write_bytes(b"MZ uninstaller")
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(installed_versions, "_SECONDS_BETWEEN_TRIES", 0)
+
+
+def _unpacked(app: Path, name: str, programs: bytes = b"MZ programs 1.0") -> Path:
+    """What Setup unpacks: one version, whole, with the two programs that every shortcut starts."""
+    version = app / name
+    for file in ("skryb_host.dll", "python312.dll", "pythonw.exe", "Lib/site-packages/skryb/__init__.py"):
+        (version / file).parent.mkdir(parents=True, exist_ok=True)
+        (version / file).write_text(f"{name} {file}", encoding="utf-8")
+    (version / "programs").mkdir()
+    for exe in ("Skryb.exe", "skryb-cli.exe"):
+        (version / "programs" / exe).write_bytes(programs)
+    return version
+
+
+def _skryb_035(app: Path) -> Path:
+    """An install as Setup made it up to 0.35, everything in one folder, with PyTorch in it."""
+    python = app / "python"
+    for file in (
+        "Skryb.exe", "skryb-cli.exe", "python.exe", "pythonw.exe", "python312.dll", "DLLs/_ssl.pyd",
+        "Lib/site-packages/skryb/__init__.py", "Lib/site-packages/numpy/__init__.py",
+        "Lib/site-packages/torch/__init__.py", "Lib/site-packages/torch/lib/torch_cpu.dll",
+    ):
+        (python / file).parent.mkdir(parents=True, exist_ok=True)
+        (python / file).write_text(f"0.35.0 {file}", encoding="utf-8")
+    for file in ("requirements/requirements-amd.txt", "tools/release/notices.py", "installed.ini", "THIRD-PARTY-NOTICES.txt", "bin/skryb.cmd"):
+        (app / file).parent.mkdir(parents=True, exist_ok=True)
+        (app / file).touch()
+    return python
+
+
+def _starts(app: Path) -> list[str]:
+    return (app / "starts.txt").read_text(encoding="utf-8").splitlines()
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def test_after_the_first_install_the_programs_run_that_version_and_there_is_none_to_go_back_to(app: Path) -> None:
+    version = _unpacked(app, "0.36.0")
+
+    take_over(version)
+
+    assert _starts(app) == ["0.36.0"]
+    assert program("Skryb.exe", version).read_bytes() == program("skryb-cli.exe", version).read_bytes() == b"MZ programs 1.0"
+    assert program("Skryb.exe", version) == app / "python" / "Skryb.exe"
+
+
+def test_an_update_from_035_leaves_all_of_it_as_it_was_but_for_the_two_programs(app: Path) -> None:
+    before = _files(_skryb_035(app))
+
+    take_over(_unpacked(app, "0.36.0"))
+
+    after = _files(app / "python")
+    changed = {name for name in before if after.get(name) != before[name]}
+    assert changed == {"Skryb.exe", "skryb-cli.exe"}
+    assert _starts(app) == ["0.36.0", "python"]
+
+
+def test_nothing_of_the_version_before_goes_until_the_new_one_has_come_up(app: Path) -> None:
+    _skryb_035(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    before = _files(app)
+
+    tidy_up(version=version)
+
+    assert _files(app) == before
+
+
+def test_once_the_new_one_has_come_up_only_what_it_still_uses_of_035_stays(app: Path) -> None:
+    _skryb_035(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+
+    tidy_up([packages_of_035(version) / "torch"], version)
+
+    assert sorted(_files(app / "python")) == [
+        "Lib/site-packages/torch/__init__.py", "Lib/site-packages/torch/lib/torch_cpu.dll", "Skryb.exe", "skryb-cli.exe",
+    ]
+    assert sorted(entry.name for entry in app.iterdir()) == ["0.36.0", "bin", "python", "starts.txt", "unins000.exe"]
+    assert _starts(app) == ["0.36.0"]
+
+    tidy_up(version=version)  # a later start, when nothing runs on PyTorch any more
+
+    assert sorted(_files(app / "python")) == ["Skryb.exe", "skryb-cli.exe"]
+
+
+def test_035_stays_whole_while_an_agent_still_talks_to_it(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    python = _skryb_035(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+    before = _files(python)
+    delete = installed_versions._delete
+    # Windows deletes no library that a program has loaded.
+    monkeypatch.setattr(installed_versions, "_delete", lambda path: None if path.name == "python312.dll" else delete(path))
+
+    tidy_up(version=version)
+
+    assert _files(python) == before
+
+
+def test_the_next_update_goes_back_to_the_version_that_works_and_then_deletes_it(app: Path) -> None:
+    first = _unpacked(app, "0.36.0")
+    take_over(first)
+    it_works(first)
+    second = _unpacked(app, "0.37.0")
+
+    take_over(second)
+    assert _starts(app) == ["0.37.0", "0.36.0"]
+    it_works(second)
+    tidy_up(version=second)
+
+    assert _starts(app) == ["0.37.0"]
+    assert not first.exists()
+
+
+def test_an_update_that_never_came_up_is_never_what_the_next_one_goes_back_to(app: Path) -> None:
+    working = _unpacked(app, "0.36.0")
+    take_over(working)
+    it_works(working)
+    take_over(_unpacked(app, "0.37.0"))  # and it doesn't start
+
+    take_over(_unpacked(app, "0.37.0.2"))
+
+    assert _starts(app) == ["0.37.0.2", "0.36.0"]
+
+
+@pytest.mark.parametrize(("folder", "number"), [("0.37.0", "0.37.0"), ("0.37.0.2", "0.37.0")])
+def test_the_version_skryb_went_back_to_knows_which_update_did_not_start(app: Path, folder: str, number: str) -> None:
+    old = _unpacked(app, "0.36.0")
+    take_over(old)
+    it_works(old)
+    new = _unpacked(app, folder)
+    take_over(new)
+
+    assert did_not_come_up(old) == number
+    assert did_not_come_up(new) == ""
+
+    it_works(new)  # and later the user starts the older one by hand
+    assert did_not_come_up(old) == ""
+
+
+def test_the_version_skryb_went_back_to_deletes_nothing(app: Path) -> None:
+    old = _unpacked(app, "0.36.0")
+    take_over(old)
+    it_works(old)
+    take_over(_unpacked(app, "0.37.0"))
+    before = _files(app)
+
+    tidy_up(version=old)
+
+    assert _files(app) == before
+
+
+def test_what_a_setup_that_was_ended_left_goes_after_a_day_and_nothing_else_does(app: Path) -> None:
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+    for name in ("0.37.0", "0.37.0.2", "deleted-0.35.9", "bin", "My notes", "3.12"):
+        (app / name / "Lib").mkdir(parents=True)
+        (app / name / "Lib" / "file.txt").touch()
+    long_ago = time.time() - _A_DAY_AND_A_BIT
+    for name in ("0.37.0", "bin", "My notes", "3.12", "0.36.0"):
+        os.utime(app / name, (long_ago, long_ago))
+
+    tidy_up(version=version)
+
+    # The second one may be another Setup, unpacking right now.
+    assert sorted(entry.name for entry in app.iterdir() if entry.is_dir()) == ["0.36.0", "0.37.0.2", "3.12", "My notes", "bin", "python"]
+
+
+@pytest.mark.parametrize("damage", [b"", b"\x00\x00\x00\x00", b"\xff\xfe0\x00", b"no such folder\n"])
+def test_a_damaged_list_of_what_starts_never_stops_an_update(app: Path, damage: bytes) -> None:
+    _skryb_035(app)
+    (app / "starts.txt").write_bytes(damage)
+
+    take_over(_unpacked(app, "0.36.0"))
+
+    assert _starts(app) == ["0.36.0", "python"]
+
+
+def _keep_open(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Windows replaces no program that is running."""
+    replace = os.replace
+
+    def refuse(source: Path, target: Path) -> None:
+        if Path(target).name in names:
+            raise PermissionError(5, "Access is denied", str(target))
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", refuse)
+
+
+def test_an_update_from_035_fails_while_its_skryb_exe_can_not_be_replaced(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _files(_skryb_035(app))
+    _keep_open(monkeypatch, "Skryb.exe")
+
+    with pytest.raises(PermissionError):
+        take_over(_unpacked(app, "0.36.0"))
+
+    assert _files(app / "python")["Skryb.exe"] == before["Skryb.exe"]
+
+
+def test_a_later_update_can_do_without_newer_programs_and_puts_them_in_place_when_it_tidies_up(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _unpacked(app, "0.36.0")
+    take_over(first)
+    it_works(first)
+    second = _unpacked(app, "0.37.0", programs=b"MZ programs 1.1")
+    with monkeypatch.context() as while_a_window_is_open:
+        _keep_open(while_a_window_is_open, "Skryb.exe")
+        take_over(second)
+
+    assert _starts(app) == ["0.37.0", "0.36.0"]
+    assert program("Skryb.exe", second).read_bytes() == b"MZ programs 1.0"
+
+    it_works(second)
+    tidy_up(version=second)
+
+    assert program("Skryb.exe", second).read_bytes() == b"MZ programs 1.1"
+
+
+def test_the_program_agents_have_running_for_days_only_gets_another_name(app: Path) -> None:
+    _skryb_035(app)
+    version = _unpacked(app, "0.36.0")
+
+    put_programs_in_place(version)
+
+    aside = [path for path in (app / "python").iterdir() if path.name.startswith("skryb-cli.exe.")]
+    assert [path.read_text(encoding="utf-8") for path in aside] == ["0.35.0 skryb-cli.exe"]
+    assert program("skryb-cli.exe", version).read_bytes() == b"MZ programs 1.0"
+
+
+def test_a_source_checkout_leaves_no_marks(tmp_path: Path) -> None:
+    it_works(tmp_path / "venv")
+    tidy_up(version=tmp_path / "venv")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_skryb_exe_goes_by_the_same_names() -> None:
+    source = (Path(__file__).resolve().parents[2] / "native" / "host" / "skryb.c").read_text(encoding="utf-8")
+
+    for name in (installed_versions._STARTS, installed_versions.PROGRAMS):
+        assert f'L"{name}"' in source
+    for name in (installed_versions._TRIED, installed_versions._WORKS, installed_versions._HOST):
+        assert rf'L"\\{name}"' in source
+    # The folders it runs: nothing that leads anywhere else.
+    allowed = re.search(r'strspn\(at, "([^"]+)"\)', source)
+    assert allowed is not None and set("0123456789.python") <= set(allowed[1]) and not set("\\/:") & set(allowed[1])

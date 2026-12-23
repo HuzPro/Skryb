@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from release.app_exe import CONSOLE_EXE, WINDOWED_EXE, dlls_needed_to_start, file_version, resource_script, stack_size
+from release.app_exe import CONSOLE_EXE, HOST_DLL, WINDOWED_EXE, dlls_needed_to_start, file_version, resource_script, stack_size
 from release.errors import InstallerBuildError
 
 
@@ -61,6 +61,13 @@ class TestTheResourcesOfAnExe:
         assert f'VALUE "OriginalFilename", "{exe}"' in script
         assert f'VALUE "InternalName", "{internal}"' in script
         assert 'VALUE "FileDescription", "Skryb"' in script
+
+    def test_windows_is_told_which_of_them_is_a_library_and_that_one_has_no_manifest(self):
+        library = resource_script("0.36.0", HOST_DLL, Path("skryb.ico"), extra_icons={2: Path("dark.ico")})
+        program = resource_script("1.0", WINDOWED_EXE, Path("skryb.ico"), Path("python.manifest"))
+
+        assert "FILETYPE 2L" in library and " 24 " not in library
+        assert "FILETYPE 1L" in program and '1 24 "python.manifest"' in program
 
     def test_a_pre_release_keeps_its_full_name_in_the_text_and_only_numbers_in_the_header(self):
         script = resource_script("0.19.0rc1", WINDOWED_EXE, Path("skryb.ico"), Path("python.manifest"))
@@ -178,8 +185,6 @@ File Type: EXECUTABLE IMAGE
 
 class TestTheDllsAnExeNeedsToStart:
     def test_a_dll_loaded_only_on_first_use_is_not_one_of_them(self):
-        # The settings window never runs Python, so it never loads python312.dll and
-        # an update can replace that file while the window stays open.
         assert dlls_needed_to_start(_SKRYB_EXE_DEPENDENTS) == [
             "api-ms-win-crt-heap-l1-1-0.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "KERNEL32.dll",
             "api-ms-win-crt-string-l1-1-0.dll",

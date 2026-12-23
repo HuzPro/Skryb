@@ -1,4 +1,4 @@
-"""Bridge to Skryb.exe's native C fast-path exports (``native/host/skryb_host.c``).
+"""Bridge to the native C fast path that Skryb.exe runs before this Python (``skryb_host.dll``, ``native/host/skryb_host.c``).
 
 When launched through the installed ``Skryb.exe``, the C host may already have:
 - Recorded ``QueryPerformanceCounter`` at ``wWinMain`` entry,
@@ -6,8 +6,8 @@ When launched through the installed ``Skryb.exe``, the C host may already have:
 - Added an early Win32 tray icon and installed an early keyboard hook,
 - Started loading ``qasr.dll`` + ``qwen3-asr.bin`` on a native background thread.
 
-When running from ``python.exe`` / ``pythonw.exe`` / pytest / Linux, the host
-exports do not exist and every function here returns a harmless fallback.
+When running from ``python.exe`` / ``pythonw.exe`` / pytest / Linux, there is no
+host and every function here returns a harmless fallback.
 """
 
 from __future__ import annotations
@@ -42,21 +42,19 @@ def _host_module() -> ctypes.CDLL | None:
     if sys.platform != "win32":
         return None
     try:
-        return _load_current_exe_exports()
+        return _exports_of_the_host()
     except (OSError, AttributeError):
         return None
 
 
-def _load_current_exe_exports() -> ctypes.CDLL | None:
+def _exports_of_the_host() -> ctypes.CDLL | None:
     kernel32 = ctypes.windll.kernel32
     kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
     kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-    handle = kernel32.GetModuleHandleW(None)
+    handle = kernel32.GetModuleHandleW("skryb_host.dll")
     if not handle:
         return None
     exe = ctypes.CDLL("", handle=int(handle))
-    # Probe one required symbol to distinguish Skryb.exe from python.exe/pythonw.exe.
-    _ = exe.skryb_host_start_qpc
     exe.skryb_host_start_qpc.argtypes = []
     exe.skryb_host_start_qpc.restype = ctypes.c_int64
     exe.skryb_host_qpc_freq.argtypes = []

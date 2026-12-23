@@ -1,11 +1,12 @@
-"""Build Skryb.exe and skryb-cli.exe, the programs an installed Skryb runs as.
+"""Build the programs an installed Skryb runs as, and what each version adds to them.
 
 Windows names a process after its program file, so a Skryb started through ``pythonw.exe`` shows
-as "Python". These two are small programs of Skryb's own (``native/host/skryb_host.c``) that sit
-beside the bundled Python and run it in their own process: Skryb.exe for the shortcuts, and
-skryb-cli.exe for the ``skryb`` command, which keeps the terminal.
+as "Python". Skryb.exe, for the shortcuts, and skryb-cli.exe, for the ``skryb`` command in a
+terminal, are small programs of Skryb's own (``native/host/skryb.c``) that every update leaves
+where they are. They load ``skryb_host.dll`` (``native/host/skryb_host.c``) of the version that is
+to run, which runs the Python beside it in their process.
 
-Each is made to match the Python program it stands in for: the same stack size and the same
+Each program is made to match the Python program it stands in for: the same stack size and the same
 manifest, both read from the bundled runtime, so a new CPython build cannot leave them behind.
 """
 
@@ -22,28 +23,26 @@ from release.errors import InstallerBuildError
 
 WINDOWED_EXE = f"{APP_NAME}.exe"
 CONSOLE_EXE = "skryb-cli.exe"
+HOST_DLL = "skryb_host.dll"
 
-_SOURCE = Path("native") / "host" / "skryb_host.c"
+_PROGRAM_SOURCE = Path("native") / "host" / "skryb.c"
+_HOST_SOURCE = Path("native") / "host" / "skryb_host.c"
 _ICON = Path("brand") / "skryb.ico"
-_TRAY_LOADING_DARK_ICON = Path("brand") / "tray-loading-dark.ico"
-_TRAY_LOADING_LIGHT_ICON = Path("brand") / "tray-loading-light.ico"
+_TRAY_LOADING_ICONS = {2: Path("brand") / "tray-loading-dark.ico", 3: Path("brand") / "tray-loading-light.ico"}
 _MSVC_FINDER = Path("native") / "tdt" / "build.py"
-# Skryb.exe is also the settings window (--settings-window), and that process stays open while an
-# update copies files over the install to show its progress. Setup can move a running exe aside,
-# but any DLL of the install folder the process had loaded would be locked and Setup would close
-# the window to replace it. So this exe needs none of them to start: its C runtime is the part of
-# Windows (the "hybrid" link: vcruntime compiled in, the universal CRT shared with Python), and
-# python312.dll is loaded only on the way into Python.
-_NO_INSTALLED_DLLS = ("/NODEFAULTLIB:libucrt.lib", "ucrt.lib", "/DELAYLOAD:python312.dll", "delayimp.lib")
+# The programs may lie beside the DLLs of 0.35, which Windows would take before anything else, so they need none of those.
+# Their C runtime is the part of Windows: vcruntime compiled in, the universal CRT shared with Python.
+_WINDOWS_OWN_C_RUNTIME = ("/NODEFAULTLIB:libucrt.lib", "ucrt.lib")
 # (the exe, the Python program it stands in for, compiler flags, linker flags)
-_BUILDS = (
-    (
-        WINDOWED_EXE,
-        "pythonw.exe",
-        ("/MT",),
-        ("/SUBSYSTEM:WINDOWS", "/IMPLIB:app.lib", *_NO_INSTALLED_DLLS, "user32.lib", "shell32.lib", "advapi32.lib"),
-    ),
-    (CONSOLE_EXE, "python.exe", ("/MD", "/DSKRYB_CONSOLE"), ("/SUBSYSTEM:CONSOLE",)),
+_PROGRAMS = (
+    (WINDOWED_EXE, "pythonw.exe", (), ("/SUBSYSTEM:WINDOWS", "user32.lib")),
+    (CONSOLE_EXE, "python.exe", ("/DSKRYB_CONSOLE",), ("/SUBSYSTEM:CONSOLE",)),
+)
+# With the number of the release in them, no two releases would have the same, and every update would have to replace them.
+_PROGRAMS_VERSION = "1.0"
+# python312.dll only on the way into Python: the icon by the clock, the keys and the model come first.
+_HOST_LINKER_FLAGS = (
+    *_WINDOWS_OWN_C_RUNTIME, "/DELAYLOAD:python312.dll", "delayimp.lib", "user32.lib", "shell32.lib", "advapi32.lib",
 )
 _LARGEST_VERSION_PART = 65535
 _STARTS_IN_SECONDS = 60
@@ -70,10 +69,10 @@ def resource_script(
     version: str,
     exe_name: str,
     icon: PurePath,
-    manifest: PurePath,
+    manifest: PurePath | None = None,
     extra_icons: dict[int, PurePath] | None = None,
 ) -> str:
-    """The resources compiled into an exe: its icon, its manifest and the details Windows shows.
+    """The resources compiled into a program or a DLL: its icon, its manifest and the details Windows shows.
 
     Task Manager names a process by ``FileDescription``, so that is the app's name.
     """
@@ -93,14 +92,15 @@ def resource_script(
         for resource_id, extra in sorted(extra_icons.items()):
             icon_lines.append(f'{resource_id} ICON "{_quoted(str(extra))}"')
     icons = "\n".join(icon_lines)
+    kind = 2 if exe_name.endswith(".dll") else 1
+    embedded = "" if manifest is None else f'{_APP_MANIFEST_ID} {_MANIFEST_RESOURCE} "{_quoted(str(manifest))}"\n'
     return f"""#pragma code_page(65001)
 {icons}
-{_APP_MANIFEST_ID} {_MANIFEST_RESOURCE} "{_quoted(str(manifest))}"
-1 VERSIONINFO
+{embedded}1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}
 FILEOS 0x40004L
-FILETYPE 0x1L
+FILETYPE {kind}L
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -146,41 +146,48 @@ def manifest_of(exe: Path) -> bytes:
     return data
 
 
-def build_app_exes(repo_root: Path, python_dir: Path, version: str) -> None:
-    """Build both exes into ``python_dir``, beside the bundled Python they run, and check they start it."""
+def build_programs(repo_root: Path, python_dir: Path, programs_dir: Path) -> None:
+    """Skryb.exe and skryb-cli.exe, each like the program of *python_dir* that it stands in for."""
     environment, compiler = _load_msvc_finder(repo_root)()
-    with tempfile.TemporaryDirectory() as scratch:
-        for exe_name, interpreter, compiler_flags, linker_flags in _BUILDS:
-            work = Path(scratch) / Path(exe_name).stem
-            work.mkdir()
+    programs_dir.mkdir(parents=True, exist_ok=True)
+    for exe_name, interpreter, compiler_flags, linker_flags in _PROGRAMS:
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
             manifest = work / "python.manifest"
             manifest.write_bytes(manifest_of(python_dir / interpreter))
-            extra_icons = (
-                {
-                    2: repo_root / _TRAY_LOADING_DARK_ICON,
-                    3: repo_root / _TRAY_LOADING_LIGHT_ICON,
-                }
-                if exe_name == WINDOWED_EXE
-                else None
+            resources = resource_script(_PROGRAMS_VERSION, exe_name, repo_root / _ICON, manifest)
+            _compile_and_link(
+                compiler, environment, work, repo_root / _PROGRAM_SOURCE, resources, programs_dir / exe_name, compiler_flags,
+                # /Brepro leaves the time of the build out: the same source gives the same program.
+                (*_WINDOWS_OWN_C_RUNTIME, *linker_flags, "/MANIFEST:NO", "/Brepro", f"/STACK:{stack_size(python_dir / interpreter)}"),
             )
-            (work / "app.rc").write_text(
-                resource_script(version, exe_name, repo_root / _ICON, manifest, extra_icons=extra_icons),
-                encoding="utf-8",
-            )
-            _run(["rc.exe", "/nologo", "/fo", "app.res", "app.rc"], environment, work)
-            _run(
-                [
-                    str(compiler), "/nologo", "/O2", "/W3", *compiler_flags, f'/DSKRYB_VERSION="{version}"',
-                    f"/I{python_dir / 'include'}",
-                    str(repo_root / _SOURCE), "app.res", f"/Fe:{python_dir / exe_name}",
-                    "/link", f"/LIBPATH:{python_dir / 'libs'}", *linker_flags, "/MANIFEST:NO",
-                    f"/STACK:{stack_size(python_dir / interpreter)}",
-                ],
-                environment, work,
-            )
-            if _NO_INSTALLED_DLLS[0] in linker_flags:
-                _require_no_installed_dlls(python_dir / exe_name, compiler.with_name("dumpbin.exe"), environment)
-            _check_it_starts_python(python_dir / exe_name, python_dir / interpreter, work)
+        _require_no_installed_dlls(programs_dir / exe_name, python_dir, compiler.with_name("dumpbin.exe"), environment)
+
+
+def build_host(repo_root: Path, python_dir: Path, version: str) -> None:
+    """``skryb_host.dll`` of this version, beside the Python it runs."""
+    environment, compiler = _load_msvc_finder(repo_root)()
+    icons = {number: repo_root / icon for number, icon in _TRAY_LOADING_ICONS.items()}
+    with tempfile.TemporaryDirectory() as scratch:
+        _compile_and_link(
+            compiler, environment, Path(scratch), repo_root / _HOST_SOURCE,
+            resource_script(version, HOST_DLL, repo_root / _ICON, extra_icons=icons), python_dir / HOST_DLL,
+            ("/LD", f'/DSKRYB_VERSION="{version}"', f"/I{python_dir / 'include'}"),
+            (f"/LIBPATH:{python_dir / 'libs'}", *_HOST_LINKER_FLAGS),
+        )
+
+
+def _compile_and_link(
+    compiler: Path, environment: dict[str, str], work: Path, source: Path, resources: str, target: Path,
+    compiler_flags: tuple[str, ...], linker_flags: tuple[str, ...],
+) -> None:
+    (work / "app.rc").write_text(resources, encoding="utf-8")
+    _run(["rc.exe", "/nologo", "/fo", "app.res", "app.rc"], environment, work)
+    _run(
+        [str(compiler), "/nologo", "/O2", "/W3", "/MT", *compiler_flags, str(source), "app.res", f"/Fe:{target}",
+         "/link", "/IMPLIB:unused.lib", *linker_flags],
+        environment, work,
+    )
 
 
 def dlls_needed_to_start(dependents_listing: str) -> list[str]:
@@ -192,28 +199,41 @@ def dlls_needed_to_start(dependents_listing: str) -> list[str]:
     return [line.strip() for line in at_start.splitlines() if line.strip().lower().endswith(".dll")]
 
 
-def _require_no_installed_dlls(exe: Path, dumpbin: Path, environment: dict[str, str]) -> None:
+def _require_no_installed_dlls(exe: Path, python_dir: Path, dumpbin: Path, environment: dict[str, str]) -> None:
     listing = subprocess.run(
         [str(dumpbin), "/nologo", "/dependents", str(exe)], check=True, env=environment, capture_output=True, text=True,
     ).stdout
     needed = dlls_needed_to_start(listing)
-    installed = [name for name in needed if (exe.parent / name).exists()]
+    installed = [name for name in needed if (python_dir / name).exists()]
     if installed or not needed:
         raise InstallerBuildError(
-            f"{exe.name} needs {', '.join(installed) or 'an unreadable list of DLLs'} from the install folder to start; "
-            f"its settings window would lock them during an update"
+            f"{exe.name} needs {', '.join(installed) or 'an unreadable list of DLLs'} to start; "
+            f"beside 0.35's files it would load the one of that Python"
         )
 
 
-def _check_it_starts_python(exe: Path, interpreter: Path, work: Path) -> None:
-    (work / "skryb").mkdir()
-    (work / "skryb" / "__init__.py").write_text("", encoding="utf-8")
-    (work / "skryb" / "__main__.py").write_text(_REPORTER, encoding="utf-8")
-    report = work / "started.json"
-    arguments = ["--page", "Größe ✓ and spaces", ""]
-    # -m looks in the working folder first, so this runs the stand-in even where Skryb is installed.
-    result = subprocess.run([str(exe), str(report), *arguments], cwd=work, timeout=_STARTS_IN_SECONDS)
-    started = json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
+def check_they_run(app: Path, version_folder: str) -> None:
+    """Start both programs in *app*, laid out as Setup leaves it, and see that they run the Python of *version_folder*."""
+    starts = app / "starts.txt"
+    starts.write_text(f"{version_folder}\n", encoding="ascii")
+    try:
+        for exe_name, interpreter, *_ in _PROGRAMS:
+            _check_it_starts_python(app / "python" / exe_name, app / version_folder / interpreter)
+    finally:
+        starts.unlink()
+
+
+def _check_it_starts_python(exe: Path, interpreter: Path) -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        (work / "skryb").mkdir()
+        (work / "skryb" / "__init__.py").write_text("", encoding="utf-8")
+        (work / "skryb" / "__main__.py").write_text(_REPORTER, encoding="utf-8")
+        report = work / "started.json"
+        arguments = ["--page", "Größe ✓ and spaces", ""]
+        # -m looks in the working folder first, so this runs the stand-in even where Skryb is installed.
+        result = subprocess.run([str(exe), str(report), *arguments], cwd=work, timeout=_STARTS_IN_SECONDS)
+        started = json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
     if result.returncode != 7 or started != [str(interpreter), arguments]:
         raise InstallerBuildError(
             f"{exe.name} did not start the bundled Python as {interpreter.name} does: "

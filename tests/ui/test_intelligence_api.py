@@ -187,14 +187,14 @@ def _setup_from(tmp_path: Path, executable: Path) -> dict[str, Any]:
     return body
 
 
-def test_the_agent_setup_of_an_installed_app_runs_skryb_cli_beside_its_python(tmp_path: Path) -> None:
-    python = tmp_path / "Program Files" / "Skryb" / "python"
-    python.mkdir(parents=True)
-    for name in ("pythonw.exe", "python.exe", "skryb-cli.exe"):
-        (python / name).write_bytes(b"MZ")
-    cli = str(python / "skryb-cli.exe")
+def test_the_agent_setup_of_an_installed_app_runs_the_skryb_cli_that_no_update_moves(tmp_path: Path) -> None:
+    app = tmp_path / "Program Files" / "Skryb"
+    for name in ("0.36.0/pythonw.exe", "0.36.0/python.exe", "0.36.0/programs/skryb-cli.exe", "python/skryb-cli.exe"):
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_bytes(b"MZ")
+    cli = str(app / "python" / "skryb-cli.exe")
 
-    setup = _setup_from(tmp_path, python / "pythonw.exe")
+    setup = _setup_from(tmp_path, app / "0.36.0" / "pythonw.exe")
 
     assert (setup["command"], setup["args"]) == (cli, ["mcp"])
     assert json.loads(setup["config_json"]) == {"mcpServers": {"skryb": {"command": cli, "args": ["mcp"]}}}

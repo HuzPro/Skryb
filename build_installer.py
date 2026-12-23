@@ -5,11 +5,10 @@ Usage::
     python build_installer.py --python-dir <standalone CPython 3.12 dir>
     python build_installer.py --python-dir ... --version 0.2.0 --iscc "C:\\...\\ISCC.exe"
 
-Stages the installer payload (a standalone CPython runtime, the app wheel,
-and the requirements files) and compiles it with Inno Setup into
-``dist/Skryb-Setup-<version>.exe``. PyTorch is not bundled; the
-installer pip-installs the hardware-appropriate wheels on the user's
-machine at setup time, which keeps the published asset small.
+Stages the installer payload (a standalone CPython runtime with the packages
+in ``installer/packages.txt`` and the app installed in it) and compiles it with
+Inno Setup into ``dist/Skryb-Setup-<version>.exe``. PyTorch is not in it: the
+few models that need it download it.
 
 The standalone CPython runtime is supplied via ``--python-dir`` (CI
 downloads a python-build-standalone release; locally, point it at any
@@ -47,9 +46,9 @@ def _build(args: argparse.Namespace) -> Path:
     output_dir = _REPO_ROOT / "dist"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    wheel_filename = stage_payload(_REPO_ROOT, payload_dir, Path(args.python_dir), version)
+    stage_payload(_REPO_ROOT, payload_dir, Path(args.python_dir), version)
     iscc = locate_iscc(args.iscc)
-    return compile_installer(_ISS_PATH, payload_dir, version, wheel_filename, output_dir, iscc)
+    return compile_installer(_ISS_PATH, payload_dir, version, output_dir, iscc)
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:

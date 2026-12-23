@@ -1,9 +1,8 @@
 """The installed app's icon, drawn in the colourway picked in Settings.
 
-Setup copies the emerald ``skryb.ico`` beside the bundled Python, and the
+The first Setup puts the emerald ``skryb.ico`` into the folder Skryb is installed in, and the
 Start menu and desktop shortcuts (and so a taskbar pin) show that file.
-Repainting it is how they follow the chosen colour. An update copies the
-emerald one back, and the next start repaints it.
+Repainting it is how they follow the chosen colour. An update leaves it as it is.
 """
 
 import ctypes

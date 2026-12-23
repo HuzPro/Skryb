@@ -1,10 +1,10 @@
 """Assemble the installer payload and compile it with Inno Setup.
 
-The installer ships a standalone CPython runtime, the Skryb wheel,
-and the three requirements files. It does *not* bundle PyTorch: the
-matching wheel set is pip-installed on the user's machine at setup time
-from its hardware target. That keeps the published asset small enough for
-a GitHub Release, sidestepping the multi-GB bundle problem.
+The installer ships one whole version of Skryb: a standalone CPython runtime
+with every package it needs (``installer/packages.txt``) and Skryb itself in
+it, compiled and ready to start. Setup only has to unpack it. PyTorch is not
+in it: the few models that run on it bring it along
+(``skryb/transcription/pytorch_files.py``).
 
 This module owns the build side: staging that payload and invoking ISCC.
 The Inno Setup defines, the ISCC argument vector, the launcher shim, and
@@ -12,7 +12,6 @@ the runtime NOTICE are pure functions (unit-tested); copying files and
 running subprocesses are thin, separately-named steps.
 """
 
-import hashlib
 import os
 import re
 import shutil
@@ -23,14 +22,12 @@ import zipfile
 from pathlib import Path
 
 from release import APP_NAME
-from release.app_exe import CONSOLE_EXE, WINDOWED_EXE, build_app_exes
-from release.build_target import BuildTarget
+from release.app_exe import CONSOLE_EXE, build_host, build_programs, check_they_run
 from release.errors import InstallerBuildError
 
 
-# Only these modules of the build-time ``release`` package are shipped. Setup runs them in the Python
-# it installed, to write THIRD-PARTY-NOTICES.txt and the file Skryb starts from.
-_INSTALLED_TOOLS = ("__init__.py", "notices.py", "startup_file.py")
+# The packages of an installed Skryb with the SHA-256 of each file, from scripts/list_packages.py.
+_PACKAGES = Path("installer") / "packages.txt"
 
 # Where ISCC is usually installed, searched when no path is given. Covers
 # the standard machine install and the per-user winget install.
@@ -42,7 +39,7 @@ _ISCC_DEFAULT_LOCATIONS = (
 
 # The settings window (Tauri) as scripts\build_ui.ps1 leaves it, and where it
 # sits in the wheel: an installed Skryb.exe loads it from ui-bin/ to be the
-# window (native/host/skryb_host.c), and skryb.ui.launcher looks for it there.
+# window (native/host/skryb.c), and skryb.ui.launcher looks for it there.
 _UI_SHELL_BUILD = Path("ui") / "src-tauri" / "target" / "release" / "skryb_ui.dll"
 _UI_SHELL_IN_WHEEL = "skryb/ui-bin/skryb_ui.dll"
 
@@ -65,35 +62,9 @@ _NATIVE_CPU_BUILDS = tuple(
 )
 
 
-def iss_defines(version: str, payload_dir: Path, wheel_filename: str) -> dict[str, str]:
+def iss_defines(version: str, payload_dir: Path) -> dict[str, str]:
     """Build the ``/D`` defines the ``.iss`` script reads."""
-    defines = {
-        "AppVersion": version,
-        "PayloadDir": str(payload_dir),
-        "WheelFile": wheel_filename,
-        "PythonDigest": contents_digest(payload_dir / "python"),
-        "PackagesDigest": contents_digest(payload_dir / "requirements"),
-    }
-    for target in BuildTarget:
-        defines[_define_name(target)] = target.requirements_file
-    return defines
-
-
-def contents_digest(folder: Path) -> str:
-    """A digest of the files under *folder*, the same for every build of the same contents.
-
-    An update skips a part whose digest is the one Setup noted last time. So it leaves out what
-    differs from build to build without mattering: Skryb's own programs, which are always copied,
-    and Python's caches of compiled code.
-    """
-    digest = hashlib.sha256()
-    for path in sorted(folder.rglob("*")):
-        relative = path.relative_to(folder)
-        if not path.is_file() or "__pycache__" in relative.parts or relative.name in (WINDOWED_EXE, CONSOLE_EXE):
-            continue
-        digest.update(f"{relative.as_posix()}\0{path.stat().st_size}\0".encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:16]
+    return {"AppVersion": version, "PayloadDir": str(payload_dir)}
 
 
 def build_iscc_args(
@@ -134,15 +105,17 @@ def notice_text(version: str) -> str:
             "This application bundles a copy of the CPython runtime,",
             "distributed under the Python Software Foundation License. That",
             "license and the licenses of the components inside the CPython",
-            "distribution are in the python\\ folder of this installation.",
+            "distribution are in PYTHON-LICENSE.txt.",
             "",
-            "The Python packages that power transcription (PyTorch,",
-            "Transformers, and others) are downloaded from their official",
-            "package indices during setup; they are not redistributed by",
-            "this installer. Each installed package's license is recorded in",
-            "its .dist-info folder under python\\Lib\\site-packages, and a",
-            "consolidated summary is written to THIRD-PARTY-NOTICES.txt",
-            "during installation.",
+            "It also bundles the Python packages it needs. Each package's",
+            "license is recorded in its .dist-info folder under",
+            "Lib\\site-packages, and THIRD-PARTY-NOTICES.txt reproduces them",
+            "all. libsndfile, inside the soundfile package, is under the LGPL:",
+            "it is the file libsndfile_x64.dll in Lib\\site-packages\\",
+            "_soundfile_data and can be replaced by another build of it.",
+            "",
+            "PyTorch, for the few models that need it, is downloaded with",
+            "them from its makers and is not redistributed by this installer.",
             "",
             f"{APP_NAME} is open source, licensed under the Apache License,",
             "Version 2.0; see LICENSE.txt. Copyright 2026 Huzaifa Tatari.",
@@ -151,40 +124,36 @@ def notice_text(version: str) -> str:
     )
 
 
-def _define_name(target: BuildTarget) -> str:
-    return "Req" + target.slug.capitalize()
-
-
 # --- payload staging and compilation (I/O) -------------------------------
 
 
-def stage_payload(repo_root: Path, payload_dir: Path, python_dir: Path, version: str) -> str:
-    """Stage everything the installer ships; return the wheel filename."""
+def stage_payload(repo_root: Path, payload_dir: Path, python_dir: Path, version: str) -> None:
+    """Stage everything the installer ships: one version of Skryb as Setup unpacks it, and the launcher."""
     _require_standalone_runtime(python_dir)
     _reset_dir(payload_dir)
-    wheel_filename = _build_app_wheel(python_dir, repo_root, payload_dir / "wheels")
-    _copy_python_runtime(python_dir, payload_dir / "python")
-    build_app_exes(repo_root, payload_dir / "python", version)
-    _drop_developer_files(payload_dir / "python")
-    _copy_requirements(repo_root, payload_dir / "requirements")
-    _copy_installed_tools(repo_root, payload_dir / "tools" / "release")
-    _copy_license(repo_root, payload_dir / "LICENSE.txt")
-    _write_text(payload_dir / "NOTICE.txt", notice_text(version))
+    folder = payload_dir / "version"
+    shutil.copytree(python_dir, folder)
+    _install_packages(folder / "python.exe", repo_root)
+    build_programs(repo_root, folder, folder / "programs")
+    build_host(repo_root, folder, version)
+    _drop_what_nothing_uses(folder)
+    bundle_stdlib_zip(folder)
+    _write_licences(repo_root, folder, version)
+    _compile_packages(folder / "python.exe", repo_root)
+    _see_it_start(payload_dir, folder)
     _write_text(payload_dir / "bin" / "skryb.cmd", cmd_shim_text())
-    return wheel_filename
 
 
 def compile_installer(
     iss_path: Path,
     payload_dir: Path,
     version: str,
-    wheel_filename: str,
     output_dir: Path,
     iscc_path: Path,
 ) -> Path:
     """Compile the installer with ISCC; return the produced setup .exe."""
     output_basename = f"{APP_NAME}-Setup-{version}"
-    defines = iss_defines(version, payload_dir, wheel_filename)
+    defines = iss_defines(version, payload_dir)
     args = build_iscc_args(iss_path, output_dir, output_basename, defines)
     subprocess.run([str(iscc_path), *args], check=True, cwd=str(payload_dir.parent))
     return output_dir / f"{output_basename}.exe"
@@ -213,24 +182,22 @@ def _require_existing(path: Path) -> Path:
     return path
 
 
-def _build_app_wheel(python_dir: Path, repo_root: Path, wheels_dir: Path) -> str:
-    # Build with the bundled runtime's own Python: it always ships pip, so
-    # the interpreter that launched this script does not need pip itself.
-    wheels_dir.mkdir(parents=True, exist_ok=True)
-    python_exe = python_dir / "python.exe"
+def _install_packages(python_exe: Path, repo_root: Path) -> None:
+    """Into the copy of the runtime that ships, with the pip that comes with it: only the listed files, and Skryb's wheel."""
+    pip = [str(python_exe), "-m", "pip", "install", "--isolated", "--no-deps", "--no-compile", "--no-warn-script-location"]
+    subprocess.run([*pip, "--require-hashes", "--only-binary", ":all:", "-r", str(repo_root / _PACKAGES)], check=True)
     with tempfile.TemporaryDirectory() as scratch:
-        source = _stage_wheel_source(repo_root, Path(scratch))
-        subprocess.run(
-            [str(python_exe), "-m", "pip", "wheel", "--no-deps", "-w", str(wheels_dir), str(source)],
-            check=True,
-        )
-    wheels = list(wheels_dir.glob("*.whl"))
+        subprocess.run([*pip, "--no-index", str(_build_app_wheel(python_exe, repo_root, Path(scratch)))], check=True)
+
+
+def _build_app_wheel(python_exe: Path, repo_root: Path, scratch: Path) -> Path:
+    source = _stage_wheel_source(repo_root, scratch)
+    subprocess.run([str(python_exe), "-m", "pip", "wheel", "--no-deps", "-w", str(scratch), str(source)], check=True)
+    wheels = list(scratch.glob("*.whl"))
     if len(wheels) != 1:
-        raise InstallerBuildError(
-            f"expected exactly one app wheel in {wheels_dir}, found {len(wheels)}"
-        )
+        raise InstallerBuildError(f"expected exactly one app wheel in {scratch}, found {len(wheels)}")
     _require_built_files_in_wheel(wheels[0])
-    return wheels[0].name
+    return wheels[0]
 
 
 def _require_built_files_in_wheel(wheel: Path) -> None:
@@ -333,10 +300,16 @@ _KEEP_LOOSE_STDLIB_DIRS = frozenset({
     "__pycache__",
 })
 
-# Parts of CPython nobody can reach from Skryb: its C headers and link libraries (the exes are
-# built with them, before they go), its editor and demos, and the installer of pip, which is there.
-_DEVELOPER_FOLDERS = (
-    "include", "libs", "Lib/idlelib", "Lib/turtledemo", "Lib/ensurepip", "tcl/tk8.6/demos",
+# What nobody can reach from Skryb. Of CPython: its C headers and link libraries (skryb_host.dll is built with them before
+# they go), its editor, demos, tests and pip. Of the packages: their tests, and all but one of the models inside silero-vad.
+_UNUSED = (
+    "include", "libs", "Scripts",
+    "Lib/ensurepip", "Lib/idlelib", "Lib/lib2to3", "Lib/pydoc_data", "Lib/test", "Lib/turtledemo", "Lib/venv",
+    "DLLs/_test*.pyd", "DLLs/_ctypes_test.pyd",
+    "tcl/nmake", "tcl/tix*", "tcl/*.lib", "tcl/*.sh", "tcl/tk8.6/demos",
+    "Lib/site-packages/pip", "Lib/site-packages/pip-*", "Lib/site-packages/README.txt",
+    "Lib/site-packages/**/tests", "Lib/site-packages/**/*.lib", "Lib/site-packages/**/*.pdb",
+    "Lib/site-packages/silero_vad/data/*.onnx", "Lib/site-packages/silero_vad/data/*.safetensors",
 )
 
 _PACK_STDLIB_SCRIPT = (
@@ -417,42 +390,38 @@ def _rmdir_if_empty(path: Path) -> None:
         pass
 
 
-def _copy_python_runtime(python_dir: Path, destination: Path) -> None:
-    shutil.copytree(python_dir, destination)
-    bundle_stdlib_zip(destination)
+def _drop_what_nothing_uses(folder: Path) -> None:
+    for pattern in _UNUSED:
+        for path in list(folder.glob(pattern)):
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
 
 
-def _drop_developer_files(python_dir: Path) -> None:
-    for folder in _DEVELOPER_FOLDERS:
-        shutil.rmtree(python_dir / folder, ignore_errors=True)
+def _write_licences(repo_root: Path, folder: Path, version: str) -> None:
+    (folder / "LICENSE.txt").rename(folder / "PYTHON-LICENSE.txt")
+    shutil.copyfile(repo_root / "LICENSE.txt", folder / "LICENSE.txt")
+    _write_text(folder / "NOTICE.txt", notice_text(version))
+    _run_in(folder / "python.exe", repo_root, "-m", "release.notices", str(folder / "THIRD-PARTY-NOTICES.txt"))
 
 
-def _copy_requirements(repo_root: Path, destination: Path) -> None:
-    destination.mkdir(parents=True, exist_ok=True)
-    for target in BuildTarget:
-        _copy_required_file(repo_root, target.requirements_file, destination)
-    for shared in ("requirements-all.txt", "requirements.txt"):
-        _copy_required_file(repo_root, shared, destination)
+def _compile_packages(python_exe: Path, repo_root: Path) -> None:
+    """So that nothing has to be compiled on the user's PC. Setup keeps the time of each source, which is what Python goes by."""
+    libraries = python_exe.parent / "Lib"
+    _run_in(python_exe, repo_root, "-m", "compileall", "-q", "-j", "0", str(libraries))
+    _run_in(python_exe, repo_root, "-I", str(repo_root / "release" / "startup_file.py"))
 
 
-def _copy_required_file(repo_root: Path, name: str, destination: Path) -> None:
-    source = repo_root / name
-    if not source.exists():
-        raise InstallerBuildError(f"required payload file missing: {source}")
-    shutil.copyfile(source, destination / name)
+def _see_it_start(payload_dir: Path, folder: Path) -> None:
+    """Both programs run this version's Python once, from where Setup puts them."""
+    shutil.copytree(folder / "programs", payload_dir / "python")
+    check_they_run(payload_dir, folder.name)
+    shutil.rmtree(payload_dir / "python")
 
 
-def _copy_installed_tools(repo_root: Path, destination: Path) -> None:
-    destination.mkdir(parents=True, exist_ok=True)
-    for module in _INSTALLED_TOOLS:
-        shutil.copyfile(repo_root / "release" / module, destination / module)
-
-
-def _copy_license(repo_root: Path, destination: Path) -> None:
-    source = repo_root / "LICENSE.txt"
-    if not source.exists():
-        raise InstallerBuildError(f"LICENSE.txt missing at {source}")
-    shutil.copyfile(source, destination)
+def _run_in(python_exe: Path, repo_root: Path, *arguments: str) -> None:
+    subprocess.run([str(python_exe), *arguments], check=True, cwd=repo_root)
 
 
 def _write_text(path: Path, text: str) -> None:

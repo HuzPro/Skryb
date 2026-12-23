@@ -1,10 +1,10 @@
 """Keeps the tray icon on the taskbar when the program Skryb runs as changes.
 
 Windows 11 remembers, for each program file, whether its tray icon sits on the taskbar or in
-the overflow menu (``HKCU\\Control Panel\\NotifyIconSettings``, one key per icon). An installed
-Skryb used to run as ``pythonw.exe`` and now runs as ``Skryb.exe`` beside it. Windows takes that
-for a new program, so an icon the user had dragged onto the taskbar would drop back into the
-overflow menu.
+the overflow menu (``HKCU\\Control Panel\\NotifyIconSettings``, one key per icon). Up to 0.18 an
+installed Skryb ran as ``pythonw.exe``, and since then as ``Skryb.exe`` in the same folder. Windows
+takes that for a new program, so an icon the user had dragged onto the taskbar would drop back into
+the overflow menu.
 
 This copies "shown" from the interpreter's icon to the same icon of the program now running.
 It never touches an icon the user has already placed either way, and Explorer acts on the change
@@ -18,6 +18,8 @@ import sys
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+
+from skryb.core import installed_versions
 
 _logger = logging.getLogger(__name__)
 
@@ -77,7 +79,7 @@ def _carry_shown_over(
 ) -> None:
     if sys.platform != "win32" and (read is None or show is None):
         return
-    interpreter = interpreter or sys.executable
+    interpreter = interpreter or str(installed_versions.program("pythonw.exe"))
     program = program or _this_program()
     for key in icons_to_show((read or _read_settings)(), interpreter, program):
         (show or _show)(key)

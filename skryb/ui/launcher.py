@@ -6,7 +6,7 @@ the new page to the window already open and the new process exits.
 
 A source checkout runs the shell's own exe. An installed copy has the shell
 as a DLL that Skryb.exe loads when started with ``--settings-window``
-(``native/host/skryb_host.c``): the window is then a second process of the
+(``native/host/skryb.c``): the window is then a second process of the
 program the app itself runs as, and Windows lists the two as one "Skryb".
 
 Closing the window only hides it, and it opens again in a quarter of a
@@ -26,6 +26,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from skryb.core.installed_versions import SKRYB, program
+
 if TYPE_CHECKING:
     import tkinter
 
@@ -35,9 +37,9 @@ UI_EXE_ENV = "SKRYB_UI_EXE"
 SHELL_NOT_BUILT = "The settings window isn't built yet. Run scripts\\build_ui.ps1."
 SHELL_WOULD_NOT_START = "Skryb couldn't open its window. The log says why."
 SETTINGS_WINDOW_FLAG = "--settings-window"
+FROM_FLAG = "--from"
 _EXE_NAME = "skryb-ui.exe"
 _DLL_NAME = "skryb_ui.dll"
-_APP_EXE_NAME = "Skryb.exe"
 _PACKAGE_DIR = Path(__file__).resolve().parent.parent
 _ASFW_ANY = -1
 _SETUP_POLL_MS = 100
@@ -78,11 +80,12 @@ def shell_candidates(environ: Mapping[str, str] = os.environ) -> list[Path]:
     ]
 
 
-def shell_command(shell: Path, interpreter: str | None = None) -> list[str]:
-    """What starts *shell*: an exe runs itself, the DLL is run by the Skryb.exe beside the interpreter."""
+def shell_command(shell: Path, version: Path | None = None) -> list[str]:
+    """What starts *shell*: an exe runs itself, the DLL is run by Skryb.exe, which is told the version it is of."""
     if shell.suffix.lower() != ".dll":
         return [str(shell)]
-    return [str(Path(interpreter or sys.executable).with_name(_APP_EXE_NAME)), SETTINGS_WINDOW_FLAG]
+    version = version or Path(sys.prefix)
+    return [str(program(SKRYB, version)), SETTINGS_WINDOW_FLAG, FROM_FLAG, version.name]
 
 
 def spawn_shell(args: list[str]) -> ShellProcess:

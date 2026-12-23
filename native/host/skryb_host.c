@@ -1,19 +1,12 @@
-/* Skryb's own program file, so Windows shows "Skryb" with Skryb's icon where it showed "Python".
+/* skryb_host.dll, one version of Skryb as Skryb.exe and skryb-cli.exe run it (native/host/skryb.c).
  *
- * It lives beside the bundled Python's own files and runs that Python exactly as
- * `pythonw.exe -m skryb` does. Python is told pythonw.exe is still its interpreter, so whatever
- * starts a copy of it (multiprocessing, anything run through sys.executable) keeps getting the
- * real one and not a second Skryb.
+ * It lies beside the Python of its version and runs that Python in the process of the program that loaded it, exactly as
+ * `pythonw.exe -m skryb` does. So Windows shows "Skryb" with Skryb's icon where it would show "Python". Python is told
+ * pythonw.exe is still its interpreter, so whatever starts a copy of it (multiprocessing, anything run through
+ * sys.executable) keeps getting the real one and not a second Skryb.
  *
- * Started with --settings-window it is the settings window instead: it loads skryb_ui.dll
- * (ui/src-tauri) and never touches Python. The window is then a second process of this same
- * file, which is the only thing Task Manager merges into one "Skryb" row. That process outlives
- * an update's file copy to show its progress, so this exe must need no DLL from the install
- * folder until it runs Python: release/app_exe.py links it that way and refuses a build that
- * doesn't.
- *
- * On a normal desktop launch (no arguments or --restart, with an existing config.json), the
- * windowed host also runs a native fast-path before loading python312.dll:
+ * On a normal desktop launch (no arguments or --restart, with an existing config.json), it also runs a native fast-path
+ * before loading python312.dll:
  *   1. Handles single-instance mutex and second-launch handoff in pure Win32 (~2 ms).
  *   2. Shows the tray icon and installs an early keyboard hook in ~20-40 ms.
  *   3. Kicks off qasr.dll model load on a background thread at t ~ 3 ms so GPU init and 3.8 GiB
@@ -21,51 +14,42 @@
  * Python claims the mutex, tray, queued hotkey presses, and preloaded GPU engine via exported
  * host functions (skryb/core/host_bridge.py).
  *
- * SKRYB_CONSOLE builds skryb-cli.exe, the twin for a terminal: it stands in for python.exe the
- * same way and keeps the terminal's input and output.
- *
- * release/app_exe.py builds both, with the stack size and manifest of the Python exe each
- * stands in for.
+ * For skryb-cli.exe it stands in for python.exe the same way, and does nothing else.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <Python.h>
 #include <windows.h>
-
-#ifndef SKRYB_CONSOLE
 #include <shellapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <winreg.h>
-#endif
 
-#ifdef SKRYB_CONSOLE
-#define INTERPRETER L"python.exe"
-#else
-#define INTERPRETER L"pythonw.exe"
-#define SETTINGS_WINDOW_FLAG L"--settings-window"
-/* Where the app's wheel puts it; release/installer.py and skryb/ui/launcher.py name the same place. */
-#define SETTINGS_WINDOW_DLL L"Lib\\site-packages\\skryb\\ui-bin\\skryb_ui.dll"
 #define QASR_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr.dll"
 #define QASR_CUDA_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr_cuda.dll"
-#define ROCM_CORE_BIN L"Lib\\site-packages\\_rocm_sdk_core\\bin"
+#define ROCM_CORE_BIN L"Lib\\site-packages\\_rocm_sdk_core\\bin" /* in the folder of Skryb.exe, from an install before 0.36 */
+#define AMD_RUNTIME L"amd-runtime" /* among the models: skryb/transcription/amd_runtime.py */
 #define QWEN3_PACKED_REL L"models--Qwen--Qwen3-ASR-1.7B-hf\\snapshots\\bcd2b5b7f32b480ab5790554cfa8347f246a14f3\\.qasr\\qwen3-asr.bin"
 #define QASR_PACK_MAGIC "QASR0002"
 #ifndef SKRYB_VERSION
 #define SKRYB_VERSION "not given" /* release/app_exe.py gives it */
 #endif
+
+#if PY_VERSION_HEX >> 16 != 0x030C
+#error "Name this Python's DLL in load_python() and in release/app_exe.py."
 #endif
 
 #define LONGEST_PATH 32768
 #define LONGEST_NAME 128
 
+static HINSTANCE this_dll;
 static wchar_t beside[LONGEST_PATH + LONGEST_NAME];
 
-/* The full path of `name` in this exe's folder, or NULL. */
-static const wchar_t *beside_this_exe(const wchar_t *name)
+/* The full path of `name` in this version's folder, or NULL. */
+static const wchar_t *beside_this_dll(const wchar_t *name)
 {
-    DWORD length = GetModuleFileNameW(NULL, beside, LONGEST_PATH);
+    DWORD length = GetModuleFileNameW(this_dll, beside, LONGEST_PATH);
     wchar_t *file = wcsrchr(beside, L'\\');
 
     if (length == 0 || length >= LONGEST_PATH || file == NULL || wcslen(name) >= LONGEST_NAME)
@@ -73,8 +57,6 @@ static const wchar_t *beside_this_exe(const wchar_t *name)
     wcscpy(file + 1, name);
     return beside;
 }
-
-#ifndef SKRYB_CONSOLE
 
 #define HOST_EXPORT __declspec(dllexport)
 
@@ -169,6 +151,12 @@ static int file_exists_w(const wchar_t *path)
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static int folder_exists_w(const wchar_t *path)
+{
+    DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static int file_has_magic_w(const wchar_t *path, const char *magic, DWORD len)
 {
     HANDLE h;
@@ -209,9 +197,10 @@ static int has_native_kernels(const char *gfx)
     return 0;
 }
 
-static int beside_exe_copy(const wchar_t *name, wchar_t *out, size_t out_cap)
+/* `name` beside this DLL, or beside Skryb.exe with `module` NULL. */
+static int beside_copy(HINSTANCE module, const wchar_t *name, wchar_t *out, size_t out_cap)
 {
-    DWORD length = GetModuleFileNameW(NULL, out, (DWORD)out_cap);
+    DWORD length = GetModuleFileNameW(module, out, (DWORD)out_cap);
     wchar_t *file = wcsrchr(out, L'\\');
     if (length == 0 || length >= out_cap || file == NULL)
         return 0;
@@ -695,7 +684,7 @@ static int taskbar_uses_light_theme(void)
 
 static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
 {
-    HINSTANCE hinst = GetModuleHandleW(NULL);
+    HINSTANCE hinst = this_dll;
     WNDCLASSW wc;
     MSG msg;
     int vk;
@@ -884,7 +873,7 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
         return;
 
     if (GetEnvironmentVariableW(is_cuda ? L"QASR_CUDA_DLL" : L"QASR_DLL", dll_w, MAX_PATH) == 0) {
-        if (!beside_exe_copy(is_cuda ? QASR_CUDA_SHIPPED_DLL : QASR_SHIPPED_DLL, dll_w, MAX_PATH))
+        if (!beside_copy(this_dll, is_cuda ? QASR_CUDA_SHIPPED_DLL : QASR_SHIPPED_DLL, dll_w, MAX_PATH))
             return;
     }
     if (!file_exists_w(dll_w))
@@ -896,12 +885,10 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     /* AMD's runtime from the graphics driver is in System32, where Windows looks for it by itself. */
     json_find_str_in_range(hw_s, hw_e, "hip_runtime", hip_runtime, sizeof(hip_runtime));
     json_find_str_in_range(hw_s, hw_e, "hip_device", hip_device, sizeof(hip_device));
+    if (!is_cuda && strcmp(hip_runtime, "driver") != 0 && !(beside_copy(NULL, ROCM_CORE_BIN, rocm_w, MAX_PATH) && folder_exists_w(rocm_w))
+        && !(_snwprintf(rocm_w, MAX_PATH, L"%s\\%s", models_root, AMD_RUNTIME) > 0 && folder_exists_w(rocm_w)))
+        return;
     show_only_card(hip_device);
-    if (!is_cuda && strcmp(hip_runtime, "driver") != 0 && beside_exe_copy(ROCM_CORE_BIN, rocm_w, MAX_PATH)) {
-        DWORD attr = GetFileAttributesW(rocm_w);
-        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
-            rocm_w[0] = L'\0';
-    }
 
     args = (QasrPreloadArgs *)calloc(1, sizeof(QasrPreloadArgs));
     if (!args)
@@ -1111,17 +1098,31 @@ static int start_native_fastpath(int argc, wchar_t **argv)
     return 1;
 }
 
-#endif /* !SKRYB_CONSOLE */
-
-static int run_skryb(int argc, wchar_t **argv)
+/* Python's DLLs, from this folder. By name alone Windows would take one beside Skryb.exe, where those of 0.35 may still be:
+ * the extension modules ask for vcruntime140_1.dll, and the first call into Python for python312.dll. */
+static void load_python(void)
 {
-    const wchar_t *interpreter = beside_this_exe(INTERPRETER);
+    static const wchar_t *const dlls[] = {L"vcruntime140.dll", L"vcruntime140_1.dll", L"python312.dll"};
+    size_t i;
+
+    for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++) {
+        const wchar_t *dll = beside_this_dll(dlls[i]);
+        if (dll != NULL)
+            LoadLibraryExW(dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+}
+
+static int run_skryb(int argc, wchar_t **argv, int console)
+{
+    const wchar_t *interpreter;
     wchar_t **arguments = calloc((size_t)argc + 2, sizeof(wchar_t *));
     PyConfig config;
     PyStatus status;
     int at;
     int rc;
 
+    load_python();
+    interpreter = beside_this_dll(console ? L"python.exe" : L"pythonw.exe");
     if (interpreter == NULL || arguments == NULL || argc < 1)
         return 1;
 
@@ -1141,41 +1142,28 @@ static int run_skryb(int argc, wchar_t **argv)
     if (PyStatus_Exception(status))
         Py_ExitStatusException(status);
     rc = Py_RunMain();
-#ifndef SKRYB_CONSOLE
-    shutdown_fastpath();
-#endif
+    if (!console)
+        shutdown_fastpath();
     return rc;
 }
 
-#ifdef SKRYB_CONSOLE
-int wmain(int argc, wchar_t **argv)
+/* What Skryb.exe and skryb-cli.exe call. `started` is when the program began (QueryPerformanceCounter). */
+HOST_EXPORT int skryb_host_run(int argc, wchar_t **argv, int console, LONGLONG started)
 {
-    return run_skryb(argc, argv);
-}
-#else
-static int run_settings_window(void)
-{
-    const wchar_t *library = beside_this_exe(SETTINGS_WINDOW_DLL);
-    /* Its own folder first for anything it needs, not this exe's. */
-    HMODULE window = library ? LoadLibraryExW(library, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : NULL;
-    int (*run)(void) = window ? (int (*)(void))GetProcAddress(window, "skryb_ui_run") : NULL;
-
-    return run ? run() : 1;
-}
-
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR command_line, int show)
-{
-    (void)instance;
-    (void)previous;
-    (void)command_line;
-    (void)show;
     QueryPerformanceFrequency(&g_qpc_freq);
-    QueryPerformanceCounter(&g_start_qpc);
-    if (__argc > 1 && wcscmp(__wargv[1], SETTINGS_WINDOW_FLAG) == 0)
-        return run_settings_window();
-    enable_dpi_awareness();
-    if (!start_native_fastpath(__argc, __wargv))
-        return 0;
-    return run_skryb(__argc, __wargv);
+    g_start_qpc.QuadPart = started;
+    if (!console) {
+        enable_dpi_awareness();
+        if (!start_native_fastpath(argc, argv))
+            return 0;
+    }
+    return run_skryb(argc, argv, console);
 }
-#endif
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH)
+        this_dll = instance;
+    return TRUE;
+}

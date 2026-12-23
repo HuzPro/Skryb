@@ -99,46 +99,46 @@ def test_the_first_shell_found_opens_on_the_page_with_the_servers_port_and_token
 
 
 @pytest.mark.parametrize(
-    ("install", "interpreter", "dll"),
+    ("install", "version", "dll"),
     [
-        ("Zoë O'Hara/AppData/Local/Programs/Skryb", "pythonw.exe", "skryb_ui.dll"),
-        # The skryb command runs Python's console program; the window is still Skryb.exe.
-        ("Zoë O'Hara/AppData/Local/Programs/Skryb", "python.exe", "skryb_ui.dll"),
-        ("Apps (portable) ✓/Skryb", "PYTHONW.EXE", "SKRYB_UI.DLL"),
+        ("Zoë O'Hara/AppData/Local/Programs/Skryb", "0.36.0", "skryb_ui.dll"),
+        ("Zoë O'Hara/AppData/Local/Programs/Skryb", "0.36.0.2", "skryb_ui.dll"),  # installed again over itself
+        ("Apps (portable) ✓/Skryb", "1.10.0", "SKRYB_UI.DLL"),
     ],
 )
-def test_an_installed_copys_window_is_skryb_exe_started_as_the_settings_window(
-    tmp_path: Path, install: str, interpreter: str, dll: str,
+def test_an_installed_copys_window_is_skryb_exe_told_whose_settings_window_to_be(
+    tmp_path: Path, install: str, version: str, dll: str,
 ) -> None:
-    python = tmp_path / install / "python"
-    packaged = python / "Lib" / "site-packages" / "skryb" / "ui-bin" / dll
+    folder = tmp_path / install / version
+    packaged = folder / "Lib" / "site-packages" / "skryb" / "ui-bin" / dll
 
-    command = shell_command(packaged, str(python / interpreter))
+    command = shell_command(packaged, folder)
 
-    assert command == [str(python / "Skryb.exe"), "--settings-window"]
+    # Skryb.exe is where every update leaves it. An update may already have put another version beside this one.
+    assert command == [str(tmp_path / install / "python" / "Skryb.exe"), "--settings-window", "--from", version]
 
 
 @pytest.mark.parametrize("shell", ["Builds/UI ✓/skryb-ui.exe", "repo/ui/src-tauri/target/release/SKRYB-UI.EXE"])
 def test_a_source_checkouts_window_is_the_shells_own_exe(tmp_path: Path, shell: str) -> None:
-    assert shell_command(tmp_path / shell, str(tmp_path / "repo" / "venv" / "Scripts" / "python.exe")) == [str(tmp_path / shell)]
+    assert shell_command(tmp_path / shell, tmp_path / "repo" / "venv") == [str(tmp_path / shell)]
 
 
 def test_the_installed_window_opens_through_skryb_exe_with_the_same_page_and_handover(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spawn = _Spawner()
-    interpreter = tmp_path / "python" / "pythonw.exe"
-    packaged = interpreter.parent / "Lib" / "site-packages" / "skryb" / "ui-bin" / "skryb_ui.dll"
+    version = tmp_path / "0.36.0"
+    packaged = version / "Lib" / "site-packages" / "skryb" / "ui-bin" / "skryb_ui.dll"
     packaged.parent.mkdir(parents=True)
     packaged.write_bytes(b"MZ")
-    monkeypatch.setattr(sys, "executable", str(interpreter))
+    monkeypatch.setattr(sys, "prefix", str(version))
     updates = tmp_path / "updates"
     launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [packaged], updates_dir=updates)
 
     assert launcher.open("updates", restore=True) is True
 
     assert spawn.commands == [[
-        str(interpreter.with_name("Skryb.exe")), "--settings-window",
+        str(tmp_path / "python" / "Skryb.exe"), "--settings-window", "--from", "0.36.0",
         "--port", "51234", "--token", "tok-_3n", "--core-pid", _THIS_PROCESS, "--page", "updates", "--updates-dir", str(updates), "--restore",
     ]]
 
