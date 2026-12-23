@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
+from skryb.output.win32_key_sender import SKRYB_INPUT_TAG
 
 
 _logger = logging.getLogger(__name__)
@@ -347,9 +348,9 @@ class Win32KeyboardHook(Win32LowLevelHook):
     def _handle_then_observe(
         self, is_key_down: bool, info: _KBDLLHOOKSTRUCT,
     ) -> bool:
-        suppress = info.vkCode not in _NOT_KEYS and self._hand_over(
-            is_key_down, info.vkCode,
-        )
+        # What Skryb presses itself, to paste, is never the shortcut.
+        may_be_shortcut = info.vkCode not in _NOT_KEYS and info.dwExtraInfo != SKRYB_INPUT_TAG
+        suppress = may_be_shortcut and self._hand_over(is_key_down, info.vkCode)
         # A swallowed key never reached the focused app, so watchers of
         # what the user typed there must not see it either.
         if not suppress:

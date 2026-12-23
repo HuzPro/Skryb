@@ -13,9 +13,11 @@ from skryb.hotkeys.actions import HotkeyActions, strategies_for
 from skryb.hotkeys.bindings import Binding, BindingAction, BindingMode
 from skryb.hotkeys.listener import HotkeyListener
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
+from skryb.output.win32_key_sender import SKRYB_INPUT_TAG
 
 _C = 0x43
 _M = 0x4D
+_V = 0x56
 _X = 0x58
 _F13 = 0x7C
 _F23 = 0x86
@@ -424,6 +426,48 @@ class TestWin32HookAdapterPause:
         assert paused == [False, False]
         assert resumed == [True, True]
         assert calls.log == ["dictate on"]
+
+
+class TestKeysThatSkrybPressesItself:
+    """A paste lets go of the keys being held and presses its own; Windows shows the hook all of them."""
+
+    @staticmethod
+    def _hook_hears(adapter: Win32HookAdapter, *steps: tuple[bool, int], extra: int = 0) -> list[bool]:
+        return [
+            adapter._hook._handle_then_observe(is_down, wkh._KBDLLHOOKSTRUCT(vkCode=vk, dwExtraInfo=extra))
+            for is_down, vk in steps
+        ]
+
+    def test_a_paste_does_not_end_the_recording_of_a_shortcut_still_held(self):
+        calls = Calls()
+        seen = MagicMock()
+        adapter = _adapter(calls, _dictate("ctrl+alt+m", BindingMode.HOLD), observer=seen)
+        self._hook_hears(adapter, (True, keys.VK_LCONTROL), (True, keys.VK_LMENU), (True, _M))
+        seen.reset_mock()
+
+        paste = (
+            (False, keys.VK_LCONTROL), (False, keys.VK_LMENU),
+            (True, keys.VK_LCONTROL), (True, _V), (False, _V), (False, keys.VK_LCONTROL),
+        )
+        swallowed = self._hook_hears(adapter, *paste, extra=SKRYB_INPUT_TAG)
+
+        assert calls.log == ["dictate on"]
+        assert not any(swallowed)
+        assert seen.call_count == len(paste)
+
+        self._hook_hears(adapter, (False, _M))
+        assert calls.log == ["dictate on", "dictate off"]
+
+    def test_a_ctrl_shift_v_paste_does_not_press_the_shortcut_ctrl_shift(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl+shift"))
+
+        swallowed = self._hook_hears(
+            adapter, (True, keys.VK_LCONTROL), (True, keys.VK_LSHIFT), (True, _V), extra=SKRYB_INPUT_TAG,
+        )
+
+        assert calls.log == []
+        assert not any(swallowed)
 
 
 class TestLeavingThePcAndComingBack:
