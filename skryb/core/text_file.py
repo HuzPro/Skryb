@@ -54,6 +54,15 @@ def delete_patiently(path: Path) -> None:
     _patiently(functools.partial(path.unlink, missing_ok=True))
 
 
+def delete_folder_patiently(folder: Path) -> None:
+    """Delete *folder* and all that is in it, but for a file another program keeps open for longer than that."""
+    import shutil
+
+    with contextlib.suppress(OSError):
+        _patiently(functools.partial(shutil.rmtree, folder))
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def read_patiently(path: Path) -> bytes:
     return _patiently(path.read_bytes)
 

@@ -26,6 +26,7 @@ from skryb.transcription.hf_model_manager import HuggingFaceModelManager
 from skryb.transcription.model_info import ModelInfo
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.links import move_behind_a_link
+from tests.fakes.locked_files import scan_new_files
 
 FILES = {
     "config.json": b'{"model_type": "example"}',
@@ -111,6 +112,12 @@ def desk(tmp_path: Path) -> Iterator[Desk]:
     built.manager.shutdown()
 
 
+@pytest.fixture(params=[False, True], ids=["undisturbed", "while a virus scanner looks at every file"])
+def others_look(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, desk: Desk) -> Callable[[], None]:
+    """From when a test calls it, another program does or doesn't have each file of the download open for a moment."""
+    return lambda: scan_new_files(monkeypatch, *desk.models_dir.rglob("*")) if request.param else None
+
+
 def _pause(desk: Desk, handle: DownloadHandle) -> DownloadState:
     handle.pause()
     return DownloadState.PAUSED
@@ -133,13 +140,14 @@ def _quit(desk: Desk, handle: DownloadHandle) -> DownloadState:
 
 @pytest.mark.parametrize("stop_first", [None, _pause, _lose_the_connection])
 def test_cancelling_a_download_running_paused_or_failed_leaves_nothing_of_it_on_the_disk(
-    desk: Desk, stop_first: Callable[[Desk, DownloadHandle], DownloadState] | None,
+    desk: Desk, others_look: Callable[[], None], stop_first: Callable[[Desk, DownloadHandle], DownloadState] | None,
 ) -> None:
     handle = desk.halfway()
     if stop_first is not None:
         stopped = stop_first(desk, handle)
         until(lambda: handle.state() is stopped)
         assert desk.on_disk() > 0
+    others_look()
 
     handle.cancel()
 
@@ -180,7 +188,9 @@ def test_a_cancelled_download_can_be_started_again_from_the_beginning(desk: Desk
     assert desk.server.sent == TOTAL
 
 
-def test_a_download_cancelled_while_the_model_is_being_prepared_leaves_nothing_either(desk: Desk) -> None:
+def test_a_download_cancelled_while_the_model_is_being_prepared_leaves_nothing_either(
+    desk: Desk, others_look: Callable[[], None],
+) -> None:
     desk.server.drips_after = None
     preparing, cancelled = threading.Event(), threading.Event()
 
@@ -191,6 +201,7 @@ def test_a_download_cancelled_while_the_model_is_being_prepared_leaves_nothing_e
 
     handle = desk.download(post_install=prepare)
     assert preparing.wait(10)
+    others_look()
     handle.cancel()
     cancelled.set()
 
@@ -217,7 +228,9 @@ def test_cancelling_a_newer_version_keeps_the_one_already_here(desk: Desk, tmp_p
     ]
 
 
-def test_cancelling_the_large_form_of_a_model_keeps_the_small_one_that_is_complete_in_the_same_folder(desk: Desk) -> None:
+def test_cancelling_the_large_form_of_a_model_keeps_the_small_one_that_is_complete_in_the_same_folder(
+    desk: Desk, others_look: Callable[[], None],
+) -> None:
     large = ModelInfo(name="large", size_mb=2, description="Example", repo_id="example/asr", compatible_engines=("asr",))
     small = replace(large, name="small", weights="small.gguf")
     snapshot = desk.models_dir / "models--example--asr" / "snapshots" / "c0mm1t"
@@ -235,6 +248,7 @@ def test_cancelling_the_large_form_of_a_model_keeps_the_small_one_that_is_comple
 
     handle = models.download(large.name)
     until(lambda: handle.stats().bytes_done >= FIRST_SHARD_AND_SOME)
+    others_look()
     handle.cancel()
 
     until(lambda: handle.state() is DownloadState.CANCELLED)
