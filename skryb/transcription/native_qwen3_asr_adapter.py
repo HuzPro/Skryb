@@ -32,6 +32,8 @@ from skryb.transcription.roman_urdu import romanize
 if TYPE_CHECKING:
     import numpy as np
 
+    from skryb.transcription.work_ahead import TextSoFar
+
 
 _logger = logging.getLogger(__name__)
 
@@ -41,6 +43,8 @@ _SAMPLE_RATE = 16000
 _TEXT_BUFFER_BYTES = 1 << 20
 _ERROR_BUFFER_BYTES = 1024
 _TOKEN_CACHE_LIMIT = 64
+# More than the engine writes for the longest piece, 45 s at 16 tokens a second and 64 to spare.
+_GUESS_TOKENS = 1024
 # The engine's own odds of "?" over "." where it ended the transcript with a full stop. On 1,108 of
 # Huz's dictations, 0.3 turned 6 full stops into question marks: 2 clearly right, none clearly
 # wrong, 4 that read fine either way. Lower bars caught more but got about 3 in 10 wrong.
@@ -262,6 +266,8 @@ def packed_model_path(snapshot: Path) -> Path:
 class NativeQwen3AsrAdapter(TranscriptionEngine):
     """Batch Qwen3-ASR through ``qasr.dll``. One call at a time, like every adapter here."""
 
+    # Quick enough to read a recording again at every pause while it is being made.
+    works_ahead = True
     encoder_device = "GPU"
     _expected_pack_magic: bytes | None = b"QASR0002"
 
@@ -359,9 +365,12 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         )
 
     def transcribe_prompted(
-        self, audio: AudioSegment, context: str | None, language: str | None,
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
     ) -> TranscriptionResult:
-        """Transcribe with names to spell and a forced language, or detected when *language* is None."""
+        """Transcribe with names to spell and a forced language, or detected when *language* is None.
+
+        *so_far* comes with a recording that is still being made and read again and again: the same text, sooner.
+        """
         lib, handle, samples = self._ready(audio)
         if not hasattr(lib, "qasr_transcribe_prompted"):
             self._warn_unprompted_once()
@@ -370,6 +379,10 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 
         prefix, suffix = (np.array(self._token_ids(text), np.int32) for text in self._prompt(context, language))
         ints = ctypes.POINTER(ctypes.c_int)
+        if so_far is not None and hasattr(lib, "qasr_transcribe_guess"):
+            return self._read_pieces(
+                samples, lambda piece, at: self._read_again(piece, at, prefix, suffix, language, so_far), language, so_far,
+            )
         return self._transcribe_pieces(
             samples,
             lambda piece: lib.qasr_transcribe_prompted(
@@ -380,20 +393,55 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
             language,
         )
 
+    def _read_again(
+        self, piece: np.ndarray, at: int, prefix: np.ndarray, suffix: np.ndarray, language: str | None, so_far: TextSoFar,
+    ) -> TranscriptionResult:
+        """Piece number *at*: what it came out as before if it is still the same, else read with that as the guess."""
+        # Between two runs a piece only gets longer or changes in loudness as a whole, so one sample in 100 shows it.
+        known = (at, piece.size, hash(piece[::100].tobytes()), prefix.tobytes(), suffix.tobytes())
+        if known in so_far.finished:
+            return so_far.finished[known]
+        guess = so_far.guesses.get(at, [])
+        tokens, count = (ctypes.c_int * _GUESS_TOKENS)(*guess), ctypes.c_int(len(guess))
+        ints = ctypes.POINTER(ctypes.c_int)
+        result = self._decoded(
+            lambda: self._lib.qasr_transcribe_guess(
+                self._handle, piece.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), piece.size,
+                prefix.ctypes.data_as(ints), prefix.size, suffix.ctypes.data_as(ints), suffix.size,
+                tokens, ctypes.byref(count), _GUESS_TOKENS, ctypes.byref(so_far.drop), self._text, _TEXT_BUFFER_BYTES,
+            ),
+            language,
+        )
+        so_far.guesses[at] = tokens[:count.value]
+        if not so_far.drop.value:
+            so_far.finished[known] = result
+        return result
+
     def _transcribe_pieces(
         self,
         samples: np.ndarray,
         run_piece: Callable[[np.ndarray], int],
         language: str | None,
     ) -> TranscriptionResult:
+        return self._read_pieces(samples, lambda piece, _: self._decoded(lambda: run_piece(piece), language), language)
+
+    def _read_pieces(
+        self,
+        samples: np.ndarray,
+        read: Callable[[np.ndarray, int], TranscriptionResult],
+        language: str | None,
+        so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
         pieces = _split_long_audio(samples)
         if len(pieces) == 1:
-            return self._decoded(lambda: run_piece(pieces[0]), language)
+            return read(pieces[0], 0)
         started_at = time.perf_counter()
         parts: list[str] = []
         last_question_prob: float | None = None
-        for piece in pieces:
-            step = self._decoded(lambda p=piece: run_piece(p), language)
+        for at, piece in enumerate(pieces):
+            if so_far is not None and so_far.drop.value:
+                break
+            step = read(piece, at)
             if step.text:
                 parts.append(step.text)
             if step.question_probability is not None:
@@ -577,6 +625,13 @@ def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:
         lib.qasr_transcribe_prompted.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int,
             ints, ctypes.c_int, ints, ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+        ]
+    if hasattr(lib, "qasr_transcribe_guess"):
+        lib.qasr_transcribe_guess.restype = ctypes.c_int
+        ints = ctypes.POINTER(ctypes.c_int)
+        lib.qasr_transcribe_guess.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int, ints, ctypes.c_int, ints, ctypes.c_int,
+            ints, ints, ctypes.c_int, ints, ctypes.c_char_p, ctypes.c_int,
         ]
     lib.qasr_stats.restype = ctypes.c_char_p
     lib.qasr_stats.argtypes = [ctypes.c_void_p]

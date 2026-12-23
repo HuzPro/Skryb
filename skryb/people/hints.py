@@ -5,6 +5,7 @@ can tell "Skryb (the app I'm building)" from the ordinary word. Phonon's
 decoder favours the 25 newest entries. The other engines hear nothing of it.
 """
 
+import functools
 import logging
 from collections.abc import Iterable, Sequence
 from typing import Protocol, runtime_checkable
@@ -14,6 +15,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber
 from skryb.transcription.result import TranscriptionResult
+from skryb.transcription.work_ahead import TextSoFar
 
 _logger = logging.getLogger(__name__)
 
@@ -53,23 +55,28 @@ def echoes_hint(text: str, hint: str) -> bool:
 
 def transcribe_with_hint(
     engine: PromptedTranscriber, audio: AudioSegment, hint: str | None, language: str | None,
+    so_far: TextSoFar | None = None,
 ) -> TranscriptionResult:
     """Qwen3-ASR told what may come up, except on a clip too short to trust with it or when it reads the hint back."""
+    transcribe = engine.transcribe_prompted
+    if so_far is not None:
+        transcribe = functools.partial(transcribe, so_far=so_far)
     if hint is None or audio.duration_seconds < MIN_HINT_SECONDS:
-        return engine.transcribe_prompted(audio, None, language)
-    result = engine.transcribe_prompted(audio, hint, language)
+        return transcribe(audio, None, language)
+    result = transcribe(audio, hint, language)
     if not echoes_hint(result.text, hint):
         return result
     _logger.warning("The transcript read the names hint back; transcribing the clip again without it.")
-    return engine.transcribe_prompted(audio, None, language)
+    return transcribe(audio, None, language)
 
 
 def transcribe_with_terms(
     engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], language: str,
+    so_far: TextSoFar | None = None,
 ) -> TranscriptionResult:
-    """One dictation, with the list handed to whichever engine can use it."""
+    """One dictation, with the list handed to whichever engine can use it, and *so_far* while it is still being made."""
     if isinstance(engine, PromptedTranscriber):
-        return transcribe_with_hint(engine, audio, hint_text(terms), language)
+        return transcribe_with_hint(engine, audio, hint_text(terms), language, so_far)
     if isinstance(engine, HotwordTranscriber):
         # The newest: a name just added because it came out wrong has to work the next time it is said.
         engine.set_hotwords([term.written for term in terms[-HOTWORD_LIMIT:]])

@@ -44,7 +44,7 @@ class FakeAudioRecorder(AudioRecorder):
             raise self._start_error
         self._is_recording = True
 
-    def stop_recording(self) -> AudioSegment | None:
+    def stop_recording(self, tail: bool = True) -> AudioSegment | None:
         self.stop_calls += 1
         if self._stop_error is not None:
             raise self._stop_error

@@ -54,6 +54,7 @@ from skryb.transcription.streaming.live_streaming_controller import (
 from skryb.transcription.streaming.streaming_engine import (
     StreamingTranscriptionEngine,
 )
+from skryb.transcription.work_ahead import TextSoFar, WorkAhead
 
 _logger = logging.getLogger(__name__)
 _MIN_DURATION_SECONDS = 0.1
@@ -169,6 +170,8 @@ class RecordAndTranscribeUseCase:
         # Paused time does not count towards the cap: the cap bounds the
         # audio, and a pause records none.
         self._paused = False
+        # Reads the recording under way at every pause, when the engine is quick enough for that.
+        self._ahead: WorkAhead | None = None
         self._cap_seconds = _DEFAULT_MAX_RECORDING_SECONDS
         self._warn_seconds = 0.0
         self._cap_warned = False
@@ -270,6 +273,7 @@ class RecordAndTranscribeUseCase:
             return
         self._event_bus.publish(RetryStartedEvent())
         requested_at = datetime.now(UTC)
+        self._on_transcription_starting()
         try:
             result = self._transcribe(audio)
         except Exception as exc:  # noqa: BLE001 - offered again beside the failure
@@ -304,10 +308,12 @@ class RecordAndTranscribeUseCase:
         )
 
     def _transcribe(self, audio: AudioSegment) -> TranscriptionResult:
-        heard = self._prepare_audio(audio)
+        return self._read(self._prepare_audio(audio))
+
+    def _read(self, heard: AudioSegment, so_far: TextSoFar | None = None) -> TranscriptionResult:
         with self.engine_turns.dictation():
             try:
-                return transcribe_with_terms(self._engine, heard, self._terms(), self._language())
+                return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
             finally:
                 self._engine_used_at = self._clock()
 
@@ -358,6 +364,8 @@ class RecordAndTranscribeUseCase:
                 return
             self._paused = not self._paused
             self._recorder.set_paused(self._paused)
+            if self._ahead is not None:
+                self._ahead.set_paused(self._paused)
             if self._paused:
                 self._cap_remaining -= time.monotonic() - self._cap_started_at
                 self._cancel_cap_timer()
@@ -383,6 +391,7 @@ class RecordAndTranscribeUseCase:
                 return
             self._cancel_cap_timer()
             self._paused = False
+            self._stop_working_ahead()
             try:
                 audio = self._recorder.stop_recording()
             except Exception as exc:
@@ -461,6 +470,7 @@ class RecordAndTranscribeUseCase:
 
     def _close_unheard_microphone(self) -> None:
         self._opening = None
+        self._stop_working_ahead()
         try:
             if self._streaming_active:
                 self._streaming.stop()
@@ -555,6 +565,7 @@ class RecordAndTranscribeUseCase:
             self._streaming.set_output(output)
 
     def dispose(self) -> None:
+        self._stop_working_ahead(wait=True)
         self._diagnostics.dispose()
         self.dispose_current_engine()
         if self._streaming is not None:
@@ -583,7 +594,7 @@ class RecordAndTranscribeUseCase:
         self._paused = False
         self._reset_cap()
         try:
-            self._recorder.start_recording()
+            self._open_microphone()
         except Exception as e:
             self._report_no_recording(e)
             return
@@ -596,6 +607,27 @@ class RecordAndTranscribeUseCase:
             self._event_bus.publish(MicrophoneFailedEvent(message=str(error), settings=error.settings))
         else:
             self._event_bus.publish(ErrorOccurredEvent(error=str(error)))
+
+    def _open_microphone(self) -> None:
+        self._stop_working_ahead()  # however the last recording ended, it is not read on beside this one
+        if getattr(self._engine, "works_ahead", False) is not True:
+            self._recorder.start_recording()
+            return
+        ahead = WorkAhead(self._read, self._prepare_audio)
+        self._recorder.start_recording(on_frame=ahead.feed)
+        ahead.start()
+        self._ahead = ahead
+
+    def _close_microphone(self, ahead: WorkAhead | None) -> AudioSegment | None:
+        if ahead is None:
+            return self._recorder.stop_recording()
+        ahead.finish()
+        return self._recorder.stop_recording(tail=False)
+
+    def _stop_working_ahead(self, wait: bool = False) -> None:
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None:
+            ahead.cancel(wait)
 
     def _start_streaming(self) -> None:
         try:
@@ -752,11 +784,13 @@ class RecordAndTranscribeUseCase:
 
     def _stop_and_transcribe(self) -> None:
         requested_at = datetime.now(UTC)
+        ahead, self._ahead = self._ahead, None
         self._cancel_cap_timer()
         self._paused = False
         self._event_bus.publish(RecordingStoppingEvent())
+        self._on_transcription_starting()
         try:
-            audio = self._recorder.stop_recording()
+            audio = self._close_microphone(ahead)
         except Exception as exc:
             self._report_error(
                 "Failed to stop recording",
@@ -770,6 +804,8 @@ class RecordAndTranscribeUseCase:
             self._state_machine.transition_to(AppState.IDLE)
             self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio))
             return
+        if ahead is not None:
+            audio = ahead.cut(audio)
         _logger.info(
             "Recording stopped: %.1fs of audio. Transcribing...",
             audio.duration_seconds,
@@ -781,7 +817,7 @@ class RecordAndTranscribeUseCase:
             )
         )
         self._dispatcher.dispatch(
-            lambda: self._do_transcription(audio, requested_at),
+            lambda: self._do_transcription(audio, requested_at, ahead),
         )
 
     def _estimate_seconds(self, audio_seconds: float) -> float | None:
@@ -809,9 +845,9 @@ class RecordAndTranscribeUseCase:
             return False
         return audio.duration_seconds < _ALWAYS_TRY_SECONDS or has_no_sound(audio)
 
-    def _do_transcription(self, audio: AudioSegment, requested_at: datetime) -> None:
+    def _do_transcription(self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None) -> None:
         try:
-            self._transcribe_and_publish(audio, requested_at)
+            self._transcribe_and_publish(audio, requested_at, ahead)
         except Exception as exc:
             self._diagnostics.transcription_finished(
                 audio, exc, requested_at,
@@ -825,9 +861,8 @@ class RecordAndTranscribeUseCase:
                 ),
             )
 
-    def _transcribe_and_publish(self, audio: AudioSegment, requested_at: datetime) -> None:
-        self._on_transcription_starting()
-        result = self._transcribe(audio)
+    def _transcribe_and_publish(self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None) -> None:
+        result = self._transcribe(audio) if ahead is None else ahead.text()
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.
         output_started = time.monotonic()

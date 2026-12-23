@@ -11,6 +11,7 @@ from skryb.transcription import native_qwen3_asr_adapter
 from skryb.transcription.native_qwen3_asr_adapter import NativeQwen3AsrAdapter
 from skryb.transcription.qwen3_asr_adapter import Qwen3AsrAdapter
 from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber, prompt_text
+from skryb.transcription.work_ahead import TextSoFar
 
 _CLIP = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
 
@@ -161,3 +162,97 @@ def test_a_long_arabic_dictation_changes_only_its_last_full_stop(tmp_path: Path)
 
 def test_english_dictation_still_gets_the_latin_question_mark_and_says_it_was_english(tmp_path: Path) -> None:
     assert _dictate(tmp_path, "Is the build green.", "en", 0.5) == ("Is the build green?", "en")
+
+
+class _GuessingQasr(_PromptedQasr):
+    """A qasr.dll that takes a guess: it writes one number per started second, or half of them once its call is stopped."""
+
+    def __init__(self) -> None:
+        super().__init__("read without a guess")
+        self.seconds: list[int] = []
+        self.guesses: list[list[int]] = []
+
+    def qasr_transcribe_guess(  # noqa: PLR0913
+        self, handle, samples, count, prefix, prefix_len, suffix, suffix_len, guess, guess_len, guess_cap, stop, buffer, size,  # noqa: ANN001
+    ) -> int:
+        tokens = list(range(-(-count // 16000)))
+        self.seconds.append(len(tokens))
+        self.guesses.append(guess[:guess_len._obj.value])
+        if stop._obj.value:
+            tokens = tokens[:len(tokens) // 2]
+        guess[:len(tokens)] = tokens
+        guess_len._obj.value = len(tokens)
+        text = " ".join(map(str, tokens)).encode()
+        ctypes.memmove(buffer, text, len(text))
+        return len(text)
+
+
+def _guessing(tmp_path: Path) -> tuple[NativeQwen3AsrAdapter, _GuessingQasr]:
+    adapter, lib = NativeQwen3AsrAdapter(tmp_path), _GuessingQasr()
+    adapter._lib, adapter._handle = lib, 1  # type: ignore[assignment]
+    adapter._tokenizer = _characters
+    return adapter, lib
+
+
+def _speech(seconds: int) -> AudioSegment:
+    """Four seconds of talking, half a second of silence, and so on."""
+    time = np.arange(seconds * 16000) / 16000
+    return AudioSegment((np.sin(time * 700) * 0.2 * (time % 4.5 < 4)).astype(np.float32), 16000)
+
+
+def test_a_recording_read_again_is_checked_against_the_words_it_came_out_as_before(tmp_path: Path) -> None:
+    adapter, lib = _guessing(tmp_path)
+    so_far = TextSoFar()
+
+    texts = [adapter.transcribe_prompted(_speech(seconds), None, "en", so_far).text for seconds in (3, 5)]
+
+    assert lib.guesses == [[], [0, 1, 2]]
+    assert texts == ["0 1 2", "0 1 2 3 4"]
+
+
+def test_stopping_a_stale_run_never_cuts_short_a_meeting_a_retry_or_the_next_recording(tmp_path: Path) -> None:
+    adapter, _ = _guessing(tmp_path)
+    stale = TextSoFar()
+    stale.drop.value = 1
+
+    assert adapter.transcribe_prompted(_speech(6), None, "en", stale).text == "0 1 2"
+    assert adapter.transcribe_prompted(_speech(6), None, "en").text == "read without a guess"
+    assert adapter.transcribe_prompted(_speech(6), None, "en", TextSoFar()).text == "0 1 2 3 4 5"
+
+
+def test_a_run_that_was_stopped_is_only_a_guess_and_the_recording_is_read_again(tmp_path: Path) -> None:
+    adapter, lib = _guessing(tmp_path)
+    so_far = TextSoFar()
+
+    so_far.drop.value = 1
+    adapter.transcribe_prompted(_speech(6), None, "en", so_far)
+    so_far.drop.value = 0
+
+    assert adapter.transcribe_prompted(_speech(6), None, "en", so_far).text == "0 1 2 3 4 5"
+    assert lib.guesses[-1] == [0, 1, 2]
+
+
+def test_a_long_recording_reads_its_finished_pieces_once_and_comes_out_as_if_read_in_one_go(tmp_path: Path) -> None:
+    adapter, lib = _guessing(tmp_path)
+    so_far = TextSoFar()
+    for seconds in (70, 100, 130, 131):
+        text = adapter.transcribe_prompted(_speech(seconds), None, "en", so_far).text
+    read_on_the_way = list(lib.seconds)
+
+    in_one_go, one_go = _guessing(tmp_path)
+    assert text == in_one_go.transcribe_prompted(_speech(131), None, "en", TextSoFar()).text
+    assert len(one_go.seconds) >= 4
+    for piece in one_go.seconds[:2]:
+        assert read_on_the_way.count(piece) == one_go.seconds.count(piece)
+
+
+def test_finished_pieces_are_read_again_once_a_louder_moment_turns_the_whole_recording_down(tmp_path: Path) -> None:
+    adapter, lib = _guessing(tmp_path)
+    so_far = TextSoFar()
+    adapter.transcribe_prompted(_speech(70), None, "en", so_far)
+    pieces = list(lib.seconds)
+
+    adapter.transcribe_prompted(AudioSegment(_speech(70).data * np.float32(0.5), 16000), None, "en", so_far)
+
+    assert len(pieces) == 3
+    assert lib.seconds == pieces * 2

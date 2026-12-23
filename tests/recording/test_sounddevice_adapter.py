@@ -230,6 +230,19 @@ class TestSoundDeviceAdapterLiveFrames:
         assert result is not None
         assert result.sample_count == 1536
 
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_closes_at_once_for_a_caller_that_already_heard_the_last_word_ring_out(self, mock_sd) -> None:
+        slept: list[float] = []
+        adapter = SoundDeviceAdapter(sample_rate=16000, tail_seconds=0.15, sleeper=slept.append)
+        adapter.start_recording()
+        _feed(mock_sd, np.full((1024, 1), 0.1, dtype=np.float32))
+
+        result = adapter.stop_recording(tail=False)
+
+        assert slept == []
+        assert result is not None
+        assert result.sample_count == 1024
+
 
 class TestSoundDeviceAdapterDispose:
     @patch("skryb.recording.sounddevice_adapter.sd")

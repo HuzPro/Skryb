@@ -123,6 +123,23 @@ def test_dictation_hands_qwen_the_list_in_the_language_set() -> None:
     assert engine.calls == [(4.0, _HINT, "hi")]
 
 
+def test_what_is_known_of_a_recording_still_being_made_goes_to_qwen_and_no_other_engine() -> None:
+    from skryb.transcription.work_ahead import TextSoFar
+
+    class QwenReadingAhead(FakeQwen):
+        def transcribe_prompted(
+            self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+        ) -> TranscriptionResult:
+            self.known = so_far
+            return super().transcribe_prompted(audio, context, language)
+
+    qwen, so_far = QwenReadingAhead(), TextSoFar()
+
+    assert transcribe_with_terms(qwen, _clip(3), _TERMS, "en", so_far).text == "Skryb pasted it."
+    assert qwen.known is so_far
+    assert transcribe_with_terms(FakePhonon(), _clip(3), _TERMS, "en", so_far).text == "Ngozi said hi."
+
+
 def test_dictation_with_an_empty_list_asks_qwen_without_a_hint() -> None:
     engine = FakeQwen()
     transcribe_with_terms(engine, _clip(4.0), (), "en")

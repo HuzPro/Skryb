@@ -44,6 +44,7 @@ class NativeJaisAsrAdapter(NativeQwen3AsrAdapter):
     and any other system text turns code-switching off.
     """
 
+    works_ahead = False
     _expected_pack_magic = None
 
     def __init__(self, snapshot: Path, dll_path: Path | None = None, cuda: bool = False, code_switch: bool = True) -> None:

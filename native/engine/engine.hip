@@ -285,6 +285,13 @@ struct QasrEngine {
     struct RawMark { size_t token_idx; char ch; float p_dot, p_question, p_comma; };
     std::vector<RawMark> raw_marks;
     std::string punctuation_marks = "[]";
+    // For a recording that is read again while the speaker goes on: the token ids it came out as a moment ago, with
+    // the end token. generate() checks them kMaxRows a pass instead of drafting. The text stays the same, because the
+    // passes run on the drafted rounds' kernels, where a row depends on its own input and the keys before it only.
+    std::vector<int> guess;
+    std::vector<int> tokens;             // what the last call wrote; ended early, then also the rest of its guess
+    const volatile int* stop = nullptr;  // the caller's own flag, read between passes: not 0 ends this call early
+    int guess_passes = 0;
     struct Layer {
         bf16 *ln1, *qkv, *qn, *kn, *o, *ln2, *gu, *down;
         Q4 q_qkv, q_o, q_gu, q_down;
@@ -856,7 +863,7 @@ void QasrEngine::ensure_round_graph(bf16* dx, int k) {
 std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) {
     bf16* dx = buf<bf16>("dx", (size_t)kMaxRows * cfg.dec_d);
     std::vector<int> out;
-    rounds = accepted = 0;
+    rounds = accepted = guess_passes = 0;
     question_probability = -1.f;
     raw_marks.clear();
     HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
@@ -868,6 +875,21 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         if (comma_id >= 0) HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
     }
     HIP_OK(hipStreamSynchronize(s));
+    size_t at_guess = 0;
+    int streak = 0;  // tokens in a row that followed the guess
+    // After a difference the guess picks up again where the last few tokens appear in it, nearest first.
+    auto follow = [&](int t) {
+        if (at_guess < guess.size() && guess[at_guess] == t) { at_guess++; streak++; return; }
+        for (int n = std::min<int>(3, (int)out.size()); n >= 1; n--) {
+            int best = -1;
+            for (int i = std::max(0, (int)at_guess - 4); i <= std::min((int)guess.size() - n, (int)at_guess + 8); i++)
+                if (std::equal(out.end() - n, out.end(), guess.begin() + i) &&
+                    (best < 0 || std::abs(i + n - 1 - (int)at_guess) < std::abs(best + n - 1 - (int)at_guess))) best = i;
+            if (best >= 0) { at_guess = best + n; streak = n - 1; return; }
+        }
+        at_guess = std::min(at_guess + 1, guess.size());
+        streak = 0;
+    };
     auto finished = [&](int t) { return t == cfg.eos1 || t == cfg.eos2 || (int)out.size() >= max_new; };
     // Each kept token records per-mark odds when it is "." or "?" and updates the final-mark odds.
     auto keep = [&](int t, const float* logits, const float* comma_logits) {
@@ -888,11 +910,57 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         } else {
             question_probability = -1.f;
         }
+        follow(t);
     };
     int next_seed = round_io.ids_round[0];
     if (finished(next_seed)) return out;
     keep(next_seed, round_io.pairs, comma_id >= 0 ? round_io.comma_pairs : nullptr);
+    constexpr int kChain = 4;  // guess passes queued per wait
+    std::vector<int> gin, gout;
+    std::vector<float> gp, gc;
     while ((int)out.size() < max_new) {
+        if (stop && *stop) {
+            if (at_guess < guess.size()) tokens.assign(guess.begin() + at_guess, guess.end() - 1);
+            break;
+        }
+        const int left = streak > 0 ? (int)(guess.size() - at_guess) : 0;
+        int passes = std::min(kChain, cdiv(left, kMaxRows));
+        while (passes > 0 && pos + passes * kMaxRows > (int)kv_pos) passes--;
+        if (passes > 0) {
+            const int rows = passes * kMaxRows, valid = std::min(rows, left);
+            gin.assign(rows, next_seed);
+            for (int i = 1; i < valid; i++) gin[i] = guess[at_guess + i - 1];
+            gout.resize(rows); gp.resize(2 * rows); gc.resize(2 * rows);
+            int* gids = buf<int>("gids", kChain * kMaxRows);
+            int* gver = buf<int>("gver", kChain * kMaxRows);
+            float* gpair = buf<float>("gpair", 2 * kChain * kMaxRows);
+            float* gcomma = buf<float>("gcomma", 2 * kChain * kMaxRows);
+            HIP_OK(hipMemcpyAsync(gids, gin.data(), rows * 4, hipMemcpyHostToDevice, s));
+            float *const pair0 = pair, *const comma0 = comma_pair;
+            for (int j = 0; j < passes; j++) {
+                embed_rows(gids + j * kMaxRows, nullptr, 0, dx, kMaxRows);
+                decoder_layers(kMaxRows, pos + j * kMaxRows, nullptr, 0);
+                pair = gpair + 2 * j * kMaxRows;
+                comma_pair = gcomma + 2 * j * kMaxRows;
+                logits_argmax(dx, kMaxRows, gver + j * kMaxRows);
+            }
+            pair = pair0;
+            comma_pair = comma0;
+            HIP_OK(hipMemcpyAsync(gout.data(), gver, rows * 4, hipMemcpyDeviceToHost, s));
+            HIP_OK(hipMemcpyAsync(gp.data(), gpair, 2 * rows * 4, hipMemcpyDeviceToHost, s));
+            HIP_OK(hipMemcpyAsync(gc.data(), gcomma, 2 * rows * 4, hipMemcpyDeviceToHost, s));
+            HIP_OK(hipStreamSynchronize(s));
+            guess_passes += passes;
+            for (int r = 0; r < valid; r++) {
+                if (r && gin[r] != next_seed) break;  // the guess was wrong here, and so is every row after it
+                const int t = gout[r];
+                if (finished(t)) return out;
+                keep(t, gp.data() + 2 * r, comma_id >= 0 ? gc.data() + 2 * r : nullptr);
+                next_seed = t;
+                pos++;
+            }
+            continue;
+        }
         const int k = std::min(draft_len, max_new - (int)out.size());
         const bool use_graph = !profile && !no_graph && k == draft_len;
         round_io.pos = pos;
@@ -1019,6 +1087,7 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     const auto t0 = Clock::now();
     punctuation_marks = "[]";
     raw_marks.clear();
+    tokens.clear();
     prof_marks.clear();
     prof_used = 0;
     const int n_eff = std::max(n, 8000);
@@ -1128,6 +1197,7 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     phase(3);
     const std::vector<int> out = generate(dx + (size_t)(last_rows - 1) * DD, L, max_new);
     phase(4);
+    tokens.insert(tokens.begin(), out.begin(), out.end());
     double part[4];
     for (int i = 0; i < 4; i++) part[i] = std::chrono::duration<double, std::milli>(mark[i + 1] - mark[i]).count();
 
@@ -1145,8 +1215,8 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     char msg[320];
     std::snprintf(msg, sizeof msg,
                   "{\"stem_ms\":%.2f,\"encoder_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,\"total_ms\":%.2f,"
-                  "\"audio_tokens\":%d,\"tokens\":%zu,\"rounds\":%d,\"accepted\":%d}",
-                  part[0], part[1], part[2], part[3], ms_since(t0), T, out.size(), rounds, accepted);
+                  "\"audio_tokens\":%d,\"tokens\":%zu,\"rounds\":%d,\"accepted\":%d,\"guess_passes\":%d}",
+                  part[0], part[1], part[2], part[3], ms_since(t0), T, out.size(), rounds, accepted, guess_passes);
     stats = msg;
     if (profile && prof_marks.size() > 1) {
         std::vector<std::pair<std::string, double>> totals;
@@ -1206,6 +1276,20 @@ QASR_API int qasr_transcribe_prompted(QasrEngine* e, const float* pcm, int sampl
         if (text && text_len > 0) std::snprintf(text, text_len, "%s", x.what());
         return -1;
     }
+}
+
+QASR_API int qasr_transcribe_guess(QasrEngine* e, const float* pcm, int samples, const int* prefix, int prefix_len,
+                                   const int* suffix, int suffix_len, int* guess, int* guess_len, int guess_cap,
+                                   const int* stop, char* text, int text_len) {
+    e->guess.assign(guess, guess + *guess_len);
+    if (*guess_len) e->guess.push_back(e->cfg.eos1);
+    e->stop = stop;
+    const int n = qasr_transcribe_prompted(e, pcm, samples, prefix, prefix_len, suffix, suffix_len, text, text_len);
+    e->stop = nullptr;
+    e->guess.clear();
+    *guess_len = std::min<int>(guess_cap, (int)e->tokens.size());
+    std::copy_n(e->tokens.begin(), *guess_len, guess);
+    return n;
 }
 
 QASR_API const char* qasr_stats(QasrEngine* e) { return e->stats.c_str(); }

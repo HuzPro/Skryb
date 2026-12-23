@@ -21,6 +21,13 @@ QASR_API int qasr_transcribe(QasrEngine* engine, const float* pcm, int samples, 
 // (it may force the language). Without a forced language the text after <asr_text> is returned.
 QASR_API int qasr_transcribe_prompted(QasrEngine* engine, const float* pcm, int samples, const int* prefix,
                                       int prefix_len, const int* suffix, int suffix_len, char* text, int text_len);
+// The same for a recording that is still being made and read again and again. guess holds the *guess_len token ids it
+// came out as a moment ago (0 the first time) and gets this call's back, at most guess_cap: a good guess makes the call
+// faster and never changes the text. stop is this call's own flag: once it isn't 0 the call ends at its next pass, and
+// what comes back is only good as the next guess.
+QASR_API int qasr_transcribe_guess(QasrEngine* engine, const float* pcm, int samples, const int* prefix, int prefix_len,
+                                   const int* suffix, int suffix_len, int* guess, int* guess_len, int guess_cap,
+                                   const int* stop, char* text, int text_len);
 // JSON timings of the last load or transcribe call.
 QASR_API const char* qasr_stats(QasrEngine* engine);
 // The model's odds of "?" over "." for the last transcript's final punctuation, from the two tokens'

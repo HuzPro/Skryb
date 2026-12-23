@@ -180,11 +180,11 @@ class SoundDeviceAdapter(AudioRecorder):
         except Exception:  # a notice must never stop a recording
             _logger.exception("Reporting a missing microphone failed.")
 
-    def stop_recording(self) -> AudioSegment | None:
+    def stop_recording(self, tail: bool = True) -> AudioSegment | None:
         with self._lock:
             if not self._is_recording:
                 raise AudioRecorderError("not recording")
-            should_tail = self._tail_seconds > 0.0 and not self._paused
+            should_tail = tail and self._tail_seconds > 0.0 and not self._paused
         if should_tail:
             self._sleeper(self._tail_seconds)
         with self._lock:

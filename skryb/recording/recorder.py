@@ -20,8 +20,8 @@ class AudioRecorder(ABC):
         (float32, mono) is forwarded to it as it arrives - for streaming."""
 
     @abstractmethod
-    def stop_recording(self) -> AudioSegment | None:
-        pass
+    def stop_recording(self, tail: bool = True) -> AudioSegment | None:
+        """End the recording. Without *tail* at once, else after the moment kept for the end of the last word."""
 
     @abstractmethod
     def is_recording(self) -> bool:
