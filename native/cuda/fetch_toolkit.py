@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import sys
+import tarfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -24,25 +25,38 @@ def fetch(url: str) -> bytes:
         return response.read()
 
 
-def main() -> None:
-    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "build" / "toolkit"
-    if (dest / "bin" / "nvcc.exe").is_file():
-        print(f"CUDA {VERSION} already at {dest}")
-        return
-    manifest = json.loads(fetch(f"{ROOT}redistrib_{VERSION}.json"))
-    for name in COMPONENTS:
-        entry = manifest[name]["windows-x86_64"]
-        data = fetch(ROOT + entry["relative_path"])
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-            raise SystemExit(f"{name}: sha256 mismatch")
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for member in archive.infolist():
+def unpack(archive: bytes, dest: Path) -> None:
+    """*archive* without its outermost folder: a zip for Windows, a tar with links and program files for Linux."""
+    if archive.startswith(b"PK"):
+        with zipfile.ZipFile(io.BytesIO(archive)) as files:
+            for member in files.infolist():
                 inner = Path(*Path(member.filename).parts[1:])
                 if member.is_dir() or not inner.parts:
                     continue
                 target = dest / inner
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(archive.read(member))
+                target.write_bytes(files.read(member))
+        return
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        for member in files:
+            member.name = member.name.partition("/")[2]
+            if member.name:
+                files.extract(member, dest, filter="data")
+
+
+def main() -> None:
+    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "build" / "toolkit"
+    windows = sys.platform == "win32"
+    if (dest / "bin" / ("nvcc.exe" if windows else "nvcc")).is_file():
+        print(f"CUDA {VERSION} already at {dest}")
+        return
+    manifest = json.loads(fetch(f"{ROOT}redistrib_{VERSION}.json"))
+    for name in COMPONENTS:
+        entry = manifest[name]["windows-x86_64" if windows else "linux-x86_64"]
+        data = fetch(ROOT + entry["relative_path"])
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise SystemExit(f"{name}: sha256 mismatch")
+        unpack(data, dest)
         print(f"{name} {manifest[name]['version']}")
     print(f"CUDA {VERSION} at {dest}")
 
