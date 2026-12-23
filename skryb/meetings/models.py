@@ -7,6 +7,7 @@ records a meeting never pays for it.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -63,12 +64,18 @@ def import_torch() -> Any:
 
 
 def gpu_available() -> bool:
+    from importlib.metadata import version
+
+    # PyTorch's processor build finds no GPU, and its version says which build it is without loading it.
+    if not version("torch").partition("+")[2].startswith(("cu", "rocm")):
+        return False
     return bool(import_torch().cuda.is_available())
 
 
 def release_gpu() -> None:
-    torch = import_torch()
-    if torch.cuda.is_available():
+    """Hand PyTorch's spare graphics memory back. A meeting on the native engines never loaded it, so there is none."""
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
         torch.cuda.empty_cache()
 
 
@@ -79,16 +86,11 @@ class Vad:
     frame_seconds = WINDOW / RATE
 
     def __init__(self) -> None:
-        self._torch = import_torch()
-        threads = self._torch.get_num_threads()
-        # Its import runs torch.set_num_threads(1), which would leave every other torch model
-        # in the process (dictation on the CPU included) on one thread.
-        from silero_vad import load_silero_vad
-
-        self._model = load_silero_vad()
-        self._torch.set_num_threads(threads)
         import numpy as np
 
+        from skryb.meetings.silero import Silero
+
+        self._speech_in = Silero()
         self._rest = np.zeros(0, np.float32)
 
     def push(self, audio: np.ndarray, last: bool = False) -> list[int]:
@@ -97,12 +99,7 @@ class Vad:
         audio = np.concatenate([self._rest, audio])
         whole = len(audio) // self.WINDOW * self.WINDOW
         self._rest = audio[whole:]
-        labels: list[int] = []
-        with self._torch.no_grad():
-            for window in audio[:whole].reshape(-1, self.WINDOW):
-                speech = self._model(self._torch.from_numpy(window), RATE).item() > _SPEECH
-                labels.append(0 if speech else SILENCE)
-        return labels
+        return [0 if chance > _SPEECH else SILENCE for chance in self._speech_in(audio[:whole])]
 
 
 class Diarizer:

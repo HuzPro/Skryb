@@ -319,19 +319,19 @@ def test_without_a_gpu_or_a_working_npu_voices_are_not_told_apart_and_the_window
     assert warning == NO_GPU_WARNING
 
 
-def test_loading_the_speech_detector_leaves_torch_on_every_thread_it_had() -> None:
+def test_hearing_speech_and_ending_a_meeting_never_load_pytorch() -> None:
     import subprocess
     import sys
 
     probe = (
-        "import torch; torch.set_num_threads(4);"
-        "from skryb.meetings.models import Vad; Vad();"
-        "print(torch.get_num_threads())"
+        "import sys, numpy; from skryb.meetings.models import Vad, release_gpu;"
+        "Vad().push(numpy.zeros(16000, numpy.float32)); release_gpu();"
+        "print('torch' in sys.modules)"
     )
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines()[-1] == "4"
+    assert result.stdout.strip().splitlines()[-1] == "False"
 
 
 class _FakeNativeDiarizer(LevelLabeller):

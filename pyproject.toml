@@ -52,9 +52,10 @@ dependencies = [
     # Meetings record what the PC plays through WASAPI loopback, which only
     # this PortAudio build exposes (Apache-2.0, PortAudio itself MIT).
     "PyAudioWPatch>=0.2.12.9; sys_platform == 'win32'",
-    # Silero speech detection for the meeting microphone (MIT); its model
-    # files ship inside the package.
-    "silero-vad>=6.3",
+    # Silero speech detection for the meeting microphone (MIT). Skryb reads the
+    # model file inside the package itself, so a newer version is let in once
+    # tests/meetings/test_silero.py passes with it.
+    "silero-vad>=6.3,<6.4",
     # Writes each meeting's them.flac and me.flac (BSD-3). nano-parakeet
     # already pulls it in; listed because the app now imports it directly.
     "soundfile>=0.12.0",
