@@ -249,6 +249,8 @@ class SoundDeviceAdapter(AudioRecorder):
             import numpy as np_mod
 
             self._np = np_mod
+        # One sample like that from a driver would leave the whole dictation without words.
+        np_mod.nan_to_num(chunk, copy=False, posinf=0.0, neginf=0.0)
         self.current_rms = float(np_mod.sqrt(np_mod.mean(np_mod.square(chunk))))
         self._chunks.append(chunk)
         on_frame = self._on_frame

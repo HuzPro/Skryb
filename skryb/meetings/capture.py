@@ -113,7 +113,8 @@ class Track:
         out: list[Samples] = []
         while self._blocks:
             arrived, rate, channels, data = self._blocks.popleft()
-            mono = np.frombuffer(data, np.float32).reshape(-1, channels).mean(axis=1)
+            numbers = np.nan_to_num(np.frombuffer(data, np.float32), posinf=0.0, neginf=0.0)
+            mono = numbers.reshape(-1, channels).mean(axis=1)
             samples = self._resample(mono, rate)
             self._pad_to(self._position(arrived) - len(samples), out)
             out.append(samples)

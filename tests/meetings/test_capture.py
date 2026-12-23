@@ -108,6 +108,22 @@ def test_a_pc_that_sleeps_before_the_first_read_loses_nothing_said_before() -> N
     assert np.abs(audio[:RATE]).max() > 0.4
 
 
+@pytest.mark.parametrize("broken", [np.nan, np.inf, -np.inf])
+def test_a_sample_from_the_driver_that_is_not_a_number_leaves_the_rest_of_the_meeting_as_it_was(broken: float) -> None:
+    recorded = []
+    for sample in (0.0, broken):
+        clock = FakeClock()
+        track = Track(clock)
+        track.start()
+        clock.now += 1
+        block = np.frombuffer(stereo_block(48000, 1), np.float32).copy()
+        block[1001] = sample
+        track.feed(block.tobytes(), 48000, 2)
+        recorded.append(track.read())
+
+    np.testing.assert_array_equal(recorded[1], recorded[0])
+
+
 def test_steady_audio_is_never_padded() -> None:
     clock = FakeClock()
     track = Track(clock)

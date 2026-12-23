@@ -177,6 +177,19 @@ class TestSoundDeviceAdapterLiveFrames:
         assert received[0].shape == (1024,)
         assert received[1].shape == (512,)
 
+    @pytest.mark.parametrize("broken", [np.nan, np.inf, -np.inf])
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_a_sample_from_the_driver_that_is_not_a_number_becomes_silence_and_the_rest_is_kept(self, mock_sd, broken):
+        adapter = SoundDeviceAdapter(sample_rate=16000)
+        frames = []
+        adapter.start_recording(on_frame=frames.append)
+
+        _feed(mock_sd, np.array([[0.1], [broken], [-0.2]], np.float32))
+
+        assert np.isfinite(adapter.current_rms)
+        for heard in (frames[0], adapter.stop_recording().data):
+            np.testing.assert_array_equal(heard, np.array([0.1, 0, -0.2], np.float32))
+
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_should_still_assemble_segment_when_on_frame_set(self, mock_sd):
         adapter = SoundDeviceAdapter(sample_rate=16000)
