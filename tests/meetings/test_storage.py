@@ -1,4 +1,6 @@
+import errno
 import json
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -265,6 +267,26 @@ def test_renaming_a_meeting_to_its_own_name_changes_nothing(tmp_path: Path) -> N
 
     assert rename_meeting(folder, "Weekly sync") == folder
     assert folder.is_dir()
+
+
+@pytest.mark.parametrize("step", ["rename", "exists"])
+def test_when_a_folder_cant_be_renamed_the_error_names_only_the_folder_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str,
+) -> None:
+    """Windows names the new path too, and an error goes to the log, where a name somebody has just typed has no place."""
+    folder, typed = _meeting(tmp_path, "2026-10-16 20-20 Weekly sync", _STARTED, _LINES), "Salary talks – ٹیم"
+
+    def refuse(self: Path, target: Path | None = None) -> None:
+        raise PermissionError(errno.EACCES, "Access is denied", str(self), 5, target and str(target))
+
+    monkeypatch.setattr(Path, step, refuse)
+    with pytest.raises(PermissionError) as refused:
+        rename_meeting(folder, typed)
+
+    error = refused.value
+    assert (error.errno, error.strerror, getattr(error, "winerror", 5)) == (errno.EACCES, "Access is denied", 5)
+    in_the_log = "".join(traceback.format_exception(error))
+    assert repr(str(folder)) in in_the_log and "Salary" not in in_the_log
 
 
 def test_a_change_of_case_alone_still_renames_the_folder(tmp_path: Path) -> None:
