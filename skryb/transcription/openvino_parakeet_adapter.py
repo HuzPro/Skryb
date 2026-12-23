@@ -10,16 +10,15 @@ tiny steps that would each pay the NPU's dispatch cost. Nothing here needs
 torch.
 
 The NPU compiles static shapes only, so features are padded up to one of
-four fixed lengths and the padding is masked out the way NeMo masks a
+two fixed lengths and the padding is masked out the way NeMo masks a
 padded batch: attention ignores padded keys, and the convolution module
 sees zeros there. OpenVINO's ``CACHE_DIR`` keeps the compiled blobs.
 
 Loading is staged so a prepared model takes dictation in under a second:
 the IR is read once, the 10 s length comes up first beside the decoder,
-and the other lengths load in parallel behind it. Compiling from scratch
-takes minutes (the first start, or after an OpenVINO or driver update), so
-for Phonon its CPU engine takes dictation meanwhile and the NPU takes over
-once every length is up.
+and the 20 s length behind it. The first start, and the first after an
+OpenVINO update, compile them from scratch, so for Phonon its CPU engine
+takes dictation meanwhile and the NPU takes over once both are up.
 """
 
 import logging
@@ -27,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -56,15 +55,15 @@ _HOP_SAMPLES = _SAMPLE_RATE // _FRAMES_PER_SECOND
 _PROBE_FRAMES = 101
 _N_MELS = 128
 # The fixed lengths, in feature frames (10 ms each). The encoder subsamples 8x, and a length that comes
-# out at a multiple of 64 encoder frames fills the NPU's matrix units: on a Core 5 320 a pass takes 24, 42,
-# 66, 101 and 165 ms for these 5.1, 10.2, 15.4, 20.5 and 30.7 s, 17-26% less than at round seconds (63, 126,
-# 188 and 376 frames). Each length takes about 0.45 GB of NPU memory. 68% of logged dictations fit in 10 s
-# and 92% in 30 s; longer audio is cut at a pause into pieces of at most the longest length.
-BUCKET_FRAMES = (512, 1024, 1536, 2048, 3072)
+# out at a multiple of 64 encoder frames fills the NPU's matrix units: on a Core 5 320 a pass takes 42 and
+# 101 ms for these 10.2 and 20.5 s, 17-26% less than at round seconds. Each length takes about 0.45 GB of NPU
+# memory and a compile on the first start, so there are only two: 69% of logged dictations fit in 10 s, and longer
+# audio is cut at a pause into pieces of at most 20 s. On 20 clips of 20-46 s those got 1 word in 1,058 more wrong
+# than pieces of 30 s; pieces of 10 s got 13 more.
+BUCKET_FRAMES = (1024, 2048)
 # Up first, since most dictations fit it.
 FIRST_BUCKET_FRAMES = 1024
-# On a Core 5 320 a prepared model's first length is up in 0.3-0.5 s and compiling one from scratch takes
-# over a minute, so a first length not up by now is compiling.
+# On a Core 5 320 a prepared model's first length is up in 0.3-0.5 s, so one not up by now is compiling.
 NPU_STARTUP_SECONDS = 1.0
 # Folded, the NPU plugin compiles one of the encoder's 24 equal layers instead of all of them: 4 s against 23 where it
 # was timed, for passes that take up to a fifth longer. An NPU that won't run it like that gets the whole graph.
@@ -200,17 +199,12 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             decoder = side.submit(_load_decoder, openvino, decoder_path)
             model = core.read_model(str(ir_path))
             self._cpu_parts = (core, model, ir_path)
-            npu_problem = woken.result()
-            compiling_from = time.monotonic()
-            encoder = self._first_encoder(core, model, ir_path, npu_problem)
-            first_seconds = time.monotonic() - compiling_from
+            encoder = self._first_encoder(core, model, ir_path, woken.result())
             npu = _NpuParakeet(encoder, decoder.result(), bundled_tokenizer())
         on_npu = encoder.device == NPU
         self._go_live(npu, every_length=not on_npu)
         if on_npu and self._passes_check(npu, encoder):
-            # A first length that compiled rather than loaded means the rest compile too: one at a time leaves the
-            # cores and memory to the stand-in taking dictation meanwhile.
-            self._add_other_lengths(encoder, core, model, ir_path, cold=first_seconds > NPU_STARTUP_SECONDS)
+            self._add_other_lengths(encoder, core, model, ir_path)
             self._go_live(npu, every_length=True)
             _logger.info(
                 "[load_model openvino] %d lengths up on %s after %.2fs",
@@ -282,14 +276,15 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             return False
         return True
 
-    def _add_other_lengths(
-        self, encoder: "CompiledEncoder", core: object, model: object, ir_path: Path, *, cold: bool,
-    ) -> None:
-        rest = [frames for frames in self._lengths if frames != FIRST_BUCKET_FRAMES]
-        with ThreadPoolExecutor(1 if cold or not rest else len(rest)) as pool:
-            pending = {pool.submit(compile_length, core, model, ir_path, NPU, frames, encoder.way): frames for frames in rest}
-            for future in as_completed(pending):
-                _add_length(encoder, pending[future], future)
+    def _add_other_lengths(self, encoder: "CompiledEncoder", core: object, model: object, ir_path: Path) -> None:
+        for frames in self._lengths:
+            if frames == FIRST_BUCKET_FRAMES:
+                continue
+            try:
+                encoder.add(frames, compile_length(core, model, ir_path, NPU, frames, encoder.way))
+            except RuntimeError as refusal:
+                # The first length keeps working; longer audio is cut to fit it.
+                _logger.warning("The NPU could not run the %d-frame length: %s", frames, refusal)
 
     def _go_live(self, npu: "_NpuParakeet", *, every_length: bool) -> None:
         """Hand dictation to *npu*; a stand-in keeps it until every length is up."""
@@ -491,14 +486,6 @@ def _native_decoder(library: Path, tensors: dict[str, np.ndarray]) -> object:
     decoder = NativeTdtDecoder(library, tensors)
     _logger.info("Decoding with the native TDT decoder (%s)", decoder.kernel)
     return decoder
-
-
-def _add_length(encoder: CompiledEncoder, frames: int, compiled: Future) -> None:
-    try:
-        encoder.add(frames, compiled.result())
-    except RuntimeError as refusal:
-        # The lengths already up keep working; longer audio is cut to fit them.
-        _logger.warning("The NPU could not run the %d-frame length: %s", frames, refusal)
 
 
 def split_at_pauses(samples: np.ndarray, longest: int) -> list[np.ndarray]:

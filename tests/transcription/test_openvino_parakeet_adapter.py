@@ -149,7 +149,7 @@ class TestFixedLengths:
 
         encoder.add(max(BUCKET_FRAMES), _FakeCompiled())
 
-        assert encoder.longest_samples == 3071 * 160
+        assert encoder.longest_samples == 2047 * 160, "20.47 s"
         assert encoder.length_count == 2
 
 
@@ -196,8 +196,6 @@ class _FakeCore:
         self.compiled: list[tuple[str, int]] = []
         self.configs: list[dict] = []
         self.compared_on_cpu = 0
-        self.most_at_once = 0
-        self._running = 0
         self._seconds = seconds
         self._first_seconds = seconds if first_seconds is None else first_seconds
         self._rest_gate = rest_gate
@@ -213,14 +211,10 @@ class _FakeCore:
         assert config["CACHE_DIR"].endswith("compiled-lengths")
         frames = model.frames
         first = frames == FIRST_BUCKET_FRAMES
-        with self._lock:
-            self._running += 1
-            self.most_at_once = max(self.most_at_once, self._running) if not first else self.most_at_once
         if not first and self._rest_gate is not None:
             self._rest_gate.wait(10)
         time.sleep(self._first_seconds if first else self._seconds)
         with self._lock:
-            self._running -= 1
             self.compiled.append((device, frames))
             self.configs.append(config)
         behaviour = self._behaviour[device]
@@ -479,16 +473,14 @@ class TestStartingUp:
         assert made == []
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
-    def test_the_other_lengths_load_side_by_side_once_the_first_is_up(self, engine_on) -> None:
-        core = _FakeCore({"NPU": "ok", "CPU": "ok"}, seconds=0.1)
+    def test_the_10_second_length_comes_up_first_and_the_20_second_one_behind_it(self, engine_on) -> None:
+        core = _FakeCore({"NPU": "ok", "CPU": "ok"})
         engine, _, _ = engine_on(core)
 
         engine.load_model()
-        _eventually(lambda: len(core.compiled) == len(BUCKET_FRAMES))
+        _eventually(lambda: engine.lengths_up == 2)
 
-        assert core.compiled[0] == ("NPU", FIRST_BUCKET_FRAMES)
-        assert sorted(frames for _, frames in core.compiled[1:]) == [512, 1536, 2048, 3072]
-        assert core.most_at_once == 4
+        assert core.compiled == [("NPU", 1024), ("NPU", 2048)]
 
     def test_an_engine_asked_for_one_length_brings_up_only_that_one_and_cuts_longer_audio_to_fit(self, engine_on) -> None:
         core = _FakeCore({"NPU": "ok", "CPU": "ok"})
@@ -514,17 +506,6 @@ class TestStartingUp:
         assert len(core.compiled) == len(BUCKET_FRAMES), "the NPU takes over only once every length is up"
         assert made[0].disposed and engine.device_note is None
         assert engine.transcribe(_speech(3)).text == "from openvino"
-
-    def test_lengths_compiling_from_scratch_go_one_at_a_time_to_leave_the_cores_to_the_cpu_engine(
-        self, engine_on, quick_startup,
-    ) -> None:
-        core = _FakeCore({"NPU": "ok", "CPU": "ok"}, seconds=0.05, first_seconds=0.3)
-        engine, _, _ = engine_on(core)
-
-        engine.load_model()
-        _eventually(lambda: engine.encoder_device == "NPU")
-
-        assert core.most_at_once == 1
 
     def test_a_cpu_engine_still_loading_never_holds_up_an_npu_that_is_up_first(self, engine_on, quick_startup) -> None:
         engine, _, made = engine_on(_FakeCore({"NPU": "ok", "CPU": "ok"}, first_seconds=0.3), stand_in_seconds=1.5)
@@ -657,7 +638,7 @@ class TestWhenTheNpuWillNotRunIt:
         _eventually(lambda: len(core.compiled) == len(BUCKET_FRAMES))
 
         assert engine.encoder_device == "NPU"
-        assert engine.transcribe(_speech(28)).text.startswith("from openvino")
+        assert engine.transcribe(_speech(18)).text.count("from openvino") == 2
 
     def test_when_no_device_can_run_it_the_load_fails_with_the_reason(self, engine_on) -> None:
         engine, _, _ = engine_on(_FakeCore({"NPU": "refuse", "CPU": "refuse"}), cpu_engine=False)
@@ -718,15 +699,15 @@ class TestDictatingWhileItComesUp:
         engine.load_model()
         first = engine._model._encoder._compiled_by_frames[FIRST_BUCKET_FRAMES]
 
-        engine.transcribe(_speech(25))
+        engine.transcribe(_speech(18))
 
         assert first.calls and all(shape[-1] == FIRST_BUCKET_FRAMES for shape, _ in first.calls)
         gate.set()
         _eventually(lambda: engine._model._encoder.length_count == len(BUCKET_FRAMES))
         longest = engine._model._encoder._compiled_by_frames[max(BUCKET_FRAMES)]
         warmed = len(longest.calls)
-        engine.transcribe(_speech(25))
-        assert len(longest.calls) == warmed + 1, "once every length is up, 25 s goes in one pass"
+        engine.transcribe(_speech(18))
+        assert len(longest.calls) == warmed + 1, "once every length is up, 18 s goes in one pass"
 
     def test_a_thousand_dictations_during_the_handover_from_the_cpu_engine_all_come_back(
         self, engine_on, quick_startup,
