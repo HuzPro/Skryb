@@ -10,6 +10,7 @@ from skryb.hotkeys.keys import (
     VK_RCONTROL,
     VK_RMENU,
     VK_RSHIFT,
+    VK_RWIN,
     VK_SPACE,
     VK_XBUTTON1,
     VK_XBUTTON2,
@@ -20,8 +21,7 @@ from skryb.hotkeys.keys import (
 
 
 # A generic modifier name resolves to the LEFT virtual key; the explicit
-# ``_l``/``_r`` forms let a config pin a specific side. Both display as the
-# same generic name (see ``keys.name_for_vk``).
+# ``_l``/``_r`` forms pin a side.
 _MODIFIER_MAP: dict[str, HotkeyKey] = {
     "ctrl": HotkeyKey(VK_LCONTROL, "ctrl"),
     "ctrl_l": HotkeyKey(VK_LCONTROL, "ctrl"),
@@ -33,6 +33,7 @@ _MODIFIER_MAP: dict[str, HotkeyKey] = {
     "shift_l": HotkeyKey(VK_LSHIFT, "shift"),
     "shift_r": HotkeyKey(VK_RSHIFT, "shift"),
     "cmd": HotkeyKey(VK_LWIN, "cmd"),
+    "cmd_r": HotkeyKey(VK_RWIN, "cmd"),
     "space": HotkeyKey(VK_SPACE, "space"),
     "mouse_middle": HotkeyKey(VK_MBUTTON, "mouse_middle"),
     "mouse4": HotkeyKey(VK_XBUTTON1, "mouse4"),
@@ -58,8 +59,8 @@ def shown_combination(combo: str) -> str:
 
 def _cap(key: str) -> str:
     name, _, side = key.rpartition("_")
-    if name in ("ctrl", "alt", "shift") and side in ("l", "r"):
-        return f"{'Left' if side == 'l' else 'Right'} {name.capitalize()}"
+    if name in ("ctrl", "alt", "shift", "cmd") and side in ("l", "r"):
+        return f"{'Left' if side == 'l' else 'Right'} {_cap(name)}"
     return _CAPS.get(key) or key.capitalize()
 
 

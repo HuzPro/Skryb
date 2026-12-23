@@ -10,6 +10,9 @@ from skryb.hotkeys.hold_strategy import HoldStrategy
 
 CTRL = keys.HotkeyKey(keys.VK_LCONTROL)
 ALT = keys.HotkeyKey(keys.VK_LMENU)
+RIGHT_ALT = keys.HotkeyKey(keys.VK_RMENU)
+SHIFT = keys.HotkeyKey(keys.VK_LSHIFT)
+WIN = keys.HotkeyKey(keys.VK_LWIN)
 M = keys.from_char("m")
 X = keys.from_char("x")
 W = keys.from_char("w")
@@ -72,6 +75,57 @@ class TestHoldMatchesHookVkEvents:
         strategy.on_key_release(keys.from_vk(0x4D))
 
         on_deactivate.assert_called_once()
+
+
+class TestModifiersInAnyOrder:
+    @pytest.mark.parametrize("order", itertools.permutations((CTRL, ALT, SHIFT)))
+    def test_the_shortcut_fires_whichever_modifier_goes_down_first(self, order):
+        strategy, on_activate, on_deactivate = _make_strategy(CTRL, ALT, SHIFT, M)
+
+        for key in (*order, M):
+            strategy.on_key_press(key)
+        on_activate.assert_called_once()
+
+        strategy.on_key_release(M)
+        on_deactivate.assert_called_once()
+
+    @pytest.mark.parametrize("released", (CTRL, ALT, M))
+    def test_letting_go_of_any_one_key_ends_the_hold_and_pressing_it_again_starts_a_new_one(self, released):
+        strategy, on_activate, on_deactivate = _make_strategy(CTRL, ALT, M)
+        for key in (ALT, CTRL, M):
+            strategy.on_key_press(key)
+
+        strategy.on_key_release(released)
+        on_deactivate.assert_called_once()
+
+        strategy.on_key_press(released)
+        if released is not M:
+            strategy.on_key_release(M)
+            strategy.on_key_press(M)
+        assert on_activate.call_count == 2
+
+    def test_a_shortcut_of_modifiers_alone_fires_in_either_order(self):
+        for order in ((CTRL, WIN), (WIN, CTRL)):
+            strategy, on_activate, _ = _make_strategy(CTRL, WIN)
+            for key in order:
+                strategy.on_key_press(key)
+            on_activate.assert_called_once()
+
+    def test_altgr_and_m_does_not_fire_a_left_alt_shortcut(self):
+        """Windows reports AltGr as Left Ctrl and Right Alt together."""
+        strategy, on_activate, _ = _make_strategy(CTRL, ALT, M)
+
+        for key in (CTRL, RIGHT_ALT, M):
+            strategy.on_key_press(key)
+
+        on_activate.assert_not_called()
+
+    def test_a_modifier_after_the_first_letter_keeps_its_place(self):
+        strategy, on_activate, _ = _make_strategy(CTRL, X, SHIFT, M)
+
+        for key in (CTRL, SHIFT, X, M):
+            strategy.on_key_press(key)
+        on_activate.assert_not_called()
 
 
 class TestHoldExactSequence:

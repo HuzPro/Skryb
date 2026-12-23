@@ -341,6 +341,7 @@ static BYTE vk_from_key_name(const char *name)
     if (strcmp(name, "shift") == 0 || strcmp(name, "shift_l") == 0) return VK_LSHIFT;
     if (strcmp(name, "shift_r") == 0) return VK_RSHIFT;
     if (strcmp(name, "cmd") == 0) return VK_LWIN;
+    if (strcmp(name, "cmd_r") == 0) return VK_RWIN;
     if (strcmp(name, "space") == 0) return VK_SPACE;
     if (strcmp(name, "semicolon") == 0) return 0xBA;
     if (strcmp(name, "equals") == 0) return 0xBB;

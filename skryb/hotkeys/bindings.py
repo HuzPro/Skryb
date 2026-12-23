@@ -8,7 +8,7 @@ from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import HotkeyError
 from skryb.core.json_config_adapter import DEFAULT_CONFIG
 from skryb.hotkeys.key_parser import parse_hotkey_combo, shown_combination
-from skryb.hotkeys.keys import MODIFIER_VKS, MOUSE_BUTTON_VKS, HotkeyKey
+from skryb.hotkeys.keys import MODIFIER_VKS, MOUSE_BUTTON_VKS, TYPING_VKS, HotkeyKey
 from skryb.hotkeys.strategy import ComboMatcher
 
 _logger = logging.getLogger(__name__)
@@ -137,6 +137,10 @@ def _keys_that_work_alone(binding: Binding) -> tuple[HotkeyKey, ...]:
         raise BindingError(
             f"{shown_combination(binding.combo)} needs another key with it. "
             "On its own it would go off every time you press it.",
+        )
+    if len(keys) == 1 and keys[0].vk in TYPING_VKS:
+        raise BindingError(
+            f"{shown_combination(binding.combo)} on its own would stop you typing it. Add Ctrl, Alt, Shift or Win.",
         )
     if len(set(keys)) != len(keys):
         raise BindingError(f"{shown_combination(binding.combo)} has the same key in it twice.")

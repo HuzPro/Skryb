@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 # left/right codes for the modifier keys; we keep them distinct (so an
 # explicitly side-specific hotkey still works) while mapping a *generic*
 # modifier name to the LEFT code (a generic "ctrl" hotkey fires on Left Ctrl).
+# Either side doing for a generic name would fire on AltGr, which is Left Ctrl
+# plus Right Alt.
 VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
 VK_LCONTROL = 0xA2
@@ -68,18 +70,19 @@ def from_char(char: str) -> HotkeyKey:
     return HotkeyKey(ord(char.upper()))
 
 
-# A generic modifier name resolves to the LEFT vk; both side vks fold back
-# to that one name for display and capture.
-_GENERIC_MODIFIER_NAMES: dict[int, str] = {
-    VK_LCONTROL: "ctrl", VK_RCONTROL: "ctrl",
-    VK_LMENU: "alt", VK_RMENU: "alt",
-    VK_LSHIFT: "shift", VK_RSHIFT: "shift",
-    VK_LWIN: "cmd", VK_RWIN: "cmd",
+# The names a recorded shortcut is saved under; each parses back to the same key.
+_MODIFIER_NAMES: dict[int, str] = {
+    VK_LCONTROL: "ctrl", VK_RCONTROL: "ctrl_r",
+    VK_LMENU: "alt", VK_RMENU: "alt_r",
+    VK_LSHIFT: "shift", VK_RSHIFT: "shift_r",
+    VK_LWIN: "cmd", VK_RWIN: "cmd_r",
 }
-MODIFIER_VKS = frozenset(_GENERIC_MODIFIER_NAMES)
+MODIFIER_VKS = frozenset(_MODIFIER_NAMES)
+# Keys nobody can type without; one alone as a shortcut would swallow it everywhere.
+TYPING_VKS = frozenset({VK_SPACE, *range(_VK_A, _VK_Z + 1), *range(_VK_0, _VK_9 + 1)})
 
 _NAMED_KEYS: dict[int, str] = {
-    **_GENERIC_MODIFIER_NAMES,
+    **_MODIFIER_NAMES,
     VK_SPACE: "space",
     VK_ESCAPE: "esc",
     VK_MBUTTON: "mouse_middle",

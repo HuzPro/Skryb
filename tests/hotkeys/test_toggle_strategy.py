@@ -50,6 +50,19 @@ class TestToggleStrategyActivation:
         on_activate.assert_called_once()
 
 
+class TestToggleStrategyModifiersInAnyOrder:
+    def test_alt_before_ctrl_toggles_just_like_ctrl_before_alt(self):
+        strategy, on_activate, _ = _make_strategy(CTRL, ALT, M)
+
+        for order in ((CTRL, ALT, M), (ALT, CTRL, M)):
+            for key in order:
+                strategy.on_key_press(key)
+            for key in order:
+                strategy.on_key_release(key)
+
+        assert on_activate.call_count == 2
+
+
 class TestToggleStrategyExactSequence:
     def test_should_not_activate_when_keys_pressed_in_wrong_order(self):
         strategy, on_activate, _ = _make_strategy(CTRL, M)

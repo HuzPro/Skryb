@@ -4,7 +4,7 @@ const MODIFIERS: Record<string, number> = {
   ctrl: 0xa2, ctrl_l: 0xa2, ctrl_r: 0xa3,
   alt: 0xa4, alt_l: 0xa4, alt_r: 0xa5,
   shift: 0xa0, shift_l: 0xa0, shift_r: 0xa1,
-  cmd: 0x5b,
+  cmd: 0x5b, cmd_r: 0x5c,
 };
 /** Mirrors `hotkeys.keys.PUNCTUATION_KEYS`: virtual-key code and the character it prints on a US layout. */
 const PUNCTUATION: Record<string, [number, string]> = {
@@ -24,6 +24,9 @@ for (let n = 1; n <= 24; n++) NAMED[`f${n}`] = 0x70 + n - 1;
 for (const [name, [vk]] of Object.entries(PUNCTUATION)) NAMED[name] = vk;
 
 const MODIFIER_VKS = new Set([0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c]);
+
+/** Mirrors `hotkeys.keys.TYPING_VKS`: the space bar, digits and letters. */
+const isTypingKey = (vk: number) => vk === 0x20 || (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5a);
 
 const CAPS: Record<string, string> = {
   ctrl: "Ctrl", alt: "Alt", shift: "Shift", cmd: "Win", space: "Space", esc: "Esc",
@@ -49,7 +52,7 @@ export function parseCombo(combo: string): number[] {
 /** One key as its cap reads: "ctrl" -> "Ctrl", "alt_r" -> "Right Alt", "mouse4" -> "Mouse 4". */
 export function keyCap(part: string): string {
   const key = part.trim().toLowerCase();
-  const sided = /^(ctrl|alt|shift)_([lr])$/.exec(key);
+  const sided = /^(ctrl|alt|shift|cmd)_([lr])$/.exec(key);
   if (sided) return `${sided[2] === "l" ? "Left" : "Right"} ${CAPS[sided[1] ?? ""] ?? ""}`;
   if (CAPS[key]) return CAPS[key];
   if (/^f\d+$/.test(key)) return key.toUpperCase();
@@ -79,18 +82,21 @@ export interface BindingProblem {
   index: number;
 }
 
+/** Mirrors `hotkeys.strategy.ComboMatcher`: the modifiers a shortcut starts with go down in any order. */
 class ComboMatcher {
-  private matched = 0;
-  constructor(private readonly keys: number[]) {}
+  private held: number[] = [];
+  private readonly modifiers: number[];
+  constructor(private readonly keys: number[]) {
+    const first = keys.findIndex((key) => !MODIFIER_VKS.has(key));
+    this.modifiers = first < 0 ? keys : keys.slice(0, first);
+  }
 
   press(key: number): boolean {
-    if (this.matched === this.keys.length || this.keys.slice(0, this.matched).includes(key)) return false;
-    if (key === this.keys[this.matched]) {
-      this.matched += 1;
-      return this.matched === this.keys.length;
-    }
-    this.matched = 0;
-    return false;
+    const count = this.held.length;
+    if (count === this.keys.length || this.held.includes(key)) return false;
+    const expected = count < this.modifiers.length ? this.modifiers : this.keys.slice(count, count + 1);
+    this.held = expected.includes(key) ? [...this.held, key] : [];
+    return this.held.length === this.keys.length;
   }
 }
 
@@ -106,6 +112,9 @@ function keysThatWorkAlone(binding: Binding): number[] {
     throw new Error(
       `${formatCombo(binding.keys)} needs another key with it. On its own it would go off every time you press it.`,
     );
+  }
+  if (keys.length === 1 && first !== undefined && isTypingKey(first)) {
+    throw new Error(`${formatCombo(binding.keys)} on its own would stop you typing it. Add Ctrl, Alt, Shift or Win.`);
   }
   if (new Set(keys).size !== keys.length) throw new Error(`${formatCombo(binding.keys)} has the same key in it twice.`);
   return keys;

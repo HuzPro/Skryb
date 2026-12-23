@@ -98,6 +98,15 @@ class TestValidation:
         with pytest.raises(BindingError, match="needs another key"):
             validate_bindings([_dictate(modifier)])
 
+    @pytest.mark.parametrize("key", ("m", "7", "space"))
+    def test_a_key_people_type_with_is_rejected_on_its_own(self, key):
+        with pytest.raises(BindingError, match="on its own would stop you typing it"):
+            validate_bindings([_dictate(key)])
+
+    @pytest.mark.parametrize("key", ("f9", "ctrl+m", "shift_r+space", "mouse4", "backtick"))
+    def test_other_keys_and_combinations_are_fine(self, key):
+        validate_bindings([_dictate(key)])
+
     def test_two_modifiers_together_are_a_valid_hold(self):
         validate_bindings([_dictate("ctrl+cmd", _HOLD)])
 

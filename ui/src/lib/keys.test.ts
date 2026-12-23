@@ -19,6 +19,7 @@ describe("key caps", () => {
     expect(keyCaps("alt_r+f13")).toEqual(["Right Alt", "F13"]);
     expect(keyCaps("ctrl_l+7")).toEqual(["Left Ctrl", "7"]);
     expect(keyCaps("cmd+space")).toEqual(["Win", "Space"]);
+    expect(keyCaps("shift_r+cmd_r")).toEqual(["Right Shift", "Right Win"]);
   });
 
   it("keeps recording while only modifiers are held and finishes on the first other key or button", () => {
@@ -71,6 +72,13 @@ describe("shortcut validation mirrors the core", () => {
     });
   });
 
+  it("refuses a key people type with on its own, and nothing else", () => {
+    expect(["m", "7", "space"].map((key) => validateBindings([bind(key, "dictate", "hold")])?.message)).toEqual(
+      ["M", "7", "Space"].map((cap) => `${cap} on its own would stop you typing it. Add Ctrl, Alt, Shift or Win.`),
+    );
+    expect(["f9", "ctrl+m", "shift_r+space", "mouse4", "backtick"].map((key) => validateBindings([bind(key)]))).toEqual(Array(5).fill(null));
+  });
+
   it("refuses a key typed twice in one shortcut, even written two ways", () => {
     expect(validateBindings([bind("ctrl+ctrl_l+m")])?.message).toBe("Ctrl + Left Ctrl + M has the same key in it twice.");
   });
@@ -101,6 +109,10 @@ describe("shortcut validation mirrors the core", () => {
 
   it("lets a longer shortcut share a modifier when the shorter one is not inside it", () => {
     expect(validateBindings([bind("ctrl+a"), bind("ctrl+alt+a", "copy_last", "press")])).toBeNull();
+  });
+
+  it("tells the left and right keys apart", () => {
+    expect(validateBindings([bind("ctrl+m"), bind("ctrl_r+m", "copy_last", "press"), bind("cmd_r+m", "paste_last", "press")])).toBeNull();
   });
 
   it("refuses a longer shortcut that ends with a shorter one", () => {

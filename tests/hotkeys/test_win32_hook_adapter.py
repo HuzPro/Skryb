@@ -155,8 +155,24 @@ class TestTheKeyThatCompletesAKeyboardShortcutIsSwallowed:
 
         assert _tap(adapter, _M) == [False, False]
         assert _tap(adapter, keys.VK_LCONTROL, _M) == [False] * 4
-        assert _tap(adapter, keys.VK_LMENU, keys.VK_LCONTROL, _M) == [False] * 6
+        assert _tap(adapter, keys.VK_LCONTROL, keys.VK_RMENU, _M) == [False] * 6
         assert calls.log == []
+
+    def test_the_modifiers_may_go_down_in_either_order(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl+alt+m"))
+
+        assert _tap(adapter, keys.VK_LMENU, keys.VK_LCONTROL, _M) == [False, False, True, True, False, False]
+        assert calls.log == ["dictate on"]
+
+    def test_a_shortcut_recorded_with_the_right_hand_keys_fires_on_them_and_not_on_the_left_ones(self):
+        recorded = "+".join(keys.name_for_vk(vk) for vk in (keys.VK_RCONTROL, keys.VK_RSHIFT, _M))
+        calls = Calls()
+        adapter = _adapter(calls, _dictate(recorded))
+
+        assert _tap(adapter, keys.VK_LCONTROL, keys.VK_LSHIFT, _M) == [False] * 6
+        assert _tap(adapter, keys.VK_RCONTROL, keys.VK_RSHIFT, _M) == [False, False, True, True, False, False]
+        assert calls.log == ["dictate on"]
 
     def test_a_held_last_key_stays_swallowed_through_every_repeat_until_released(self):
         calls = Calls()

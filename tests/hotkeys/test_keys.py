@@ -1,4 +1,7 @@
+import pytest
+
 from skryb.hotkeys import keys
+from skryb.hotkeys.key_parser import parse_hotkey_combo
 from skryb.hotkeys.keys import HotkeyKey
 
 
@@ -41,19 +44,17 @@ class TestNameForVk:
     def test_should_name_left_control_as_ctrl(self):
         assert keys.name_for_vk(keys.VK_LCONTROL) == "ctrl"
 
-    def test_should_name_right_control_as_ctrl(self):
-        assert keys.name_for_vk(keys.VK_RCONTROL) == "ctrl"
+    def test_the_right_hand_modifiers_keep_their_side_so_a_recorded_shortcut_fires(self):
+        right_hand = (keys.VK_RCONTROL, keys.VK_RMENU, keys.VK_RSHIFT, keys.VK_RWIN)
+        assert [keys.name_for_vk(vk) for vk in right_hand] == ["ctrl_r", "alt_r", "shift_r", "cmd_r"]
 
-    def test_should_name_left_and_right_alt_as_alt(self):
-        assert keys.name_for_vk(keys.VK_LMENU) == "alt"
-        assert keys.name_for_vk(keys.VK_RMENU) == "alt"
+    @pytest.mark.parametrize("vk", sorted(keys.MODIFIER_VKS))
+    def test_a_recorded_modifier_reads_back_as_the_key_that_was_pressed(self, vk):
+        assert parse_hotkey_combo(keys.name_for_vk(vk)) == (keys.from_vk(vk),)
 
-    def test_should_name_left_and_right_shift_as_shift(self):
-        assert keys.name_for_vk(keys.VK_LSHIFT) == "shift"
-        assert keys.name_for_vk(keys.VK_RSHIFT) == "shift"
-
-    def test_should_name_win_key_as_cmd(self):
-        assert keys.name_for_vk(keys.VK_LWIN) == "cmd"
+    def test_should_name_the_left_hand_modifiers_plainly(self):
+        left_hand = (keys.VK_LMENU, keys.VK_LSHIFT, keys.VK_LWIN)
+        assert [keys.name_for_vk(vk) for vk in left_hand] == ["alt", "shift", "cmd"]
 
     def test_should_name_space_and_escape(self):
         assert keys.name_for_vk(keys.VK_SPACE) == "space"
