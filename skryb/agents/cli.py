@@ -14,7 +14,6 @@ from pathlib import Path
 
 from skryb.agents.formats import FORMATS, render
 from skryb.meetings.query import (
-    LANGUAGES,
     Hit,
     MeetingLibrary,
     QueryError,
@@ -78,7 +77,9 @@ def _parser() -> argparse.ArgumentParser:
 
     transcribe = commands.add_parser("transcribe", help="transcribe an audio or video file with the running app")
     transcribe.add_argument("file", type=Path)
-    transcribe.add_argument("--lang", choices=LANGUAGES, help="default: the meetings language in Settings")
+    transcribe.add_argument(
+        "--lang", choices=_FILE_LANGUAGES, help="default: the meetings language in Settings, or en when that is English and Urdu mixed",
+    )
     transcribe.add_argument("--format", choices=FORMATS, default="txt")
     transcribe.add_argument("-o", "--output", type=Path, help="write the transcript here instead of printing it")
     transcribe.set_defaults(handler=_transcribe)
