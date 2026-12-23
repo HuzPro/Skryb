@@ -793,6 +793,50 @@ class TestAfterAnUpdate:
             error="Skryb 0.2.0 didn't finish installing. What went wrong is in C:\\Users\\Hüz\\install-0.2.0.log.",
         )
 
+    @pytest.mark.parametrize(
+        ("noted", "said"),
+        [
+            (
+                '{"step":"failed","percent":0,"version":"0.2.0","log":"C:\\\\Users\\\\Hüz\\\\a.log","held":"python.exe"}',
+                "Skryb 0.2.0 didn't install because another program is using python.exe in Skryb's folder."
+                " Close that program or restart your PC, then update again.",
+            ),
+            (
+                '{"step":"failed","percent":0,"version":"0.2.0","log":"a.log","download":true}',
+                "Skryb 0.2.0 couldn't download everything it needs. Check your internet connection, then update again.",
+            ),
+            ('{"step":"failed","percent":0,"version":"0.2.0","log":"a.log"}', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
+            ('{"step":"copying","percent":40,"version":"0.2.0"}', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
+            ('{"step":"fai', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
+            ("[1]", "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
+        ],
+    )
+    def test_the_old_version_says_what_stopped_setup_when_setup_noted_it(self, tmp_path, noted, said):
+        rig = _Rig(tmp_path, running="0.1.0")
+        self._pending(rig, json.dumps({"version": "0.2.0", "log": "a.log"}))
+        (rig.updates_dir / "install-progress.json").write_text(noted, encoding="utf-8")
+
+        rig.updater.start(first_check_after=3600)
+        rig.updater.dispose()
+
+        assert rig.updater.status() == UpdateStatus(state="failed", version="0.2.0", error=said)
+
+    def test_starting_keeps_the_logs_of_the_last_three_updates_only(self, tmp_path):
+        rig = _Rig(tmp_path, running="0.2.0")
+        rig.updates_dir.mkdir(parents=True)
+        for age, version in enumerate(["0.31.0", "0.30.0", "0.29.0", "0.28.0", "0.9.0", "0.10.0"]):
+            log = rig.updates_dir / f"install-{version}.log"
+            log.write_text("Setup version", encoding="utf-8")
+            os.utime(log, (1_790_000_000 - age * 86_400,) * 2)
+        (rig.updates_dir / "Skryb-Setup-0.31.0.exe").write_bytes(b"MZ")
+
+        rig.updater.start(first_check_after=3600)
+        rig.updater.dispose()
+
+        assert sorted(path.name for path in rig.updates_dir.iterdir()) == [
+            "Skryb-Setup-0.31.0.exe", "install-0.29.0.log", "install-0.30.0.log", "install-0.31.0.log",
+        ]
+
     @pytest.mark.parametrize("text", ["", "   ", "not json", "[]", "null", '{"version": ""}', '{"version": "ünïcode"}', "\x00\x01"])
     def test_ignores_and_removes_a_marker_it_cannot_read(self, tmp_path, text):
         rig = _Rig(tmp_path)

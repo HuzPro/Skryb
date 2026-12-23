@@ -1,6 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type RefObject } from "react";
-import { estimateInstall, parseInstallProgress, timeLeft, type InstallEstimate, type InstallProgress, type InstallStep } from "../lib/install";
+import { estimateInstall, parseInstallProgress, waitText, type InstallEstimate, type InstallProgress, type InstallStep } from "../lib/install";
 import { handOver, inTauri, readUpdateProgress } from "../lib/platform";
 import type { AppInfo } from "../lib/types";
 import { ProgressBar } from "./parts";
@@ -23,7 +23,8 @@ const RESTORE_SCROLL_FOR_MS = 3000;
 /**
  * Follows setup's progress file while an update installs, and once setup
  * reaches its last step hands this window over to the new version, which
- * reopens it with `where()`'s page and scroll.
+ * reopens it with `where()`'s page and scroll. When setup fails it starts the
+ * old version again, which then says why on the Updates page.
  */
 export function useInstallWatch(app: AppInfo | undefined, lost: boolean, where: () => { route: string; scroll: number }): InstallView | null {
   // Skryb quits before setup starts, so a window that can't reach it may be watching an install.
@@ -50,9 +51,9 @@ export function useInstallWatch(app: AppInfo | undefined, lost: boolean, where: 
         stepStarted = Date.now();
       }
       setView({ progress, estimate: estimateInstall(progress, (Date.now() - stepStarted) / 1000) });
-      if (progress.step === "starting" && !handedOver) {
+      if ((progress.step === "starting" || progress.step === "failed") && !handedOver) {
         handedOver = true;
-        const { route, scroll } = latestWhere.current();
+        const { route, scroll } = progress.step === "failed" ? { route: "/updates", scroll: 0 } : latestWhere.current();
         void handOver(route, scroll).catch(() => undefined);
       }
     };
@@ -92,9 +93,9 @@ export function installTitle(view: InstallView): string {
 export function installDescription(view: InstallView): string {
   if (view.progress.step === "failed") {
     const log = view.progress.log ? ` What went wrong is in ${view.progress.log}.` : "";
-    return `Skryb ${view.progress.version} didn't install. Open Skryb from the Start menu to carry on with this version.${log}`;
+    return `Skryb ${view.progress.version} didn't install. This version opens again in a moment. If it doesn't, open Skryb from the Start menu.${log}`;
   }
-  return `${view.estimate.label} · ${timeLeft(view.estimate.secondsLeft)}`;
+  return `${view.estimate.label} · ${waitText(view.progress, view.estimate)}`;
 }
 
 /** Shown above the other pages while the update installs; the Updates page shows it in full. */
@@ -109,7 +110,7 @@ export function InstallBanner({ view }: { view: InstallView }) {
       ) : (
         <>
           <ProgressBar value={view.estimate.fraction} className="min-w-24 flex-1" />
-          <span className="shrink-0 text-[12.5px] text-muted-foreground">{timeLeft(view.estimate.secondsLeft)}</span>
+          <span className="shrink-0 text-[12.5px] text-muted-foreground">{waitText(view.progress, view.estimate)}</span>
         </>
       )}
     </div>

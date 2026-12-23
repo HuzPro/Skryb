@@ -61,6 +61,13 @@ describe("how much usage data is kept", () => {
 });
 
 describe("the Updates page after an update", () => {
+  it("says which version is still there when one didn't install, and leaves the reason to the line below", () => {
+    const failed = status({ state: "failed", version: "0.5.0", error: "Skryb 0.5.0 didn't install because another program is using python.exe in Skryb's folder." });
+
+    expect(describeUpdate(failed, "0.4.0")).toEqual({ title: "Skryb is still 0.4.0", description: "" });
+    expect(describeUpdate(status({ state: "failed", error: "Couldn't check for updates. Timed out." }), "0.4.0")).toEqual({ title: "Skryb 0.4.0", description: "" });
+  });
+
   it("says the new version was installed just now", () => {
     expect(describeUpdate(status({ state: "updated", version: "0.4.0" }), "0.4.0")).toEqual({
       title: "Skryb 0.4.0",
@@ -77,13 +84,19 @@ describe("the update installing while Skryb is closed", () => {
     expect(installDescription(view)).toBe("Copying files · About 35 seconds left");
   });
 
+  it("says a download can take minutes instead of guessing how long is left", () => {
+    const view = { progress: { step: "runtime" as const, percent: 0, version: "0.4.0", log: "" }, estimate: { fraction: 0.4, label: "Downloading what Skryb needs", secondsLeft: 9 } };
+
+    expect(installDescription(view)).toBe("Downloading what Skryb needs · This can take several minutes");
+  });
+
   it("says a failed update didn't finish, how to carry on, and where the log is", () => {
     const log = "C:\\Users\\Hüz\\AppData\\Local\\Skryb\\updates\\install-0.4.0.log";
     const view = { progress: { step: "failed" as const, percent: 0, version: "0.4.0", log }, estimate: { fraction: 0, label: "", secondsLeft: 0 } };
 
     expect(installTitle(view)).toBe("The update didn't finish");
     expect(installDescription(view)).toBe(
-      `Skryb 0.4.0 didn't install. Open Skryb from the Start menu to carry on with this version. What went wrong is in ${log}.`,
+      `Skryb 0.4.0 didn't install. This version opens again in a moment. If it doesn't, open Skryb from the Start menu. What went wrong is in ${log}.`,
     );
   });
 });

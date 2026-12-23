@@ -4,10 +4,10 @@ Only a copy Skryb-Setup installed updates this way; a copy running from a
 git checkout keeps updating through git (``self_update``). The installer is
 downloaded in the background and checked against the SHA-256 GitHub records
 for it before it is offered. Installing runs it silently: it waits for this
-process to exit, installs over it and starts Skryb again. Setup shows no
-window of its own: it writes how far it has got to ``install-progress.json``
-for the Settings window to show, and that window hands its place over to
-the new version's through ``window.json``.
+process to exit, installs over it and starts Skryb again, the old version
+when it had to stop. Setup shows no window of its own: it writes how far it
+has got to ``install-progress.json`` for the Settings window to show, and
+that window hands its place over to the next one through ``window.json``.
 """
 
 import hashlib
@@ -37,6 +37,8 @@ CHECK_EVERY_SECONDS = 3600.0
 # The installer is about 31 MB; anything far bigger is not one of ours.
 _MAX_INSTALLER_BYTES = 500 * 1024 * 1024
 _IDLE_POLL_SECONDS = 0.5
+# Setup's log of one update is about 1.5 MB, and nobody reads one from three updates ago.
+_LOGS_KEPT = 3
 _PENDING_FILE = "pending.json"
 PROGRESS_FILE = "install-progress.json"
 WINDOW_FILE = "window.json"
@@ -245,8 +247,9 @@ class ReleaseUpdater:
         return False
 
     def start(self, first_check_after: float = FIRST_CHECK_SECONDS) -> None:
-        (self._updates_dir / PROGRESS_FILE).unlink(missing_ok=True)
         self._report_unfinished_update()
+        (self._updates_dir / PROGRESS_FILE).unlink(missing_ok=True)
+        self._delete_old_logs()
         self._thread = threading.Thread(
             target=self._run, args=(first_check_after,), name="release-updater", daemon=True,
         )
@@ -456,10 +459,34 @@ class ReleaseUpdater:
             self._set(UpdateStatus(state="updated", version=version))
         elif version and is_newer(version, self._running_version):
             log = pending.get("log", "") if isinstance(pending, dict) else ""
-            self._set(UpdateStatus(
-                state="failed", version=version,
-                error=f"Skryb {version} didn't finish installing. What went wrong is in {log}.",
-            ))
+            self._set(UpdateStatus(state="failed", version=version, error=self._why_it_stopped(version, log)))
+
+    def _why_it_stopped(self, version: str, log: str) -> str:
+        failure = self._setup_failure()
+        if held := failure.get("held"):
+            return (
+                f"Skryb {version} didn't install because another program is using {held} in Skryb's folder."
+                " Close that program or restart your PC, then update again."
+            )
+        if failure.get("download"):
+            return f"Skryb {version} couldn't download everything it needs. Check your internet connection, then update again."
+        return f"Skryb {version} didn't finish installing. What went wrong is in {log}."
+
+    def _setup_failure(self) -> dict[str, object]:
+        """What setup noted when it stopped, or nothing."""
+        try:
+            progress = json.loads((self._updates_dir / PROGRESS_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return progress if isinstance(progress, dict) and progress.get("step") == "failed" else {}
+
+    def _delete_old_logs(self) -> None:
+        logs = sorted(self._updates_dir.glob("install-*.log"), key=lambda log: log.stat().st_mtime, reverse=True)
+        for old in logs[_LOGS_KEPT:]:
+            try:
+                old.unlink()
+            except OSError:
+                _logger.info("Left %s: another program has it open.", old.name)
 
     # -- status ----------------------------------------------------------------------------
 

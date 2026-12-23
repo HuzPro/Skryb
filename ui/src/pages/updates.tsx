@@ -151,11 +151,12 @@ export function describeUpdate(update: UpdateStatus | null, running: string): { 
     case "ready":
       return { title: `Skryb ${update.version} is ready`, description: "Skryb will close, update and open again. It waits for you to finish a dictation first." };
     case "installing":
-      return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in about a minute." };
+      return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in a moment." };
     case "updated":
       return { title: `Skryb ${running}`, description: "Just updated. You have the latest version." };
     case "failed":
-      return { title: `Skryb ${running}`, description: "Couldn't check for updates." };
+      // The row says why underneath. A version is named once there was one to install.
+      return { title: update.version ? `Skryb is still ${running}` : `Skryb ${running}`, description: "" };
     case "off":
       return { title: `Skryb ${running}`, description: "Skryb isn't checking for updates by itself." };
     default:

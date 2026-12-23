@@ -29,19 +29,19 @@ describe("reading setup's progress file", () => {
 });
 
 describe("estimating how long the install takes", () => {
-  it("starts near the beginning with about 45 seconds to go", () => {
+  it("starts near the beginning with about 15 seconds to go", () => {
     const estimate = estimateInstall(at("closing"), 0);
 
     expect(estimate.fraction).toBe(0);
-    expect(estimate.secondsLeft).toBe(43);
+    expect(estimate.secondsLeft).toBe(15);
     expect(estimate.label).toBe("Closing Skryb");
   });
 
   it("follows setup's own percent while it copies files", () => {
     const half = estimateInstall(at("copying", 50), 999);
 
-    expect(half.secondsLeft).toBe(35);
-    expect(estimateInstall(at("copying", 100), 0).fraction).toBeCloseTo(13 / 43);
+    expect(half.secondsLeft).toBe(11);
+    expect(estimateInstall(at("copying", 100), 0).fraction).toBeCloseTo(6 / 15);
   });
 
   it("only ever moves forward through the steps", () => {
@@ -60,12 +60,17 @@ describe("estimating how long the install takes", () => {
     expect(Math.max(...fractions)).toBeLessThan(1);
   });
 
-  it("holds near the end of a step that runs long, like a fresh PyTorch download", () => {
-    const tenMinutesIn = estimateInstall(at("runtime"), 600);
+  it("holds near the end of a step that runs long", () => {
+    const minutesIn = estimateInstall(at("app"), 200);
 
-    expect(tenMinutesIn.fraction).toBeCloseTo(estimateInstall(at("runtime"), 13).fraction, 1);
-    expect(tenMinutesIn.fraction).toBeLessThan(estimateInstall(at("app"), 0).fraction);
-    expect(tenMinutesIn.secondsLeft).toBeGreaterThanOrEqual(1);
+    expect(minutesIn.fraction).toBeCloseTo(estimateInstall(at("app"), 6).fraction, 1);
+    expect(minutesIn.fraction).toBeLessThan(estimateInstall(at("starting"), 0).fraction);
+    expect(minutesIn.secondsLeft).toBeGreaterThanOrEqual(1);
+  });
+
+  it("stands still through a download instead of running ahead of it", () => {
+    expect(estimateInstall(at("runtime"), 600).fraction).toBe(estimateInstall(at("runtime"), 0).fraction);
+    expect(estimateInstall(at("runtime"), 600).fraction).toBe(estimateInstall(at("copying", 100), 0).fraction);
   });
 
   it("says plainly when the update failed", () => {

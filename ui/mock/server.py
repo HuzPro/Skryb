@@ -7,7 +7,8 @@ are simulated on timers. Nothing is written to disk, except with
 `--updates-dir`: then "Restart and update" plays a whole in-app update, the
 core going away, setup's progress file, the window handing over and the new
 version reopening it (start the shell with the same `--updates-dir`, and
-pass `--shell-exe` so the mock can reopen it).
+pass `--shell-exe` so the mock can reopen it). `--update-fails` plays one that
+stops and brings the old version back.
 """
 
 import argparse
@@ -702,6 +703,7 @@ class Core:
         self.down = False
         self.updates_dir: Path | None = None
         self.shell_exe = ""
+        self.update_fails = ""
         self.port = 8765
         self.token = "dev"
 
@@ -825,14 +827,14 @@ class Core:
                 time.sleep(seconds)
 
     def rehearse_update(self) -> None:
-        """Quit, play setup's steps into the progress file, then come back as 9.9.9 and reopen the window."""
+        """Quit, play setup's steps into the progress file, then come back, as 9.9.9 or having failed, and reopen the window."""
         assert self.updates_dir is not None
         progress = self.updates_dir / "install-progress.json"
         saved_window = self.updates_dir / "window.json"
         saved_window.unlink(missing_ok=True)
 
-        def step(name: str, percent: int = 0) -> None:
-            progress.write_text(json.dumps({"step": name, "percent": percent, "version": "9.9.9"}), encoding="utf-8")
+        def step(name: str, percent: int = 0, **more: object) -> None:
+            progress.write_text(json.dumps({"step": name, "percent": percent, "version": "9.9.9", **more}), encoding="utf-8")
 
         step("closing")
         time.sleep(1.0)
@@ -841,21 +843,32 @@ class Core:
             for client in list(self.clients):
                 client.put(None)
         time.sleep(2.0)
-        for percent in range(0, 101, 4):
-            step("copying", percent)
-            time.sleep(0.12)
-        for name, seconds in (("runtime", 12.0), ("app", 6.0), ("notices", 2.0)):
-            step(name)
-            time.sleep(seconds)
-        step("starting", 100)
+        version, update = self.app["version"], {"state": "failed", "version": "9.9.9", "bytes_done": 0, "bytes_total": 0}
+        if self.update_fails == "held":
+            step("failed", log="C:\\example\\install-9.9.9.log", held="python.exe")
+            update["error"] = ("Skryb 9.9.9 didn't install because another program is using python.exe in Skryb's folder."
+                               " Close that program or restart your PC, then update again.")
+        else:
+            for percent in range(0, 101, 4):
+                step("copying", percent)
+                time.sleep(0.12)
+            if self.update_fails == "download":
+                step("runtime")
+                time.sleep(8.0)
+                step("failed", log="C:\\example\\install-9.9.9.log", download=True)
+                update["error"] = "Skryb 9.9.9 couldn't download everything it needs. Check your internet connection, then update again."
+            else:
+                step("app")
+                time.sleep(6.0)
+                step("starting", 100)
+                version, update = "9.9.9", {**update, "state": "updated", "error": ""}
         handed_over = time.time() + 5.0
         while not saved_window.exists() and time.time() < handed_over:
             time.sleep(0.1)
         print(f"window handed over: {saved_window.exists()}", flush=True)
         progress.unlink(missing_ok=True)
         with self.lock:
-            self.app["version"] = "9.9.9"
-            self.app["update"] = {"state": "updated", "version": "9.9.9", "bytes_done": 0, "bytes_total": 0, "error": ""}
+            self.app["version"], self.app["update"] = version, update
             self.down = False
         if self.shell_exe and saved_window.exists():
             subprocess.Popen([
@@ -2014,10 +2027,11 @@ def main() -> None:
     parser.add_argument("--cycle-states", action="store_true", help="loop through recording, transcribing and loading")
     parser.add_argument("--updates-dir", type=Path, help="rehearse a whole in-app update through this folder")
     parser.add_argument("--shell-exe", default="", help="the skryb-ui.exe to reopen after the rehearsed update")
+    parser.add_argument("--update-fails", choices=("held", "download"), default="", help="why the rehearsed update stops")
     args = parser.parse_args()
     core = Core(first_run=args.first_run, gpu=args.gpu)
     core.updates_dir, core.shell_exe, core.port, core.token = args.updates_dir, args.shell_exe, args.port, args.token
-    core.free_bytes, core.try_as = int(args.free_gb * GB), args.try_as
+    core.free_bytes, core.try_as, core.update_fails = int(args.free_gb * GB), args.try_as, args.update_fails
     if core.updates_dir is not None:
         core.updates_dir.mkdir(parents=True, exist_ok=True)
     for work in (core.tick, core.meter, core.heartbeat, core.hot_plug):

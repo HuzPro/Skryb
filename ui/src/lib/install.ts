@@ -18,9 +18,10 @@ type RunningStep = Exclude<InstallStep, "failed">;
 
 const STEPS: RunningStep[] = ["closing", "copying", "runtime", "app", "notices", "starting"];
 
-// ponytail: how long each step took in the 0.3.0 update on Huz's desktop. A slower disk or
-// a fresh PyTorch download runs over, and the estimate then holds near the end of that step.
-const EXPECTED_SECONDS: Record<RunningStep, number> = { closing: 3, copying: 10, runtime: 14, app: 9, notices: 3, starting: 4 };
+// ponytail: how long each step took on a desktop PC. A slower disk runs over, and the estimate then
+// holds near the end of that step. Most updates leave out "runtime" and "notices": they are there
+// only when a release needs other packages, and then the download decides how long it takes.
+const EXPECTED_SECONDS: Record<RunningStep, number> = { closing: 3, copying: 3, runtime: 0, app: 6, notices: 0, starting: 3 };
 const TOTAL_SECONDS = STEPS.reduce((sum, step) => sum + EXPECTED_SECONDS[step], 0);
 // A step with no progress of its own never shows done before setup says it is.
 const MOST_OF_A_STEP = 0.9;
@@ -28,7 +29,7 @@ const MOST_OF_A_STEP = 0.9;
 const LABELS: Record<RunningStep, string> = {
   closing: "Closing Skryb",
   copying: "Copying files",
-  runtime: "Getting the speech engine ready",
+  runtime: "Downloading what Skryb needs",
   app: "Installing Skryb",
   notices: "Finishing up",
   starting: "Opening the new version",
@@ -60,9 +61,14 @@ export function estimateInstall(progress: InstallProgress, stepSeconds: number):
   const step = progress.step;
   const before = STEPS.slice(0, STEPS.indexOf(step)).reduce((sum, earlier) => sum + EXPECTED_SECONDS[earlier], 0);
   const expected = EXPECTED_SECONDS[step];
-  const share = step === "copying" ? progress.percent / 100 : Math.min(Math.max(stepSeconds, 0) / expected, MOST_OF_A_STEP);
+  const share = step === "copying" ? progress.percent / 100 : Math.min(Math.max(stepSeconds, 0) / (expected || 1), MOST_OF_A_STEP);
   const done = before + expected * share;
   return { fraction: done / TOTAL_SECONDS, label: LABELS[step], secondsLeft: Math.max(1, Math.ceil(TOTAL_SECONDS - done)) };
+}
+
+/** What to say beside the step: how long is left, except for a download, which takes as long as the connection needs. */
+export function waitText({ step }: InstallProgress, { secondsLeft }: InstallEstimate): string {
+  return step === "runtime" ? "This can take several minutes" : timeLeft(secondsLeft);
 }
 
 /** "About 25 seconds left", rounded so it doesn't flicker every poll. */
