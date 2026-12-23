@@ -250,6 +250,14 @@ class TestApplyTorchEnvOverrides:
                 == "1"
             )
 
+    def test_amds_runtime_gives_graphics_memory_back_as_soon_as_a_model_lets_go_of_it(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GPU_RESOURCE_CACHE_SIZE", None)
+
+            _apply_torch_env_overrides()
+
+            assert os.environ["GPU_RESOURCE_CACHE_SIZE"] == "0"
+
     def test_should_respect_user_override_of_aotriton_flag(self):
         with patch.dict(
             os.environ,

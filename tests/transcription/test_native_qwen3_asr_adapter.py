@@ -14,6 +14,7 @@ import pytest
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription import native_qwen3_asr_adapter as adapter_module
 from skryb.transcription import qwen3_asr_pack
 from skryb.transcription.native_qwen3_asr_adapter import (
     NativeQwen3AsrAdapter,
@@ -510,3 +511,85 @@ class TestQ8PackingAndHostPreload:
         assert adapter.is_model_loaded() is True
         assert adapter._handle == 222
         assert adapter.needs_startup_warmup is False
+
+
+class _Card(_FakeQasr):
+    """qasr.dll on a graphics card: every load gets a handle of its own, and only a loaded one can transcribe."""
+
+    def __init__(self, transcript: str) -> None:
+        super().__init__(transcript)
+        self.loaded: list[int] = []
+        self.loads = 0
+
+    def qasr_load(self, path: bytes, error, size: int) -> int:  # noqa: ANN001
+        self.loads += 1
+        self.loaded.append(self.loads)
+        return self.loads
+
+    def qasr_free(self, handle: int) -> None:
+        self.loaded.remove(handle)
+
+    def qasr_transcribe(self, handle, samples, count, buffer, size) -> int:  # noqa: ANN001
+        assert handle in self.loaded
+        return super().qasr_transcribe(handle, samples, count, buffer, size)
+
+
+class TestRest:
+    CLIP = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
+
+    @pytest.fixture
+    def card(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Card:
+        packed_model_path(tmp_path).parent.mkdir()
+        packed_model_path(tmp_path).write_bytes(qwen3_asr_pack.PACK_MAGIC_Q8)
+        card = _Card("Wir treffen uns um zwölf.")
+        monkeypatch.setattr(adapter_module, "_open_library", lambda _path: card)
+        return card
+
+    def test_nothing_stays_on_the_card_and_the_next_text_loads_the_model_again(self, tmp_path: Path, card: _Card) -> None:
+        adapter = NativeQwen3AsrAdapter(tmp_path)
+        adapter.load_model()
+
+        adapter.rest()
+        adapter.rest()
+        assert card.loaded == []
+        assert adapter.is_model_loaded()
+
+        assert adapter.transcribe(self.CLIP).text == "Wir treffen uns um zwölf."
+        assert card.loaded == [2]
+        adapter.dispose()
+        adapter.dispose()
+        assert card.loaded == []
+        with pytest.raises(TranscriptionError, match="isn't loaded"):
+            adapter.transcribe(self.CLIP)
+
+    @pytest.mark.parametrize(("load_ms", "on_the_card"), [(640.0, []), (3000.0, [222]), (21_500.0, [222])])
+    def test_a_model_skryb_exe_took_long_to_load_stays(
+        self, tmp_path: Path, card: _Card, monkeypatch: pytest.MonkeyPatch, load_ms: float, on_the_card: list[int],
+    ) -> None:
+        from skryb.core import host_bridge
+
+        handed_over = [host_bridge.PreloadedQasr(dll_handle=111, engine_handle=222, load_ms=load_ms)]
+        monkeypatch.setattr(host_bridge, "take_preloaded_qasr", lambda _path: handed_over.pop() if handed_over else None)
+        monkeypatch.setattr(adapter_module, "_configure_library", lambda _lib: card)
+        monkeypatch.setattr(ctypes, "CDLL", lambda *_args, **_kwargs: card)
+        card.loaded.append(222)
+        adapter = NativeQwen3AsrAdapter(tmp_path)
+        adapter.load_model()
+
+        adapter.rest()
+
+        assert card.loaded == on_the_card
+        assert adapter.transcribe(self.CLIP).text == "Wir treffen uns um zwölf."
+
+    def test_packing_a_new_download_does_not_count_as_loading(
+        self, tmp_path: Path, card: _Card, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now = [0.0]
+        monkeypatch.setattr(adapter_module, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+        packed_model_path(tmp_path).unlink()
+        monkeypatch.setattr(NativeQwen3AsrAdapter, "_pack_snapshot", lambda _self, _packed: now.__setitem__(0, 95.0))
+        adapter = NativeQwen3AsrAdapter(tmp_path)
+
+        adapter.load_model()
+
+        assert adapter.load_seconds == 0.0

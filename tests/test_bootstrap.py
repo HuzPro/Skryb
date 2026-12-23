@@ -1930,3 +1930,23 @@ def test_the_settings_window_is_told_once_when_dictation_moves_to_the_npu_by_its
     bootstrap._publish_device_changes(device, lambda: published.append("app"), stop, every=0)
 
     assert published == ["app"]
+
+
+@pytest.mark.parametrize(("written", "asked_for"), [
+    (None, [600.0]), (45, [45.0]), (0, []), (-1, []), ("soon", [600.0]), (True, [600.0]),
+])
+def test_the_model_rests_after_ten_quiet_minutes_unless_the_settings_file_says_otherwise(
+    tmp_path: Path, written: object, asked_for: list[float],
+) -> None:
+    config = JsonConfigAdapter(tmp_path / "config.json")
+    if written is not None:
+        config.set("transcription.rest_after_idle_seconds", written)
+    stop = threading.Event()
+    rests: list[tuple[float, bool]] = []
+    use_case = SimpleNamespace(rest_engine_if_quiet=lambda seconds, in_meeting: rests.append((seconds, in_meeting)))
+    looks = iter([False, False, True])
+    stop.wait = lambda _seconds: next(looks)
+
+    bootstrap._rest_engine_when_quiet(use_case, config, iter([False, True]).__next__, stop)
+
+    assert rests == [(seconds, in_meeting) for seconds, in_meeting in zip(asked_for * 2, (False, True), strict=False)]

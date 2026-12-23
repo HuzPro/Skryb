@@ -19,9 +19,9 @@ import numpy as np
 
 from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_parakeet_dll, native_tdt_dll
+from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_loader import transformers_layout_weights
 from skryb.transcription.phonon2_cpu_adapter import read_artifact
@@ -46,10 +46,8 @@ def packed_model_path(weights: Path) -> Path:
     return snapshot / _PACK_DIRECTORY_NAME / _PACK_FILENAME
 
 
-class NativeParakeetAdapter(TranscriptionEngine):
+class NativeParakeetAdapter(NativeGpuEngine):
     """Batch Parakeet TDT through ``npk.dll``. One call at a time, like every adapter here."""
-
-    encoder_device = "GPU"
 
     def __init__(self, model_dir: Path, repo_id: str, dll_path: Path | None = None, cuda: bool = False) -> None:
         self._model_dir = model_dir
@@ -57,14 +55,13 @@ class NativeParakeetAdapter(TranscriptionEngine):
         self._dll_path = dll_path or native_parakeet_dll(cuda=cuda) or Path("npk_cuda.dll" if cuda else "npk.dll")
         self._cuda = cuda
         self._lib: ctypes.CDLL | None = None
-        self._handle: int | None = None
         self._text = ctypes.create_string_buffer(_TEXT_BUFFER_BYTES)
         self._names_decoder: object | None = None
         self._pieces: list[str] = []
 
     def load_model(self) -> None:
-        started_at = time.perf_counter()
         packed = self._packed_model()
+        started_at = time.perf_counter()
         if self._cuda:
             _logger.warning("Running the experimental NVIDIA build of the native engine: %s", self._dll_path.name)
         self._lib = _open_library(self._dll_path)
@@ -73,9 +70,8 @@ class NativeParakeetAdapter(TranscriptionEngine):
         if not handle:
             raise GpuEngineError(f"Parakeet didn't start on your graphics card. {error.value.decode(errors='replace')}")
         self._handle = handle
-        _logger.info(
-            "[load_model native parakeet] complete in %.2fs | %s", time.perf_counter() - started_at, self._stats(),
-        )
+        self.load_seconds = time.perf_counter() - started_at
+        _logger.info("[load_model native parakeet] complete in %.2fs | %s", self.load_seconds, self._stats())
 
     def _packed_model(self) -> Path:
         """The engine file for this download, packed from its weights first if that hasn't happened yet."""
@@ -93,10 +89,8 @@ class NativeParakeetAdapter(TranscriptionEngine):
             _pack_snapshot(packed, lambda: _phonon_state(snapshot))
         return packed
 
-    def is_model_loaded(self) -> bool:
-        return self._handle is not None
-
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
+        self._come_back()
         if self._handle is None or self._lib is None:
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         if audio.sample_rate != _SAMPLE_RATE:
@@ -125,11 +119,9 @@ class NativeParakeetAdapter(TranscriptionEngine):
         if self._names_decoder is not None and tuple(words) != self._names_decoder.names:
             self._names_decoder.set_names(words, self._pieces)
 
-    def dispose(self) -> None:
-        if self._handle is None or self._lib is None:
-            return
-        self._lib.npk_free(self._handle)
-        self._handle = self._names_decoder = None
+    def _free(self, handle: int) -> None:
+        self._lib.npk_free(handle)
+        self._names_decoder = None
 
     def _transcribe_piece(self, piece: np.ndarray) -> str:
         samples = np.ascontiguousarray(piece, dtype=np.float32)

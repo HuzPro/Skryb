@@ -1,7 +1,8 @@
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from skryb.core.action_dispatcher import ActionDispatcher
 from skryb.core.event_bus import EventBus
 from skryb.core.events import (
     DomainEvent,
+    EngineLoadCompletedEvent,
+    EngineLoadFailedEvent,
     ErrorOccurredEvent,
     MicrophoneFailedEvent,
     MicrophoneLateEvent,
@@ -32,7 +35,7 @@ from skryb.core.events import (
     TranscriptionStartedEvent,
     UndoUnavailableEvent,
 )
-from skryb.core.exceptions import EngineSwapError, MicrophoneError
+from skryb.core.exceptions import EngineSwapError, MicrophoneError, ModelReloadError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.output.clipboard_write_error import ClipboardWriteError
@@ -187,6 +190,8 @@ class RecordAndTranscribeUseCase:
         self._wake_after_idle_seconds = wake_after_idle_seconds
         self._clock = clock
         self._engine_used_at = clock()
+        # The model gave its memory back in a quiet spell, and the last try to have it again failed.
+        self._model_missing = False
         # The people and terms list, read at each decode so an edit applies to the next dictation.
         self._terms = terms
         self._language = language
@@ -310,11 +315,39 @@ class RecordAndTranscribeUseCase:
 
     def _read(self, heard: AudioSegment, so_far: TextSoFar | None = None) -> TranscriptionResult:
         self._state_machine.wait_until_loaded()
+        with self._engine_in_use():
+            return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
+
+    @contextmanager
+    def _engine_in_use(self) -> Iterator[None]:
+        """Dictation's turn on the model. One that rests comes back for it, and Skryb says once when it can't."""
+        try:
+            with self._turn_on_the_engine():
+                yield
+        except ModelReloadError as exc:
+            if not self._model_missing:
+                self._model_missing = True
+                self._event_bus.publish(EngineLoadFailedEvent(error=str(exc)))
+            raise
+        if self._model_missing:
+            self._model_missing = False
+            self._event_bus.publish(EngineLoadCompletedEvent())
+
+    @contextmanager
+    def _turn_on_the_engine(self) -> Iterator[None]:
         with self.engine_turns.dictation():
             try:
-                return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
+                yield
             finally:
                 self._engine_used_at = self._clock()
+
+    def rest_engine_if_quiet(self, seconds: float, in_meeting: bool) -> None:
+        """Let the model rest once nobody has used it for *seconds*. The next recording has it back by itself."""
+        with self.engine_turns.dictation():
+            if in_meeting or self._state_machine.state is not AppState.IDLE or self._opening is not None:
+                self._engine_used_at = self._clock()
+            elif self._clock() - self._engine_used_at >= seconds:
+                self._engine.rest()
 
     def _wake_engine_if_idle(self) -> None:
         wake_after = self._wake_after_idle_seconds()
@@ -326,15 +359,13 @@ class RecordAndTranscribeUseCase:
     def _wake_engine(self) -> None:
         # The engine lock makes the dictation's own decode wait for this
         # warmup rather than run beside it on the same GPU.
-        with self.engine_turns.dictation():
-            started = self._clock()
-            try:
+        started = self._clock()
+        try:
+            with self._engine_in_use():
                 self._engine.warmup()
-            except Exception as exc:  # noqa: BLE001 - the dictation decodes anyway
-                _logger.warning("Waking the engine after an idle spell failed: %s", exc)
-                return
-            finally:
-                self._engine_used_at = self._clock()
+        except Exception as exc:  # noqa: BLE001 - the dictation decodes anyway
+            _logger.warning("Waking the engine after an idle spell failed: %s", exc)
+            return
         _logger.info(
             "Engine woken after an idle spell in %.2fs.", self._engine_used_at - started,
         )
@@ -529,6 +560,7 @@ class RecordAndTranscribeUseCase:
             self._engine = engine
             old_engine.dispose()
             self._engine_used_at = self._clock()
+            self._model_missing = False
         if self._streaming is not None:
             self._streaming.set_engine(None)
 
@@ -592,13 +624,13 @@ class RecordAndTranscribeUseCase:
     def _start_recording(self) -> None:
         self._paused = False
         self._reset_cap()
+        self._wake_engine_if_idle()
         try:
             self._open_microphone()
         except Exception as e:
             self._report_no_recording(e)
             return
         self._opening = _Opening()
-        self._wake_engine_if_idle()
 
     def _report_no_recording(self, error: Exception) -> None:
         _logger.error("The recording didn't start: %s", error)

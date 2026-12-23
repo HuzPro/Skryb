@@ -160,12 +160,13 @@ class EventHub:
         self._publish_app()
 
     def _on_engine_event(self, event: DomainEvent) -> None:
+        model = event.model_name or self._engine["model"]
         if isinstance(event, EngineLoadStartedEvent):
-            self._set_engine(loading=True, ready=False, error=None, model=event.model_name)
+            self._set_engine(loading=True, ready=False, error=None, model=model)
         elif isinstance(event, EngineLoadCompletedEvent):
-            self._set_engine(loading=False, ready=True, error=None, model=event.model_name)
+            self._set_engine(loading=False, ready=True, error=None, model=model)
         elif isinstance(event, EngineLoadFailedEvent):
-            self._set_engine(loading=False, ready=False, error=event.error, model=event.model_name)
+            self._set_engine(loading=False, ready=False, error=event.error, model=model)
         self._publish_app()
 
     def _set_engine(self, **changes: object) -> None:

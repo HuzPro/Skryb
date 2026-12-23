@@ -47,6 +47,16 @@ def test_every_engine_checks_itself_on_the_card_before_it_misses_its_model() -> 
         assert engine.index("gpu_self_check(s)") < engine.rindex('"cannot open "')
 
 
+def test_the_launcher_has_amds_runtime_give_memory_back_before_it_loads_the_engine_that_starts_it() -> None:
+    """The runtime reads that once, when it starts, so setting it in Python alone would come too late."""
+    launcher = _read("host/skryb_host.c")
+
+    setting = launcher.index('SetEnvironmentVariableW(L"GPU_RESOURCE_CACHE_SIZE", L"0");')
+    assert launcher.index("static void maybe_start_qasr_preload(") < setting
+    assert setting < launcher.index("CreateThread(NULL, 0, qasr_preload_thread_proc")
+    assert 'os.environ.setdefault("GPU_RESOURCE_CACHE_SIZE", "0")' in _read("../skryb/__main__.py")
+
+
 def test_the_launcher_and_the_app_leave_the_same_mark_while_a_model_loads() -> None:
     assert r'L"%s\\Skryb\\model-loading", appdata' in _read("host/skryb_host.c")
     assert '(os.environ["APPDATA"], "Skryb", "model-loading")' in _read("../skryb/transcription/load_mark.py")

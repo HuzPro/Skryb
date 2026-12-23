@@ -882,6 +882,8 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
             if (*ch == '/') *ch = '\\';
     }
     strncpy(g_qasr_packed_utf8, args->packed_utf8, sizeof(g_qasr_packed_utf8) - 1);
+    /* So AMD's runtime gives the memory back when the model rests: see _apply_torch_env_overrides in __main__.py. */
+    SetEnvironmentVariableW(L"GPU_RESOURCE_CACHE_SIZE", L"0");
     InitializeCriticalSection(&g_qasr_cs);
     g_qasr_cs_init = 1;
     g_qasr_done_event = CreateEventW(NULL, TRUE, FALSE, NULL);

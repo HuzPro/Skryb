@@ -368,6 +368,7 @@ _paste_memory = PasteMemory(foreground_hwnd, click_count, SKRYB_INPUT_TAG, _type
 _wait_to_reread_caret = functools.partial(time.sleep, 0.1)
 # A recording that starts after a minute without a decode wakes the engine.
 _WAKE_AFTER_IDLE_SECONDS = 60.0
+_REST_AFTER_IDLE_SECONDS = 600.0
 
 
 # Folders that a sync client uploads. Edit capture records what the user
@@ -770,9 +771,14 @@ def _wake_after_idle_seconds(
     # is slow enough to hold up the dictation behind it.
     if diagnostics.active_device == "cpu":
         return 0.0
-    value = config.get("transcription.wake_after_idle_seconds", _WAKE_AFTER_IDLE_SECONDS)
+    return _seconds(config, "transcription.wake_after_idle_seconds", _WAKE_AFTER_IDLE_SECONDS)
+
+
+def _seconds(config: JsonConfigAdapter, key: str, default: float) -> float:
+    """A time from the settings file, 0 for never; *default* when somebody wrote something else there."""
+    value = config.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int | float):
-        return _WAKE_AFTER_IDLE_SECONDS
+        return default
     return max(float(value), 0.0)
 
 
@@ -1377,6 +1383,20 @@ def _publish_device_changes(
             publish()
 
 
+def _rest_engine_when_quiet(
+    use_case: RecordAndTranscribeUseCase,
+    config: JsonConfigAdapter,
+    in_meeting: Callable[[], bool],
+    stop: threading.Event,
+    every: float = 60.0,
+) -> None:
+    """Give the graphics memory back once nobody has dictated for a while. A game or another program can use it."""
+    while not stop.wait(every):
+        after = _seconds(config, "transcription.rest_after_idle_seconds", _REST_AFTER_IDLE_SECONDS)
+        if after > 0:
+            use_case.rest_engine_if_quiet(after, in_meeting())
+
+
 def _toggle_meeting(meetings: MeetingRecorder, explain: Callable[[str], None]) -> None:
     """Start or stop from the tray or a shortcut; a meeting that cannot start says why and opens the Meetings page."""
     try:
@@ -1961,6 +1981,12 @@ def build_app(
         args=(lambda: _device_of(record_and_transcribe_use_case.current_engine()), tell_device_change, threading.Event()),
         daemon=True,
         name="engine-device-watch",
+    ).start()
+    threading.Thread(
+        target=_rest_engine_when_quiet,
+        args=(record_and_transcribe_use_case, config, meetings.is_recording, threading.Event()),
+        daemon=True,
+        name="engine-rest",
     ).start()
     if hasattr(config, "save_if_changed"):
         config.save_if_changed()

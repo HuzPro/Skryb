@@ -177,6 +177,7 @@ class DownloadFailedEvent(DomainEvent):
     error: str = ""
 
 
+# Without a name, these three are about the model in use.
 @dataclass(frozen=True)
 class EngineLoadStartedEvent(DomainEvent):
     model_name: str = ""

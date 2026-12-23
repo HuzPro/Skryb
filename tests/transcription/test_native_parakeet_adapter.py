@@ -208,6 +208,40 @@ def test_a_listed_name_that_was_said_changes_the_text_and_nothing_else_does(
     assert texts == ["no goatee", with_names, "no goatee", with_names, "no goatee"]
 
 
+def test_a_model_that_rested_is_loaded_again_for_the_next_text_and_still_hears_the_listed_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded: list[int] = []
+
+    class Card(_EngineWithFrames):
+        def npk_load(self, path: bytes, error, size: int) -> int:
+            loaded.append(1)
+            return 1
+
+        def npk_free(self, handle: int) -> None:
+            loaded.remove(handle)
+
+        def npk_transcribe(self, handle, samples, count, text, size) -> int:
+            assert loaded == [handle]
+            return super().npk_transcribe(handle, samples, count, text, size)
+
+    monkeypatch.setattr(adapter_module, "native_tdt_dll", lambda: Path("tdt_cpu.dll"))
+    monkeypatch.setattr("skryb.transcription.native_tdt_decoder.NativeTdtDecoder", _ListeningDecoder)
+    monkeypatch.setattr("skryb.transcription.parakeet_pack.decoder_half", lambda packed: ({}, ["", "\u2581no", "\u2581Ngozi"]))
+    monkeypatch.setattr(NativeParakeetAdapter, "_packed_model", lambda self: tmp_path)
+    monkeypatch.setattr(adapter_module, "_open_library", lambda _path: Card())
+    adapter = NativeParakeetAdapter(tmp_path, "moondream/parakeet-ultra")
+    adapter.load_model()
+
+    adapter.rest()
+    assert loaded == []
+    assert adapter.is_model_loaded()
+
+    adapter.set_hotwords(["Ngozi"])
+    assert adapter.transcribe(AudioSegment(data=np.zeros(16_000, np.float32), sample_rate=16_000)).text == "no Ngozi"
+    assert loaded == [1]
+
+
 def test_the_decoder_read_back_from_a_packed_file_is_the_one_that_went_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from skryb.transcription import parakeet_pack
 

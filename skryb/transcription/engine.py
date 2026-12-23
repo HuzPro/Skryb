@@ -33,6 +33,9 @@ class TranscriptionEngine(ABC):
     def dispose(self) -> None:
         pass
 
+    def rest(self) -> None:
+        """Give the memory back until the next ``transcribe``, if having the model again is quick. For most it isn't."""
+
     def warmup(self) -> None:
         """Run one inference pass to compile kernels and warm allocators.
 

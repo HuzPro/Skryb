@@ -23,8 +23,8 @@ from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.native_engine_dll import SHIPPED_DLL, cuda_dll_name, native_engine_dll
+from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.qwen3_asr_prompt import prompt_text
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
@@ -263,12 +263,11 @@ def packed_model_path(snapshot: Path) -> Path:
     return snapshot / _PACK_DIRECTORY_NAME / _PACK_FILENAME
 
 
-class NativeQwen3AsrAdapter(TranscriptionEngine):
+class NativeQwen3AsrAdapter(NativeGpuEngine):
     """Batch Qwen3-ASR through ``qasr.dll``. One call at a time, like every adapter here."""
 
     # Quick enough to read a recording again at every pause while it is being made.
     works_ahead = True
-    encoder_device = "GPU"
     _expected_pack_magic: bytes | None = b"QASR0002"
 
     def __init__(
@@ -280,7 +279,6 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         self._cuda = cuda
         self._question_threshold = question_threshold
         self._lib: ctypes.CDLL | None = None
-        self._handle: int | None = None
         self._text = ctypes.create_string_buffer(_TEXT_BUFFER_BYTES)
         self._tokenizer: Callable[[str], list[int]] | None = None
         self._tokenizer_lock = threading.Lock()
@@ -295,10 +293,10 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         return host_owns_mutex()
 
     def load_model(self) -> None:
-        started_at = time.perf_counter()
         packed = self._packed_path()
         if self._needs_pack(packed):
             self._pack_snapshot(packed)
+        started_at = time.perf_counter()
         if self._cuda:
             _logger.warning("Running the experimental NVIDIA build of the native engine: %s", self._dll_path.name)
         if self._claim_host_preload(packed, started_at):
@@ -309,10 +307,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         if not handle:
             raise GpuEngineError(f"Qwen3-ASR didn't start on your graphics card. {error.value.decode(errors='replace')}")
         self._handle = handle
-        _logger.info(
-            "[load_model native qwen3-asr] complete in %.2fs | %s",
-            time.perf_counter() - started_at, self._stats(),
-        )
+        self.load_seconds = time.perf_counter() - started_at
+        _logger.info("[load_model native qwen3-asr] complete in %.2fs | %s", self.load_seconds, self._stats())
 
     def _needs_pack(self, packed: Path) -> bool:
         if not packed.exists():
@@ -344,14 +340,12 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         self._handle = preloaded.engine_handle
         # Skryb.exe loads early only where the last start's engine worked, and loading alone warms the card up.
         self.needs_startup_warmup = False
+        self.load_seconds = preloaded.load_ms / 1000.0
         _logger.info(
             "[load_model native qwen3-asr] claimed host preload (%.2fs, wait %.2fs) | %s",
-            preloaded.load_ms / 1000.0, time.perf_counter() - started_at, self._stats(),
+            self.load_seconds, time.perf_counter() - started_at, self._stats(),
         )
         return True
-
-    def is_model_loaded(self) -> bool:
-        return self._handle is not None
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         lib, handle, samples = self._ready(audio)
@@ -455,6 +449,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         )
 
     def _ready(self, audio: AudioSegment) -> tuple[ctypes.CDLL, int, np.ndarray]:
+        self._come_back()
         if self._handle is None or self._lib is None:
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         if audio.sample_rate != _SAMPLE_RATE:
@@ -584,11 +579,8 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
             "Rebuild it with native/engine/build.sh.",
         )
 
-    def dispose(self) -> None:
-        if self._handle is None or self._lib is None:
-            return
-        self._lib.qasr_free(self._handle)
-        self._handle = None
+    def _free(self, handle: int) -> None:
+        self._lib.qasr_free(handle)
 
     def _pack_snapshot(self, packed: Path) -> None:
         from skryb.transcription.qwen3_asr_pack import pack

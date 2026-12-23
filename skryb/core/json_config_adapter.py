@@ -41,6 +41,8 @@ DEFAULT_CONFIG = {
         "beam_size": 5,
         "mode": "batch",
         "wake_after_idle_seconds": 60.0,
+        # A native model's graphics memory goes back to the PC after this long; 0 keeps it.
+        "rest_after_idle_seconds": 600.0,
         "question_marks": True,
     },
     "audio": {

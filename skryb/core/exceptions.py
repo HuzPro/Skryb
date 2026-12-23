@@ -28,6 +28,10 @@ class GpuEngineError(TranscriptionError, RuntimeError):
     """
 
 
+class ModelReloadError(TranscriptionError):
+    """A model that had given its graphics memory back couldn't be loaded again."""
+
+
 class EngineDependencyMissingError(TranscriptionError):
     """The Python package backing an engine is not installed.
 
