@@ -495,6 +495,16 @@ class TestTheSetupScript:
         assert after_copying.index("InstallDependencies()") < after_copying.index("WaitForOldSettingsWindows(")
         assert "UpdatingCopyPid()" not in after_copying
 
+    def test_uninstalling_closes_an_open_skryb_before_its_files_are_deleted(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        before_deleting = code.split("if CurUninstallStep = usUninstall then", 1)[1]
+        allowed = code.split("function MayCloseWhatIsInTheWay(", 1)[1].split("{ Setup asks Windows", 1)[0]
+
+        # Up to 0.32.1 it stayed running, and its folder was left behind.
+        assert "WaitForHeldFiles();" in before_deleting
+        # The uninstaller has no wizard, so reading its page there would stop with an error.
+        assert allowed.index("if IsUninstaller() then") < allowed.index("WizardForm.")
+
     def test_a_silent_update_never_waits_on_a_message_nobody_sees(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
 
