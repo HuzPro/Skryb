@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol, TypeVar
 
 from skryb.downloads.chunk_plan import plan_chunks
+from skryb.downloads.failure import disk_is_full
 from skryb.downloads.sidecar import (
     Sidecar,
     SidecarCorruptError,
@@ -102,10 +103,6 @@ def bytes_brought(target: Path) -> int:
         return Sidecar.load(meta_path).bytes_done if part_path.exists() else 0
     except (OSError, SidecarCorruptError, SidecarVersionError):
         return 0
-
-
-def disk_is_full(error: BaseException | None) -> bool:
-    return isinstance(error, OSError) and error.errno == errno.ENOSPC
 
 
 def _create_part_file(part_path: Path, size: int) -> None:
@@ -310,7 +307,9 @@ class ChunkedFileDownloader:
         for future in futures:
             failure = None if future.cancelled() else future.exception()
             if failure is not None:
-                raise failure if disk_is_full(failure) else FileDownloadError(f"Chunk download failed: {failure}")
+                if disk_is_full(failure):
+                    raise failure
+                raise FileDownloadError(f"Chunk download failed: {failure}") from failure
 
         if pause_event.is_set():
             raise FileDownloadError("Paused")

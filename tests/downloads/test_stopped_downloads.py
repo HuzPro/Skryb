@@ -240,6 +240,15 @@ def test_a_disk_that_fills_up_stops_the_download_at_once_and_says_what_to_do(des
     assert desk.failures == ["The disk is full. Free up some space, then try again."]
 
 
+def test_a_download_that_loses_its_connection_says_so_in_plain_words(desk: Desk) -> None:
+    handle = desk.halfway()
+
+    _lose_the_connection(desk, handle)
+
+    until(lambda: desk.failures != [])
+    assert desk.failures == ["Skryb couldn't reach the internet. Check your connection, then try again."]
+
+
 def test_a_second_download_that_fits_only_without_the_first_is_refused_until_the_first_is_out_of_its_way(
     desk: Desk, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

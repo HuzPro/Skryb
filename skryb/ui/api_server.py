@@ -14,13 +14,13 @@ import logging
 import queue
 import re
 import secrets
-import socket
 import threading
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from skryb.downloads.failure import could_not_connect
 from skryb.ui.event_hub import EventHub
 
 _logger = logging.getLogger(__name__)
@@ -61,21 +61,6 @@ class ApiResponse:
     content_type: str = "application/octet-stream"
     headers: tuple[tuple[str, str], ...] = ()
     length: int = 0
-
-
-# The HTTP client's own names for "could not connect", matched by name so this module does not import it.
-_UNREACHABLE = ("ConnectError", "ConnectTimeout")
-
-
-def could_not_connect(exc: BaseException | None) -> bool:
-    """Whether *exc*, or what caused it, is a failure to reach the network at all."""
-    for _ in range(10):
-        if exc is None:
-            return False
-        if isinstance(exc, ConnectionError | TimeoutError | socket.gaierror) or type(exc).__name__ in _UNREACHABLE:
-            return True
-        exc = exc.__cause__ or exc.__context__
-    return False
 
 
 def download_refusal(what: str, exc: Exception) -> "ApiError":

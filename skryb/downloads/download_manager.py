@@ -13,7 +13,7 @@ from skryb.core.events import (
     DownloadProgressEvent,
     DownloadStateChangedEvent,
 )
-from skryb.downloads.chunked_file_downloader import disk_is_full
+from skryb.downloads.failure import in_words
 from skryb.downloads.state import DownloadState, DownloadStats
 
 _logger = logging.getLogger(__name__)
@@ -250,10 +250,10 @@ class DownloadManager:
             elif active.pause_event.is_set():
                 self._transition(active, DownloadState.PAUSED)
             else:
-                full = "The disk is full. Free up some space, then try again."
+                _logger.warning("The download of '%s' failed: %s", active.job.job_id, exc)
                 self._transition(active, DownloadState.FAILED)
                 self._event_bus.publish(
-                    DownloadFailedEvent(job_id=active.job.job_id, error=full if disk_is_full(exc) else str(exc))
+                    DownloadFailedEvent(job_id=active.job.job_id, error=in_words(exc))
                 )
             return
 

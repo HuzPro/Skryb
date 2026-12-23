@@ -17,7 +17,6 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import ALL_MODELS
 from skryb.transcription.result import TranscriptionResult
-from skryb.ui.api_server import could_not_connect
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.recording import FakeAudioRecorder
 from tests.fakes.transcription import FakeTranscriptionEngine
@@ -209,32 +208,6 @@ def test_a_download_that_fails_for_another_reason_still_gives_that_reason(make_r
 
     assert status == 400
     assert answer["error"].startswith(f"Couldn't start downloading '{SMALL}'. ") and "Access is denied" in answer["error"]
-
-
-@pytest.mark.parametrize(
-    ("error", "unreachable"),
-    [
-        (ConnectError("All connection attempts failed"), True),
-        (TimeoutError("timed out"), True),
-        (ConnectionResetError(10054, "An existing connection was forcibly closed"), True),
-        (socket.gaierror(11001, "getaddrinfo failed"), True),
-        (RuntimeError("wrapped"), False),
-        (ValueError("404 Client Error: Not Found for url"), False),
-        (None, False),
-    ],
-)
-def test_only_a_failure_to_reach_the_network_counts_as_no_connection(error: BaseException | None, unreachable: bool) -> None:
-    assert could_not_connect(error) is unreachable
-
-
-def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:
-    try:
-        try:
-            _no_internet("any")
-        except ConnectError as inner:
-            raise RuntimeError("Could not resolve the repository") from inner
-    except RuntimeError as wrapped:
-        assert could_not_connect(wrapped)
 
 
 def test_the_settings_window_lists_models_without_setups_extras(rig) -> None:

@@ -8,7 +8,8 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Protocol
 
-from skryb.downloads.chunked_file_downloader import FileDownloadPlan, bytes_brought, disk_is_full
+from skryb.downloads.chunked_file_downloader import FileDownloadPlan, bytes_brought
+from skryb.downloads.failure import disk_is_full
 from skryb.downloads.hf_repo_resolver import ResolvedFile
 
 
