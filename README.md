@@ -44,28 +44,28 @@ prints in your bug report.
 
 ## What it does
 
-- **Types into any app.** Use as many shortcuts as you like, on any key or on
-  mouse buttons 3 to 5. Press one to start and stop, or hold it while you talk.
-  Double-tap a hold shortcut to keep recording with your hands free. What you
-  had copied is still on the clipboard afterwards.
+- **Types into any app.** Use as many shortcuts as you like, with letters,
+  numbers, F keys or mouse buttons 3 to 5. Press one to start and stop, or hold
+  it while you talk. Double-tap a hold shortcut to keep recording with your hands
+  free. What you had copied is still on the clipboard afterwards.
 - **Three sizes of model.** Small is Phonon-2.5 (164 MB, English only), and it's
   fast on any PC. Medium is Parakeet Ultra, in 25 languages. Large is Qwen3-ASR
-  1.7B, which makes the fewest mistakes.
+  1.7B, which makes the fewest mistakes. There's also Jais-ASR, for Arabic.
 - **Uses what your PC has.** That can be an NVIDIA or AMD graphics card, an Intel
-  NPU, or only the processor. With no graphics card, Skryb picks Phonon, which
-  writes 15 to 30 times faster than you talk.
-- **Spells your names right.** List the people, products and words you use, with
-  a note like "the app I'm building", and Skryb tells the model about them. If it
-  still gets one wrong, select it and say it again. Skryb then offers to fix that
-  spelling every time.
+  NPU, or only the processor. Without an NVIDIA or AMD card, Skryb picks Phonon,
+  which writes 10 seconds of speech in about 0.2 s on a 6-core desktop.
+- **Spells your names right.** List the people, products and words you use, and
+  Skryb tells the model about them. Qwen3-ASR also reads your notes about them,
+  like "the app I'm building". If one still comes out wrong, select it and say it
+  again. Skryb then offers to fix that spelling every time.
 - **Meetings.** It records your microphone and what your PC plays, writes down
   who said what, and keeps the recording next to the text. It reads audio and
   video files too, and the voice notes people send you on WhatsApp and Telegram.
   Copy the text, or save it as a text file, Markdown or subtitles.
-- **Text while you talk (experimental).** This needs a graphics card, and fewer
-  models can do it.
+- **Text while you talk (experimental).** This needs an NVIDIA card or an RX 7000
+  or 9000, and only Parakeet Ultra and Nemotron Streaming can do it.
 - **Stays out of the way.** There's an icon by the clock, and a small pill on the
-  screen while you dictate. The window is only running while it's open.
+  screen while you dictate.
 
 ## Dictate from a Stream Deck, a mouse button or a script
 
@@ -91,16 +91,17 @@ You can read saved meetings without opening Skryb:
   `vtt`. `--speaker`, `--from` and `--to` (in seconds) print part of it.
 - `skryb transcribe <file>` sends an audio or video file to Skryb, waits, and
   prints the text. `-o <file>` saves it instead. `--lang` can be `en`, `ur` or
-  `ar`, and is the language in your meeting settings if you leave it out. Skryb
-  has to be running.
+  `ar`. If you leave it out, Skryb takes the language in your meeting settings,
+  or English when that's English and Urdu mixed. Skryb has to be running.
 - Add `--json` to `list` or `search` to use them in scripts.
 - `skryb mcp` lets AI assistants such as Claude Code, Codex or Cursor read your
   meetings over MCP (stdio).
 
 Assistants can't read anything until you turn that on in Settings, and there's a
 separate switch for your dictation history. They can read meetings and your
-notes, and the only file they can write is a meeting's `summary.md`. What they
-read goes to the company that runs them.
+notes, and the only thing they can write is a meeting's `summary.md`. The summary
+it replaces is kept as `summary.previous.md`. What they read goes to the company
+that runs them.
 
 To connect one, press **Copy** under **AI assistants** in Settings and paste it
 into the assistant's MCP settings. It looks like this:
@@ -126,18 +127,22 @@ which is `%APPDATA%\Skryb\diagnostics` unless you change it. Pick a folder that
 isn't synced or shared. If you turn it off again, what's already saved stays
 until you delete it. The ordinary logs never contain what you said.
 
-**Record my corrections** is a separate switch, off by default. It saves how you
-change the text after dictating, along with the titles of the windows you do it
-in.
+**Record my corrections** is off by default and only works while Skryb saves your
+dictations. After a dictation it saves what you type in that window, until you
+press Enter, Tab or Esc, click, or go to another window. The window's title is
+saved with it.
 
 **Count what I use** is off by default too. It counts which pages, buttons and
 settings you use, in a file called `telemetry.jsonl` next to the logs. What you
 say, names and folders are never in it, and Skryb never sends it anywhere. You
 can export it or delete it in Settings.
 
+What you dictate into a password box isn't saved.
+
 Two things send text to another company, and only if you turn them on. The
-meeting coach and meeting summaries send the meeting's text to Anthropic with
-your own API key. AI assistants read your meetings, as described above.
+meeting coach and meeting summaries send the meeting's text, the speakers' names
+and your notes to Anthropic with your own API key. AI assistants read your
+meetings, as described above.
 
 ## License
 

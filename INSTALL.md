@@ -39,6 +39,10 @@ python -m skryb
 The first start asks which model you want and downloads it. Run
 `scripts\build_ui.ps1` again when something under `ui\` changes.
 
+A checkout doesn't have Skryb's own engines. PyTorch or OpenVINO does the work
+then, which is slower. [native/README.md](native/README.md) says how to build
+them.
+
 `skryb-gui.exe` starts Skryb without a console window.
 `skryb --create-shortcut` puts **Skryb (Dev)** in the Start menu.
 `skryb --enable-autostart` and `--disable-autostart` decide whether it starts
@@ -48,8 +52,8 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 
 | Your PC | What a fresh install picks |
 |---|---|
-| Graphics card | `parakeet-ultra`: 25 languages, 1.3 GB |
-| No graphics card | `phonon-2.5-english`: English only, 164 MB, runs on the processor |
+| NVIDIA or AMD graphics card | `parakeet-ultra`: 25 languages, 1.3 GB |
+| Neither | `phonon-2.5-english`: English only, 164 MB, runs on the processor |
 | Intel Core Series 3 with an NPU | `phonon-2.5-english`, on the NPU |
 
 `qwen3-asr-1.7b` makes fewer mistakes than either and is a bigger download. It
@@ -57,9 +61,10 @@ runs on graphics cards, Intel NPUs and processors. On a processor, keep Phonon
 downloaded too: for English it guesses the text first and Qwen only checks it,
 which is up to twice as fast.
 
-On a 6-core desktop limited to AVX2, Phonon and Parakeet turned 10 seconds of
-speech into text in about 0.2 s, and Qwen in about 1 s. That takes AVX2, which
-Intel Core processors have since 2013 and AMD's since 2015.
+On a 6-core desktop limited to AVX2, Skryb's own engines turned 10 seconds of
+speech into text in about 0.2 s with Phonon and Parakeet, and in about 1 s with
+Qwen. That takes AVX2, which Intel Core processors have since 2013 and AMD's since
+2015.
 
 ### Intel NPU and Intel graphics
 
@@ -69,17 +74,18 @@ need Intel's NPU driver 32.0.100.5540 or newer.
 - **Parakeet and Phonon** run their encoder on the NPU and the rest on the
   processor. The first load builds the NPU version, which takes about a minute
   once. Phonon takes dictation on the processor meanwhile. Later loads take less
-  than a second. On an NPU other than Core Series 3, pick **NPU or processor**
-  under **Runs on** to try it.
+  than a second. On an NPU other than Core Series 3, Parakeet uses it by itself.
+  For Phonon, pick **NPU or processor** under **Advanced**, **Runs on**.
 - **Qwen3-ASR** and the models that only meetings use need no PyTorch there. The
   first load takes under a minute per part. If you have Phonon too, it guesses
   the text first and Qwen only checks it, which is much faster.
-- **Intel graphics are experimental**, because nobody has tried them yet. To run
-  Qwen3-ASR or Parakeet on Arc or Iris Xe graphics on a PC without an NPU, pick
-  **NPU or processor** under **Runs on**. Qwen3-ASR prefers an Arc card to the NPU.
-- The first time a model runs on an NPU or on Intel graphics, Skryb compares its
-  results with the processor's. If they're wrong, or the model can't run there,
-  the processor does the work, and the Model page says why.
+- **Intel graphics are experimental**, because nobody has tried them yet. To use
+  Arc or Iris Xe graphics on a PC without an NPU, an NVIDIA or an AMD card, pick
+  **NPU or processor** under **Advanced**, **Runs on**. Qwen3-ASR prefers an Arc
+  card to the NPU.
+- The first time a dictation model runs on an NPU or on Intel graphics, Skryb
+  compares its results with the processor's. If they're wrong, or the model can't
+  run there, the processor does the work, and the Home page says why.
 
 `python scripts\check_npu.py` shows how busy Windows says the NPU is, and compares
 its speed with the Intel graphics and the processor.
@@ -139,9 +145,8 @@ yours.
 
 ## When something doesn't work
 
-`python -m skryb --doctor` prints your Python and PyTorch versions, the engines it
-found, your graphics card and where the models are. Put that in the issue if you
-report one.
+`python -m skryb --doctor` prints your Python and PyTorch versions, your graphics
+card and where the models are. Put that in the issue if you report one.
 
 - **"Cannot install torch>=X because these package versions have conflicting
   dependencies"**: PyTorch and torchaudio don't match. Start with a new
