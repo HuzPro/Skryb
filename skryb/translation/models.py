@@ -116,10 +116,13 @@ _OPENVINO = Archive(
 # Every layer on the chosen device, or a load that fails and says why: ``--fit off`` stops llama.cpp
 # from quietly moving layers that don't fit onto the processor.
 _ALL_LAYERS = ("-ngl", "999", "--fit", "off")
-AMD = TranslationPath("rocm", "GPU", (_ROCM,), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on"))
-NVIDIA = TranslationPath("cuda", "GPU", (_CUDA, _CUDA_RUNTIME), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on"))
+# After five quiet minutes the model leaves memory, and the next line loads it again. Not on an NPU, which would have
+# to prepare the model anew every time.
+_REST = ("--sleep-idle-seconds", "300")
+AMD = TranslationPath("rocm", "GPU", (_ROCM,), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on", *_REST))
+NVIDIA = TranslationPath("cuda", "GPU", (_CUDA, _CUDA_RUNTIME), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on", *_REST))
 NPU = TranslationPath("openvino", "NPU", (_OPENVINO,), SMALL_MODEL, _ALL_LAYERS)
-CPU = TranslationPath("cpu", "CPU", (_CPU,), SMALL_MODEL, ("-ngl", "0"))
+CPU = TranslationPath("cpu", "CPU", (_CPU,), SMALL_MODEL, ("-ngl", "0", *_REST))
 PATHS = (AMD, NVIDIA, NPU, CPU)
 
 

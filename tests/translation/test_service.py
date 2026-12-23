@@ -143,6 +143,10 @@ def test_the_model_loads_with_the_first_line_and_runs_on_the_largest_gpu(tmp_pat
     assert translation.view()["device"] == "GPU" and translation.view()["device_name"] == "AMD Radeon RX 9060 XT"
 
 
+def test_the_model_leaves_memory_after_five_quiet_minutes_except_on_an_npu() -> None:
+    assert [" ".join(path.flags).partition("--sleep-idle-seconds ")[2] for path in (AMD, NVIDIA, CPU, NPU)] == ["300", "300", "300", ""]
+
+
 def test_a_gpu_build_that_finds_no_gpu_says_so_and_never_falls_back_to_the_processor(tmp_path: Path) -> None:
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake, devices=[])
