@@ -613,7 +613,7 @@ class CoreApi:
             self._service.request_hardware_probe(
                 lambda: self._hub.publish("hardware", self._hardware()),
             )
-        names, labels = self._microphone_names(rescan=False)
+        names, labels = self._microphones.names_and_labels()
         dictate = next((b.combo for b in bindings if b.action is BindingAction.DICTATE), "")
         checks = [
             graphics_check(hardware),
