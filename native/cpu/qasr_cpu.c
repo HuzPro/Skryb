@@ -20,12 +20,12 @@
 #define widen16(p) _mm512_cvtepi16_epi32(_mm256_loadu_si256((const __m256i*)(p)))
 #define shl(v, n) _mm512_slli_epi32(v, n)
 #define absf(v) _mm512_abs_ps(v)
-#define any_above(y, m) (_mm512_cmp_ps_mask(y, m, _CMP_GT_OQ) != 0)
+#define any_reaches(y, m) (_mm512_cmp_ps_mask(y, m, _CMP_GE_OQ) != 0)
 #else
 #define widen16(p) _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(p)))
 #define shl(v, n) _mm256_slli_epi32(v, n)
 #define absf(v) _mm256_andnot_ps(set1(-0.0f), v)
-#define any_above(y, m) (_mm256_movemask_ps(_mm256_cmp_ps(y, m, _CMP_GT_OQ)) != 0)
+#define any_reaches(y, m) (_mm256_movemask_ps(_mm256_cmp_ps(y, m, _CMP_GE_OQ)) != 0)
 #endif
 
 /* z: minus each group's weight sum, so the zero point can be taken out before the group is scaled. */
@@ -33,6 +33,8 @@ typedef struct { const int8_t* q; const int16_t* z; const float *s, *b; int bloc
 typedef struct { const float *n1, *n2, *qn, *kn; GLin qkv, out, gu, down; } Text;
 typedef struct { Norm n1, n2; GLin qkv, out, fc1, fc2; } Audio;
 typedef struct { float v; int i; } Best;
+/* The first token of equals, whichever threads met them. */
+INLINE void keep_best(Best* b, float v, int i) { if (v > b->v || (v == b->v && i < b->i)) *b = (Best){v, i}; }
 enum { G_STORE, G_ADD, G_GELU, G_SWIGLU, G_ARGMAX };
 enum { Q_CONV, Q_AUDIO, Q_NORM, Q_QKV, Q_ATT, Q_MLP, Q_HEAD, Q_KINDS };
 
@@ -126,10 +128,10 @@ static void gproduct(const GLin* l, int block, const uint8_t* X, size_t xs, cons
                     else if (mode == G_ADD) storef(d + k, loadf(d + k) + y);
                     else if (mode == G_GELU) storef(d + k, vgelu(y));
                     else if (mode == G_SWIGLU) { if (k < 32) storef(d + k, y); else storef(d + k - 32, loadf(d + k - 32) * silu(y)); }
-                    else if (any_above(y, set1(best[r + i].v))) {
+                    else if (any_reaches(y, set1(best[r + i].v))) {
                         float v[W];
                         storef(v, y);
-                        for (int j = 0; j < W; j++) if (v[j] > best[r + i].v) best[r + i] = (Best){v[j], block * 64 + k + j};
+                        for (int j = 0; j < W; j++) keep_best(best + r + i, v[j], block * 64 + k + j);
                     }
                 }
             }
@@ -328,7 +330,7 @@ EXPORT int q_text(Qd* q, const float* embeds, int n, int start, int rows, int* i
     ggemm(q, &q->head, rows, NULL, 0, G_ARGMAX, Q_HEAD);
     for (int r = 0; r < rows; r++) {
         Best b = q->best[0][r];
-        for (int i = 1; i < p->threads; i++) if (q->best[i][r].v > b.v) b = q->best[i][r]; /* a tie goes to any of them */
+        for (int i = 1; i < p->threads; i++) keep_best(&b, q->best[i][r].v, q->best[i][r].i);
         ids[r] = b.i;
     }
     return n;
@@ -533,10 +535,15 @@ EXPORT Qd* q_open(const wchar_t* path, int threads) {
     Qd* q = (Qd*)calloc(1, sizeof(Qd));
     Pk* p = &q->p;
     if (!q) return NULL;
-    const int* c = map_weights(p, path) ? (const int*)find(p, "config", NULL) : NULL;
-    if (!c) return q_close(q), NULL;
+    uint64_t bytes = 0;
+    const int* c = map_weights(p, path) ? (const int*)find(p, "config", &bytes) : NULL;
+    if (!c || bytes < 11 * sizeof *c) return q_close(q), NULL;
     q->layers = c[0], q->hidden = c[1], q->heads = c[2], q->kv = c[3], q->ff = c[4], q->vocab = c[5];
     q->alayers = c[6], q->ad = c[7], q->aheads = c[8], q->aff = c[9], q->theta = (float)c[10], q->eps = 1e-6f;
+    /* The buffers' rows fit the 1.7B model. */
+    if (q->layers < 1 || q->alayers < 1 || q->heads < 1 || q->kv < 1 || q->aheads < 1 || q->hidden > 2048 || q->ff > 6144 || q->heads > 16 ||
+        q->kv > q->heads || q->ad > 2048 || q->ad > q->aheads * HDIM || q->aff > 6144)
+        return q_close(q), NULL;
     q->T = (Text*)calloc(q->layers, sizeof(Text)), q->A = (Audio*)calloc(q->alayers, sizeof(Audio));
     if (!q->T || !q->A) return q_close(q), NULL;
     for (int i = 0; i < q->layers; i++)

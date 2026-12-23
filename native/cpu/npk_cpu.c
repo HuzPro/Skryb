@@ -150,7 +150,13 @@ static void* alloc(size_t bytes) {
     if (!m) RaiseException(ERROR_NOT_ENOUGH_MEMORY, 0, 0, NULL);
     return m;
 }
-static void grow(float** f, size_t n) { _aligned_free(*f), *f = NULL, *f = (float*)alloc(n * 4); }
+/* Some callers' pointers are to bytes: memcpy reads and writes those too without breaking C's aliasing rules. */
+static void grow(float** f, size_t n) {
+    void* m;
+    memcpy(&m, f, sizeof m), _aligned_free(m);
+    m = NULL, memcpy(f, &m, sizeof m); /* alloc may not come back */
+    m = alloc(n * 4), memcpy(f, &m, sizeof m);
+}
 
 /* NULL when the file ends before the tensor does: reading on would end the app. */
 static const void* find(const Pk* p, const char* name, uint64_t* size) {
@@ -198,7 +204,7 @@ static Lin linear(Pk* p, int layer, const char* name) {
 
 /* Asleep after a while: the thread waited for may be waiting for this processor. */
 static void wait_while(volatile LONG* at, LONG seen) {
-    for (int spins = 0; *at == seen;)
+    for (int spins = 0; ReadAcquire(at) == seen;)
         if (++spins < SPINS) _mm_pause();
         else WaitOnAddress((volatile void*)at, &seen, sizeof(LONG), INFINITE);
 }
@@ -238,7 +244,7 @@ static void run(Pk* p, Fn fn, int chunks, int kind) {
     p->fn = fn, p->chunks = chunks, p->next = 0, p->left = p->threads - 1;
     if (p->threads > 1) InterlockedIncrement(&p->generation), WakeByAddressAll((void*)&p->generation);
     take(p, 0);
-    for (LONG busy; (busy = p->left) != 0;) wait_while(&p->left, busy);
+    for (LONG busy; (busy = ReadAcquire(&p->left)) != 0;) wait_while(&p->left, busy);
     QueryPerformanceCounter(&b), QueryPerformanceFrequency(&f);
     p->us[kind] += (double)(b.QuadPart - a.QuadPart) * 1e6 / (double)f.QuadPart;
 }
@@ -566,9 +572,9 @@ static void depthwise2d(const float* in, int width, const float* w, const float*
             storef(out + f * 256 + c, a);
         }
 }
-static void pointwise(const Lin* l, const float* in, int rows, float* out, uint8_t* q, float* rs, float* rz) {
+static void pointwise(const Lin* l, const float* in, int rows, float* out, uint8_t* q, float* rs, float* rz, int8_t* scratch) {
     for (int r = 0; r < rows; r++) quantize(in + r * 256, 256, q + r * 256, rs + r, rz + r);
-    for (int b = 0; b < 4; b++) product(l, b, q, 256, rs, rz, 0, rows, out, 256, RELU, 0, NULL, (const char*)l->q);
+    for (int b = 0; b < 4; b++) product(l, b, q, 256, rs, rz, 0, rows, out, 256, RELU, 0, scratch, weights(l, b));
 }
 
 #define HALVE(n) (((n) - 1) / 2 + 1)
@@ -604,11 +610,11 @@ static void subsample(Pk* p, int chunk, int thread) {
     for (int i = 0; i < n2; i++) {
         if (a2 + i < 0 || a2 + i >= T2) continue;
         depthwise2d(s1 + (size_t)2 * i * 65 * 256, 64, p->d1w, p->d1b, d2);
-        pointwise(&p->pw1, d2, 32, s2 + ((size_t)i * 33 + 1) * 256, q, rs, rz);
+        pointwise(&p->pw1, d2, 32, s2 + ((size_t)i * 33 + 1) * 256, q, rs, rz, p->w8[thread]);
     }
     for (int i = 0; i < n3; i++) {
         depthwise2d(s2 + (size_t)2 * i * 33 * 256, 32, p->d2w, p->d2b, d3);
-        pointwise(&p->pw2, d3, 16, y3, q, rs, rz);
+        pointwise(&p->pw2, d3, 16, y3, q, rs, rz, p->w8[thread]);
         quantize(y3, 4096, p->q + (size_t)(a3 + i) * (FF + PAD), p->rs + a3 + i, p->rz + a3 + i);
     }
 }
@@ -764,8 +770,10 @@ EXPORT Pk* pk_open(const wchar_t* path, int threads) {
     }
     if (p->incomplete || !adds_up(&p->L[0].ff1a)) return pk_close(p), NULL;
     start_threads(p, threads);
-    for (int i = 0; i < p->threads; i++)
-        p->sub[i] = (float*)alloc(((size_t)(4 * SUB + 3) * 65 * 256 + (size_t)(2 * SUB + 1) * 33 * 256 + 48 * 256 + 4096 + 64) * 4 + 32 * 256);
-    for (int i = 0; i < p->threads; i++) p->w8[i] = (int8_t*)alloc(64 * FF);
+    const size_t sub = ((size_t)(4 * SUB + 3) * 65 * 256 + (size_t)(2 * SUB + 1) * 33 * 256 + 48 * 256 + 4096 + 64) * 4 + 32 * 256;
+    for (int i = 0; i < p->threads; i++) { /* not with alloc, which would leave the threads and the file behind */
+        p->sub[i] = (float*)_aligned_malloc(sub + 256, 64), p->w8[i] = (int8_t*)_aligned_malloc(64 * FF + 256, 64);
+        if (!p->sub[i] || !p->w8[i]) return pk_close(p), NULL;
+    }
     return p;
 }
