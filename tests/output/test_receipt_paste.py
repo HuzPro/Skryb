@@ -40,15 +40,15 @@ class TestWhenTheClipboardMayComeBack:
         assert not receipts.is_over(now=10.40)
         assert receipts.is_over(now=10.31 + QUIET_SECONDS + 0.001)
 
-    def test_a_read_before_the_paste_keys_is_not_the_target_so_the_usual_fixed_wait_applies(self) -> None:
+    def test_a_read_before_the_paste_keys_is_not_the_target_so_a_slow_target_gets_a_whole_second(self) -> None:
         receipts = PasteReceipts(published_at=10.0)
         receipts.read_at.append(10.004)  # a clipboard manager, the moment the clipboard changed
         assert not receipts.is_over(now=13.0)  # the keys are not out yet
         receipts.paste_sent_at = 13.1
 
         assert receipts.last_read_by_the_target() is None
-        assert not receipts.is_over(now=13.1 + UNSEEN_READ_WAIT_SECONDS - 0.001)
-        assert receipts.is_over(now=13.1 + UNSEEN_READ_WAIT_SECONDS + 0.001)
+        assert not receipts.is_over(now=14.09)
+        assert receipts.is_over(now=14.11)
 
     def test_it_never_comes_back_sooner_after_the_keys_than_the_usual_paste_would_bring_it(self) -> None:
         receipts = PasteReceipts(published_at=10.0)

@@ -91,6 +91,33 @@ class TestTkGuiThreadDispatcherDrain:
         assert results == [0, 1, 2, 3, 4]
 
 
+class TestTkGuiThreadDispatcherLater:
+    def test_an_action_for_later_runs_when_its_time_has_come_and_holds_nothing_up(self, root, dispatcher) -> None:
+        ran: list[str] = []
+
+        dispatcher.dispatch_after(0.3, lambda: ran.append("later"))
+        dispatcher.dispatch(lambda: ran.append("at once"))
+        _pump_until(root, lambda: ran == ["at once"], timeout=0.05)
+        assert ran == ["at once"]
+        _pump_until(root, lambda: len(ran) == 2)
+
+        assert ran == ["at once", "later"]
+
+    def test_an_action_that_comes_due_while_another_one_waits_runs_after_it(self, root, dispatcher) -> None:
+        # A restore due in the middle of the next paste would take that paste's text away.
+        ran: list[str] = []
+
+        def waits() -> None:
+            dispatcher.dispatch_after(0.01, lambda: ran.append("came due"))
+            dispatcher.sleep(0.1)
+            ran.append("waited")
+
+        dispatcher.dispatch(waits)
+        _pump_until(root, lambda: len(ran) == 2)
+
+        assert ran == ["waited", "came due"]
+
+
 class TestTkGuiThreadDispatcherSleep:
     def test_sleep_returns_on_time_while_a_frame_loop_keeps_a_timer_always_due(
         self, root, dispatcher,

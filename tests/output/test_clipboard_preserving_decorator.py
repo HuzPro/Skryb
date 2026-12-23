@@ -1,18 +1,23 @@
+import heapq
+import itertools
 import logging
-from unittest.mock import MagicMock, call
+from collections.abc import Callable
+from unittest.mock import MagicMock
 
 import pytest
 
 from skryb.core.exceptions import OutputError
 from skryb.output.clipboard_preserver import ClipboardPreserver
 from skryb.output.clipboard_preserving_decorator import (
+    PASTE_CONSUME_DELAY_SECONDS,
     ClipboardPreservingDecorator,
 )
+from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.output.handler import TextOutputHandler
-from skryb.output.sleeper import Sleeper
 
 
 _MODULE = "skryb.output.clipboard_preserving_decorator"
+_START = 100.0
 
 
 @pytest.fixture()
@@ -25,136 +30,140 @@ def log_capture(caplog):
     logger.removeHandler(caplog.handler)
 
 
-def _build_decorator() -> tuple[
-    ClipboardPreservingDecorator, MagicMock, MagicMock, MagicMock
-]:
-    inner = MagicMock(spec=TextOutputHandler)
-    preserver = MagicMock(spec=ClipboardPreserver)
-    sleeper = MagicMock(spec=Sleeper)
-    decorator = ClipboardPreservingDecorator(
-        inner=inner, preserver=preserver, sleeper=sleeper
-    )
-    return decorator, inner, preserver, sleeper
+class _Gui(GuiThreadDispatcher):
+    """The GUI thread on a clock of its own. What comes due during an action runs after it, as in the app."""
+
+    def __init__(self) -> None:
+        self.now = _START
+        self.slept = 0.0
+        self._order = itertools.count()
+        self._later: list[tuple[float, int, Callable[[], None]]] = []
+
+    def dispatch(self, action: Callable[[], None]) -> None:
+        action()
+
+    def dispatch_after(self, seconds: float, action: Callable[[], None]) -> None:
+        heapq.heappush(self._later, (self.now + seconds, next(self._order), action))
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.slept += seconds
+
+    def time_passes(self, seconds: float) -> None:
+        until = self.now + seconds
+        while self._later and self._later[0][0] <= until:
+            due, _, action = heapq.heappop(self._later)
+            self.now = max(self.now, due)
+            action()
+        self.now = max(self.now, until)
 
 
-class TestClipboardPreservingDecoratorOutput:
-    def test_should_delegate_to_inner_with_text(self):
-        decorator, inner, _, _ = _build_decorator()
+class _Rig:
+    """A paste that takes no time, and a note of what happened when, in seconds from the start."""
 
-        decorator.output("hello world")
-
-        inner.output.assert_called_once_with("hello world")
-
-    def test_should_save_before_delegating(self):
-        parent = MagicMock()
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        sleeper = MagicMock(spec=Sleeper)
-        parent.attach_mock(inner, "inner")
-        parent.attach_mock(preserver, "preserver")
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
+    def __init__(self) -> None:
+        self.gui = _Gui()
+        self.happened: list[tuple[float, str]] = []
+        self.inner = MagicMock(spec=TextOutputHandler)
+        self.inner.output.side_effect = lambda text: self._note(f"paste {text}")
+        self.preserver = MagicMock(spec=ClipboardPreserver)
+        self.preserver.save.side_effect = lambda: self._note("save")
+        self.preserver.mark_as_ours.side_effect = lambda: self._note("ours")
+        self.preserver.restore.side_effect = lambda: self._note("restore")
+        self.decorator = ClipboardPreservingDecorator(
+            inner=self.inner, preserver=self.preserver, gui=self.gui, clock=lambda: self.gui.now,
         )
 
-        decorator.output("text")
+    def _note(self, what: str) -> None:
+        self.happened.append((round(self.gui.now - _START, 3), what))
 
-        save_index = parent.mock_calls.index(call.preserver.save())
-        output_index = parent.mock_calls.index(call.inner.output("text"))
-        assert save_index < output_index
 
-    def test_should_restore_after_delegating(self):
-        parent = MagicMock()
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        sleeper = MagicMock(spec=Sleeper)
-        parent.attach_mock(inner, "inner")
-        parent.attach_mock(preserver, "preserver")
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
+class TestThePersonsOwnClipboard:
+    def test_it_comes_back_half_a_second_after_the_paste_and_not_before(self) -> None:
+        rig = _Rig()
 
-        decorator.output("text")
+        rig.decorator.output("hello world")
+        rig.gui.time_passes(0.49)
+        assert rig.happened == [(0.0, "save"), (0.0, "paste hello world"), (0.0, "ours")]
+        rig.gui.time_passes(5.0)
 
-        output_index = parent.mock_calls.index(call.inner.output("text"))
-        restore_index = parent.mock_calls.index(call.preserver.restore())
-        assert output_index < restore_index
+        assert rig.happened[3:] == [(0.5, "restore")]
 
-    def test_a_paste_that_failed_keeps_the_text_on_the_clipboard_and_is_reported_at_once(self):
-        decorator, inner, preserver, sleeper = _build_decorator()
-        inner.output.side_effect = OutputError("SendInput injected 0 of 4 paste key events.")
+    def test_waiting_for_a_slow_app_holds_nothing_else_up(self) -> None:
+        rig = _Rig()
+
+        rig.decorator.output("hello world")
+
+        assert rig.gui.slept == 0.0
+
+    def test_a_dictation_straight_after_another_waits_until_the_first_was_read_and_saves_the_persons_own_copy(
+        self,
+    ) -> None:
+        rig = _Rig()
+
+        rig.decorator.output("first")
+        rig.gui.time_passes(0.2)
+        rig.decorator.output("second")
+        rig.gui.time_passes(5.0)
+
+        assert rig.happened == [
+            (0.0, "save"), (0.0, "paste first"), (0.0, "ours"), (0.5, "restore"),
+            (0.5, "save"), (0.5, "paste second"), (0.5, "ours"), (1.0, "restore"),
+        ]
+
+    def test_live_text_pasted_every_six_tenths_of_a_second_never_waits(self) -> None:
+        rig = _Rig()
+
+        for index in range(200):
+            rig.decorator.output(f"fragment {index}")
+            rig.gui.time_passes(0.6)
+
+        assert rig.gui.slept == 0.0
+        assert rig.preserver.restore.call_count == 200
+
+    def test_a_paste_that_failed_keeps_the_text_on_the_clipboard_and_is_reported_at_once(self) -> None:
+        rig = _Rig()
+        rig.inner.output.side_effect = OutputError("SendInput injected 0 of 4 paste key events.")
 
         with pytest.raises(OutputError):
-            decorator.output("text")
+            rig.decorator.output("text")
+        rig.gui.time_passes(5.0)
 
-        preserver.restore.assert_not_called()
-        sleeper.sleep.assert_not_called()
+        rig.preserver.restore.assert_not_called()
+        assert rig.gui.slept == 0.0
 
-    def test_a_clipboard_that_cannot_be_saved_does_not_hold_the_dictation_back(self, log_capture):
-        decorator, inner, preserver, _ = _build_decorator()
-        preserver.save.side_effect = OSError("clipboard locked")
+    def test_a_paste_that_failed_behind_a_good_one_keeps_its_text_when_the_first_ones_time_is_up(self) -> None:
+        rig = _Rig()
+        rig.decorator.output("first")
+        rig.inner.output.side_effect = OutputError("SendInput injected 0 of 4 paste key events.")
 
-        decorator.output("text")
+        with pytest.raises(OutputError):
+            rig.decorator.output("second")
+        rig.gui.time_passes(5.0)
 
-        inner.output.assert_called_once_with("text")
+        rig.preserver.restore.assert_called_once_with()
+
+    def test_a_clipboard_that_cannot_be_saved_does_not_hold_the_dictation_back(self, log_capture) -> None:
+        rig = _Rig()
+        rig.preserver.save.side_effect = OSError("clipboard locked")
+
+        rig.decorator.output("text")
+
+        rig.inner.output.assert_called_once_with("text")
         assert "save failed" in log_capture.text.lower()
 
-    def test_should_log_error_when_restore_fails(self, log_capture):
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        preserver.restore.side_effect = OSError("restore failed")
-        sleeper = MagicMock(spec=Sleeper)
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
+    def test_a_clipboard_that_cannot_be_restored_is_logged_and_the_next_paste_still_works(self, log_capture) -> None:
+        rig = _Rig()
+        rig.preserver.restore.side_effect = OSError("clipboard locked")
 
-        decorator.output("text")
+        rig.decorator.output("first")
+        rig.gui.time_passes(PASTE_CONSUME_DELAY_SECONDS)
+        rig.decorator.output("second")
 
-        assert "restore" in log_capture.text.lower()
-
-    def test_should_sleep_between_paste_and_restore(self):
-        call_order: list[str] = []
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        sleeper = MagicMock(spec=Sleeper)
-        preserver.save.side_effect = lambda: call_order.append("save")
-        inner.output.side_effect = lambda t: call_order.append("inner.output")
-        sleeper.sleep.side_effect = lambda d: call_order.append("sleep")
-        preserver.restore.side_effect = lambda: call_order.append("restore")
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
-
-        decorator.output("text")
-
-        assert call_order == ["save", "inner.output", "sleep", "restore"]
-
-    def test_should_give_target_at_least_a_quarter_second_to_consume_the_paste(self):
-        # The target app reads the clipboard asynchronously after the
-        # injected Ctrl+V. Restoring the snapshot too early makes slow
-        # targets paste the OLD clipboard contents instead of the
-        # transcription. 50ms was observed losing that race in the wild.
-        decorator, _, _, sleeper = _build_decorator()
-
-        decorator.output("text")
-
-        (delay,), _ = sleeper.sleep.call_args
-        assert delay >= 0.25
-
-    def test_should_delegate_sleep_to_injected_sleeper(self):
-        decorator, _, _, sleeper = _build_decorator()
-
-        decorator.output("text")
-
-        sleeper.sleep.assert_called_once()
+        assert "restore failed" in log_capture.text.lower()
+        assert rig.inner.output.call_count == 2
 
 
 class TestClipboardPreservingDecoratorIsATextOutputHandler:
-    def test_should_implement_text_output_handler_interface(self):
-        inner = MagicMock(spec=TextOutputHandler)
-        preserver = MagicMock(spec=ClipboardPreserver)
-        sleeper = MagicMock(spec=Sleeper)
-        decorator = ClipboardPreservingDecorator(
-            inner=inner, preserver=preserver, sleeper=sleeper
-        )
-
-        assert isinstance(decorator, TextOutputHandler)
+    def test_should_implement_text_output_handler_interface(self) -> None:
+        assert isinstance(_Rig().decorator, TextOutputHandler)

@@ -46,6 +46,7 @@ note which app. Still to check by eye: Win+V shows no dictation after part 2.
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import functools
 import logging
 import subprocess
 import sys
@@ -54,12 +55,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from skryb.core.win32_event_loop import Win32EventLoop  # noqa: E402
 from skryb.edit_capture.win32_foreground import foreground_window  # noqa: E402
 from skryb.output.clipboard_preserving_decorator import ClipboardPreservingDecorator  # noqa: E402
 from skryb.output.paste_and_clipboard_adapter import PasteAndClipboardAdapter  # noqa: E402
 from skryb.output.paste_method import PasteMethod  # noqa: E402
 from skryb.output.receipt_paste import RESTORE_TIMEOUT_SECONDS, ReceiptPaste  # noqa: E402
 from skryb.output.sleeper import TimeSleeper  # noqa: E402
+from skryb.output.tk_gui_thread_dispatcher import TkGuiThreadDispatcher  # noqa: E402
 from skryb.output.win32_clipboard_preserver import Win32ClipboardPreserver  # noqa: E402
 from skryb.output.win32_clipboard_writer import Win32ClipboardWriter  # noqa: E402
 from skryb.output.win32_delayed_clipboard import Win32DelayedClipboard  # noqa: E402
@@ -94,6 +97,18 @@ EACH_WINDOW = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 user32.EnumWindows.argtypes = [EACH_WINDOW, wt.LPARAM]
 
 failures: list[str] = []
+
+# The loop Skryb's own window thread runs: pastes queue on it, and the old clipboard comes back on its timer.
+LOOP = Win32EventLoop()
+GUI = TkGuiThreadDispatcher(LOOP)
+
+
+def let_the_loop_run(seconds: float) -> None:
+    LOOP.update()  # every paste still waiting its turn; the time below starts after the last of them
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        LOOP.update()
+        time.sleep(0.005)
 
 
 def report(what: str, passed: bool) -> None:
@@ -231,13 +246,12 @@ def part_one() -> None:
 
 
 def the_usual_paste() -> ClipboardPreservingDecorator:
-    sleeper = TimeSleeper()
     return ClipboardPreservingDecorator(
         inner=PasteAndClipboardAdapter(
-            sleeper=sleeper, writer=Win32ClipboardWriter(sleeper), key_sender=Win32KeySender(),
+            sleeper=GUI, writer=Win32ClipboardWriter(GUI), key_sender=Win32KeySender(),
         ),
-        preserver=Win32ClipboardPreserver(sleeper=sleeper),
-        sleeper=sleeper,
+        preserver=Win32ClipboardPreserver(sleeper=GUI),
+        gui=GUI,
     )
 
 
@@ -251,21 +265,21 @@ def part_two(command: str, repeat: int, gap: float, wait: float, reliable: bool)
     time.sleep(wait)
     print(f"  in front: {foreground_window().process}")
     Win32ClipboardWriter(TimeSleeper()).set_text(OLD)
-    clipboard = Win32DelayedClipboard(TimeSleeper())
+    clipboard = Win32DelayedClipboard(GUI)
     paste = ReceiptPaste(
         usual=_NeverTheUsualPaste() if reliable else the_usual_paste(),
         enabled=lambda: reliable,
         clipboard=clipboard,
         key_sender=Win32KeySender(),
-        sleeper=TimeSleeper(),
+        sleeper=GUI,
         paste_method=lambda: PasteMethod.CTRL_V,
         record=lambda _text: None,
     )
     dictations = [f"dictation {index:02d} of {repeat}. " for index in range(1, repeat + 1)]
     for dictation in dictations:
-        paste.output(dictation)
-        time.sleep(gap)
-    time.sleep(1.0)
+        GUI.dispatch(functools.partial(paste.output, dictation))
+        let_the_loop_run(gap)
+    let_the_loop_run(1.0)
     old_is_back = text() == OLD
     _send_combination((0x11, 0x41))  # Ctrl+A
     time.sleep(0.2)

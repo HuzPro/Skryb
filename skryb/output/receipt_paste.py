@@ -33,9 +33,10 @@ QUIET_SECONDS = 0.2
 # The longest the dictation may sit on the clipboard when nothing reads it. Long enough for a
 # loaded app to get to its paste; the cost of waiting is only that the old clipboard returns later.
 RESTORE_TIMEOUT_SECONDS = 8.0
-# Windows asks for promised text once. When some other program read it before the paste keys,
-# the target's own read goes unseen, and all that is left is the usual paste's fixed wait.
-UNSEEN_READ_WAIT_SECONDS = 0.25
+# Windows asks for promised text once. When some other program, such as a clipboard manager,
+# read it before the paste keys, the target's own read goes unseen. All that is left is a
+# fixed wait, longer than the usual paste's because this is the paste chosen for slow apps.
+UNSEEN_READ_WAIT_SECONDS = 1.0
 
 
 @dataclass
@@ -132,7 +133,7 @@ class ReceiptPaste(TextOutputHandler):
         let_clipboard_observers_settle(self._sleeper, self._clipboard_owner)
         self._key_sender.send_paste(method, text)
         # A target quick enough to read before this line is taken for another program,
-        # which costs nothing: the clipboard then comes back after the usual fixed wait.
+        # which costs nothing: the clipboard then comes back after the fixed wait.
         receipts.paste_sent_at = self._clock()
         self._on_pasted()
 

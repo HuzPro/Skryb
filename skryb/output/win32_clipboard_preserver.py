@@ -74,6 +74,9 @@ _user32.GetClipboardData.restype = _wt.HANDLE
 _user32.SetClipboardData.argtypes = [_wt.UINT, _wt.HANDLE]
 _user32.SetClipboardData.restype = _wt.HANDLE
 
+_user32.GetClipboardSequenceNumber.argtypes = []
+_user32.GetClipboardSequenceNumber.restype = _wt.DWORD
+
 _kernel32.GlobalSize.argtypes = [_wt.HGLOBAL]
 _kernel32.GlobalSize.restype = ctypes.c_size_t
 
@@ -134,9 +137,12 @@ class Win32ClipboardPreserver(ClipboardPreserver):
     def __init__(self, sleeper: Sleeper) -> None:
         self._sleeper = sleeper
         self._snapshot: list[tuple[int, bytes]] = []
+        # Windows counts every change of the clipboard; this is the count at our own text.
+        self._ours: int | None = None
 
     def save(self) -> None:
         self._snapshot.clear()
+        self._ours = None
         if not _try_open_clipboard("save", self._sleeper):
             return
         try:
@@ -153,18 +159,28 @@ class Win32ClipboardPreserver(ClipboardPreserver):
         finally:
             _user32.CloseClipboard()
 
+    def mark_as_ours(self) -> None:
+        self._ours = _user32.GetClipboardSequenceNumber()
+
     def restore(self) -> None:
         if not self._snapshot:
             return
         if not _try_open_clipboard("restore", self._sleeper):
             return
         try:
-            _user32.EmptyClipboard()
-            for fmt, data in self._snapshot:
-                handle = _allocate_and_copy(data)
-                if handle is None:
-                    continue
-                _user32.SetClipboardData(fmt, handle)
+            # Asked while the clipboard is open, so nobody can copy between the answer and the restore.
+            if self._ours in (None, _user32.GetClipboardSequenceNumber()):
+                self._put_the_snapshot_back()
+            else:
+                _logger.info("Something was copied after the paste, so the clipboard is left alone.")
         finally:
             _user32.CloseClipboard()
         self._snapshot.clear()
+
+    def _put_the_snapshot_back(self) -> None:
+        _user32.EmptyClipboard()
+        for fmt, data in self._snapshot:
+            handle = _allocate_and_copy(data)
+            if handle is None:
+                continue
+            _user32.SetClipboardData(fmt, handle)

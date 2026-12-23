@@ -1055,6 +1055,7 @@ class TestBuildOutput:
         reported: list[str] = []
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
 
         result = _build_output(
             OutputMode.PASTE_AND_CLIPBOARD, dispatcher,
@@ -1071,6 +1072,7 @@ class TestBuildOutput:
         reported: list[str] = []
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
 
         result = _build_output(
             OutputMode.CLIPBOARD_ONLY, dispatcher, on_delivered=reported.append,
@@ -1532,6 +1534,7 @@ class TestAppAwareOutputChain:
         failures: list = []
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         hooks = self._hooks(failures)
 
         output = _build_output(OutputMode.DIRECT_PASTE, dispatcher, hooks=hooks)
@@ -1559,6 +1562,7 @@ class TestAppAwareOutputChain:
         failures: list = []
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         modifier_reader_cls.return_value.any_modifier_down.return_value = False
         hooks = self._hooks(failures, method=lambda: PasteMethod.SHIFT_INSERT)
 
@@ -1587,6 +1591,7 @@ class TestAppAwareOutputChain:
     ):
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         modifier_reader_cls.return_value.any_modifier_down.return_value = False
 
         output = _build_output(OutputMode.DIRECT_PASTE, dispatcher, hooks=self._hooks([]))
@@ -1615,6 +1620,7 @@ class TestAppAwareOutputChain:
 
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         modifier_reader_cls.return_value.any_modifier_down.return_value = False
         receipts = PasteReceipts(published_at=0.0)
         delayed_cls.return_value.publish.return_value = receipts
@@ -1651,6 +1657,7 @@ class TestAppAwareOutputChain:
 
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         modifier_reader_cls.return_value.any_modifier_down.return_value = False
         delayed_cls.return_value.publish.side_effect = ClipboardWriteError("clipboard busy")
         hooks = replace(self._hooks([]), reliable_paste=lambda: True)
@@ -1691,6 +1698,7 @@ class TestAppAwareOutputChain:
         monkeypatch.setattr("skryb.bootstrap._paste_memory", memory)
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         modifier_reader_cls.return_value.any_modifier_down.return_value = False
         hooks = self._hooks([])
 
@@ -1725,6 +1733,7 @@ class TestAppAwareOutputChain:
         """The clipboard, the keys and the text box, all working until a test breaks one."""
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = lambda action: action()
+        dispatcher.dispatch_after.side_effect = lambda _seconds, action: action()
         fakes = SimpleNamespace(
             dispatcher=dispatcher,
             clipboard=MagicMock(),

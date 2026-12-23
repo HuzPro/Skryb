@@ -15,7 +15,7 @@ from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.hotkeys import FakeHotkeyListener
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.model_manager import FakeModelManager
-from tests.fakes.output import FakeClipboardPreserver, FakeTextOutputHandler, InstantSleeper
+from tests.fakes.output import FakeClipboardPreserver, FakeTextOutputHandler, InstantGui, InstantSleeper
 from tests.fakes.recording import FakeAudioRecorder
 from tests.fakes.transcription import FakeTranscriptionEngine
 
@@ -32,6 +32,7 @@ __all__ = [
     "FakeTextOutputHandler",
     "FakeTranscriptionEngine",
     "InlineActionDispatcher",
+    "InstantGui",
     "InstantSleeper",
     "RecordingEventBus",
 ]

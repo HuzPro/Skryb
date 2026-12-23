@@ -1,4 +1,7 @@
+from collections.abc import Callable
+
 from skryb.output.clipboard_preserver import ClipboardPreserver
+from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.output.handler import TextOutputHandler
 from skryb.output.sleeper import Sleeper
 
@@ -43,10 +46,23 @@ class FakeClipboardPreserver(ClipboardPreserver):
             raise self._save_error
         self.saved_count += 1
 
+    def mark_as_ours(self) -> None:
+        pass
+
     def restore(self) -> None:
         if self._restore_error is not None:
             raise self._restore_error
         self.restored_count += 1
+
+
+class InstantGui(GuiThreadDispatcher):
+    """A GUI thread where every action runs at once and no wait takes any time."""
+
+    def dispatch(self, action: Callable[[], None]) -> None:
+        action()
+
+    def sleep(self, seconds: float) -> None:
+        pass
 
 
 class InstantSleeper(Sleeper):

@@ -26,6 +26,15 @@ class GuiThreadDispatcher(Sleeper):
         not assume ``action`` has run by the time ``dispatch`` returns.
         """
 
+    def dispatch_after(self, seconds: float, action: Callable[[], None]) -> None:
+        """Dispatch ``action`` once ``seconds`` have passed. GUI thread only.
+
+        For a wait nothing else should be held up by; ``sleep`` keeps the
+        other actions waiting until the one that sleeps is done.
+        """
+        self.sleep(seconds)
+        self.dispatch(action)
+
     def sleep(self, seconds: float) -> None:
         """Wait ``seconds`` inside an action running on the GUI thread.
 

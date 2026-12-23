@@ -8,5 +8,9 @@ class ClipboardPreserver(ABC):
         pass
 
     @abstractmethod
+    def mark_as_ours(self) -> None:
+        """What is on the clipboard now is Skryb's own; anything after it is newer, and not restored over."""
+
+    @abstractmethod
     def restore(self) -> None:
         pass

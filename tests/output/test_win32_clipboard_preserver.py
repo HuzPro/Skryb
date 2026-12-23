@@ -48,12 +48,15 @@ class _FakeWin32Clipboard:
         self.contents: dict[int, bytes] = dict(initial or {})
         self.open_clipboard_should_succeed: bool = True
         self.fail_global_lock_calls: int = 0
+        self.sequence_number: int = 4711
+        self.on_open = lambda: None
         self._handles: dict[int, bytes] = {}
         self._next_handle: int = 1
 
     # --- fake user32 -------------------------------------------------
 
     def OpenClipboard(self, hwnd) -> int:  # noqa: N802 (Win32 name)
+        self.on_open()
         return 1 if self.open_clipboard_should_succeed else 0
 
     def CloseClipboard(self) -> int:  # noqa: N802
@@ -61,7 +64,15 @@ class _FakeWin32Clipboard:
 
     def EmptyClipboard(self) -> int:  # noqa: N802
         self.contents.clear()
+        self.sequence_number += 1
         return 1
+
+    def GetClipboardSequenceNumber(self) -> int:  # noqa: N802
+        return self.sequence_number
+
+    def something_is_copied(self, data: dict[int, bytes]) -> None:
+        self.contents = data
+        self.sequence_number += 1 + len(data)
 
     def EnumClipboardFormats(self, prev: int) -> int:  # noqa: N802
         formats = sorted(self.contents.keys())
@@ -83,6 +94,7 @@ class _FakeWin32Clipboard:
 
     def SetClipboardData(self, fmt: int, handle):  # noqa: N802
         self.contents[fmt] = self._handles[handle]
+        self.sequence_number += 1
         return handle
 
     # --- fake kernel32 -----------------------------------------------
@@ -126,6 +138,7 @@ def fake_clipboard(
         EnumClipboardFormats=fake.EnumClipboardFormats,
         GetClipboardData=fake.GetClipboardData,
         SetClipboardData=fake.SetClipboardData,
+        GetClipboardSequenceNumber=fake.GetClipboardSequenceNumber,
     )
     fake_kernel32 = SimpleNamespace(
         GlobalSize=fake.GlobalSize,
@@ -339,6 +352,60 @@ class TestRestoreEdgeCases:
         assert "GlobalLock" in log_capture.text
 
 
+class TestSomethingCopiedAfterThePaste:
+    _OWN = {13: "Invoice 4471 – due 3 Jan".encode("utf-16-le"), 0xC0A1: b"<b>Invoice 4471</b>"}
+    _DICTATED = {13: "Tell Zoë the figures are in cell B12 🙂".encode("utf-16-le")}
+    _NEWER = {13: "https://example.org/receipt?id=88213".encode("utf-16-le")}
+
+    @pytest.fixture()
+    def pasted(self, fake_clipboard: _FakeWin32Clipboard) -> Win32ClipboardPreserver:
+        """Saved the person's own clipboard, then put a dictation on it."""
+        fake_clipboard.something_is_copied(dict(self._OWN))
+        preserver = Win32ClipboardPreserver(InstantSleeper())
+        preserver.save()
+        fake_clipboard.something_is_copied(dict(self._DICTATED))
+        preserver.mark_as_ours()
+        return preserver
+
+    def test_while_the_dictation_is_still_there_the_old_clipboard_comes_back(
+        self, fake_clipboard: _FakeWin32Clipboard, pasted: Win32ClipboardPreserver,
+    ) -> None:
+        pasted.restore()
+
+        assert fake_clipboard.contents == self._OWN
+
+    def test_something_copied_since_is_never_overwritten(
+        self, fake_clipboard: _FakeWin32Clipboard, pasted: Win32ClipboardPreserver,
+    ) -> None:
+        fake_clipboard.something_is_copied(dict(self._NEWER))
+
+        pasted.restore()
+
+        assert fake_clipboard.contents == self._NEWER
+
+    def test_a_copy_that_is_being_made_as_the_restore_starts_is_not_overwritten_either(
+        self, fake_clipboard: _FakeWin32Clipboard, pasted: Win32ClipboardPreserver,
+    ) -> None:
+        fake_clipboard.on_open = lambda: fake_clipboard.something_is_copied(dict(self._NEWER))
+
+        pasted.restore()
+
+        assert fake_clipboard.contents == self._NEWER
+
+    def test_the_next_dictation_starts_from_a_clean_slate(
+        self, fake_clipboard: _FakeWin32Clipboard, pasted: Win32ClipboardPreserver,
+    ) -> None:
+        fake_clipboard.something_is_copied(dict(self._NEWER))
+        pasted.restore()
+
+        pasted.save()
+        fake_clipboard.something_is_copied(dict(self._DICTATED))
+        pasted.mark_as_ours()
+        pasted.restore()
+
+        assert fake_clipboard.contents == self._NEWER
+
+
 class TestInterfaceConformance:
     def test_should_implement_clipboard_preserver_interface(
         self, fake_clipboard: _FakeWin32Clipboard
@@ -367,6 +434,7 @@ class TestWin32ClipboardPreserverCtypesSignatures:
             ("EnumClipboardFormats", _wt.UINT),
             ("GetClipboardData", _wt.HANDLE),
             ("SetClipboardData", _wt.HANDLE),
+            ("GetClipboardSequenceNumber", _wt.DWORD),
         ],
     )
     def test_user32_function_has_correct_restype(

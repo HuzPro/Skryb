@@ -19,7 +19,7 @@ from tests.fakes import (
     FakeTextOutputHandler,
     FakeTranscriptionEngine,
     InlineActionDispatcher,
-    InstantSleeper,
+    InstantGui,
     RecordingEventBus,
 )
 from skryb.core.events import (
@@ -52,12 +52,11 @@ class SkrybApp:
         self._recorder = FakeAudioRecorder()
         self._engine = FakeTranscriptionEngine()
         self._preserver = FakeClipboardPreserver()
-        self._sleeper = InstantSleeper()
         self._raw_output = FakeTextOutputHandler()
         self._wrapped_output = ClipboardPreservingDecorator(
             inner=self._raw_output,
             preserver=self._preserver,
-            sleeper=self._sleeper,
+            gui=InstantGui(),
         )
         self._dispatcher = InlineActionDispatcher()
         self._use_case = RecordAndTranscribeUseCase(

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fakes import InstantSleeper
+from skryb.output.clipboard_preserving_decorator import PASTE_CONSUME_DELAY_SECONDS
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.receipt_paste import (
     QUIET_SECONDS,
@@ -61,7 +62,9 @@ class _FakeWindows:
     def __init__(self, contents: dict[int, bytes]) -> None:
         self.contents = dict(contents)
         self.owner = 0
+        self.sequence_number = 88
         self.refuse_open = False
+        self.on_open = lambda: None
         self.refuse_promise = False
         self.last_error = 0
         self.now = 100.0
@@ -122,6 +125,7 @@ class _FakeWindows:
     # --- user32 ---
 
     def OpenClipboard(self, hwnd) -> int:  # noqa: N802
+        self.on_open()
         if self.refuse_open:
             return 0
         self._opened_by = hwnd or 0
@@ -131,7 +135,11 @@ class _FakeWindows:
         self._opened_by = 0
         return 1
 
+    def GetClipboardSequenceNumber(self) -> int:  # noqa: N802
+        return self.sequence_number
+
     def EmptyClipboard(self) -> int:  # noqa: N802
+        self.sequence_number += 1
         previous_owner = self.owner
         self.contents.clear()
         self.owner = self._opened_by
@@ -140,6 +148,7 @@ class _FakeWindows:
         return 1
 
     def SetClipboardData(self, fmt: int, handle):  # noqa: N802
+        self.sequence_number += 1
         if handle is None:
             if self.refuse_promise:
                 self.last_error = 5
@@ -261,7 +270,7 @@ class TestGivingTheClipboardBack:
         assert windows.contents == _what_the_preserver_can_put_back()
         assert windows.transaction.finished.is_set()
 
-    def test_when_a_clipboard_manager_reads_first_the_target_still_gets_the_dictation_and_the_usual_wait_applies(
+    def test_when_a_clipboard_manager_reads_first_even_a_slow_target_still_gets_the_dictation(
         self, windows: _FakeWindows,
     ) -> None:
         receipts = _clipboard(windows).publish(_DICTATED)
@@ -269,10 +278,10 @@ class TestGivingTheClipboardBack:
         windows.an_app_reads_the_text()  # the manager, the moment the clipboard changed
         windows.tick(0.02)
         _keys_go_out(windows, receipts)
-        windows.tick(0.2)  # Windows asks for promised text once, so this read by the target goes unseen
+        windows.tick(0.9)  # Windows asks for promised text once, so this read by the target goes unseen
 
         assert windows.an_app_reads_the_text() == _DICTATED
-        windows.tick(UNSEEN_READ_WAIT_SECONDS - 0.2 + 0.001)
+        windows.tick(UNSEEN_READ_WAIT_SECONDS - 0.9 + 0.001)
         assert windows.contents == _what_the_preserver_can_put_back()
 
     def test_something_copied_in_the_meantime_is_never_overwritten(self, windows: _FakeWindows) -> None:
@@ -286,6 +295,21 @@ class TestGivingTheClipboardBack:
 
         assert windows.contents == {_CF_UNICODETEXT: _utf16("https://example.org/receipt?id=88213")}
         assert windows.transaction.finished.is_set()
+
+    def test_something_being_copied_as_the_old_clipboard_comes_back_is_not_overwritten(self, windows: _FakeWindows) -> None:
+        receipts = _clipboard(windows).publish(_DICTATED)
+        _keys_go_out(windows, receipts)
+        windows.tick(0.03)
+        windows.an_app_reads_the_text()
+
+        def another_app_gets_there_first() -> None:
+            windows.on_open = lambda: None
+            windows.another_app_copies("https://example.org/receipt?id=88213")
+
+        windows.on_open = another_app_gets_there_first
+        windows.tick(QUIET_SECONDS + 0.001)
+
+        assert windows.contents == {_CF_UNICODETEXT: _utf16("https://example.org/receipt?id=88213")}
 
     def test_when_nothing_reads_the_clipboard_it_comes_back_at_the_timeout_and_not_before(self, windows: _FakeWindows) -> None:
         receipts = _clipboard(windows).publish(_DICTATED)
@@ -342,23 +366,23 @@ class TestOnePasteAfterAnother:
         class _TimePasses(InstantSleeper):
             def sleep(self, seconds: float) -> None:
                 windows.tick(seconds)
-                if not read_by_the_slow_app and windows.now >= 100.12:
+                if not read_by_the_slow_app and windows.now >= 100.42:
                     read_by_the_slow_app.append(windows.an_app_reads_the_text())
 
         clipboard = Win32DelayedClipboard(_TimePasses(), run=windows.run, clock=lambda: windows.now)
         first = clipboard.publish("first sentence of the email.")
         _keys_go_out(windows, first)
 
-        second = clipboard.publish("second sentence of the email.")  # 0 ms later; the app reads at 120 ms
+        second = clipboard.publish("second sentence of the email.")  # 0 ms later; the app reads at 420 ms
         _keys_go_out(windows, second)
 
         assert read_by_the_slow_app == ["first sentence of the email."]
-        assert windows.now <= 100.0 + UNSEEN_READ_WAIT_SECONDS + QUIET_SECONDS
+        assert windows.now <= 100.0 + PASTE_CONSUME_DELAY_SECONDS + QUIET_SECONDS
         assert windows.an_app_reads_the_text() == "second sentence of the email."
         windows.tick(QUIET_SECONDS + 0.001)
         assert windows.contents == _what_the_preserver_can_put_back()
 
-    def test_a_dictation_close_behind_an_unread_one_is_held_back_no_longer_than_the_usual_quarter_second(
+    def test_a_dictation_close_behind_an_unread_one_is_held_back_no_longer_than_the_usual_half_second(
         self, windows: _FakeWindows,
     ) -> None:
         class _TimePasses(InstantSleeper):
@@ -371,7 +395,7 @@ class TestOnePasteAfterAnother:
 
         clipboard.publish("the next dictation")
 
-        assert windows.now - 100.0 == pytest.approx(UNSEEN_READ_WAIT_SECONDS, abs=0.006)
+        assert windows.now - 100.0 == pytest.approx(PASTE_CONSUME_DELAY_SECONDS, abs=0.006)
         assert windows.an_app_reads_the_text() == "the next dictation"
 
     def test_twenty_dictations_in_a_row_each_arrive_and_the_users_clipboard_survives_them_all(

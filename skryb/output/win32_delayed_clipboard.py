@@ -22,8 +22,9 @@ import time
 from collections.abc import Callable
 
 from skryb.output.clipboard_preserver import ClipboardPreserver
+from skryb.output.clipboard_preserving_decorator import PASTE_CONSUME_DELAY_SECONDS
 from skryb.output.clipboard_write_error import ClipboardWriteError
-from skryb.output.receipt_paste import UNSEEN_READ_WAIT_SECONDS, PasteReceipts
+from skryb.output.receipt_paste import PasteReceipts
 from skryb.output.sleeper import Sleeper
 from skryb.output.win32_clipboard_open import open_clipboard_with_retry
 from skryb.output.win32_clipboard_preserver import Win32ClipboardPreserver
@@ -190,6 +191,8 @@ class _Transaction:
             return False
         self._settled = True
         why = self._why_it_is_over()
+        # Before asking who owns the clipboard: a copy made while the restore waits for it to be free is newer.
+        self._preserver.mark_as_ours()
         # Decided before restoring: emptying the clipboard to restore it also ends this paste's ownership.
         if self.receipts.ownership_lost or not self._owns_the_clipboard():
             _logger.info("reliable paste: %s; the clipboard holds something newer and is left alone", why)
@@ -211,7 +214,7 @@ class _Transaction:
         if receipts.cancelled:
             return "the next paste started before any read"
         if receipts.read_at:
-            return "another program read the text before the paste keys, so the usual wait was used"
+            return "another program read the text before the paste keys, so the fixed wait was used"
         return "nothing read the clipboard in time"
 
     def settle_now(self) -> None:
@@ -225,15 +228,15 @@ class _Transaction:
             _logger.warning("reliable paste: the paste before this one did not settle in time")
 
     def _let_the_target_finish_reading(self) -> None:
-        # The usual paste holds the next one back a quarter of a second. Without the same
-        # here, a second paste close behind would take the text away before a slow app had
-        # read the first. Dictations seconds apart never wait: the paste has settled by then.
+        # As long as the usual paste holds the next one back. Without it, a second paste close
+        # behind would take the text away before a slow app had read the first. Dictations
+        # seconds apart never wait: the paste has settled by then.
         sent = self.receipts.paste_sent_at
         if sent is None:
             return
         self.wait_until(
-            lambda: self.finished.is_set() or self._clock() - sent >= UNSEEN_READ_WAIT_SECONDS,
-            UNSEEN_READ_WAIT_SECONDS,
+            lambda: self.finished.is_set() or self._clock() - sent >= PASTE_CONSUME_DELAY_SECONDS,
+            PASTE_CONSUME_DELAY_SECONDS,
         )
 
     def wait_until(self, done: Callable[[], bool], seconds: float) -> bool:

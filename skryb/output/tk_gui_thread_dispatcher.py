@@ -48,6 +48,9 @@ class TkGuiThreadDispatcher(GuiThreadDispatcher):
         if self._wake is not None:
             self._wake()
 
+    def dispatch_after(self, seconds: float, action: Callable[[], None]) -> None:
+        self._root.after(round(seconds * 1000), self.dispatch, action)
+
     def sleep(self, seconds: float) -> None:
         """Wait while the GUI loop keeps handling events. GUI thread only.
 

@@ -479,12 +479,10 @@ def _build_output(
         )
 
     def direct_paste() -> TextOutputHandler:
-        # The wait for the target to read the paste runs on the GUI thread,
-        # which is also the target when the settings window has the focus.
         usual = ClipboardPreservingDecorator(
             inner=pasting_adapter(),
             preserver=Win32ClipboardPreserver(sleeper=gui_dispatcher),
-            sleeper=gui_dispatcher,
+            gui=gui_dispatcher,
         )
         if hooks is None:
             return usual
