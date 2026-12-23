@@ -328,12 +328,17 @@ class SystemTrayApp:
     ) -> None:
         if self._icon is None:
             return
-        self._error_sticky = True
         self._icon.notify("Skryb", event.error)
-        # Force the icon to ERROR even for error paths that never
-        # transitioned the state machine through ERROR (e.g.
-        # start-recording failures, clipboard errors).
-        self._icon.update_state(AppState.ERROR, _STATE_LABELS[AppState.ERROR])
+        self._mark_error()
+
+    def _mark_error(self) -> None:
+        """Turn the icon to ERROR, whatever the state machine says: balloons can be silenced by Focus Assist or DND.
+
+        While somebody dictates it waits for the end of that, so a recording never looks over when it isn't.
+        """
+        self._error_sticky = True
+        if self._state_machine.state not in (AppState.RECORDING, AppState.TRANSCRIBING):
+            self._show(AppState.ERROR)
 
     def _handle_recording_capped(self, event: RecordingCappedEvent) -> None:
         if self._icon is None:
@@ -415,12 +420,8 @@ class SystemTrayApp:
         self._pending_engine_ready = False
         if self._icon is None:
             return
-        self._error_sticky = True
         self._icon.notify("Skryb", message)
-        # Mirror ``_handle_error``: flip the icon to ERROR so the
-        # broken state is visible even if the OS notification balloon
-        # is suppressed by Focus Assist / DND.
-        self._icon.update_state(AppState.ERROR, _STATE_LABELS[AppState.ERROR])
+        self._mark_error()
 
     def _handle_state_changed(self, event: StateChangedEvent) -> None:
         if (
@@ -442,8 +443,10 @@ class SystemTrayApp:
             old_state=AppState(event.old_state),
             new_state=new_state,
         )
-        if self._error_sticky and new_state != AppState.ERROR:
-            return
+        if self._error_sticky and new_state == AppState.IDLE:
+            if event.old_state == AppState.ERROR.value:
+                return
+            new_state = AppState.ERROR
         self._show(new_state)
 
     def _update_elapsed_tracking(

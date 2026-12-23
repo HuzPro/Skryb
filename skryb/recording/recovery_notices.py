@@ -51,8 +51,8 @@ class RecoveryNotices:
         schedule: ScheduleOnGuiThread,
         *,
         retry: Callable[[], None],
-        paste_again: Callable[[], None],
-        always_paste_in: Callable[[str], None],
+        paste_again: Callable[[str], None],
+        always_paste_in: Callable[[str, str], None],
         open_history: Callable[[], None],
     ) -> None:
         self._notice = notice
@@ -79,9 +79,10 @@ class RecoveryNotices:
             return
         failure = DeliveryFailure(event.reason)
         message, button = _NOT_PASTED[failure]
-        buttons: list[NoticeAction] = [(button, self._paste_again)] if button else []
+        # This very text: a later one may have landed by the time somebody presses it.
+        buttons: list[NoticeAction] = [(button, functools.partial(self._paste_again, event.text))] if button else []
         if failure is DeliveryFailure.NO_TEXT_FIELD and event.process not in _NO_RULE_FOR:
-            buttons.append(("Always paste here", functools.partial(self._always_paste_in, event.process)))
+            buttons.append(("Always paste here", functools.partial(self._always_paste_in, event.process, event.text)))
         self._show(message, buttons, warning=True)
 
     def _on_recording_cancelled(self, event: DomainEvent) -> None:

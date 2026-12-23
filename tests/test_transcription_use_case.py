@@ -285,7 +285,8 @@ class TestTranscriptionDiagnostics:
 
 
 class TestActivateFromTranscribing:
-    def test_should_ignore_activate_while_state_is_transcribing(self):
+    def test_should_ignore_activate_when_no_dictation_is_still_to_be_typed(self):
+        # As it is while live text works out its last words.
         use_case, recorder, _, _, _, state_machine = _build_use_case()
         state_machine.transition_to(AppState.RECORDING)
         state_machine.transition_to(AppState.TRANSCRIBING)
@@ -1062,7 +1063,7 @@ class TestPause:
 
 
 class TestIntoAPasswordBox:
-    @pytest.mark.parametrize("heard", ["nothing", "an error"])
+    @pytest.mark.parametrize("heard", ["nothing", "an error", "an error, and again when it is tried again"])
     @pytest.mark.parametrize("into_password_box", [True, False])
     def test_a_dictation_that_never_got_typed_is_kept_only_outside_a_password_box(self, heard, into_password_box):
         use_case, recorder, engine, *_ = _build_use_case(into_password_box=into_password_box)
@@ -1074,9 +1075,13 @@ class TestIntoAPasswordBox:
 
         use_case.on_hotkey_activated()
         use_case.on_hotkey_activated()
+        if "again" in heard:
+            use_case.retry_last_recording()
 
-        trace = use_case._diagnostics.transcription_finished.call_args.kwargs["trace"]
-        assert (trace is not None and trace.secret) is into_password_box
+        logged = use_case._diagnostics.transcription_finished.call_args_list
+        assert len(logged) == (2 if "again" in heard else 1)
+        for trace in (call.kwargs["trace"] for call in logged):
+            assert (trace is not None and trace.secret) is into_password_box
 
 
 class TestCancel:

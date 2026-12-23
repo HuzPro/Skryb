@@ -743,6 +743,23 @@ class TestErrorIconStickiness:
 
         icon.update_state.assert_called_with(AppState.RECORDING, "Recording…")
 
+    @pytest.mark.parametrize("error", [
+        TranscriptionFailedEvent(error="Out of graphics memory."), ErrorOccurredEvent(error="Clipboard write failed."),
+        EngineLoadFailedEvent(model_name="parakeet-ultra", error="missing"),
+    ], ids=lambda error: type(error).__name__)
+    def test_an_error_told_while_somebody_dictates_waits_until_nobody_does(self, error):
+        app, icon = self._build_app_with_icon()
+        app._state_machine.transition_to(AppState.RECORDING)
+
+        app._event_bus.publish(error)
+
+        icon.notify.assert_called_once()
+        assert icon.update_state.call_args.args == (AppState.RECORDING, "Recording…")
+        app._state_machine.transition_to(AppState.TRANSCRIBING)
+        assert icon.update_state.call_args.args == (AppState.TRANSCRIBING, "Transcribing…")
+        app._state_machine.transition_to(AppState.IDLE)
+        assert icon.update_state.call_args.args == (AppState.ERROR, "Something went wrong")
+
     def test_should_still_update_elapsed_provider_while_sticky(self):
         # The icon is decoupled from the state machine while sticky,
         # but the elapsed-time provider must still install on entry

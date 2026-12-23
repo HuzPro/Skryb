@@ -62,10 +62,10 @@ class LastDictation:
         with self._lock:
             return self._raw
 
-    def paste(self) -> bool:
-        """Deliver the last dictation again; ``False`` when there is none."""
+    def paste(self, text: str = "") -> bool:
+        """Deliver the last dictation again, or the older *text*; ``False`` when there is none."""
         with self._lock:
-            text, output = self._text, self._paste
+            text, output = text or self._text, self._paste
         return self._send(text, output)
 
     def copy(self) -> bool:

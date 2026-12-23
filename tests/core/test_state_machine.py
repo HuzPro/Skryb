@@ -62,6 +62,15 @@ class TestAppStateMachineValidTransitions:
 
         assert machine.state == AppState.IDLE
 
+    def test_should_transition_from_transcribing_to_the_next_recording(self):
+        machine = AppStateMachine(SimpleEventBus())
+        machine.transition_to(AppState.RECORDING)
+        machine.transition_to(AppState.TRANSCRIBING)
+
+        machine.transition_to(AppState.RECORDING)
+
+        assert machine.state == AppState.RECORDING
+
     def test_should_transition_from_any_state_to_error(self):
         bus = SimpleEventBus()
 
@@ -110,15 +119,6 @@ class TestAppStateMachineInvalidTransitions:
 
         with pytest.raises(ValueError):
             machine.transition_to(AppState.TRANSCRIBING)
-
-    def test_should_reject_transcribing_to_recording(self):
-        bus = SimpleEventBus()
-        machine = AppStateMachine(bus)
-        machine.transition_to(AppState.RECORDING)
-        machine.transition_to(AppState.TRANSCRIBING)
-
-        with pytest.raises(ValueError):
-            machine.transition_to(AppState.RECORDING)
 
     def test_should_reject_error_to_recording(self):
         bus = SimpleEventBus()

@@ -67,9 +67,9 @@ class Dictation:
 
     def __init__(
         self, engine: Engine, prepare: Callable[[AudioSegment], AudioSegment] = lambda audio: audio, tail: float = 0.0,
-        only_at_pauses: bool = False,
+        only_at_pauses: bool = False, may_read: Callable[[], bool] = lambda: True,
     ) -> None:
-        self.ahead = WorkAhead(engine, prepare, tail=tail, only_at_pauses=only_at_pauses)
+        self.ahead = WorkAhead(engine, prepare, tail=tail, only_at_pauses=only_at_pauses, may_read=may_read)
         self.ahead.start()
         self.recording: list[np.ndarray] = []
 
@@ -151,6 +151,34 @@ def test_an_engine_that_reads_only_at_pauses_waits_for_one_and_stops_as_soon_as_
     assert text == "69 blocks"
     assert engine.lengths == [62, 69]
     assert engine.dropped == [True, False]
+
+
+def test_nothing_is_read_while_an_older_dictation_needs_the_engine_and_all_of_it_from_the_next_block_on() -> None:
+    engine, engine_is_free = Engine(), []
+    dictation = Dictation(engine, may_read=lambda: bool(engine_is_free))
+
+    dictation.hear(VOICE, 40)
+    dictation.hear(ROOM, KEPT)
+    time.sleep(0.1)
+    assert engine.read == []
+    engine_is_free.append(True)
+    dictation.hear(ROOM, 1)
+    engine.wait_for_runs(1)
+    _audio, text = dictation.stop()
+
+    assert text == "42 blocks"
+    assert engine.lengths == [42]
+
+
+def test_a_recording_that_was_never_read_along_is_read_after_the_stop_key() -> None:
+    engine = Engine()
+    dictation = Dictation(engine, may_read=lambda: False)
+
+    dictation.hear(VOICE, 40)
+    _audio, text = dictation.stop()
+
+    assert text == "40 blocks"
+    assert engine.lengths == [40]
 
 
 def test_a_slow_card_gets_as_long_a_rest_as_each_run_took() -> None:

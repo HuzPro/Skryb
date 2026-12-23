@@ -1,6 +1,7 @@
 """A dictation whose text is worked out while it is spoken, from the hotkey to the text box and History."""
 
 import threading
+import time
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -27,7 +28,10 @@ BLOCK = 1024
 
 
 class QuickQwen(FakeTranscriptionEngine):
-    """Quick enough to read a recording at every pause; writes how many blocks it read and notes what each call got."""
+    """Quick enough to read a recording at every pause; writes how many blocks it read and notes what each call got.
+
+    While ``held``, a run goes on until it is told to stop.
+    """
 
     works_ahead = True
 
@@ -35,6 +39,7 @@ class QuickQwen(FakeTranscriptionEngine):
         super().__init__()
         self.read: list[AudioSegment] = []
         self.known: list[TextSoFar | None] = []
+        self.held = False
         self._called = threading.Condition()
 
     def transcribe_prompted(
@@ -44,6 +49,8 @@ class QuickQwen(FakeTranscriptionEngine):
             self.read.append(AudioSegment(audio.data.copy(), audio.sample_rate))
             self.known.append(so_far)
             self._called.notify_all()
+        while self.held and not so_far.drop.value:
+            time.sleep(0.001)
         return TranscriptionResult(f"{audio.sample_count // BLOCK} blocks", "en", 1.0, 0.1)
 
     def wait_for_calls(self, count: int) -> None:
@@ -204,6 +211,25 @@ def test_cancelling_types_nothing_leaves_nothing_working_and_keeps_the_whole_rec
     assert [event.recoverable for event in cancelled] == [True]
     desk.skryb.retry_last_recording()
     assert desk.typed.outputs == ["25 blocks"]
+
+
+@pytest.mark.parametrize("ending", ["Esc", "nothing in it", "the microphone does not close"])
+def test_a_recording_that_comes_to_nothing_stops_the_run_it_has_under_way(ending: str) -> None:
+    desk = Desk()
+    desk.engine.held = True
+    desk.skryb.on_hotkey_activated()
+    desk.microphone.hears(0.2, 15)
+    desk.microphone.hears(0.002, 2)
+    desk.engine.wait_for_calls(1)
+    if ending == "nothing in it":
+        desk.microphone.stop_recording = lambda tail=True: None
+    elif ending == "the microphone does not close":
+        desk.microphone.will_fail_stop(RuntimeError("The device is gone."))
+
+    desk.skryb.on_cancel() if ending == "Esc" else desk.skryb.on_hotkey_activated()
+
+    assert _work_ends_by_itself()
+    assert desk.typed.outputs == []
 
 
 def test_a_retry_reads_the_text_box_again_and_never_goes_by_what_a_stray_tap_left_behind() -> None:

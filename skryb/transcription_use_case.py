@@ -136,6 +136,7 @@ class RecordAndTranscribeUseCase:
         on_transcription_starting: Callable[[], None] = _no_prefetch,
         is_silent: Callable[[AudioSegment], bool] | None = None,
         into_password_box: Callable[[], bool] = lambda: False,
+        once_typed: Callable[[Callable[[], None]], None] = lambda action: action(),
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -158,7 +159,13 @@ class RecordAndTranscribeUseCase:
         # their way, so they ask.
         self._into_password_box = into_password_box
         self._stream_is_secret = False
-        self._action_lock = threading.Lock()
+        # Re-entrant, because a dispatcher may work a text out on the thread that ended its recording.
+        self._action_lock = threading.RLock()
+        # One for each text that is still to come, oldest first, and set once it is typed. Each waits for
+        # the one before it, so they land in the order they were spoken.
+        self._unwritten: list[threading.Event] = []
+        # Runs an action as soon as everything given to the output so far is typed.
+        self._once_typed = once_typed
         # A retry from history runs beside live dictation, and a meeting can
         # share the model; one model must never decode two recordings at once.
         self.engine_turns = engine_turns or EngineTurns()
@@ -229,10 +236,14 @@ class RecordAndTranscribeUseCase:
     def _is_dictating(self) -> bool:
         return self.is_recording() or self._state_machine.state is AppState.TRANSCRIBING
 
-    def paste_last(self) -> None:
-        """Deliver the last dictation's final text again, as output is set up now."""
+    def has_more_to_write(self) -> bool:
+        """Whether another text follows the one that is being typed right now."""
+        return self.is_recording() or len(self._unwritten) > 1
+
+    def paste_last(self, text: str = "") -> None:
+        """Deliver the last dictation's final text again, or the older *text*, as output is set up now."""
         self._dispatcher.dispatch(
-            lambda: self._repeat_last_dictation(self._last_dictation.paste),
+            lambda: self._repeat_last_dictation(lambda: self._last_dictation.paste(text)),
         )
 
     def copy_last(self) -> None:
@@ -286,34 +297,9 @@ class RecordAndTranscribeUseCase:
         self._event_bus.publish(RetryStartedEvent())
         requested_at = datetime.now(UTC)
         self._on_transcription_starting()
-        try:
-            result = self._transcribe(audio)
-        except Exception as exc:  # noqa: BLE001 - offered again beside the failure
-            self._report_unfinished_failure(audio, exc, requested_at)
-            return
-        trace = self._deliver_transcribed_text(result)
-        self._diagnostics.transcription_finished(
-            audio, result, requested_at, trace=trace,
-        )
-        self._say_if_empty(result, audio)
-        self._event_bus.publish(
-            TranscriptionCompletedEvent(
-                text=result.text,
-                transcription_seconds=result.transcription_seconds,
-            )
-        )
-
-    def _report_unfinished_failure(
-        self, audio: AudioSegment, error: Exception, requested_at: datetime,
-    ) -> None:
-        # No state change: a new dictation may already be under way.
-        _logger.error("Transcribing the kept recording failed: %s", error)
-        self._diagnostics.transcription_finished(audio, error, requested_at, trace=self._untyped())
-        self._event_bus.publish(
-            TranscriptionFailedEvent(
-                error=str(error), recoverable=self._keep_unfinished(audio),
-            )
-        )
+        with self._action_lock:
+            before, written = self._line_up()
+        self._do_transcription(audio, requested_at, None, before, written)
 
     def _transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         return self._read(self._prepare_audio(audio))
@@ -355,6 +341,8 @@ class RecordAndTranscribeUseCase:
                 self._engine.rest()
 
     def _wake_engine_if_idle(self) -> None:
+        if self._unwritten:
+            return  # an older text wakes it, and must not wait for this
         wake_after = self._wake_after_idle_seconds()
         if wake_after <= 0 or self._clock() - self._engine_used_at < wake_after:
             return
@@ -436,7 +424,7 @@ class RecordAndTranscribeUseCase:
                     lambda message: ErrorOccurredEvent(error=message),
                 )
                 return
-            self._state_machine.transition_to(AppState.IDLE)
+            self._settle()
             self._event_bus.publish(
                 RecordingCancelledEvent(recoverable=self._keep_unfinished(audio)),
             )
@@ -454,11 +442,11 @@ class RecordAndTranscribeUseCase:
                 return
             if self._opening is not None:
                 self._give_up_on_sound()
-            elif state in (AppState.IDLE, AppState.LOADING):
-                self._begin_capture()
             elif state == AppState.RECORDING:
                 self._end_capture()
-            # TRANSCRIBING is intentionally ignored; no action while engine is busy.
+            elif state in (AppState.IDLE, AppState.LOADING) or self._unwritten:
+                self._begin_capture()
+            # Ignored while live text works out its last words.
             opening = self._opening
         if opening is not None:
             live = self._streaming_active
@@ -661,6 +649,7 @@ class RecordAndTranscribeUseCase:
         ahead = WorkAhead(
             self._read, self._prepare_audio,
             only_at_pauses=getattr(self._engine, "works_ahead_only_at_pauses", False),
+            may_read=lambda: not self._unwritten,
         )
         self._recorder.start_recording(on_frame=ahead.feed)
         ahead.start()
@@ -838,26 +827,31 @@ class RecordAndTranscribeUseCase:
 
     def _stop_and_transcribe(self) -> None:
         requested_at = datetime.now(UTC)
-        ahead, self._ahead = self._ahead, None
+        ahead = self._ahead
         self._cancel_cap_timer()
         self._paused = False
         self._event_bus.publish(RecordingStoppingEvent())
-        self._on_transcription_starting()
+        if not self._unwritten:
+            self._on_transcription_starting()
         try:
             audio = self._close_microphone(ahead)
         except Exception as exc:
+            self._stop_working_ahead()
             self._report_error(
                 "Failed to stop recording",
                 exc,
                 lambda message: ErrorOccurredEvent(error=message),
             )
             return
+        before, written = self._line_up()
         self._state_machine.transition_to(AppState.TRANSCRIBING)
         self._event_bus.publish(RecordingStoppedEvent())
         if self._audio_is_skippable(audio):
-            self._state_machine.transition_to(AppState.IDLE)
+            self._stop_working_ahead()
+            self._end_text(written)
             self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio))
             return
+        self._ahead = None  # the text needs it from here on, so the next recording must not stop it
         if ahead is not None:
             audio = ahead.cut(audio)
         _logger.info(
@@ -871,8 +865,14 @@ class RecordAndTranscribeUseCase:
             )
         )
         self._dispatcher.dispatch(
-            lambda: self._do_transcription(audio, requested_at, ahead),
+            lambda: self._do_transcription(audio, requested_at, ahead, before, written),
         )
+
+    def _line_up(self) -> tuple[threading.Event | None, threading.Event]:
+        """The text to wait for, if one is still to come, and what to set once this one is typed."""
+        before, written = self._unwritten[-1] if self._unwritten else None, threading.Event()
+        self._unwritten.append(written)
+        return before, written
 
     def _estimate_seconds(self, audio_seconds: float) -> float | None:
         return self._diagnostics.estimate_transcription_seconds(audio_seconds)
@@ -899,23 +899,38 @@ class RecordAndTranscribeUseCase:
             return False
         return audio.duration_seconds < _ALWAYS_TRY_SECONDS or has_no_sound(audio)
 
-    def _do_transcription(self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None) -> None:
+    def _do_transcription(
+        self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None,
+        before: threading.Event | None, written: threading.Event,
+    ) -> None:
         try:
-            self._transcribe_and_publish(audio, requested_at, ahead)
+            result = self._transcribe_and_type(audio, requested_at, ahead, before)
         except Exception as exc:
+            _logger.error("Transcription failed: %s", exc)
             self._diagnostics.transcription_finished(
                 audio, exc, requested_at, trace=self._untyped(),
             )
-            recoverable = self._keep_unfinished(audio)
-            self._report_error(
-                "Transcription failed",
-                exc,
-                lambda message: TranscriptionFailedEvent(
-                    error=message, recoverable=recoverable,
-                ),
+            self._end_text(written, lambda: TranscriptionFailedEvent(
+                error=str(exc), recoverable=self._keep_unfinished(audio),
+            ))
+        else:
+            self._end_text(written)
+            self._say_if_empty(result, audio)
+            self._event_bus.publish(
+                TranscriptionCompletedEvent(
+                    text=result.text,
+                    transcription_seconds=result.transcription_seconds,
+                )
             )
+        finally:
+            written.set()
 
-    def _transcribe_and_publish(self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None) -> None:
+    def _transcribe_and_type(
+        self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None, before: threading.Event | None,
+    ) -> TranscriptionResult:
+        if before is not None:
+            before.wait()
+            self._on_transcription_starting()  # only now does the text box hold what this one follows
         result = self._transcribe(audio) if ahead is None else ahead.text()
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.
@@ -926,16 +941,31 @@ class RecordAndTranscribeUseCase:
             output_seconds=time.monotonic() - output_started,
             trace=trace,
         )
-        self._state_machine.transition_to(AppState.IDLE)
-        _logger.debug("post-transcribe: state -> IDLE")
-        self._say_if_empty(result, audio)
-        self._event_bus.publish(
-            TranscriptionCompletedEvent(
-                text=result.text,
-                transcription_seconds=result.transcription_seconds,
-            )
-        )
-        _logger.debug("post-transcribe: completion event published")
+        self._wait_until_typed()
+        return result
+
+    def _wait_until_typed(self) -> None:
+        typed = threading.Event()
+        self._once_typed(typed.set)
+        typed.wait()
+
+    def _end_text(self, written: threading.Event, failure: Callable[[], DomainEvent] | None = None) -> None:
+        with self._action_lock:
+            self._unwritten.remove(written)
+            self._settle(failure() if failure else None, recording=self._state_machine.state is AppState.RECORDING)
+
+    def _settle(self, failure: DomainEvent | None = None, *, recording: bool = False) -> None:
+        """A recording or a text is over: tell its *failure*, and show what still goes on.
+
+        That is a later *recording*, a text still to come, or nothing. Only then is Skryb in an error state.
+        """
+        state = AppState.RECORDING if recording else AppState.TRANSCRIBING if self._unwritten else AppState.IDLE
+        if failure is not None:
+            if state is AppState.IDLE:
+                self._state_machine.transition_to(AppState.ERROR)
+            self._event_bus.publish(failure)
+        if self._state_machine.state is not state:
+            self._state_machine.transition_to(state)
 
     def _deliver_transcribed_text(self, result: TranscriptionResult) -> DictationTrace | None:
         if result.is_empty:
@@ -983,6 +1013,4 @@ class RecordAndTranscribeUseCase:
         make_event: Callable[[str], DomainEvent],
     ) -> None:
         _logger.error("%s: %s", operation, error)
-        self._state_machine.transition_to(AppState.ERROR)
-        self._event_bus.publish(make_event(str(error)))
-        self._state_machine.transition_to(AppState.IDLE)
+        self._settle(make_event(str(error)))

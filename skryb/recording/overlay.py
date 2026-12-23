@@ -794,9 +794,11 @@ class RecordingOverlay:
         skin: Callable[[], PillSkin] = _default_skin,
         model_loading: Callable[[], bool] = _nothing_loads,
         wanted: Callable[[], bool] = _always,
+        more_to_come: Callable[[], bool] = lambda: False,
     ) -> None:
         self._root = root
         self._wanted = wanted
+        self._more_to_come = more_to_come
         self._event_bus = event_bus
         self._dispatcher = dispatcher
         self._level_provider = level_provider
@@ -941,7 +943,7 @@ class RecordingOverlay:
         self._start_loop()
 
     def _finish_on_paste(self) -> None:
-        if self._mode is Mode.TRANSCRIBING:
+        if self._mode is Mode.TRANSCRIBING and not self._more_to_come():
             self.hide()
 
     def _set_paused(self, paused: bool) -> None:

@@ -539,6 +539,19 @@ class TestWhileThePillIsUp:
         _left, top, _right, _bottom = setup.pill_box_on_screen()
         assert y < top < y + height
 
+    def test_one_that_comes_up_behind_the_pill_stays_until_that_has_gone_and_then_has_its_ten_seconds(self, setup) -> None:
+        setup.pill_up = True
+        setup.notice.show("Skryb couldn't turn that into text.", [("Try again", setup.action("retry"))], warning=True)
+        setup.root.run(60.0)
+        assert setup.notice.visible
+
+        setup.pill_up = False
+        setup.root.run(9.9)
+        assert setup.notice.opacity == pytest.approx(1.0, abs=0.02)
+        setup.root.run(1.0)
+
+        assert not setup.notice.visible
+
     def test_by_a_pill_at_the_top_of_the_screen_it_tucks_below_instead(self) -> None:
         setup = Setup(position=(0.5, 0.0))
         self._tucked(setup)

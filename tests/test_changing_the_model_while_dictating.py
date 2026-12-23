@@ -122,6 +122,24 @@ def test_it_also_waits_for_a_text_that_is_still_being_worked_out() -> None:
     assert desk.typed.outputs == ["Heard by the old model."]
 
 
+def test_cancelling_the_next_recording_does_not_let_it_in_before_the_older_text_is_typed() -> None:
+    desk = Desk()
+    desk.press()
+    desk.press()
+    older = desk.threads.pending.pop()
+    desk.press()
+    assert desk.microphone.is_recording()
+    desk.pick_the_new_model()
+
+    desk.skryb.on_cancel()
+    desk.threads.drain_next()
+
+    assert desk.new_model_waits()
+    older()
+    assert desk.new_model_is_in_use()
+    assert desk.typed.outputs == ["Heard by the old model."]
+
+
 def test_a_recording_that_is_cancelled_lets_it_in_too() -> None:
     desk = Desk()
     desk.press()

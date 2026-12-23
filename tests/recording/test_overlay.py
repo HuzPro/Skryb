@@ -173,6 +173,7 @@ class Harness:
         self.skin: PillSkin = DEFAULT_SKIN
         self.model_loading = False
         self.wanted = True
+        self.more_to_come = False
         self.overlay = RecordingOverlay(
             root=self.root,
             event_bus=self.bus,
@@ -190,6 +191,7 @@ class Harness:
             skin=lambda: self.skin,
             model_loading=lambda: self.model_loading,
             wanted=lambda: self.wanted,
+            more_to_come=lambda: self.more_to_come,
         )
 
     def _pressed(self) -> None:
@@ -524,6 +526,33 @@ class TestTranscribing:
         assert harness.overlay.visible is False
         assert harness.api.hidden == 1
         assert harness.root.pending is None
+
+    def test_stays_up_while_another_text_is_still_to_come_and_leaves_with_the_last_one(self):
+        harness = self._transcribing()
+        harness.more_to_come = True
+
+        harness.bus.publish(TextPastedEvent())
+        harness.root.run(1.0)
+
+        assert harness.overlay.mode is Mode.TRANSCRIBING
+        assert harness.api.hidden == 0
+        harness.more_to_come = False
+        harness.bus.publish(TextPastedEvent())
+        assert harness.overlay.mode is Mode.CLOSED
+
+    def test_the_next_recording_grows_out_of_it_and_goes_back_into_it_when_it_is_cancelled(self):
+        harness = self._transcribing()
+        harness.root.run(1.0)
+
+        harness.state("transcribing", "recording")
+        harness.root.run(1.0)
+        assert harness.overlay.mode is Mode.RECORDING
+        assert harness.overlay.frame.width == pytest.approx(target_size(Mode.RECORDING)[0], abs=1)
+        harness.state("recording", "transcribing")
+        harness.root.run(1.0)
+
+        assert harness.overlay.mode is Mode.TRANSCRIBING
+        assert (len(harness.api.shown_at), harness.api.hidden) == (1, 0)
 
     def test_the_transcription_ending_after_the_paste_changes_nothing(self):
         harness = self._transcribing()

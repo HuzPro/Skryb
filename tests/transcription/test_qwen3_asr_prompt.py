@@ -165,12 +165,13 @@ def test_english_dictation_still_gets_the_latin_question_mark_and_says_it_was_en
 
 
 class _GuessingQasr(_PromptedQasr):
-    """A qasr.dll that takes a guess: it writes one number per started second, or half of them once its call is stopped."""
+    """A qasr.dll that takes a guess: it writes one number per started second, or half of them if its call is stopped."""
 
     def __init__(self) -> None:
         super().__init__("read without a guess")
         self.seconds: list[int] = []
         self.guesses: list[list[int]] = []
+        self.is_stopped_halfway = False
 
     def qasr_transcribe_guess(  # noqa: PLR0913
         self, handle, samples, count, prefix, prefix_len, suffix, suffix_len, guess, guess_len, guess_cap, stop, buffer, size,  # noqa: ANN001
@@ -178,7 +179,8 @@ class _GuessingQasr(_PromptedQasr):
         tokens = list(range(-(-count // 16000)))
         self.seconds.append(len(tokens))
         self.guesses.append(guess[:guess_len._obj.value])
-        if stop._obj.value:
+        if self.is_stopped_halfway:
+            stop._obj.value = 1
             tokens = tokens[:len(tokens) // 2]
         guess[:len(tokens)] = tokens
         guess_len._obj.value = len(tokens)
@@ -211,11 +213,11 @@ def test_a_recording_read_again_is_checked_against_the_words_it_came_out_as_befo
 
 
 def test_stopping_a_stale_run_never_cuts_short_a_meeting_a_retry_or_the_next_recording(tmp_path: Path) -> None:
-    adapter, _ = _guessing(tmp_path)
-    stale = TextSoFar()
-    stale.drop.value = 1
+    adapter, lib = _guessing(tmp_path)
+    lib.is_stopped_halfway = True
 
-    assert adapter.transcribe_prompted(_speech(6), None, "en", stale).text == "0 1 2"
+    assert adapter.transcribe_prompted(_speech(6), None, "en", TextSoFar()).text == "0 1 2"
+    lib.is_stopped_halfway = False
     assert adapter.transcribe_prompted(_speech(6), None, "en").text == "read without a guess"
     assert adapter.transcribe_prompted(_speech(6), None, "en", TextSoFar()).text == "0 1 2 3 4 5"
 
@@ -224,12 +226,23 @@ def test_a_run_that_was_stopped_is_only_a_guess_and_the_recording_is_read_again(
     adapter, lib = _guessing(tmp_path)
     so_far = TextSoFar()
 
-    so_far.drop.value = 1
+    lib.is_stopped_halfway = True
     adapter.transcribe_prompted(_speech(6), None, "en", so_far)
+    lib.is_stopped_halfway = False
     so_far.drop.value = 0
 
     assert adapter.transcribe_prompted(_speech(6), None, "en", so_far).text == "0 1 2 3 4 5"
     assert lib.guesses[-1] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("seconds", [6, 70])
+def test_a_run_that_nobody_needs_any_more_does_not_keep_the_card_busy(seconds: int, tmp_path: Path) -> None:
+    adapter, lib = _guessing(tmp_path)
+    cancelled = TextSoFar()
+    cancelled.drop.value = 1
+
+    assert adapter.transcribe_prompted(_speech(seconds), None, "en", cancelled).is_empty
+    assert lib.seconds == []
 
 
 def test_a_long_recording_reads_its_finished_pieces_once_and_comes_out_as_if_read_in_one_go(tmp_path: Path) -> None:

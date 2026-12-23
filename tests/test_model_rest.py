@@ -220,6 +220,23 @@ def test_it_never_rests_while_somebody_records_or_has_paused() -> None:
     assert desk.model.takes_memory
 
 
+def test_it_never_rests_while_an_older_text_is_still_to_come_and_the_next_recording_was_cancelled() -> None:
+    desk = Desk()
+    desk.press()
+    desk.press()
+    older = desk.threads.pending.pop()
+    desk.press()
+    assert desk.microphone.is_recording()
+    desk.skryb.on_cancel()
+    desk.threads.drain_next()
+
+    desk.wait(2 * TEN_MINUTES)
+
+    assert desk.model.takes_memory
+    older()
+    assert desk.typed.outputs == [SAID]
+
+
 def test_it_never_rests_from_the_moment_of_the_press_on_however_long_the_microphone_takes_to_open() -> None:
     desk = Desk()
     desk.wait(TEN_MINUTES - 60)

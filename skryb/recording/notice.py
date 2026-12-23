@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Protocol
@@ -106,6 +107,7 @@ class Notice:
     changing its stacking, so the pill, shown after it, stays in front. A
     new notice replaces the one showing. Each fades away on its own: after
     ten seconds, or four once tucked, held for as long as it is pointed at.
+    One that comes up behind the pill has its ten once the pill has gone.
     Each one is drawn in the pill's ``skin`` of the moment it opens. While
     the PC is locked nobody would see one, so it waits for the unlock.
     """
@@ -210,7 +212,7 @@ class Notice:
         self._last_tick = now
         self._was_tucked = tucked
         self._behind = tucked
-        self._fade_at = now + (_TUCKED_SECONDS if tucked else _SHOW_SECONDS + extra_seconds)
+        self._fade_at = math.inf if tucked else now + _SHOW_SECONDS + extra_seconds
         self._raised_until = 0.0
         self._fading = False
         self._showing = True
@@ -311,6 +313,8 @@ class Notice:
         tucked = self._pill_showing()
         if tucked and not self._was_tucked:
             self._fade_at = min(self._fade_at, now + _TUCKED_SECONDS)
+        elif not tucked and self._fade_at == math.inf:
+            self._fade_at = now + _SHOW_SECONDS
         self._was_tucked = tucked
         hovered, pointed_at = self._pointer(tucked)
         if hovered != self._hovered:

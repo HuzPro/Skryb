@@ -18,7 +18,7 @@ _VALID_TRANSITIONS: dict[AppState, set[AppState]] = {
     AppState.LOADING: {AppState.IDLE, AppState.RECORDING, AppState.ERROR},
     AppState.IDLE: {AppState.RECORDING, AppState.ERROR},
     AppState.RECORDING: {AppState.TRANSCRIBING, AppState.IDLE, AppState.ERROR},
-    AppState.TRANSCRIBING: {AppState.IDLE, AppState.ERROR},
+    AppState.TRANSCRIBING: {AppState.RECORDING, AppState.IDLE, AppState.ERROR},
     AppState.ERROR: {AppState.IDLE},
 }
 

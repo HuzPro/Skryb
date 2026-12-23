@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from tests.fakes import (
+    DeferredActionDispatcher,
     FakeAudioRecorder,
     FakeTextOutputHandler,
     FakeTranscriptionEngine,
@@ -83,7 +84,7 @@ def _in_the_background(swap, engine) -> threading.Thread:
     return thread
 
 
-def _make(controller, streaming: bool = True, into_password_box=lambda: False):
+def _make(controller, streaming: bool = True, into_password_box=lambda: False, dispatcher=None):
     bus = RecordingEventBus()
     state_machine = AppStateMachine(bus)
     if state_machine.state is not AppState.IDLE:
@@ -96,7 +97,7 @@ def _make(controller, streaming: bool = True, into_password_box=lambda: False):
         output=FakeTextOutputHandler(),
         state_machine=state_machine,
         event_bus=bus,
-        action_dispatcher=InlineActionDispatcher(),
+        action_dispatcher=dispatcher or InlineActionDispatcher(),
         diagnostics=MagicMock(spec=SessionDiagnostics),
         streaming_controller=controller,
         is_streaming_mode=lambda: streaming,
@@ -132,6 +133,22 @@ class TestStreamingRouting:
         assert state_machine.state is AppState.IDLE
         assert batch.transcribe_calls == []
         assert len(stops) == 1
+
+    def test_a_press_while_live_text_works_out_its_last_words_starts_nothing(self):
+        controller, threads = _StubController(), DeferredActionDispatcher()
+        use_case, recorder, _batch, state_machine, _bus = _make(controller, dispatcher=threads)
+        for _press in range(2):
+            use_case.on_hotkey_activated()
+            threads.drain_next()
+        last_words = threads.pending.pop()
+
+        use_case.on_hotkey_activated()
+        threads.drain_next()
+
+        assert (controller.start_calls, recorder.start_calls) == (1, 0)
+        assert state_machine.state is AppState.TRANSCRIBING
+        last_words()
+        assert state_machine.state is AppState.IDLE
 
     def test_should_stop_streaming_on_deactivate(self):
         controller = _StubController()

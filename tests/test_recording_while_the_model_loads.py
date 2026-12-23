@@ -116,6 +116,26 @@ def test_what_was_said_before_the_model_was_there_waits_for_it_and_is_typed() ->
     assert desk.state.state is AppState.IDLE
 
 
+def test_everything_said_before_the_model_was_there_is_typed_in_the_order_it_was_said() -> None:
+    desk = StartingUp()
+    texts = []
+    for seconds in (2, 5, 3):
+        desk.dictate(_sound(seconds))
+        texts.append(threading.Thread(target=desk.threads.pending.pop(), daemon=True))
+        texts[-1].start()
+    assert desk.typed.outputs == []
+    model = FakeTranscriptionEngine()
+    model.transcribe = lambda audio: TranscriptionResult(f"{audio.duration_seconds:.0f} seconds", "en", 1.0, 0.1)
+
+    desk.skryb.set_engine(model)
+    desk.state.end_loading()
+    for text in texts:
+        text.join(timeout=10)
+
+    assert desk.typed.outputs == ["2 seconds", "5 seconds", "3 seconds"]
+    assert desk.state.state is AppState.IDLE
+
+
 def test_a_model_that_arrives_in_the_middle_of_a_recording_leaves_it_alone_and_reads_it_afterwards() -> None:
     desk = StartingUp()
     desk.microphone.will_return(_sound(6.0))

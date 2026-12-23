@@ -42,8 +42,8 @@ class Setup:
             self.notice,
             self.scheduled.append,
             retry=lambda: self.calls.append("retry"),
-            paste_again=lambda: self.calls.append("paste"),
-            always_paste_in=lambda process: self.calls.append(f"always paste in {process}"),
+            paste_again=lambda text: self.calls.append(f"paste {text}"),
+            always_paste_in=lambda process, text: self.calls.append(f"always paste in {process}, now {text}"),
             open_history=lambda: self.calls.append("history"),
         )
 
@@ -89,7 +89,7 @@ def test_text_that_was_not_pasted_says_where_it_is_and_can_be_pasted_again(
 
     assert setup.notice.shown[0][0] == message
     assert setup.notice.labels() == [button]
-    assert setup.calls == ["paste"]
+    assert setup.calls == ["paste Hi — ✓"]
 
 
 def test_an_app_that_shows_no_text_box_can_be_pasted_into_from_now_on() -> None:
@@ -99,7 +99,7 @@ def test_an_app_that_shows_no_text_box_can_be_pasted_into_from_now_on() -> None:
     setup.notice.press("Always paste here")
 
     assert setup.notice.labels() == ["Paste again", "Always paste here"]
-    assert setup.calls == ["always paste in terminal.exe"]
+    assert setup.calls == ["always paste in terminal.exe, now Hi — ✓"]
 
 
 @pytest.mark.parametrize(("reason", "process"), [

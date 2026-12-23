@@ -427,7 +427,7 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         so_far: TextSoFar | None = None,
     ) -> TranscriptionResult:
         pieces = _split_long_audio(samples)
-        if len(pieces) == 1:
+        if len(pieces) == 1 and not (so_far is not None and so_far.drop.value):
             return read(pieces[0], 0)
         started_at = time.perf_counter()
         parts: list[str] = []

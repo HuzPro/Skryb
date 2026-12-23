@@ -95,15 +95,16 @@ class WorkAhead:
     """Reads one recording with *transcribe* whenever the speaker pauses, and at least every *longest* seconds.
 
     *only_at_pauses* is for an engine that gains nothing from an unfinished text: it reads nothing in between, and stops
-    as soon as the speaker goes on.
+    as soon as the speaker goes on. It reads nothing at all until *may_read*, while an older dictation needs the engine.
     """
 
     def __init__(
         self, transcribe: "Callable[[AudioSegment, TextSoFar], TranscriptionResult]",
         prepare: Callable[[AudioSegment], AudioSegment] = _as_recorded,
         longest: float = 1.5, pause: float = 0.128, tail: float = 0.15, only_at_pauses: bool = False,
+        may_read: Callable[[], bool] = lambda: True,
     ) -> None:
-        self._transcribe = transcribe
+        self._transcribe, self._may_read = transcribe, may_read
         self._audio = _Heard(prepare)
         self._longest, self._pause = int(longest * _SAMPLE_RATE), int(pause * _SAMPLE_RATE)
         self._tail, self._only_at_pauses = tail, only_at_pauses
@@ -192,6 +193,8 @@ class WorkAhead:
         return min(self._heard, self._sound + self._pause)
 
     def _is_due(self) -> bool:
+        if not self._may_read():
+            return False
         if self._is_quiet():
             return self._read != self._quiet_end()
         return not self._only_at_pauses and self._heard - self._read >= self._longest

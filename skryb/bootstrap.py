@@ -1687,6 +1687,7 @@ def build_app(
         on_transcription_starting=caret_prefetcher.start,
         is_silent=is_silent_or_accidental_tap,
         into_password_box=_into_password_box,
+        once_typed=gui_dispatcher.dispatch,
     )
 
     def toggle_meeting_from_shortcut() -> None:
@@ -1715,6 +1716,7 @@ def build_app(
         skin=functools.partial(load_pill_skin, config),
         wanted=lambda: preferences().show_pill,
         model_loading=state_machine.is_loading,
+        more_to_come=record_and_transcribe_use_case.has_more_to_write,
     )
 
     active_engine_provider = _make_active_engine_provider(
@@ -1920,10 +1922,10 @@ def build_app(
     )
     event_bus.subscribe(SessionChangedEvent, functools.partial(_hold_notices_while_locked, notice))
 
-    def always_paste_in(process: str) -> None:
+    def always_paste_in(process: str, text: str) -> None:
         _always_paste_in(config, process)
         api.publish_settings()
-        record_and_transcribe_use_case.paste_last()
+        record_and_transcribe_use_case.paste_last(text)
 
     RecoveryNotices(
         event_bus,
