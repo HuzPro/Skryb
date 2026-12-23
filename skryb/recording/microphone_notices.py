@@ -7,6 +7,7 @@ from skryb.core.events import (
     MicrophoneLateEvent,
     RecordingCancelledEvent,
     RecordingStartedEvent,
+    RetryStartedEvent,
     TranscriptionEmptyEvent,
 )
 from skryb.recording.input_devices import short_microphone_name
@@ -55,6 +56,7 @@ class MicrophoneNotices:
         event_bus.subscribe(MicrophoneFailedEvent, self._on_failed)
         event_bus.subscribe(RecordingStartedEvent, self._on_wait_over)
         event_bus.subscribe(RecordingCancelledEvent, self._on_wait_over)
+        event_bus.subscribe(RetryStartedEvent, self._on_wait_over)
         event_bus.subscribe(TranscriptionEmptyEvent, self._on_no_words)
 
     def _on_late(self, _event: DomainEvent) -> None:

@@ -168,6 +168,16 @@ class TestTellingThatNoWordsWereHeard:
         desk.record(seconds=3.0, loudness=0.2)
         assert desk.notice.message == "Skryb didn't hear any words from Büro 🎙 Mono."
 
+    def test_a_second_try_after_the_microphone_stopped_is_not_blamed_on_the_microphone_again(self) -> None:
+        desk = Desk()
+        desk.recorder.will_return(_sound(6.0, loudness=0.2))
+        desk.use_case.on_hotkey_activated()
+        desk.bus.publish(MicrophoneStoppedEvent())
+
+        desk.notice.press("Try again")
+
+        assert desk.notice.message == "Skryb didn't hear any words from Büro 🎙 Mono."
+
     def test_words_that_were_heard_bring_no_notice(self) -> None:
         desk = Desk()
         desk.model_hears("Bin gleich da ✓")
