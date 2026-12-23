@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from skryb.core.events import SessionChange
 from skryb.core.exceptions import HotkeyError, OutputError
 from skryb.hotkeys import keys
 from skryb.hotkeys import win32_keyboard_hook as wkh
@@ -423,6 +424,53 @@ class TestWin32HookAdapterPause:
         assert paused == [False, False]
         assert resumed == [True, True]
         assert calls.log == ["dictate on"]
+
+
+class TestLeavingThePcAndComingBack:
+    """Keys go in the way the hooks hand them over, so the hooks know which ones are down."""
+
+    _CTRL_ALT_M = (keys.VK_LCONTROL, keys.VK_LMENU, _M)
+
+    @pytest.mark.parametrize("change", [SessionChange.LOCKED, SessionChange.ASLEEP])
+    def test_a_shortcut_held_as_the_pc_locks_or_sleeps_counts_as_let_go_and_works_on_the_first_press_afterwards(
+        self, change,
+    ):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl+alt+m", BindingMode.HOLD))
+        for vk in self._CTRL_ALT_M:
+            adapter._hook._hand_over(True, vk)
+
+        adapter.session_changed(change)
+        for vk in self._CTRL_ALT_M:
+            adapter._hook._hand_over(True, vk)
+
+        assert calls.log == ["dictate on", "dictate off", "dictate on"]
+
+    def test_a_mouse_button_held_as_the_pc_locks_counts_as_let_go(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("mouse4", BindingMode.HOLD))
+        adapter._mouse_hook._hand_over(True, keys.VK_XBUTTON1)
+
+        adapter.session_changed(SessionChange.LOCKED)
+
+        assert calls.log == ["dictate on", "dictate off"]
+
+    @pytest.mark.parametrize("change", [SessionChange.UNLOCKED, SessionChange.AWAKE])
+    def test_unlocking_or_waking_asks_for_fresh_hooks_and_leaves_a_shortcut_already_held_alone(self, change):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl+alt+m", BindingMode.HOLD))
+        for vk in self._CTRL_ALT_M:
+            adapter._hook._hand_over(True, vk)
+
+        adapter.session_changed(change)
+
+        assert calls.log == ["dictate on"]
+        assert adapter._hook._watch.fresh_hook_wanted
+        assert adapter._mouse_hook._watch.fresh_hook_wanted
+
+    @pytest.mark.parametrize("change", SessionChange)
+    def test_it_works_without_a_mouse_shortcut(self, change):
+        Win32HookAdapter([]).session_changed(change)
 
 
 class TestWin32HookAdapterLifecycle:

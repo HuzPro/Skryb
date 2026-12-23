@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from skryb.core.events import SessionChange
 from skryb.core.state_machine import AppState
 from skryb.tray import win32_tray_adapter as mod
 from skryb.tray.win32_tray_adapter import (
@@ -297,6 +298,80 @@ class TestDeviceChanges:
         assert changes == []
         assert dispatcher.actions == []
         user32.DefWindowProcW.assert_called_once_with(0, 0x0219, 0x8000, 1234)
+
+
+class TestLockUnlockSleepAndWake:
+    _SESSION = 0x02B1
+    _POWER = 0x0218
+
+    @pytest.fixture
+    def windows(self, monkeypatch) -> MagicMock:
+        windows = MagicMock()
+        monkeypatch.setattr(mod, "_user32", windows)
+        monkeypatch.setattr(mod, "_wtsapi32", windows)
+        return windows
+
+    def _backend(
+        self, changes: list[SessionChange], dispatcher: RecordingDispatcher,
+    ) -> mod.Win32TrayBackend:
+        backend = mod.Win32TrayBackend.__new__(mod.Win32TrayBackend)
+        backend._hwnd = 77
+        backend._on_devices_changed = None
+        backend._on_session_change = changes.append
+        backend._dispatcher = dispatcher
+        return backend
+
+    def test_each_is_passed_on_at_the_next_gui_drain_not_inside_the_window_procedure(self, windows):
+        changes: list[SessionChange] = []
+        dispatcher = RecordingDispatcher()
+        backend = self._backend(changes, dispatcher)
+
+        for message, w_param in [
+            (self._SESSION, 7), (self._POWER, 4), (self._POWER, 0x12), (self._SESSION, 8),
+        ]:
+            backend._window_proc(77, message, w_param, 1)
+
+        assert changes == []
+        for action in dispatcher.actions:
+            action()
+        assert changes == [
+            SessionChange.LOCKED, SessionChange.ASLEEP, SessionChange.AWAKE, SessionChange.UNLOCKED,
+        ]
+
+    @pytest.mark.parametrize(("message", "w_param"), [
+        (_SESSION, 1),  # this user is at the screen again
+        (_SESSION, 5),  # somebody signed in
+        (_POWER, 0x7),  # somebody woke the PC, always after 0x12
+        (_POWER, 0xA),  # it runs on battery now
+        (_POWER, 0x8013),  # a power setting changed
+        (0x0219, 7),
+        (0x0100, 4),
+    ])
+    def test_other_messages_are_left_to_windows(self, windows, message, w_param):
+        dispatcher = RecordingDispatcher()
+
+        self._backend([], dispatcher)._window_proc(77, message, w_param, 0)
+
+        assert dispatcher.actions == []
+        windows.DefWindowProcW.assert_called_once_with(77, message, w_param, 0)
+
+    def test_the_tray_window_asks_windows_to_be_told(self, windows, app_caplog):
+        self._backend([], RecordingDispatcher())._ask_for_session_changes()
+
+        windows.WTSRegisterSessionNotification.assert_called_once_with(77, 0)
+        windows.RegisterSuspendResumeNotification.assert_called_once_with(77, 0)
+        assert app_caplog.messages == []
+
+    def test_the_log_says_so_when_windows_refuses(self, windows, app_caplog):
+        windows.WTSRegisterSessionNotification.return_value = 0
+        windows.RegisterSuspendResumeNotification.return_value = None
+
+        self._backend([], RecordingDispatcher())._ask_for_session_changes()
+
+        assert app_caplog.messages == [
+            "Windows won't tell Skryb when the PC is locked.",
+            "Windows won't tell Skryb when the PC sleeps.",
+        ]
 
 
 class TestMicrophoneMenu:

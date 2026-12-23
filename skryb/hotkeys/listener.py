@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 
+from skryb.core.events import SessionChange
+
 
 class HotkeyListener(ABC):
 
@@ -18,3 +20,7 @@ class HotkeyListener(ABC):
     @abstractmethod
     def resume(self) -> None:
         pass
+
+    @abstractmethod
+    def session_changed(self, change: SessionChange) -> None:
+        """The PC was locked, unlocked, put to sleep or woken."""

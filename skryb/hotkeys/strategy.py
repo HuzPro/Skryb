@@ -37,7 +37,8 @@ class ComboMatcher:
     ponytail: a foreign modifier held first doesn't count, so of Ctrl+Shift+M
     and Ctrl+Alt+Shift+M both fire when Alt goes down first. Telling them
     apart needs every held modifier tracked, and Windows asked which are
-    really down, because a key let go on the lock screen is never seen.
+    really down, because a key let go over an administrator window is never
+    seen.
     """
 
     def __init__(self, keys: tuple[HotkeyKey, ...]) -> None:

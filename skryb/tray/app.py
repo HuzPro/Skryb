@@ -15,6 +15,7 @@ from skryb.core.events import (
     NoLastDictationEvent,
     RecordingCappedEvent,
     RetryStartedEvent,
+    SessionChangedEvent,
     StateChangedEvent,
     TranscriptionFailedEvent,
     UndoUnavailableEvent,
@@ -162,6 +163,7 @@ class SystemTrayApp:
             UndoUnavailableEvent, self._handle_undo_unavailable,
         )
         self._event_bus.subscribe(RetryStartedEvent, self._handle_retry_started)
+        self._event_bus.subscribe(SessionChangedEvent, self._handle_session_changed)
 
     def run(self) -> None:
         self._icon = self._tray_factory(
@@ -377,6 +379,9 @@ class SystemTrayApp:
             return
         state = self._state_machine.state
         self._icon.update_state(state, _STATE_LABELS.get(state, "Unknown"))
+
+    def _handle_session_changed(self, event: SessionChangedEvent) -> None:
+        self._hotkey_listener.session_changed(event.change)
 
     def _handle_engine_load_failed(self, event: EngineLoadFailedEvent) -> None:
         message = f"The model didn't load. {event.error}"

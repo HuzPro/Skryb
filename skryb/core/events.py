@@ -1,5 +1,6 @@
 import time
 from dataclasses import dataclass, field
+from enum import Enum
 
 
 @dataclass(frozen=True)
@@ -222,3 +223,17 @@ class UndoUnavailableEvent(DomainEvent):
 @dataclass(frozen=True)
 class RetryStartedEvent(DomainEvent):
     """A cancelled or failed recording is being transcribed again."""
+
+
+class SessionChange(Enum):
+    LOCKED = "locked"
+    UNLOCKED = "unlocked"
+    ASLEEP = "asleep"
+    AWAKE = "awake"
+
+
+@dataclass(frozen=True)
+class SessionChangedEvent(DomainEvent):
+    """The PC was locked, unlocked, put to sleep or woken; it can wake up locked. Published on the GUI thread."""
+
+    change: SessionChange = SessionChange.UNLOCKED

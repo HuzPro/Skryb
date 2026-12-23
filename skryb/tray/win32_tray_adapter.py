@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as _wt
+import functools
 import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Protocol
 
+from skryb.core.events import SessionChange
 from skryb.core.state_machine import AppState
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.tray.duration_format import format_duration
@@ -23,6 +25,7 @@ _dwmapi = ctypes.windll.dwmapi
 _gdi32 = ctypes.windll.gdi32
 _shell32 = ctypes.windll.shell32
 _kernel32 = ctypes.windll.kernel32
+_wtsapi32 = ctypes.windll.wtsapi32
 
 _TITLE_PREFIX = "Skryb - "
 _ELAPSED_REFRESH_INTERVAL_MS = 1000
@@ -45,6 +48,17 @@ _WM_CONTEXTMENU = 0x007B
 _WM_LBUTTONDBLCLK = 0x0203
 _WM_DEVICECHANGE = 0x0219
 _DBT_DEVNODES_CHANGED = 0x0007
+_WM_POWERBROADCAST = 0x0218
+_WM_WTSSESSION_CHANGE = 0x02B1
+_SESSION_CHANGES = {
+    (_WM_WTSSESSION_CHANGE, 0x7): SessionChange.LOCKED,
+    (_WM_WTSSESSION_CHANGE, 0x8): SessionChange.UNLOCKED,
+    (_WM_POWERBROADCAST, 0x4): SessionChange.ASLEEP,
+    # At every wake, before Windows knows whether somebody is there.
+    (_WM_POWERBROADCAST, 0x12): SessionChange.AWAKE,
+}
+_NOTIFY_FOR_THIS_SESSION = 0
+_DEVICE_NOTIFY_WINDOW_HANDLE = 0
 _WS_EX_TOOLWINDOW = 0x80
 _MF_STRING = 0x0
 _MF_SEPARATOR = 0x800
@@ -233,6 +247,10 @@ _shell32.Shell_NotifyIconW.argtypes = [
     _wt.DWORD, ctypes.POINTER(_NOTIFYICONDATAW),
 ]
 _shell32.Shell_NotifyIconW.restype = _wt.BOOL
+_wtsapi32.WTSRegisterSessionNotification.argtypes = [_wt.HWND, _wt.DWORD]
+_wtsapi32.WTSRegisterSessionNotification.restype = _wt.BOOL
+_user32.RegisterSuspendResumeNotification.argtypes = [_wt.HANDLE, _wt.DWORD]
+_user32.RegisterSuspendResumeNotification.restype = _wt.HANDLE
 
 
 def _run_in_background(work: Callable[[], None]) -> None:
@@ -373,6 +391,7 @@ class Win32TrayBackend:
     """
 
     _failure_logged = False
+    _on_session_change: Callable[[SessionChange], None] | None = None
     # No update item until the release updater offers one.
     _update_offer: Callable[[], str] | None = None
     _on_update_clicked: Callable[[], None] | None = None
@@ -394,6 +413,7 @@ class Win32TrayBackend:
         on_copy_last_clicked: Callable[[], None] | None = None,
         *,
         dispatcher: GuiThreadDispatcher,
+        on_session_change: Callable[[SessionChange], None] | None = None,
         update_offer: Callable[[], str] | None = None,
         on_update_clicked: Callable[[], None] | None = None,
         meeting_recording: Callable[[], bool] | None = None,
@@ -401,6 +421,7 @@ class Win32TrayBackend:
         on_meetings_clicked: Callable[[], None] | None = None,
     ) -> None:
         self._dispatcher = dispatcher
+        self._on_session_change = on_session_change
         self._update_offer = update_offer
         self._on_update_clicked = on_update_clicked
         self._meeting_recording = meeting_recording
@@ -419,6 +440,7 @@ class Win32TrayBackend:
         self._added = False
         self._wndproc = _WNDPROC(self._window_proc)  # pinned: GC would crash us
         self._hwnd = self._create_tray_window()
+        self._ask_for_session_changes()
         self._nid = self._build_nid()
 
     def _create_tray_window(self) -> int:
@@ -434,6 +456,13 @@ class Win32TrayBackend:
         if not hwnd:
             raise OSError("CreateWindowExW failed for the tray window.")
         return hwnd
+
+    def _ask_for_session_changes(self) -> None:
+        if not _wtsapi32.WTSRegisterSessionNotification(self._hwnd, _NOTIFY_FOR_THIS_SESSION):
+            _logger.warning("Windows won't tell Skryb when the PC is locked.")
+        # Every window hears of an ordinary sleep; a PC with Modern Standby only tells those that ask.
+        if not _user32.RegisterSuspendResumeNotification(self._hwnd, _DEVICE_NOTIFY_WINDOW_HANDLE):
+            _logger.warning("Windows won't tell Skryb when the PC sleeps.")
 
     def _build_nid(self) -> _NOTIFYICONDATAW:
         nid = _NOTIFYICONDATAW()
@@ -507,6 +536,10 @@ class Win32TrayBackend:
             and self._on_devices_changed is not None
         ):
             self._dispatcher.dispatch(self._on_devices_changed)
+        change = _SESSION_CHANGES.get((msg, wparam))
+        if change is not None and self._on_session_change is not None:
+            _logger.info("The PC is %s.", change.value)
+            self._dispatcher.dispatch(functools.partial(self._on_session_change, change))
         return False
 
     def _log_first_failure(self) -> None:
@@ -664,6 +697,7 @@ class Win32TrayAdapter:
         list_microphones: MicrophoneLister | None = None,
         on_microphone_chosen: Callable[[str], None] | None = None,
         on_devices_changed: Callable[[], None] | None = None,
+        on_session_change: Callable[[SessionChange], None] | None = None,
         on_paste_last_clicked: Callable[[], None] | None = None,
         on_copy_last_clicked: Callable[[], None] | None = None,
         update_offer: Callable[[], str] | None = None,
@@ -690,6 +724,7 @@ class Win32TrayAdapter:
             on_devices_changed,
             on_paste_last_clicked, on_copy_last_clicked,
             dispatcher=dispatcher,
+            on_session_change=on_session_change,
             update_offer=update_offer,
             on_update_clicked=on_update_clicked,
             meeting_recording=meeting_recording,
@@ -832,6 +867,7 @@ def build_win32_tray_adapter(
     list_microphones: MicrophoneLister | None = None,
     on_microphone_chosen: Callable[[str], None] | None = None,
     on_devices_changed: Callable[[], None] | None = None,
+    on_session_change: Callable[[SessionChange], None] | None = None,
     on_paste_last_clicked: Callable[[], None] | None = None,
     on_copy_last_clicked: Callable[[], None] | None = None,
     update_offer: Callable[[], str] | None = None,
@@ -858,6 +894,7 @@ def build_win32_tray_adapter(
         list_microphones=list_microphones,
         on_microphone_chosen=on_microphone_chosen,
         on_devices_changed=on_devices_changed,
+        on_session_change=on_session_change,
         on_paste_last_clicked=on_paste_last_clicked,
         on_copy_last_clicked=on_copy_last_clicked,
         update_offer=update_offer,

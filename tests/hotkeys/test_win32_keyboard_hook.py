@@ -1,4 +1,5 @@
 import ctypes
+import itertools
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +18,10 @@ def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0):
     )
     return info, ctypes.addressof(info)
 
+
+_CTRL = 0xA2
+_M = 0x4D
+_X = 0x58
 
 _LLKHF_LOWER_IL_INJECTED = 0x02
 _LLKHF_INJECTED = 0x10
@@ -207,6 +212,192 @@ class TestWin32KeyboardHookLifecycle:
 
         assert hook._thread is None
         mock_user32.GetMessageW.assert_not_called()
+
+
+class FakeWindows:
+    """The part of user32 a keyboard hook sees: keys go to the hooks first, then into Windows' own notes."""
+
+    def __init__(self) -> None:
+        self.hooks: dict[int, object] = {}
+        self.notes: dict[int, int] = {}
+        self.window_in_front = 700
+        self.administrator_in_front = False
+        self.refuses_hooks = False
+        self._handles = iter(range(100, 10_000))
+
+    def key(self, vk: int, *, down: bool) -> None:
+        _info, lparam = _lparam(vk)
+        for proc in list(self.hooks.values()):
+            if proc(wkh._HC_ACTION, wkh._WM_KEYDOWN if down else wkh._WM_KEYUP, lparam) == wkh._SUPPRESS:
+                return
+        pressed_since = self.notes.get(vk, 0) & 1
+        self.notes[vk] = -0x7FFF if down else pressed_since
+
+    def SetWindowsHookExW(self, _kind, proc, _module, _thread):  # noqa: N802 (Win32 name)
+        if self.refuses_hooks:
+            return 0
+        handle = next(self._handles)
+        self.hooks[handle] = proc
+        return handle
+
+    def UnhookWindowsHookEx(self, handle):  # noqa: N802
+        return self.hooks.pop(handle, None) is not None
+
+    def CallNextHookEx(self, *_args):  # noqa: N802
+        return 0
+
+    def GetAsyncKeyState(self, vk):  # noqa: N802
+        state = self.notes.get(vk, 0)
+        self.notes[vk] = state & ~1
+        return state
+
+    def GetForegroundWindow(self):  # noqa: N802
+        return self.window_in_front
+
+    def RegisterWindowMessageW(self, _name):  # noqa: N802
+        return 0xC0DE
+
+    def PostMessageW(self, *_args):  # noqa: N802
+        return not self.administrator_in_front
+
+
+class TestAHookThatWindowsStoppedCalling:
+    @pytest.fixture
+    def windows(self, monkeypatch) -> FakeWindows:
+        windows = FakeWindows()
+        monkeypatch.setattr(wkh, "_user32", windows)
+        monkeypatch.setattr(wkh, "_times_put_back", itertools.count(1))
+        return windows
+
+    @pytest.fixture
+    def heard(self) -> list[tuple[bool, int]]:
+        return []
+
+    @pytest.fixture
+    def hook(self, windows, heard) -> Win32KeyboardHook:
+        hook = Win32KeyboardHook(lambda *key: heard.append(key) or False)
+        hook._install_hook()
+        hook._look()
+        return hook
+
+    def test_it_comes_back_after_the_first_key_it_missed(self, windows, hook, heard, app_caplog):
+        windows.hooks.clear()
+        windows.key(_X, down=True)
+        windows.key(_X, down=False)
+        hook._look()
+
+        windows.key(_M, down=True)
+
+        assert heard == [(True, _M)]
+        assert len(windows.hooks) == 1
+        assert app_caplog.messages == [
+            "Put the keyboard hook back after missed input (1 so far). "
+            "Dropped by Windows: yes. Administrator window in front: no.",
+        ]
+
+    def test_each_time_is_counted_with_what_was_wrong_and_what_was_in_front(self, windows, hook, app_caplog):
+        windows.administrator_in_front = True
+        for _ in range(3):
+            hook.put_back()
+            hook._look()
+
+        assert app_caplog.messages == [
+            f"Put the keyboard hook back after a lock or sleep ({count} so far). "
+            "Dropped by Windows: no. Administrator window in front: yes."
+            for count in (1, 2, 3)
+        ]
+
+    def test_a_shortcut_held_meanwhile_stays_held_and_is_heard_coming_up_once(self, windows, hook, heard):
+        windows.key(_CTRL, down=True)
+        hook._look()
+        hook._look()
+        windows.hooks.clear()
+        windows.key(_M, down=True)
+        hook._look()
+        windows.key(_M, down=False)
+        windows.key(_CTRL, down=False)
+
+        assert heard == [(True, _CTRL), (False, _M), (False, _CTRL)]
+
+    def test_a_key_let_go_unheard_counts_as_let_go(self, windows, hook, heard):
+        windows.key(_CTRL, down=True)
+        windows.key(_M, down=True)
+        hook._look()
+        windows.hooks.clear()
+        windows.key(_M, down=False)
+        windows.key(_CTRL, down=False)
+        hook._look()
+        windows.key(_X, down=True)
+        hook._look()
+
+        assert sorted(heard[2:]) == [(False, _M), (False, _CTRL)]
+
+    def test_after_an_unlock_it_waits_for_a_held_shortcut_that_windows_was_never_shown(self, windows):
+        """A key that completes a shortcut is swallowed, so only the hook knows it is down."""
+        hook = Win32KeyboardHook(lambda _is_down, vk: vk == _M)
+        hook._install_hook()
+        installed = dict(windows.hooks)
+        windows.key(_M, down=True)
+        hook.put_back()
+        for _ in range(10):
+            hook._look()
+        assert windows.hooks == installed
+
+        windows.key(_M, down=False)
+        for _ in range(3):
+            hook._look()
+
+        assert windows.hooks != installed
+
+    def test_nothing_changes_while_the_lock_screen_is_up(self, windows, hook):
+        installed = dict(windows.hooks)
+        windows.window_in_front = 0
+        hook.put_back()
+        for _ in range(3600):
+            hook._look()
+
+        assert windows.hooks == installed
+
+    def test_a_new_hook_that_windows_refuses_leaves_the_old_one_and_is_tried_again(
+        self, windows, hook, heard, app_caplog,
+    ):
+        installed = dict(windows.hooks)
+        windows.refuses_hooks = True
+        hook.put_back()
+        hook._look()
+        assert windows.hooks == installed
+        assert "Putting the keyboard hook back failed" in app_caplog.text
+
+        windows.refuses_hooks = False
+        hook.put_back()
+        hook._look()
+        windows.key(_M, down=True)
+
+        assert windows.hooks != installed
+        assert heard == [(True, _M)]
+
+    @patch.object(wkh, "_kernel32")
+    @patch.object(wkh, "_user32")
+    def test_the_thread_that_waits_for_keys_looks_every_second(self, mock_user32, mock_kernel32):
+        messages = [wkh._WM_TIMER, wkh._WM_KEYDOWN, wkh._WM_TIMER]
+
+        def next_message(message, *_filter) -> int:
+            if not messages:
+                return 0
+            message._obj.message = messages.pop()
+            return 1
+
+        mock_user32.GetMessageW.side_effect = next_message
+        mock_kernel32.GetCurrentThreadId.return_value = 99
+        hook = Win32KeyboardHook(MagicMock())
+        looks = []
+        hook._look = lambda: looks.append("look")
+
+        hook.start()
+        hook.stop()
+
+        mock_user32.SetTimer.assert_called_once_with(None, 0, 1000, None)
+        assert looks == ["look"] * 2
 
 
 @pytest.fixture

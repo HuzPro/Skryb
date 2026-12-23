@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+from skryb.core.events import SessionChange
 from skryb.hotkeys.listener import HotkeyListener
 
 
@@ -11,6 +12,7 @@ class FakeHotkeyListener(HotkeyListener):
         self.stop_calls: int = 0
         self.pause_calls: int = 0
         self.resume_calls: int = 0
+        self.session_changes: list[SessionChange] = []
 
     def start(self) -> None:
         self.start_calls += 1
@@ -23,6 +25,9 @@ class FakeHotkeyListener(HotkeyListener):
 
     def resume(self) -> None:
         self.resume_calls += 1
+
+    def session_changed(self, change: SessionChange) -> None:
+        self.session_changes.append(change)
 
 
 class FakeClock:

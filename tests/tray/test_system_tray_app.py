@@ -10,6 +10,8 @@ from skryb.core.events import (
     EngineLoadFailedEvent,
     ErrorOccurredEvent,
     RecordingCappedEvent,
+    SessionChange,
+    SessionChangedEvent,
     StateChangedEvent,
     TranscriptionFailedEvent,
 )
@@ -167,6 +169,18 @@ class TestPauseResumeListener:
         app.resume_listener()
 
         listener.resume.assert_called_once()
+
+
+class TestLockUnlockSleepAndWake:
+    @pytest.mark.parametrize("change", SessionChange)
+    def test_the_shortcuts_in_use_hear_of_it(self, change):
+        app = _build_app()
+        listener = MagicMock()
+        app.set_hotkey_listener(listener)
+
+        app._event_bus.publish(SessionChangedEvent(change=change))
+
+        listener.session_changed.assert_called_once_with(change)
 
 
 class TestFormatDuration:

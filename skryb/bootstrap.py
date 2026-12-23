@@ -26,6 +26,7 @@ from skryb.core.events import (
     DeliveryFailedEvent,
     EngineLoadFailedEvent,
     MicrophoneMissingEvent,
+    SessionChangedEvent,
     StateChangedEvent,
     TextPastedEvent,
 )
@@ -1890,6 +1891,7 @@ def build_app(
             list_microphones=functools.partial(_microphone_menu, config, microphones),
             on_microphone_chosen=functools.partial(_choose_microphone, config),
             on_devices_changed=hot_plug.devices_changed,
+            on_session_change=lambda change: event_bus.publish(SessionChangedEvent(change=change)),
             update_offer=updater.offered_version if updater is not None else None,
             on_update_clicked=install_update if updater is not None else None,
             meeting_recording=meetings.is_recording,

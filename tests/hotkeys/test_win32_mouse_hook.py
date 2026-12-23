@@ -88,6 +88,68 @@ def test_start_installs_a_mouse_hook_and_stop_removes_it(mock_user32, mock_kerne
     mock_user32.UnhookWindowsHookEx.assert_called_once_with(777)
 
 
+class TestAMouseHookThatWindowsStoppedCalling:
+    @pytest.fixture
+    def pointer(self) -> list[tuple[int, int] | None]:
+        """Where the pointer is; None while Windows won't say."""
+        return [(960, 540)]
+
+    @pytest.fixture
+    def user32(self, monkeypatch, pointer) -> MagicMock:
+        def where(point) -> int:
+            if pointer[0] is None:
+                return 0
+            point._obj.x, point._obj.y = pointer[0]
+            return 1
+
+        user32 = MagicMock()
+        user32.GetCursorPos.side_effect = where
+        user32.SetWindowsHookExW.side_effect = range(11, 1000)
+        monkeypatch.setattr(wkh, "_user32", user32)
+        monkeypatch.setattr(wmh, "_user32", user32)
+        return user32
+
+    @pytest.fixture
+    def hook(self, user32) -> Win32MouseHook:
+        hook = Win32MouseHook(MagicMock(return_value=False))
+        hook._install_hook()
+        hook._look()
+        return hook
+
+    def test_it_is_put_back_once_the_pointer_moves_unheard(self, user32, hook, pointer):
+        hook._look()
+        assert user32.SetWindowsHookExW.call_count == 1
+
+        pointer[0] = (961, 540)
+        hook._look()
+
+        assert user32.SetWindowsHookExW.call_count == 2
+        user32.UnhookWindowsHookEx.assert_called_once_with(11)
+
+    def test_a_pointer_that_moves_and_is_heard_changes_nothing(self, user32, hook, pointer):
+        info, lparam = _lparam()
+        for step in range(3000):
+            pointer[0] = (step, 540)
+            hook._hook_proc(wkh._HC_ACTION, _WM_MOUSEMOVE, lparam)
+            hook._look()
+
+        assert user32.SetWindowsHookExW.call_count == 1
+
+    def test_a_pointer_that_moved_behind_the_lock_screen_changes_nothing(self, user32, hook, pointer):
+        pointer[0] = None
+        hook._look()
+        pointer[0] = (3, 4)
+        hook._look()
+
+        assert user32.SetWindowsHookExW.call_count == 1
+
+    def test_the_clicks_that_edit_capture_counts_are_left_for_it(self, user32, hook, pointer):
+        pointer[0] = (1, 2)
+        hook._look()
+
+        user32.GetAsyncKeyState.assert_not_called()
+
+
 @pytest.mark.parametrize("message", [
     wmh._WM_MBUTTONDOWN, wmh._WM_XBUTTONDOWN, wmh._WM_XBUTTONUP, _WM_MOUSEMOVE,
 ])

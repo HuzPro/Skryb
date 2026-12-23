@@ -2,6 +2,7 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 
+from skryb.core.events import SessionChange
 from skryb.core.exceptions import OutputError
 from skryb.hotkeys import keys
 from skryb.hotkeys.listener import HotkeyListener
@@ -89,6 +90,17 @@ class Win32HookAdapter(HotkeyListener):
 
     def resume(self) -> None:
         self._paused = False
+
+    def session_changed(self, change: SessionChange) -> None:
+        """No key is heard behind the lock screen or asleep, and Windows may drop the hooks meanwhile."""
+        leaving = change in (SessionChange.LOCKED, SessionChange.ASLEEP)
+        for hook in (self._hook, self._mouse_hook):
+            if hook is None:
+                continue
+            if leaving:
+                hook.let_go_of_keys()
+            else:
+                hook.put_back()
 
     def _handle_key(self, is_key_down: bool, vk: int) -> bool:
         if self._paused:
