@@ -177,14 +177,33 @@ class TestHfRepoResolverIgnorePatterns:
                 _fake_sibling("config.json", 1834),
                 _fake_sibling("figures/caching_schema.png", 412_337),
                 _fake_sibling("figures/results_wer_and_scaling.png", 98_210),
-                _fake_sibling("model.safetensors", 2_469_850_112),
+                _fake_sibling("model.safetensors", 396_581_440),
                 _fake_sibling("tokenizer.json", 22_045),
+            ],
+        )
+
+        files = HfRepoResolver(api=api).resolve("nvidia/Nemotron-3-Diarization").files
+
+        assert [f.filename for f in files] == ["config.json", "model.safetensors", "tokenizer.json"]
+
+    def test_the_live_text_model_is_downloaded_once_though_its_page_holds_it_twice(self):
+        api = MagicMock()
+        api.repo_info.return_value = _fake_repo_info(
+            sha="sha",
+            files=[
+                _fake_sibling("config.json", 1284),
+                _fake_sibling("model.safetensors", 2_472_413_604),
+                _fake_sibling("nemotron-speech-streaming-en-0.6b.nemo", 2_473_041_920),
+                _fake_sibling("nemotron-speech-streaming-en-0.6b.q8_0.gguf", 699_872_960),
+                _fake_sibling("tokenizer.json", 400_216),
             ],
         )
 
         files = HfRepoResolver(api=api).resolve("nvidia/nemotron-speech-streaming-en-0.6b").files
 
-        assert [f.filename for f in files] == ["config.json", "model.safetensors", "tokenizer.json"]
+        assert [f.filename for f in files] == [
+            "config.json", "nemotron-speech-streaming-en-0.6b.nemo", "tokenizer.json",
+        ]
 
     def test_should_exclude_fp32_sharded_variants(self):
         api = MagicMock()
