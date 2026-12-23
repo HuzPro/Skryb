@@ -85,6 +85,7 @@ class Desk:
             stop_playing=lambda: self._play(None),
             is_muted=lambda: self.muted,
             open_windows_settings=self.pressed.append,
+            pill_showing=lambda: True,
         )
 
     def _play(self, audio: AudioSegment | None) -> None:

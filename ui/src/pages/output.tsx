@@ -152,13 +152,15 @@ export function OutputPage() {
               onCheckedChange={(on) => editSettings((current) => ({ ...current, recording: { ...current.recording, show_pill: on } }))}
             />
           </Row>
-          {draft.recording.show_pill ? (
-            <Row title="Position" description={pillNote || "Drag the pill anywhere on the screen."} error={pillError}>
-              <Button variant="outline" onClick={() => void resetPill()}>
-                Put it back
-              </Button>
-            </Row>
-          ) : null}
+          <Row
+            title="Position"
+            description={pillNote || (draft.recording.show_pill ? "Drag the pill anywhere on the screen." : "Skryb's messages still come up where the pill was.")}
+            error={pillError}
+          >
+            <Button variant="outline" onClick={() => void resetPill()}>
+              Put it back
+            </Button>
+          </Row>
         </Rows>
       </Section>
       </div>

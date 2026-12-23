@@ -1905,10 +1905,13 @@ def build_app(
         run_in_background=action_dispatcher.dispatch,
     )
 
+    def pill_showing() -> bool:
+        return overlay.mode is not PillMode.CLOSED
+
     notice = Notice(
         root,
         load_position=functools.partial(load_pill_position, config),
-        pill_showing=lambda: overlay.mode is not PillMode.CLOSED,
+        pill_showing=pill_showing,
         skin=functools.partial(load_pill_skin, config),
     )
     event_bus.subscribe(SessionChangedEvent, functools.partial(_hold_notices_while_locked, notice))
@@ -1941,6 +1944,7 @@ def build_app(
         stop_playing=lambda: action_dispatcher.dispatch(stop_playing),
         is_muted=lambda: is_muted_in_windows(recorder.device_name),
         open_windows_settings=open_windows_settings,
+        pill_showing=pill_showing,
     )
     history_pruner = HistoryPruner(
         paths.diagnostics_dir, functools.partial(history_retention_days, config),

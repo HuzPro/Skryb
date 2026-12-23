@@ -9,9 +9,12 @@ import pytest
 
 from skryb.core.events import (
     ErrorOccurredEvent,
+    MicrophoneAudioResumedEvent,
     MicrophoneFailedEvent,
     MicrophoneLateEvent,
+    MicrophoneSilentEvent,
     RecordingCancelledEvent,
+    RecordingCapWarningEvent,
     RecordingStartedEvent,
     RecordingStoppedEvent,
     StateChangedEvent,
@@ -291,15 +294,73 @@ class FakeNotice:
 
 class TestTheNotice:
     def _notices(
-        self, open_windows_settings: Callable[[str], None] = MagicMock(),
+        self, open_windows_settings: Callable[[str], None] = MagicMock(), pill_showing: Callable[[], bool] = lambda: True,
     ) -> tuple[RecordingEventBus, FakeNotice, list[Callable[[], None]]]:
         bus, notice, scheduled = RecordingEventBus(), FakeNotice(), []
         MicrophoneNotices(
             bus, notice, scheduled.append, microphone=lambda: "Desk mic", choose_microphone=MagicMock(),
             retry=MagicMock(), play=MagicMock(), stop_playing=MagicMock(), is_muted=lambda: False,
-            open_windows_settings=open_windows_settings,
+            open_windows_settings=open_windows_settings, pill_showing=pill_showing,
         )
         return bus, notice, scheduled
+
+    @pytest.mark.parametrize(("left", "message"), [
+        (29.98, "Recording stops in 30 seconds."), (300.0, "Recording stops in 300 seconds."), (0.4, "Recording stops in 1 second."),
+    ])
+    def test_without_the_pill_the_limit_is_announced_and_the_message_goes_with_the_recording(self, left, message) -> None:
+        bus, notice, scheduled = self._notices(pill_showing=lambda: False)
+
+        bus.publish(RecordingCapWarningEvent(remaining_seconds=left))
+        assert not notice.visible  # only the window thread may show it
+        _run(scheduled)
+        assert (notice.message, notice.visible, notice.warning) == (message, True, True)
+
+        bus.publish(StateChangedEvent(old_state="recording", new_state="transcribing"))
+        _run(scheduled)
+        assert not notice.visible
+
+    def test_without_the_pill_a_silent_microphone_is_named_until_it_can_be_heard(self) -> None:
+        bus, notice, scheduled = self._notices(pill_showing=lambda: False)
+
+        bus.publish(MicrophoneSilentEvent(device_name="Mikrofon (Gerät für Café ✓)", seconds_silent=4.0))
+        _run(scheduled)
+        assert (notice.message, notice.warning) == ("No sound from Gerät für Café ✓. Check that it isn't muted.", True)
+
+        bus.publish(MicrophoneAudioResumedEvent())
+        _run(scheduled)
+        assert not notice.visible
+
+    def test_sound_that_comes_back_leaves_the_message_about_the_limit_up(self) -> None:
+        bus, notice, scheduled = self._notices(pill_showing=lambda: False)
+        bus.publish(MicrophoneSilentEvent(device_name="Blue Yeti"))
+        bus.publish(RecordingCapWarningEvent(remaining_seconds=30.0))
+
+        bus.publish(MicrophoneAudioResumedEvent())
+        _run(scheduled)
+
+        assert notice.visible and notice.message == "Recording stops in 30 seconds."
+
+    def test_a_recording_that_ends_leaves_other_messages_up(self) -> None:
+        bus, notice, scheduled = self._notices(pill_showing=lambda: False)
+        bus.publish(RecordingCapWarningEvent(remaining_seconds=30.0))
+        _run(scheduled)
+        notice.show("Skryb 0.34.0 is ready to install.")
+
+        bus.publish(StateChangedEvent(old_state="recording", new_state="idle"))
+        _run(scheduled)
+
+        assert notice.visible
+
+    def test_what_the_pill_shows_itself_needs_no_message(self) -> None:
+        showing: list[str] = []
+        bus, notice, scheduled = self._notices(pill_showing=lambda: bool(showing))
+
+        bus.publish(MicrophoneSilentEvent(device_name="Blue Yeti"))
+        bus.publish(RecordingCapWarningEvent(remaining_seconds=30.0))
+        showing.append("the pill, by the time the window thread gets to it")
+        _run(scheduled)
+
+        assert notice.message == ""
 
     def test_no_sound_yet_goes_away_when_the_sound_comes_or_the_user_cancels(self) -> None:
         for end in (RecordingStartedEvent(), RecordingCancelledEvent()):
