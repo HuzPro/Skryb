@@ -1,6 +1,7 @@
 import logging
 import re
-from logging.handlers import RotatingFileHandler
+import threading
+from logging.handlers import QueueHandler, RotatingFileHandler
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,15 @@ from skryb.core.startup_log import (
 def _file_handlers() -> list[logging.Handler]:
     return [
         handler for handler in logging.getLogger("skryb").handlers
-        if isinstance(handler, RotatingFileHandler)
+        if isinstance(handler, QueueHandler)
     ]
+
+
+def _finished(session_dir: Path) -> str:
+    """The log's text, with its last line."""
+    for handler in _file_handlers():
+        handler.close()
+    return (session_dir / "session.log").read_text(encoding="utf-8")
 
 
 def _console_handlers() -> list[logging.Handler]:
@@ -33,7 +41,6 @@ class TestStartupLog:
         begin_startup_timing()
         session_dir = initialize_session_log(tmp_path)
         assert is_owned_session(session_dir)
-        path = session_dir / "session.log"
         milestone("Tk-created")
         milestone("config-loaded")
         milestone("tray-visible")
@@ -42,9 +49,7 @@ class TestStartupLog:
         milestone("warm-ready")
         logger = logging.getLogger("skryb")
         handlers = _file_handlers()
-        for handler in handlers:
-            handler.flush()
-        text = path.read_text(encoding="utf-8")
+        text = _finished(session_dir)
         try:
             assert "session-start id=" in text
             for name in (
@@ -74,13 +79,41 @@ class TestStartupLog:
     ) -> None:
         monkeypatch.setattr("skryb._bundle.unused_because", unused_because)
         try:
-            text = (initialize_session_log(tmp_path) / "session.log").read_text(encoding="utf-8")
+            text = _finished(initialize_session_log(tmp_path))
         finally:
             for handler in _file_handlers():
                 logging.getLogger("skryb").removeHandler(handler)
                 handler.close()
 
         assert [found.split("skryb: ")[1] for found in text.splitlines() if "modules.bin" in found] == [line]
+
+    def test_a_disk_that_doesnt_answer_holds_up_nobody_who_logs_and_gets_every_line_later(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        disk_answers, write = threading.Event(), RotatingFileHandler.emit
+
+        def once_it_answers(file: RotatingFileHandler, record: logging.LogRecord) -> None:
+            disk_answers.wait(60)
+            write(file, record)
+
+        session_dir = initialize_session_log(tmp_path)
+        monkeypatch.setattr(RotatingFileHandler, "emit", once_it_answers)
+        said = [f"Recording stopped: {seconds}.4s of audio. Transcribing…" for seconds in range(200)]
+        log = logging.getLogger("skryb.transcription_use_case")
+        dictation = threading.Thread(target=lambda: [log.info("%s", line) for line in said], daemon=True)
+        try:
+            dictation.start()
+            dictation.join(10)
+            assert not dictation.is_alive()
+            disk_answers.set()
+            text = _finished(session_dir)
+        finally:
+            disk_answers.set()
+            for handler in _file_handlers():
+                logging.getLogger("skryb").removeHandler(handler)
+                handler.close()
+
+        assert [line.split("use_case: ")[1] for line in text.splitlines() if "use_case: " in line] == said
 
     def test_should_not_duplicate_handlers_on_reinitialization(
         self, tmp_path,

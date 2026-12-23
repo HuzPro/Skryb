@@ -590,7 +590,12 @@ def _build_output(
             target_app=_foreground_process,
             terms=load_terms(people_path) if people_path is not None else (),
             on_repick=functools.partial(suggest_heard_as, people_path) if people_path is not None else _ignore_repick,
-            on_fired=rule_counts.add if rule_counts is not None else _ignore_fired,
+            # Counted on another thread: the text waits for this call, and a busy disk can take seconds to save the counts.
+            on_fired=(
+                (lambda rules: ThreadedActionDispatcher().dispatch(functools.partial(rule_counts.add, rules)))
+                if rule_counts is not None
+                else _ignore_fired
+            ),
             on_correction=(
                 functools.partial(suggest_correction, people_path)
                 if people_path is not None
