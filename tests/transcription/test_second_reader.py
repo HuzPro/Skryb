@@ -153,7 +153,7 @@ def test_cohere_has_qwen_as_its_second_model_as_soon_as_that_is_downloaded(tmp_p
     assert second.is_there()
 
 
-@pytest.mark.parametrize(("free", "comes"), [(1_000_000_000, False), (4_000_000_000, True), (None, True)])
+@pytest.mark.parametrize(("free", "comes"), [(400_000_000, False), (500_000_000, True), (None, True)])
 def test_qwen_only_comes_beside_another_model_where_the_card_has_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: int | None, comes: bool,
 ) -> None:

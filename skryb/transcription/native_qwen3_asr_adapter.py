@@ -45,8 +45,8 @@ _SAMPLE_RATE = 16000
 _TEXT_BUFFER_BYTES = 1 << 20
 _ERROR_BUFFER_BYTES = 1024
 _TOKEN_CACHE_LIMIT = 64
-# What it takes on the card besides its file: a small copy of the decoder that drafts, and what it computes with.
-_BESIDES_THE_FILE = 1_400 << 20
+# What it computes with on the card, besides its file. The small copy of the decoder that drafts it leaves out where that doesn't fit.
+_BESIDES_THE_FILE = 400 << 20
 # More than the engine writes for the longest piece, 45 s at 16 tokens a second and 64 to spare.
 _GUESS_TOKENS = 1024
 # The engine's own odds of "?" over "." where it ended the transcript with a full stop. On 1,108 of
@@ -319,7 +319,7 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         return host_owns_mutex()
 
     def has_room(self) -> bool:
-        """Whether it fits on the card beside what Skryb and other programs have there now."""
+        """Whether it fits on the card beside what Skryb has there now. What other programs have there Windows doesn't count."""
         packed = self._packed_path()
         return not packed.exists() or card_has_room(self._dll_path, packed.stat().st_size + _BESIDES_THE_FILE)
 
