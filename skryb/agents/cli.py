@@ -30,7 +30,7 @@ _FILE_LANGUAGES = ("en", "ur", "ar")
 
 
 def run(arguments: list[str]) -> int:
-    _speak_utf8()
+    speak_utf8()
     options = _parser().parse_args(arguments)
     handler: Callable[[argparse.Namespace], int] = options.handler
     try:
@@ -194,7 +194,7 @@ def _hit_row(hit: Hit) -> str:
     return f"{hit.meeting.id}  {where}{hit.speaker}{field}: {said}\n"
 
 
-def _speak_utf8() -> None:
+def speak_utf8() -> None:
     """UTF-8 out whatever the console's code page, and plain ``\\n`` when piped: Arabic and Urdu arrive intact."""
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):

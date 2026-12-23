@@ -286,8 +286,10 @@ def _take_instance_lock(
 
 def _run_maintenance(options: argparse.Namespace) -> int | None:
     if options.doctor:
+        from skryb.agents.cli import speak_utf8
         from skryb.diagnostics.doctor import run_doctor
 
+        speak_utf8()
         print(run_doctor())
         return 0
     if not (

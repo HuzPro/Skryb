@@ -359,6 +359,22 @@ class TestDoctorCli:
         assert exit_info.value.code == 0
         mock_run.assert_not_called()
 
+    def test_the_report_can_be_saved_by_somebody_whose_name_is_in_another_alphabet(self):
+        """Into a file, or to an agent, Python writes in the code page of the PC. The report has the user's folder in it."""
+        saved = io.BytesIO()
+        into_a_file = io.TextIOWrapper(saved, encoding="cp1252")
+        with (
+            patch.object(sys, "argv", ["skryb", "--doctor"]),
+            patch("sys.stdout", into_a_file),
+            patch("skryb.diagnostics.doctor.run_doctor", return_value="  executable: C:\\Users\\山本 Şule\\Skryb.exe"),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            main()
+
+        into_a_file.flush()
+        assert exit_info.value.code == 0
+        assert "山本 Şule" in saved.getvalue().decode("utf-8")
+
     def test_the_report_knows_the_libraries_that_a_skryb_up_to_035_has_left_here(self, capsys):
         with (
             patch.object(sys, "argv", ["skryb", "--doctor"]),
