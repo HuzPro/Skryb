@@ -17,7 +17,7 @@ for running a checkout.
 |------|-----|
 | `requirements-amd.txt` | AMD graphics cards. Gets PyTorch for ROCm 7.2.1 from AMD. |
 | `requirements-nvidia.txt` | NVIDIA graphics cards. Gets PyTorch for CUDA. |
-| `requirements-cpu.txt` | No graphics card, or an Intel NPU. The smallest download. |
+| `requirements-cpu.txt` | No graphics card, or an Intel NPU or Intel graphics. The smallest download. |
 | `requirements-all.txt` | You already have the right PyTorch installed. |
 | `requirements.txt` | The core packages without PyTorch. |
 
@@ -58,23 +58,31 @@ runs on graphics cards and Intel NPUs.
 On a 6-core desktop limited to AVX2, Phonon turned 3 seconds of speech into text
 in about 0.2 s. Parakeet works on a processor too, but slowly.
 
-### Intel NPU
+### Intel NPU and Intel graphics
 
 `pip install -e .[npu]` adds OpenVINO. `requirements-cpu.txt` already has it. You
 need Intel's NPU driver 32.0.100.5540 or newer.
 
 - **Parakeet and Phonon** run their encoder on the NPU and the rest on the
-  processor. The first load builds the NPU version, which takes a few minutes
+  processor. The first load builds the NPU version, which takes about a minute
   once. Phonon takes dictation on the processor meanwhile. Later loads take less
   than a second. On an NPU other than Core Series 3, pick **NPU or processor**
   under **Runs on** to try it.
 - **Qwen3-ASR** and the models that only meetings use need no PyTorch there. The
-  first load takes under a minute per part.
-- If the NPU can't run a model, the processor does, and the Model page says why.
+  first load takes under a minute per part. If you have Phonon too, it guesses
+  the text first and Qwen only checks it, which is much faster.
+- **Intel graphics are experimental**, because nobody has tried them yet. To run
+  Qwen3-ASR or Parakeet on Arc or Iris Xe graphics on a PC without an NPU, pick
+  **NPU or processor** under **Runs on**. Qwen3-ASR prefers an Arc card to the NPU.
+- The first time a model runs on an NPU or on Intel graphics, Skryb compares its
+  results with the processor's. If they're wrong, or the model can't run there,
+  the processor does the work, and the Model page says why.
 
 `python scripts\check_npu.py` shows how busy Windows says the NPU is, and compares
-its speed with the Intel graphics and the processor. OpenVINO's converter would
-report usage to Intel, so Skryb keeps that part from loading.
+its speed with the Intel graphics and the processor.
+`python scripts\check_intel.py` times each step of Qwen3-ASR and Phonon on them.
+OpenVINO's converter would report usage to Intel, so Skryb keeps that part from
+loading.
 
 ## Text while you talk (experimental)
 
