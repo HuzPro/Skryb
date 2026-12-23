@@ -198,11 +198,11 @@ class TestQwen3RunsOnEveryComputer:
         assert "qwen3-asr-1.7b" in {view.name for view in service.list_models()}
         return [candidate.engine_id for candidate in service.engine_candidates_for("qwen3-asr-1.7b")]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "GFX1200", "gfx1200:sramecc-:xnack-", " gfx1200 ", "gfx1201"])
-    def test_the_rx_9060_and_9070_run_it_on_the_native_engine_first(self, monkeypatch, tmp_path, gfx_arch):
+    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "GFX1200", "gfx1200:sramecc-:xnack-", " gfx1200 ", "gfx1100", "gfx1012"])
+    def test_an_rx_5000_to_9000_card_runs_it_on_the_native_engine_first(self, monkeypatch, tmp_path, gfx_arch):
         assert self._engines(monkeypatch, tmp_path, gfx_arch) == ["native_qwen3_asr", "qwen3_asr"]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1100", "gfx1101", "gfx90a", "", None, "gfx12000"])
+    @pytest.mark.parametrize("gfx_arch", ["gfx1036", "gfx90a", "", None, "gfx12000"])
     def test_other_amd_gpus_run_it_on_transformers(self, monkeypatch, tmp_path, gfx_arch):
         assert self._engines(monkeypatch, tmp_path, gfx_arch) == ["qwen3_asr"]
 

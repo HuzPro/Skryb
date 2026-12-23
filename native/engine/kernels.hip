@@ -1,5 +1,5 @@
-// Device kernels for Qwen3-ASR, shared by the other native engines: RDNA 4 (gfx1200, wave32, WMMA bf16) and
-// NVIDIA RTX 30-50 (warp32, mma.sync bf16) through tile.h.
+// Device kernels for Qwen3-ASR, shared by the other native engines: tuned on RDNA 4 (gfx1200, wave32); each card's
+// own matrix instruction, or plain multiply-adds, comes in through tile.h.
 #include "kernels.h"
 #include "tile.h"
 

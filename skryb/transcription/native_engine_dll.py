@@ -32,9 +32,13 @@ _TDT_LIBRARY = "tdt_cpu.dll" if sys.platform == "win32" else "libtdt_cpu.so"
 SHIPPED_TDT_DLL = Path(__file__).with_name(_TDT_LIBRARY)
 DEV_BUILD_TDT_DLL = Path(__file__).resolve().parents[2] / "native" / "tdt" / "build" / _TDT_LIBRARY
 
-# GPU architectures the kernels are compiled for: AMD's RX 9060 (gfx1200) and RX 9070 (gfx1201), and NVIDIA's
-# RTX 30 (sm_86, and the sm_87 that runs its code), 40 (sm_89) and 50 (sm_120, sm_121) series.
-NATIVE_GPU_ARCHS = ("gfx1200", "gfx1201", "sm_86", "sm_87", "sm_89", "sm_120", "sm_121")
+# GPU architectures the kernels are compiled for: AMD's RX 5000 to 9000 series and Radeon 680M to 890M (not the
+# two-core graphics in desktop Ryzens, gfx1036: the processor is faster), and NVIDIA's GTX 10 to RTX 50 series.
+NATIVE_GPU_ARCHS = (
+    "gfx1010", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1034", "gfx1035",
+    "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201",
+    "sm_61", "sm_75", "sm_86", "sm_87", "sm_89", "sm_120", "sm_121",
+)
 
 
 def native_engine_dll(environ: Mapping[str, str] = os.environ, cuda: bool = False) -> Path | None:

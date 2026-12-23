@@ -1,4 +1,4 @@
-# Native engines (RX 9060 and 9070, gfx1200 and gfx1201; NVIDIA RTX 30-50, experimental)
+# Native engines (AMD RX 5000 to 9000; NVIDIA GTX 10 to RTX 50, experimental)
 
 Hand-written HIP kernels behind `qasr.dll`, loaded by
 `skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch.
@@ -14,10 +14,11 @@ bash native/engine/build.sh
 ```
 
 The three engines build independently, so `build.sh` for engine, parakeet and diar can run at the
-same time (16 s instead of 41 s here). CI does the same and ships `qasr.dll` inside the app wheel as
-`skryb/transcription/qasr.dll`. The app loads that copy, then `native/engine/build/qasr.dll` in a
-source checkout; `QASR_DLL` overrides both. The kernels are compiled for gfx1200 and gfx1201, so the
-`qwen3-asr-1.7b` model is offered only on those AMD GPUs with the DLL present.
+same time. One takes about 90 s for all chips, or 14 s with `AMD_ARCHS=gfx1200` for one. CI does the
+same and ships `qasr.dll` inside the app wheel as `skryb/transcription/qasr.dll`. The app loads that copy, then `native/engine/build/qasr.dll` in a
+source checkout; `QASR_DLL` overrides both. The AMD chips they are compiled for are listed in `engine/amd_archs.sh`, and the
+app offers the engines on the same ones (`NATIVE_GPU_ARCHS` in `native_engine_dll.py`). Only the RX 9060 XT (gfx1200)
+has been measured; every other card has the self-check at load, below.
 
 Run HIP binaries from a short path: the HIP runtime crashes (0xC0000409) when its module path is long.
 
@@ -36,9 +37,10 @@ venv/Scripts/python.exe native/bench/app_engine_check.py
 ## NVIDIA build
 
 The same sources build for NVIDIA through `engine/gpu.h` (HIP's runtime names mapped onto CUDA's) and `engine/tile.h`
-(the 16x16x16 bf16 tile product: gfx12 WMMA on AMD, two `mma.sync` m16n8k16 on NVIDIA). One DLL per engine
-(`qasr_cuda.dll`, `npk_cuda.dll`, `nd_cuda.dll`) carries code for sm_86 (RTX 30), sm_89 (RTX 40) and
-sm_120 (RTX 50) plus PTX, with the CUDA runtime linked in: users need only the NVIDIA driver. No GPU needed to build:
+(the 16x16x16 bf16 tile product: WMMA on RDNA 3 and 4, two `mma.sync` m16n8k16 on RTX 30 to 50, plain multiply-adds on
+older cards of both). One DLL per engine (`qasr_cuda.dll`, `npk_cuda.dll`, `nd_cuda.dll`) carries code for sm_61
+(GTX 10), sm_75 (GTX 16, RTX 20), sm_86 (RTX 30), sm_89 (RTX 40) and sm_120 (RTX 50) plus PTX, with the CUDA runtime
+linked in: users need only the NVIDIA driver. No GPU needed to build:
 
 ```bash
 python native/cuda/fetch_toolkit.py   # nvcc, the runtime and CCCL from NVIDIA's archives, into native/cuda/build
@@ -48,9 +50,9 @@ python native/cuda/build.py           # all four, next to the AMD ones in native
 Every engine runs `gpu_self_check` at load: the GEMM paths and attention on small random inputs against a CPU
 reference. A GPU the kernels misbehave on fails to load (and Skryb retries on the CPU) instead of writing nonsense.
 
-`-DMMA_NV_LAYOUT` builds the NVIDIA tile layout for AMD, with the matrix product done by shuffles, so everything but
-the two NVIDIA instructions can be checked on the RX 9060 XT. On the bench corpus it matches the AMD build to bf16
-rounding.
+`-DMMA_NV_LAYOUT` and `-DMMA_GFX11_LAYOUT` build the RTX 30 to 50 and RDNA 3 tile layouts for another AMD card, with the
+matrix product done by shuffles, so everything but those cards' own instructions can be checked on the RX 9060 XT;
+`-DMMA_SOFT_LAYOUT` builds the plain path. On the bench corpus all three match the AMD build to bf16 rounding.
 
 ## CPU TDT decoder (`native/tdt`)
 

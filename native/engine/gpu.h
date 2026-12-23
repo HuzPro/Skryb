@@ -1,4 +1,4 @@
-// One source for both GPU vendors: HIP on AMD (gfx1200), CUDA on NVIDIA (RTX 30, 40 and 50 series). The code is
+// One source for both GPU vendors: HIP on AMD, CUDA on NVIDIA. The code is
 // written against HIP's runtime names; under nvcc they map onto CUDA's, which HIP mirrors one for one.
 #pragma once
 

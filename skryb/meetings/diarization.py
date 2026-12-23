@@ -3,9 +3,8 @@
 Ported to NumPy from transformers 5.20: the processor's streaming chunks and log-mel features
 (``NemotronAsrStreamingFeatureExtractor``, which there needs librosa), used by both diarizers. The native one
 (``NativeDiarizer``, ``native/diar``) also keeps the frame-stacking projection and the speaker cache
-(``Nemotron3DiarizationSpeakerCache``) here, and runs each step's encoder, upsampler and classifier on an
-RX 9060 XT (gfx1200) or an RTX 30-50 card without torch. The PyTorch one (``skryb.meetings.models.Diarizer``) runs
-on any GPU.
+(``Nemotron3DiarizationSpeakerCache``) here, and runs each step's encoder, upsampler and classifier on the
+graphics card without torch. The PyTorch one (``skryb.meetings.models.Diarizer``) runs on any GPU.
 """
 
 import ctypes

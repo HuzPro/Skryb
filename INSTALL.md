@@ -95,7 +95,9 @@ shows the words sooner.
   as `torchao`, `bitsandbytes`, `flash-attn`, `deepspeed` and `triton`, crash
   there, so don't add them.
 - Skryb's own engines for Parakeet, Qwen3-ASR and speaker labels don't use
-  PyTorch. They're faster, and Skryb picks them when your card can run them.
+  PyTorch. They're faster, and Skryb picks them on the RX 5000 to RX 9000 series
+  and on Radeon 680M to 890M graphics. Only the RX 9060 XT has been tested, so on
+  any other card they check themselves when they load.
 
 ### NVIDIA
 
@@ -105,7 +107,7 @@ shows the words sooner.
 - Keep PyTorch below 2.15. From 2.15 on, pip finds a Windows build on PyPI that
   only uses the processor, and takes that one.
 - You don't need the CUDA Toolkit.
-- Skryb's own engines have an experimental build for the RTX 30, 40 and 50
+- Skryb's own engines have an experimental build for the GTX 10 to RTX 50
   series. They check themselves when they load, and Skryb uses the processor if
   the results are wrong.
 

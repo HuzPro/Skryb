@@ -398,14 +398,14 @@ def test_the_native_diarizer_lets_go_of_the_gpu_when_the_meeting_ends(monkeypatc
 
 @pytest.mark.parametrize(("kind", "gfx_arch", "installed", "chosen"), [
     ("amd_rocm", "gfx1200", True, "nd.dll"),
-    ("amd_rocm", "gfx1100", True, None),
+    ("amd_rocm", "gfx1036", True, None),
     ("amd_rocm", "gfx1200", False, None),
     ("nvidia_cuda", "sm_120", True, "nd_cuda.dll"),
     ("nvidia_cuda", "sm_86", True, "nd_cuda.dll"),
-    ("nvidia_cuda", "sm_75", True, None),
+    ("nvidia_cuda", "sm_52", True, None),
     ("nvidia_cuda", "sm_120", False, None),
 ])
-def test_the_native_diarizer_runs_on_an_rx_9060_xt_or_an_rtx_30_to_50_card_with_its_dll(
+def test_the_native_diarizer_runs_on_a_card_it_has_code_for_when_its_dll_is_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, gfx_arch: str, installed: bool, chosen: str | None,
 ) -> None:
     from skryb.transcription.engine_types import HardwareProfile

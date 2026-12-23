@@ -1,4 +1,4 @@
-// Device kernels particular to Parakeet TDT: RDNA 4 (gfx1200) and NVIDIA RTX 30-50 through ../engine/tile.h.
+// Device kernels particular to Parakeet TDT, for every card ../engine/tile.h knows.
 #include "pk_kernels.h"
 #include "../engine/tile.h"
 

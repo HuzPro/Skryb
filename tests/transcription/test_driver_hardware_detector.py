@@ -62,14 +62,14 @@ def test_an_amd_card_is_named_by_its_chip(drivers):
 
 
 def test_a_card_the_native_engines_have_no_code_for_is_left_to_pytorch(drivers):
-    drivers["nvcuda.dll"] = _NvidiaDriver(b"NVIDIA GeForce GTX 1060", (6, 1))
+    drivers["nvcuda.dll"] = _NvidiaDriver(b"NVIDIA GeForce GTX 980", (5, 2))
     drivers["amdhip64_7.dll"] = _AmdDriver(b"AMD Radeon(TM) Graphics", b"gfx1036")
 
     assert native_card() is None
 
 
 def test_an_amd_card_is_still_found_beside_an_nvidia_card_that_is_too_old(drivers):
-    drivers["nvcuda.dll"] = _NvidiaDriver(b"NVIDIA GeForce GTX 1060", (6, 1))
+    drivers["nvcuda.dll"] = _NvidiaDriver(b"NVIDIA GeForce GTX 980", (5, 2))
     drivers["amdhip64_7.dll"] = _AmdDriver(b"AMD Radeon RX 9060 XT", b"gfx1200")
 
     assert native_card().gfx_arch == "gfx1200"

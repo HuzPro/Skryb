@@ -1,15 +1,20 @@
-// The 16x16x16 bf16 tile product both vendors' matrix cores do, one wave (AMD) or warp (NVIDIA) of 32 lanes:
+// The 16x16x16 bf16 tile product, by the card's matrix cores when it has them, one wave (AMD) or warp (NVIDIA) of 32 lanes:
 // C[r][n] += sum_k A[r][k] * B[n][k], fp32 C, both operands stored row by row along k. Each lane holds its own
 // share of the operands (Frag) and eight C entries, entry t at (acc_row(lane, t), acc_col(lane, t)).
 //
 // AMD: gfx12 WMMA, lane l holds row l % 16 at k (l / 16) * 8 .. +7 and C column l % 16, rows (l / 16) * 8 + t.
+// RDNA 3 (gfx11): WMMA with all 16 k in every lane, lanes 16-31 repeating 0-15, C rows 2 t + l / 16.
 // NVIDIA: two mma.sync m16n8k16 (PTX ISA, "Matrix Fragments for mma.m16n8k16 with floating point type"); with
 // g = l / 4 and c = 2 (l % 4) a lane holds (g, c), (g + 8, c), (g, c + 8), (g + 8, c + 8), two k each.
-// MMA_NV_LAYOUT builds the NVIDIA layout under HIP with the product done by shuffles, so it can be checked on AMD.
+// Cards without a bf16 matrix instruction (RX 5000 and 6000, GTX 10 and 16, RTX 20): plain multiply-adds.
+// MMA_NV_LAYOUT and MMA_GFX11_LAYOUT build those layouts for another AMD card with the product done by shuffles, and
+// MMA_SOFT_LAYOUT the plain path, so each can be checked without its card.
 #pragma once
 #include "gpu.h"
 
-#if defined(__CUDACC__) || defined(MMA_NV_LAYOUT)
+#if defined(MMA_SOFT_LAYOUT) || defined(__GFX10__) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
+#define MMA_SOFT 1
+#elif defined(__CUDACC__) || defined(MMA_NV_LAYOUT)
 #define MMA_NV 1
 #endif
 
@@ -111,13 +116,126 @@ __device__ __forceinline__ Acc row_sum(Acc v) {
     return v;
 }
 
+#elif defined(MMA_SOFT)
+
+// Lane l takes A's rows l / 4 and l / 4 + 8 against B's columns (l % 4) * 4 .. +3. A Frag holds its rows for either
+// side; the compiler drops the loads of the side that isn't used.
+struct Frag { uint4 a[2][2], b[4][2]; };
+struct Acc {
+    float v[8];
+    __device__ float& operator[](int i) { return v[i]; }
+    __device__ float operator[](int i) const { return v[i]; }
+};
+
+__device__ __forceinline__ int acc_row(int lane, int t) { return (lane >> 2) + (t >> 2) * 8; }
+__device__ __forceinline__ int acc_col(int lane, int t) { return (lane & 3) * 4 + (t & 3); }
+
+// load(r, h) is row r's k 8 h .. 8 h + 7.
+template <class Load>
+__device__ __forceinline__ Frag frag_of(int lane, Load load) {
+    Frag f;
+    for (int h = 0; h < 2; h++) {
+        for (int i = 0; i < 2; i++) f.a[i][h] = load((lane >> 2) + i * 8, h);
+        for (int j = 0; j < 4; j++) f.b[j][h] = load((lane & 3) * 4 + j, h);
+    }
+    return f;
+}
+
+// Rows are 16-byte aligned here: every head is 64 or 128 wide.
+template <class Rows>
+__device__ __forceinline__ Frag frag_rows(int lane, Rows rows) {
+    return frag_of(lane, [&](int r, int h) {
+        const bf16* p = rows(r);
+        return p ? *(const uint4*)(p + h * 8) : uint4{0, 0, 0, 0};
+    });
+}
+
+__device__ __forceinline__ Frag frag_lds(const bf16* p, int ld, int lane) {
+    return frag_of(lane, [&](int r, int h) { return *(const uint4*)(p + r * ld + h * 8); });
+}
+
+template <class At>
+__device__ __forceinline__ Frag frag_at(int lane, At at) {
+    return frag_of(lane, [&](int r, int h) {
+        auto w = [&](int k) { return (unsigned)bf16_bits(at(r, h * 8 + k)) | ((unsigned)bf16_bits(at(r, h * 8 + k + 1)) << 16); };
+        return uint4{w(0), w(2), w(4), w(6)};
+    });
+}
+
+__device__ __forceinline__ Acc mma(const Frag& a, const Frag& b, Acc c) {
+    using namespace mma_detail;
+    auto dot2 = [](unsigned x, unsigned y, float acc) { return fmaf(hi(x), hi(y), fmaf(lo(x), lo(y), acc)); };
+    for (int h = 0; h < 2; h++)
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 4; j++) {
+                const uint4 x = a.a[i][h], y = b.b[j][h];
+                c[i * 4 + j] = dot2(x.w, y.w, dot2(x.z, y.z, dot2(x.y, y.y, dot2(x.x, y.x, c[i * 4 + j]))));
+            }
+    return c;
+}
+
+// A row's 16 columns: four entries in each of four lanes.
+template <class Op>
+__device__ __forceinline__ Acc row_fold(Acc v, Op op) {
+    for (int i = 0; i < 8; i += 4) {
+        float m = op(op(v[i], v[i + 1]), op(v[i + 2], v[i + 3]));
+        m = op(m, __shfl_xor(m, 1, 32));
+        m = op(m, __shfl_xor(m, 2, 32));
+        v[i] = v[i + 1] = v[i + 2] = v[i + 3] = m;
+    }
+    return v;
+}
+__device__ __forceinline__ Acc row_max(Acc v) { return row_fold(v, [](float x, float y) { return fmaxf(x, y); }); }
+__device__ __forceinline__ Acc row_sum(Acc v) { return row_fold(v, [](float x, float y) { return x + y; }); }
+
 #else
 
-typedef __bf16 Frag __attribute__((ext_vector_type(8)));
 typedef float Acc __attribute__((ext_vector_type(8)));
+__device__ __forceinline__ int acc_col(int lane, int) { return lane & 15; }
+
+#if defined(__GFX11__) || defined(MMA_GFX11_LAYOUT)
+typedef __bf16 Frag __attribute__((ext_vector_type(16)));
+struct Row16 { uint4 lo, hi; };
+
+__device__ __forceinline__ int acc_row(int lane, int t) { return 2 * t + (lane >> 4); }
+
+template <class Rows>
+__device__ __forceinline__ Frag frag_rows(int lane, Rows rows) {
+    const bf16* p = rows(lane & 15);
+    return __builtin_bit_cast(Frag, p ? *(const Row16*)p : Row16{});
+}
+
+__device__ __forceinline__ Frag frag_lds(const bf16* p, int ld, int lane) {
+    return __builtin_bit_cast(Frag, *(const Row16*)(p + (lane & 15) * ld));
+}
+
+template <class At>
+__device__ __forceinline__ Frag frag_at(int lane, At at) {
+    Frag f;
+    for (int e = 0; e < 16; e++) f[e] = at(lane & 15, e);
+    return f;
+}
+
+#ifdef __GFX11__
+__device__ __forceinline__ Acc mma(Frag a, Frag b, Acc c) { return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c); }
+#else
+__device__ __forceinline__ Acc mma(Frag a, Frag b, Acc c) {
+    using namespace mma_detail;
+    struct Pairs { unsigned w[8]; };
+    const Pairs x = __builtin_bit_cast(Pairs, a), y = __builtin_bit_cast(Pairs, b);
+    for (int t = 0; t < 8; t++)
+        for (int k = 0; k < 8; k++) {
+            const unsigned r = __shfl(x.w[k], acc_row(threadIdx.x & 31, t), 32);
+            c[t] = fmaf(hi(r), hi(y.w[k]), fmaf(lo(r), lo(y.w[k]), c[t]));
+        }
+    return c;
+}
+#endif
+
+#else
+typedef __bf16 Frag __attribute__((ext_vector_type(8)));
 
 __device__ __forceinline__ int acc_row(int lane, int t) { return (lane >> 4) * 8 + t; }
-__device__ __forceinline__ int acc_col(int lane, int) { return lane & 15; }
 
 template <class Rows>
 __device__ __forceinline__ Frag frag_rows(int lane, Rows rows) {
@@ -137,6 +255,7 @@ __device__ __forceinline__ Frag frag_at(int lane, At at) {
 }
 
 __device__ __forceinline__ Acc mma(Frag a, Frag b, Acc c) { return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, c); }
+#endif
 
 // A row's 16 columns sit in the 16 lanes that share l / 16.
 __device__ __forceinline__ Acc row_max(Acc v) {

@@ -220,7 +220,7 @@ jobs:
           retention-days: 1
 
   # The native engines (qasr.dll for Qwen3-ASR, npk.dll for Parakeet, nd.dll for
-  # the meeting diarizer; gfx1200 and gfx1201), rebuilt only when their sources or the
+  # the meeting diarizer; AMD's RX 5000 to 9000 series), rebuilt only when their sources or the
   # compilers changed. AMD's rocm-sdk-core wheel carries hipcc, clang and the HIP
   # headers; the runner's Visual Studio supplies the C runtime headers. Compiling
   # needs no GPU. (rocm-sdk-devel isn't needed: the DLLs come out the same without it.)
@@ -306,7 +306,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Their NVIDIA builds (qasr_cuda.dll and the rest, for the RTX 30-50 series) from
+  # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
   # redistributable archives, and the runner's Visual Studio. No GPU.
   cuda:

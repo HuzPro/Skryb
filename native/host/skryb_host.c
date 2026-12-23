@@ -188,10 +188,21 @@ static int arch_matches(const char *gfx, const char *expected)
     return _strnicmp(gfx, expected, n) == 0 && (gfx[n] == '\0' || gfx[n] == ':');
 }
 
-static int is_supported_cuda_arch(const char *gfx)
+/* The chips the engines have code for: NATIVE_GPU_ARCHS in native_engine_dll.py. */
+static const char *const NATIVE_CHIPS[] = {
+    "gfx1010", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1034", "gfx1035",
+    "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201",
+    "sm_61", "sm_75", "sm_86", "sm_87", "sm_89", "sm_120", "sm_121",
+};
+
+static int has_native_kernels(const char *gfx)
 {
-    return arch_matches(gfx, "sm_86") || arch_matches(gfx, "sm_87") || arch_matches(gfx, "sm_89") ||
-           arch_matches(gfx, "sm_120") || arch_matches(gfx, "sm_121");
+    size_t i;
+
+    for (i = 0; i < sizeof(NATIVE_CHIPS) / sizeof(NATIVE_CHIPS[0]); i++)
+        if (arch_matches(gfx, NATIVE_CHIPS[i]))
+            return 1;
+    return 0;
 }
 
 static int beside_exe_copy(const wchar_t *name, wchar_t *out, size_t out_cap)
@@ -813,16 +824,9 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
         return;
     if (!json_find_str_in_range(hw_s, hw_e, "gfx_arch", gfx, sizeof(gfx)))
         return;
-    if (strcmp(hw_kind, "amd_rocm") == 0) {
-        if (!arch_matches(gfx, "gfx1200") && !arch_matches(gfx, "gfx1201"))
-            return;
-    } else if (strcmp(hw_kind, "nvidia_cuda") == 0) {
-        if (!is_supported_cuda_arch(gfx))
-            return;
-        is_cuda = 1;
-    } else {
+    is_cuda = strcmp(hw_kind, "nvidia_cuda") == 0;
+    if (!has_native_kernels(gfx) || (!is_cuda && strcmp(hw_kind, "amd_rocm") != 0))
         return;
-    }
 
     if (GetEnvironmentVariableW(L"HF_HUB_CACHE", models_root, MAX_PATH) == 0) {
         if (_snwprintf(models_root, MAX_PATH, L"%s\\Skryb\\models", appdata) < 0)

@@ -23,7 +23,7 @@ from tests.fakes.transcription import FakeTranscriptionEngine
 from tests.ui.rig import PARAKEET
 
 SMALL, LARGE = "phonon-2.5-english", "qwen3-asr-1.7b"
-OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 7800 XT", gfx_arch="gfx1101")
+OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon VII", gfx_arch="gfx906")
 NO_GPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None)
 NPU_LAPTOP = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, npu="FD3E")
 
@@ -61,7 +61,7 @@ def test_a_card_the_native_engine_was_not_built_for_is_said_to_be_slower(make_ri
 
     graphics = _checks(rig)["graphics"]
 
-    assert (graphics["value"], graphics["status"]) == ("AMD Radeon RX 7800 XT", "warning")
+    assert (graphics["value"], graphics["status"]) == ("AMD Radeon VII", "warning")
     assert "isn't tuned for it yet, so it'll be slower" in graphics["detail"]
 
 

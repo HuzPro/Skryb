@@ -57,7 +57,7 @@ def build_meeting_asr(
     paths: AppPaths, registry: EngineRegistry, hardware_detector: HardwareDetector, license_policy: LicensePolicy,
     model: str = QWEN3_ASR,
 ) -> TranscriptionEngine:
-    """*model* on the best engine for this computer: the native one on an RX 9060 XT or an RTX 30-50 card."""
+    """*model* on the best engine for this computer: the native one on most graphics cards."""
     info = get_model_info(model)
     license_policy.assert_accepted(info)
     hardware = hardware_detector.detect()
@@ -90,8 +90,8 @@ def reads_as_urdu(line: str) -> bool:
 
 
 def native_diarizer_for(hardware_detector: HardwareDetector) -> Path | None:
-    """The native diarizer's DLL for this GPU: an RX 9060 XT, or the NVIDIA build on an RTX 30-50 card. None when
-    the GPU is another one or the DLL isn't installed."""
+    """The native diarizer's DLL for this GPU, AMD's or NVIDIA's build. None when it has no code for the GPU or
+    isn't installed."""
     hardware = hardware_detector.detect()
     if hardware.gfx_arch not in NATIVE_GPU_ARCHS:
         return None

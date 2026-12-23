@@ -144,12 +144,12 @@ class TestTheNativeParakeetEngine:
         hardware = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon", gfx_arch=gfx_arch)
         return [c.engine_id for c in rank_engines(get_model_info(model), hardware, descriptors)]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "gfx1201"])
+    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "gfx1201", "gfx1103", "gfx1032", "gfx1010"])
     @pytest.mark.parametrize("model", _TRANSFORMERS_LAYOUT_PARAKEETS)
-    def test_an_rx_9000_card_runs_it_on_the_native_engine_first(self, model: str, gfx_arch: str) -> None:
+    def test_an_rx_5000_to_9000_card_runs_it_on_the_native_engine_first(self, model: str, gfx_arch: str) -> None:
         assert self._ranked(gfx_arch, dll_installed=True, model=model) == ["native_parakeet", "nano_parakeet"]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1100", "gfx1036", None])
+    @pytest.mark.parametrize("gfx_arch", ["gfx906", "gfx1036", None])  # a Radeon VII, a desktop Ryzen's own graphics
     def test_another_amd_gpu_stays_on_pytorch(self, gfx_arch: str | None) -> None:
         assert self._ranked(gfx_arch, dll_installed=True, model="parakeet-ultra") == ["nano_parakeet"]
 
@@ -161,7 +161,7 @@ class TestTheNativeParakeetEngine:
             "native_parakeet", "phonon2_cpu",
         ]
 
-    @pytest.mark.parametrize(("gfx_arch", "dll_installed"), [("gfx1100", True), ("gfx1200", False)])
+    @pytest.mark.parametrize(("gfx_arch", "dll_installed"), [("gfx1036", True), ("gfx1200", False)])
     def test_phonon_stays_on_fermions_cpu_engine_anywhere_else(self, gfx_arch: str, dll_installed: bool) -> None:
         assert self._ranked(gfx_arch, dll_installed=dll_installed, model="phonon-2.5-english")[0] == "phonon2_cpu"
 
@@ -218,7 +218,7 @@ class TestTheNativeParakeetEngine:
 
 
 class TestTheNativeEnginesOnNvidia:
-    """The native engines run their NVIDIA build on an RTX 30, 40 or 50 series card."""
+    """The native engines run their NVIDIA build on a GTX 10 to RTX 50 series card."""
 
     _RTX_5060 = HardwareProfile(kind="nvidia_cuda", device_name="NVIDIA GeForce RTX 5060", gfx_arch="sm_120")
 
@@ -230,17 +230,17 @@ class TestTheNativeEnginesOnNvidia:
         hardware = HardwareProfile(kind="nvidia_cuda", device_name="NVIDIA GeForce RTX", gfx_arch=gfx_arch)
         return [c.engine_id for c in rank_engines(get_model_info(model), hardware, descriptors)]
 
-    @pytest.mark.parametrize("gfx_arch", ["sm_120", "sm_89", "sm_86"])
+    @pytest.mark.parametrize("gfx_arch", ["sm_120", "sm_89", "sm_86", "sm_75", "sm_61"])
     @pytest.mark.parametrize(("model", "native"), [
         ("parakeet-ultra", "native_parakeet"),
         ("qwen3-asr-1.7b", "native_qwen3_asr"),
     ])
-    def test_an_rtx_30_40_or_50_card_runs_each_model_on_the_native_engine_first(
+    def test_a_gtx_10_to_rtx_50_card_runs_each_model_on_the_native_engine_first(
         self, gfx_arch: str, model: str, native: str,
     ) -> None:
         assert self._ranked(gfx_arch, model)[0] == native
 
-    @pytest.mark.parametrize("gfx_arch", ["sm_75", "sm_80", None])
+    @pytest.mark.parametrize("gfx_arch", ["sm_52", "sm_80", None])
     def test_an_older_or_unprobed_nvidia_card_stays_on_pytorch(self, gfx_arch: str | None) -> None:
         assert self._ranked(gfx_arch, "parakeet-ultra") == ["nano_parakeet"]
 
@@ -640,7 +640,7 @@ class TestQwen3StartupStaysTorchFreeOnTheRx9060Xt:
 
     @pytest.mark.parametrize("hardware", [
         HardwareProfile(kind="nvidia_cuda", device_name="NVIDIA GeForce RTX 4070", gfx_arch=None),
-        HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 7900 XTX", gfx_arch="gfx1100"),
+        HardwareProfile(kind="amd_rocm", device_name="AMD Radeon VII", gfx_arch="gfx906"),
     ])
     def test_on_any_other_gpu_it_runs_on_transformers_and_warms_torch(self, tmp_path: Path, hardware: HardwareProfile) -> None:
         registry = build_engine_registry()

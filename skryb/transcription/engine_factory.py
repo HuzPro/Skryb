@@ -67,7 +67,7 @@ _PHONON2_CPU_DESCRIPTOR = EngineDescriptor(
 )
 
 # Hand-written kernels behind a DLL, no torch import: tuned and checked on the
-# RX 9060 XT (gfx1200), with an experimental NVIDIA build for the RTX 30-50 series.
+# RX 9060 XT (gfx1200). Every other card checks them itself as they load.
 _NATIVE_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="native_qwen3_asr",
     display_name="Graphics card",
