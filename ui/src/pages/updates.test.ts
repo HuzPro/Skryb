@@ -16,7 +16,7 @@ describe("the Updates page with a version ready", () => {
 
     expect(describeUpdate(failedCheck, "0.18.0")).toEqual({
       title: "Skryb 0.18.1 is ready",
-      description: "Skryb will close, update and open again. It waits for you to finish a dictation first.",
+      description: "Skryb will close, update and open again. It waits for you to finish a dictation or a meeting first.",
     });
     expect(updateControls(failedCheck)).toEqual(["check", "install"]);
   });

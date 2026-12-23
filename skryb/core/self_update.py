@@ -16,7 +16,7 @@ _IDLE_POLL_SECONDS = 0.5
 CHECKING = "Checking for newer code..."
 UP_TO_DATE = "Already running the latest code."
 NOT_PULLED = "Running this folder's code. Didn't pull from GitHub: {reason}."
-AFTER_DICTATION = "Restarting into the latest code after this dictation."
+AFTER_DICTATION = "Restarting into the latest code after this dictation or meeting."
 
 
 class SelfUpdate:

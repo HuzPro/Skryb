@@ -1421,6 +1421,11 @@ def _rest_engine_when_quiet(
             _logger.warning("The model couldn't be sent to rest.", exc_info=True)
 
 
+def _still_writing(use_case: RecordAndTranscribeUseCase, meetings: MeetingRecorder) -> bool:
+    """Whether a dictation, a meeting or a file is under way or still gets its text. Skryb closes for no update before."""
+    return use_case.is_dictating() or meetings.live() is not None
+
+
 def _toggle_meeting(meetings: MeetingRecorder, explain: Callable[[str], None]) -> None:
     """Start or stop from the tray or a shortcut; a meeting that cannot start says why and opens the Meetings page."""
     try:
@@ -1765,7 +1770,7 @@ def build_app(
     # Bound late: the app, the API and the notice all come after it.
     updater = _release_updater(
         config,
-        is_busy=record_and_transcribe_use_case.is_dictating,
+        is_busy=lambda: _still_writing(record_and_transcribe_use_case, meetings),
         quit_into=lambda start: gui_dispatcher.dispatch(lambda: app.restart(start)),
         on_change=lambda _status: api.publish_app_info(),
         offer=lambda version: gui_dispatcher.dispatch(
@@ -2099,7 +2104,7 @@ def build_app(
         source_changed=functools.partial(
             source_changed_since, process_started_at().timestamp(),
         ),
-        is_busy=record_and_transcribe_use_case.is_dictating,
+        is_busy=lambda: _still_writing(record_and_transcribe_use_case, meetings),
         restart=app.restart,
         tell=lambda message: gui_dispatcher.dispatch(lambda: notice.show(message)),
         on_gui_thread=gui_dispatcher.dispatch,

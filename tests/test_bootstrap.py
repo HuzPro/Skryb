@@ -15,6 +15,7 @@ from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.model_manager import FakeModelManager
 from tests.fakes.transcription import FakeTranscriptionEngine
+from tests.meetings.test_recorder import Rig as MeetingRig
 from tests.settings.test_service import _build_service
 from skryb.bootstrap import (
     _build_output,
@@ -2048,3 +2049,27 @@ def test_a_model_that_could_not_be_sent_to_rest_is_looked_at_again_a_minute_late
     bootstrap._rest_engine_when_quiet(use_case, config, lambda: False, stop)
 
     assert use_case.rest_engine_if_quiet.call_count == 3
+
+
+def test_an_update_waits_for_a_dictation_and_for_a_meeting_until_its_last_line_is_written(tmp_path: Path) -> None:
+    rig, use_case, last_line = MeetingRig(tmp_path), MagicMock(), threading.Event()
+    use_case.is_dictating.return_value = False
+    assert not bootstrap._still_writing(use_case, rig.recorder)
+
+    rig.recorder.start()
+    assert bootstrap._still_writing(use_case, rig.recorder)
+
+    write = rig.models[-1].transcribe
+    rig.models[-1].transcribe = lambda audio, context: last_line.wait(10) and write(audio, context)
+    stopping = threading.Thread(target=rig.recorder.stop, daemon=True)
+    stopping.start()
+    stopping.join(0.3)
+    assert not rig.recorder.is_recording()
+    assert bootstrap._still_writing(use_case, rig.recorder)
+
+    last_line.set()
+    stopping.join(10)
+    assert not bootstrap._still_writing(use_case, rig.recorder)
+
+    use_case.is_dictating.return_value = True
+    assert bootstrap._still_writing(use_case, rig.recorder)

@@ -149,9 +149,9 @@ export function describeUpdate(update: UpdateStatus | null, running: string): { 
       // Said the same whether a check or "Restart and update" started it.
       return { title: `Downloading Skryb ${update.version}`, description: `${percent}%` };
     case "ready":
-      return { title: `Skryb ${update.version} is ready`, description: "Skryb will close, update and open again. It waits for you to finish a dictation first." };
+      return { title: `Skryb ${update.version} is ready`, description: "Skryb will close, update and open again. It waits for you to finish a dictation or a meeting first." };
     case "installing":
-      return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in a moment." };
+      return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in a moment, or when your meeting is over." };
     case "updated":
       return { title: `Skryb ${running}`, description: "Just updated. You have the latest version." };
     case "failed":
