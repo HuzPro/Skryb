@@ -9,6 +9,8 @@ reference for the native one.
 import numpy as np
 import pytest
 import torch
+from tokenizers import Tokenizer
+from tokenizers.models import BPE
 
 from skryb.transcription.native_engine_dll import DEV_BUILD_TDT_DLL
 from skryb.transcription.openvino_int8_weights import int8_rows
@@ -96,7 +98,7 @@ class _Int8Reference:
     def decode_with_names(self, encoded: np.ndarray, names: list[str], pieces: list[str]) -> list[int]:
         """The walk that tries each name wherever a word starts, one frame and one name at a time."""
         enc, zeros = encoded.astype(_F) @ self._enc[0] + self._enc[1], np.zeros(_HIDDEN, _F)
-        spellings = [_WORD_MARK + name for name in names]
+        spellings = [_cut(_WORD_MARK + name, pieces) for name in names]
         pred, state = self._step(_BLANK, [zeros] * 4)
         tokens: list[int] = []
         self.names_within_a_frame = 0
@@ -128,23 +130,20 @@ class _Int8Reference:
 
     def _best_name(self, enc, t, pred, state, spellings, pieces, row, top) -> tuple | None:
         best, cost = None, 8.0
-        for text in spellings:
-            starts = [i for i, piece in enumerate(pieces) if piece and text.startswith(piece)]
-            if not starts or row[starts].max() < top - 5:
+        for cut in spellings:
+            if row[cut[0]] < top - 5:
                 continue
-            tried = self._spell(enc, t, pred, state, text, pieces, cost)
+            tried = self._spell(enc, t, pred, state, cut, pieces, cost)
             if tried is not None:
                 best, cost = tried[1:], tried[0]
         return best if best is not None and cost > 0 else None
 
-    def _spell(self, enc, start, pred, state, text, pieces, limit) -> tuple | None:
-        t, at, cost, waited, symbols, spelled = start, 0, _F(0), 0, 0, []
+    def _spell(self, enc, start, pred, state, cut, pieces, limit) -> tuple | None:
+        t, at, cost, waited, symbols = start, 0, _F(0), 0, 0
         while t < len(enc):
             row = self._logits(enc[t], pred)
             token, skip = int(row[:_TOKENS].argmax()), int(row[_TOKENS:].argmax())
-            fitting = [i for i, piece in enumerate(pieces) if piece and text[at:].startswith(piece)]
-            pick = fitting[int(row[fitting].argmax())]
-            loss = row[token] - row[pick]
+            loss = row[token] - row[cut[at]]
             if token == _BLANK and loss > 2.5:
                 t, waited, symbols = t + max(skip, 1), waited + max(skip, 1), 0
                 if waited > 10:
@@ -153,18 +152,17 @@ class _Int8Reference:
             cost += loss
             if cost >= limit:
                 return None
-            spelled.append(pick)
-            at += len(pieces[pick])
-            pred, state = self._step(pick, state)
+            pred, state = self._step(cut[at], state)
+            at += 1
             waited, symbols = 0, symbols + 1
             if skip or symbols >= 10:
                 t, symbols = t + max(skip, 1), 0
-            if at == len(text):
+            if at == len(cut):
                 if t < len(enc):
                     following = int(self._logits(enc[t], pred)[:_TOKENS].argmax())
                     if following != _BLANK and pieces[following][:1].isalpha() and pieces[following] not in ("s", "es", "ed", "er", "ing"):
                         return None
-                return float(cost), spelled, t, pred, state
+                return float(cost), cut, t, pred, state
         return None
 
 
@@ -263,10 +261,17 @@ def test_an_empty_encoding_and_a_single_frame_decode_cleanly() -> None:
 
 
 def _vocabulary() -> list[str]:
-    """8,192 pieces: every letter and pair of letters, bare and at a word's start, then fillers."""
+    """8,192 pieces: every letter and pair of letters, bare and at a word's start, the word mark, then fillers."""
     letters = "abcdefghijklmnopqrstuvwxyz"
     pieces = [start + piece for start in ("", _WORD_MARK) for piece in (*letters, *(a + b for a in letters for b in letters))]
-    return pieces + [f"{_WORD_MARK}filler{index}" for index in range(8192 - len(pieces))]
+    return pieces + [_WORD_MARK] + [f"{_WORD_MARK}filler{index}" for index in range(8191 - len(pieces))]
+
+
+def _cut(text: str, pieces: list[str]) -> list[int]:
+    """By the tokenizers library: neighbours joined in the order of the pieces they make."""
+    vocabulary = {piece: index for index, piece in enumerate(pieces) if piece}
+    joins = [(piece[:at], piece[at:]) for piece in vocabulary for at in range(1, len(piece))]
+    return Tokenizer(BPE(vocabulary, [pair for pair in joins if vocabulary.keys() >= set(pair)])).encode(text).ids
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
@@ -309,7 +314,7 @@ def test_names_the_speech_does_not_hold_change_nothing_and_an_empty_list_clears_
     pieces = _vocabulary()
     decoder = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
     plain = decoder.decode(encoded)
-    tensors["joint.joint_net.2.bias"][:1404] -= 1000  # no letter is ever close to what the model hears
+    tensors["joint.joint_net.2.bias"][:1405] -= 1000  # no letter is ever close to what the model hears
     deaf = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
     unnamed = deaf.decode(encoded)
 
@@ -321,28 +326,40 @@ def test_names_the_speech_does_not_hold_change_nothing_and_an_empty_list_clears_
     assert decoder.decode(encoded) == plain and decoder.names_heard == 0
 
 
-def test_a_name_is_spelled_with_every_piece_that_can_finish_it_and_left_out_when_none_can() -> None:
-    pieces = [f"{_WORD_MARK}Z", "o", "e", "oe", "x", f"{_WORD_MARK}Lee", "", "\u00eb"]
+@pytest.mark.parametrize("name", ["ngozi", "qwerty", "ab", "zoe", "transactions", "ngozi okonjo iweala", "a b c"])
+def test_a_name_is_listened_for_in_the_pieces_the_tokenizer_cuts_it_into(name: str) -> None:
+    pieces = _vocabulary()
 
-    first, at, token, length, starts_word, goes_on = name_tables(["Zoe Lee", "Zo\u00eb", "Zorro", "", "  "], pieces)
+    first, at, token, length, _, _ = name_tables([name], pieces)
 
-    # "▁Zoe▁Lee": Z, then o or oe; "▁Zoë"; "Zorro" needs an r nobody has.
-    assert first.tolist() == [0, 8, 12]
-    spelled = [[pieces[token[k]] for k in range(at[p], at[p + 1])] for p in range(12)]
-    assert spelled == [[f"{_WORD_MARK}Z"], [], ["o", "oe"], ["e"], [f"{_WORD_MARK}Lee"], [], ["e"], ["e"], [f"{_WORD_MARK}Z"], [], ["o"], ["\u00eb"]]
-    assert length[at[2]:at[3]].tolist() == [1, 2]
-    assert starts_word[:7].tolist() == [1, 0, 0, 0, 0, 1, 0]
-    assert goes_on[:7].tolist() == [0, 1, 1, 1, 1, 0, 0]
+    text = "".join(_WORD_MARK + word for word in name.split())
+    assert token.tolist() == _cut(text, pieces)
+    assert "".join(pieces[one] for one in token) == text
+    # One piece at the letter it starts with, none at those it covers.
+    assert first.tolist() == [0, len(text)] and at.tolist()[-1] == len(token)
+    assert np.flatnonzero(np.diff(at)).tolist() == [0, *np.cumsum(length)[:-1].tolist()]
+
+
+def test_a_name_with_a_letter_no_piece_has_is_left_out_and_an_empty_one_too() -> None:
+    pieces = [_WORD_MARK, "Z", "o", "e", f"{_WORD_MARK}Z", "oe", "", "\u00eb"]
+
+    first, _, token, length, starts_word, goes_on = name_tables(["Zoe", "Zo\u00eb", "Zorro", "", "  "], pieces)
+
+    assert first.tolist() == [0, 4, 8]
+    assert [pieces[one] for one in token] == [f"{_WORD_MARK}Z", "oe", f"{_WORD_MARK}Z", "o", "\u00eb"]
+    assert length.tolist() == [2, 2, 2, 1, 1]
+    assert starts_word[:8].tolist() == [1, 0, 0, 0, 1, 0, 0, 0]
+    assert goes_on[:8].tolist() == [0, 1, 1, 1, 0, 1, 0, 1]
 
 
 def test_a_greek_name_that_ends_in_a_sigma_can_be_listened_for() -> None:
-    pieces = ["<unk>", f"{_WORD_MARK}Μά", "ρτο", f"{_WORD_MARK}και"]
+    pieces = ["<unk>", _WORD_MARK, *"Μάρτο", f"{_WORD_MARK}Μ", f"{_WORD_MARK}Μά", "ρτ", "ρτο"]
 
     first, _, token, length, _, _ = name_tables(["Μάρτος"], pieces)
 
     # Parakeet has no word piece for the final sigma: what it writes there is its first one, "<unk>".
     assert first.tolist() == [0, len("▁Μάρτο<unk>")]
-    assert token.tolist() == [1, 2, 0]
+    assert [pieces[one] for one in token] == [f"{_WORD_MARK}Μά", "ρτο", "<unk>"]
     assert length.tolist() == [3, 3, 5]
 
 
