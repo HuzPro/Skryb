@@ -333,7 +333,8 @@ class TestTranscriptionArtifacts:
         kept = sorted(path.name for path in paths.session_dir.rglob("*") if path.parent.name in ("audio", "transcripts"))
         assert kept == ["0002.txt", "0002.wav"]
         first, second = (event for event in _events(paths) if event["event"] == "transcription")
-        assert "horse" not in json.dumps(first) and first["word_count"] == 3
+        assert "horse" not in json.dumps(first)
+        assert (first["word_count"], first["char_count"], first["is_empty"]) == (0, 0, False)
         assert second["text"] == result.text
 
 

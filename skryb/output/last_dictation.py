@@ -137,7 +137,7 @@ def _fit_raw_to_pasted(raw: str, pasted: str) -> str:
 
 
 class LastDictationDecorator(TextOutputHandler):
-    """Records each dictation's final text on its way to delivery."""
+    """Records each dictation's final text on its way to delivery, unless it goes into a password box."""
 
     def __init__(self, inner: TextOutputHandler, last: LastDictation) -> None:
         self._inner = inner
@@ -145,5 +145,6 @@ class LastDictationDecorator(TextOutputHandler):
 
     def output(self, text: str) -> None:
         trace = current_trace()
-        self._last.remember(text, raw=trace.raw if trace is not None else None)
+        if trace is None or not trace.secret:
+            self._last.remember(text, raw=trace.raw if trace is not None else None)
         self._inner.output(text)

@@ -82,7 +82,7 @@ from skryb.output.app_aware_delivery import (
 from skryb.output.caps_lock_uppercase_decorator import (
     CapsLockUppercaseDecorator,
 )
-from skryb.output.caret_context import log_caret_text_when
+from skryb.output.caret_context import PASSWORD_BOX, log_caret_text_when
 from skryb.output.clipboard_adapter import ClipboardAdapter
 from skryb.output.clipboard_preserving_decorator import (
     ClipboardPreservingDecorator,
@@ -439,9 +439,15 @@ def _key_observer(capture: Win32EditObserver | None) -> KeyObserver:
 
 
 def _remember_then_report(on_delivered: Callable[[str], None], text: str) -> None:
-    _paste_memory.remember(text)
     if not _paste_memory.in_password_box:
+        _paste_memory.remember(text)
         on_delivered(text)
+
+
+def _into_password_box() -> bool:
+    """Whether the box with the caret hides its letters. What goes into it is recorded nowhere, by edit capture either."""
+    _paste_memory.in_password_box = read_twice(read_caret_context, _wait_to_reread_caret)() is PASSWORD_BOX
+    return _paste_memory.in_password_box
 
 
 def _build_output(
@@ -460,7 +466,10 @@ def _build_output(
     # events going: a plain sleep there froze the pill mid-animation on every
     # dictation.
     writer = (
-        Win32ClipboardWriter(sleeper=gui_dispatcher, keep_out_of_history=hooks.keep_out_of_clipboard_history)
+        Win32ClipboardWriter(
+            sleeper=gui_dispatcher,
+            keep_out_of_history=lambda: _paste_memory.in_password_box or hooks.keep_out_of_clipboard_history(),
+        )
         if hooks is not None
         else Win32ClipboardWriter(sleeper=gui_dispatcher)
     )
@@ -1633,7 +1642,7 @@ def build_app(
         ),
     )
     caret_prefetcher = CaretContextPrefetcher(
-        read_twice(read_caret_context, _wait_to_reread_caret), foreground_hwnd,
+        read_twice(read_caret_context, _wait_to_reread_caret), foreground_hwnd, _paste_memory.moves,
     )
     output = _build_output(
         output_mode, gui_dispatcher, paths.dictionary_path,
@@ -1677,6 +1686,7 @@ def build_app(
         clean_up=functools.partial(_clean_up_with_current_rules, paths),
         on_transcription_starting=caret_prefetcher.start,
         is_silent=is_silent_or_accidental_tap,
+        into_password_box=_into_password_box,
     )
 
     def toggle_meeting_from_shortcut() -> None:

@@ -63,6 +63,7 @@ def _build_use_case(
     max_recording_seconds: float = 600.0,
     warn_before_cap_seconds: float = 0.0,
     live_text: bool = False,
+    into_password_box: bool = False,
 ):
     event_bus = SimpleEventBus()
     state_machine = AppStateMachine(event_bus, initial_state=initial_state)
@@ -80,6 +81,7 @@ def _build_use_case(
         max_recording_seconds=lambda: max_recording_seconds,
         warn_before_cap_seconds=lambda: warn_before_cap_seconds,
         is_streaming_mode=lambda: live_text,
+        into_password_box=lambda: into_password_box,
     )
     return use_case, recorder, engine, output, event_bus, state_machine
 
@@ -1059,6 +1061,24 @@ class TestPause:
         assert MockTimer.call_args_list[-1].args == (500.0, ANY)
 
 
+class TestIntoAPasswordBox:
+    @pytest.mark.parametrize("heard", ["nothing", "an error"])
+    @pytest.mark.parametrize("into_password_box", [True, False])
+    def test_a_dictation_that_never_got_typed_is_kept_only_outside_a_password_box(self, heard, into_password_box):
+        use_case, recorder, engine, *_ = _build_use_case(into_password_box=into_password_box)
+        recorder.stop_recording.return_value = _make_audio()
+        if heard == "nothing":
+            engine.transcribe.return_value = TranscriptionResult("", "en", 0.0, 0.1)
+        else:
+            engine.transcribe.side_effect = RuntimeError("Out of memory")
+
+        use_case.on_hotkey_activated()
+        use_case.on_hotkey_activated()
+
+        trace = use_case._diagnostics.transcription_finished.call_args.kwargs["trace"]
+        assert (trace is not None and trace.secret) is into_password_box
+
+
 class TestCancel:
     def test_cancel_discards_the_recording_without_transcribing_or_pasting(self):
         use_case, recorder, engine, output, event_bus, state_machine = (
@@ -1085,6 +1105,15 @@ class TestCancel:
         use_case.on_cancel()
 
         use_case._diagnostics.recording_cancelled.assert_called_once_with(audio)
+
+    def test_a_recording_cancelled_in_a_password_box_leaves_no_sound_behind(self):
+        use_case, recorder, *_ = _build_use_case(into_password_box=True)
+        recorder.stop_recording.return_value = _make_audio()
+        use_case.on_hotkey_activated()
+
+        use_case.on_cancel()
+
+        use_case._diagnostics.recording_cancelled.assert_called_once_with(None)
 
     def test_cancel_works_while_paused_and_the_next_recording_starts_unpaused(self):
         use_case, recorder, *_ = _build_use_case()

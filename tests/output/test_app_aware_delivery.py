@@ -6,6 +6,7 @@ from tests.fakes import FakeTextOutputHandler
 from skryb.core.exceptions import OutputError
 from skryb.output.app_aware_delivery import AppAwareDelivery, DeliveryFailure
 from skryb.output.clipboard_write_error import ClipboardWriteError
+from skryb.output.dictation_trace import begin_trace, end_trace
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.output.last_dictation import LastDictation, LastDictationDecorator
 
@@ -126,6 +127,21 @@ def test_paste_last_resends_the_final_text_through_the_chain_without_the_pipelin
     assert copied.outputs == []
     assert last.copy() is True
     assert copied.outputs == ["Second — naïve café."]
+
+
+def test_a_password_is_typed_but_never_what_paste_again_and_copy_give() -> None:
+    last = LastDictation()
+    delivered = FakeTextOutputHandler()
+    last.route(paste=delivered, copy=delivered)
+    chain = LastDictationDecorator(delivered, last)
+    chain.output("Meeting moved to Thursday. ")
+
+    begin_trace().secret = True
+    chain.output("Correct horse battery. ")
+    end_trace()
+
+    assert delivered.outputs[-1] == "Correct horse battery. "
+    assert last.paste() and delivered.outputs[-1] == "Meeting moved to Thursday. "
 
 
 def test_nothing_is_repeated_before_the_first_dictation() -> None:

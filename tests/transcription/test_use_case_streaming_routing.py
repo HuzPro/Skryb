@@ -2,6 +2,7 @@ import threading
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from tests.fakes import (
     FakeAudioRecorder,
@@ -82,7 +83,7 @@ def _in_the_background(swap, engine) -> threading.Thread:
     return thread
 
 
-def _make(controller, streaming: bool = True):
+def _make(controller, streaming: bool = True, into_password_box=lambda: False):
     bus = RecordingEventBus()
     state_machine = AppStateMachine(bus)
     if state_machine.state is not AppState.IDLE:
@@ -99,6 +100,7 @@ def _make(controller, streaming: bool = True):
         diagnostics=MagicMock(spec=SessionDiagnostics),
         streaming_controller=controller,
         is_streaming_mode=lambda: streaming,
+        into_password_box=into_password_box,
     )
     return use_case, recorder, batch_engine, state_machine, bus
 
@@ -209,6 +211,26 @@ class TestStreamingRouting:
         diagnostics = use_case._diagnostics
         diagnostics.transcription_finished.assert_called_once()
         assert diagnostics.transcription_finished.call_args.args[1] is result
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("decode failed")])
+    @pytest.mark.parametrize(("box", "kept"), [
+        (["password", "password"], False),
+        (["password", "button"], False),
+        (["user name", "password"], False),
+        (["user name", "message"], True),
+    ])
+    def test_live_text_is_kept_only_when_no_password_box_had_the_caret_at_either_end(self, box, kept, error) -> None:
+        result = TranscriptionResult("correct horse battery", "en", 0.0, 1.23)
+        controller = _StubController(complete_result=None if error else result, complete_error=error)
+        where = {"now": box[0]}
+        use_case, *_ = _make(controller, into_password_box=lambda: where["now"] == "password")
+
+        use_case.on_hotkey_activated()
+        where["now"] = box[1]
+        use_case.on_hotkey_activated()
+
+        trace = use_case._diagnostics.transcription_finished.call_args.kwargs["trace"]
+        assert (trace is None or not trace.secret) is kept
 
     def test_should_recover_streaming_state_when_worker_fails_mid_run(self):
         # The worker can fail mid-run (e.g. a decode error) and call

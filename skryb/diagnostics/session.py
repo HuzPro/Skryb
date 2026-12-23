@@ -268,13 +268,17 @@ class SessionDiagnostics:
             engine_seconds = outcome.transcription_seconds
             language_probability = outcome.language_probability
             error = None
+        is_empty = not text.strip()
+        secret = trace is not None and trace.secret
+        if secret:
+            text = ""  # so not even its length is on record
         levels = (
             _audio_levels(audio) if audio is not None
             else _AudioLevels(rms=0.0, peak=0.0, noise_floor=0.0)
         )
         audio_path = Path("audio") / f"{index:04d}.wav"
         transcript_path = Path("transcripts") / f"{index:04d}.txt"
-        capture_content = content_recording_enabled(self._config) and not (trace is not None and trace.secret)
+        capture_content = content_recording_enabled(self._config) and not secret
         if capture_content and audio is not None:
             self._attempt_write(
                 f"audio {index}",
@@ -322,7 +326,7 @@ class SessionDiagnostics:
                     if capture_content else "",
                     "char_count": len(text),
                     "word_count": len(text.split()),
-                    "is_empty": not text.strip(),
+                    "is_empty": is_empty,
                     "error": error,
                     **_trace_fields(trace, capture_content),
                 }

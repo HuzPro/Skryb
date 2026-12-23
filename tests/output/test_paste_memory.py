@@ -31,6 +31,7 @@ _VK_M = 0x4D
 _VK_V = 0x56
 _VK_A = 0x41
 _VK_BACK = 0x08
+_VK_TAB = 0x09
 _VK_RETURN = 0x0D
 _VK_LEFT = 0x25
 _VK_SPACE = 0x20
@@ -379,6 +380,13 @@ class TestReadOrRemember:
         assert marked == [(True, True), (False, False)]
         assert waits == []
 
+    def test_what_was_typed_or_pasted_into_a_password_box_does_not_change_the_next_dictation_into_it(self, typing_memory):
+        type_text(typing_memory, "correct")
+
+        context = read_or_remember(lambda: PASSWORD_BOX, typing_memory, lambda: None)
+
+        assert fit_to_context("Horse battery. ", context()) == "Horse battery. "
+
     def test_falls_back_to_the_last_paste_when_both_reads_fail(self, memory):
         memory.remember("okay")
 
@@ -608,7 +616,7 @@ class TestCaretContextPrefetcher:
                 done_second.set()
             return value
 
-        prefetcher = CaretContextPrefetcher(read, lambda: desktop.window)
+        prefetcher = CaretContextPrefetcher(read, lambda: desktop.window, memory.moves)
         context = read_or_remember(read, memory, lambda: None, prefetcher=prefetcher)
 
         prefetcher.start()
@@ -618,6 +626,45 @@ class TestCaretContextPrefetcher:
         assert done_second.wait(timeout=2.0)
         desktop.window = _BROWSER
         assert context() is switched
+
+    @pytest.mark.parametrize("moves_on", ["with Tab", "with a click"])
+    def test_a_password_box_reached_while_the_words_were_worked_out_is_seen(self, memory, desktop, moves_on) -> None:
+        box = {"now": CaretContext("tobias", "", "")}
+        read_the_name = threading.Event()
+
+        def read() -> CaretContext:
+            read_the_name.set()
+            return box["now"]
+
+        prefetcher = CaretContextPrefetcher(read, lambda: desktop.window, memory.moves)
+        context = read_or_remember(read, memory, lambda: None, prefetcher=prefetcher)
+        prefetcher.start()
+        assert read_the_name.wait(timeout=2.0)
+
+        if moves_on == "with Tab":
+            press(memory, _VK_TAB)
+        else:
+            desktop.clicks += 1
+        box["now"] = PASSWORD_BOX
+        begin_trace()
+
+        assert context() is PASSWORD_BOX
+        assert end_trace().secret
+
+    def test_letting_go_of_the_shortcut_does_not_make_the_paste_wait_for_a_second_reading(self, memory, desktop) -> None:
+        reads: list[str] = []
+
+        def read() -> CaretContext:
+            reads.append(threading.current_thread().name)
+            return CaretContext("Already written ", "", "")
+
+        prefetcher = CaretContextPrefetcher(read, lambda: desktop.window, memory.moves)
+        context = read_or_remember(read, memory, lambda: None, prefetcher=prefetcher)
+        prefetcher.start()
+        press_hotkey(memory)
+
+        assert context().before == "Already written "
+        assert [name.startswith("caret-prefetch") for name in reads] == [True]
 
     def test_a_box_that_reads_empty_at_first_is_read_again_before_the_paste_needs_it(self, memory, desktop) -> None:
         reads = iter([NO_CONTEXT, CaretContext("Pack the lantern ", "", "")])
@@ -630,7 +677,9 @@ class TestCaretContextPrefetcher:
                 read_again.set()
             return found
 
-        prefetcher = CaretContextPrefetcher(read_twice(read, lambda: waits.append("in the background")), lambda: desktop.window)
+        prefetcher = CaretContextPrefetcher(
+            read_twice(read, lambda: waits.append("in the background")), lambda: desktop.window, memory.moves,
+        )
         context = read_or_remember(read, memory, lambda: waits.append("in front of the paste"), prefetcher=prefetcher)
 
         prefetcher.start()

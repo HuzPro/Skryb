@@ -39,7 +39,7 @@ from skryb.core.exceptions import EngineSwapError, MicrophoneError, ModelReloadE
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.output.clipboard_write_error import ClipboardWriteError
-from skryb.output.dictation_trace import begin_trace, end_trace
+from skryb.output.dictation_trace import DictationTrace, begin_trace, end_trace
 from skryb.output.handler import TextOutputHandler
 from skryb.output.last_dictation import LastDictation, UndoOutcome
 from skryb.people.hints import transcribe_with_terms
@@ -135,6 +135,7 @@ class RecordAndTranscribeUseCase:
         clean_up: Callable[[str], str] = _as_heard,
         on_transcription_starting: Callable[[], None] = _no_prefetch,
         is_silent: Callable[[AudioSegment], bool] | None = None,
+        into_password_box: Callable[[], bool] = lambda: False,
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -153,6 +154,10 @@ class RecordAndTranscribeUseCase:
         self._prepare_audio = prepare_audio or (lambda audio: audio)
         self._streaming_active = False
         self._stream_requested_at: datetime | None = None
+        # What goes into a password box is kept nowhere. Live text and a recording that is never typed don't read the box on
+        # their way, so they ask.
+        self._into_password_box = into_password_box
+        self._stream_is_secret = False
         self._action_lock = threading.Lock()
         # A retry from history runs beside live dictation, and a meeting can
         # share the model; one model must never decode two recordings at once.
@@ -286,11 +291,7 @@ class RecordAndTranscribeUseCase:
         except Exception as exc:  # noqa: BLE001 - offered again beside the failure
             self._report_unfinished_failure(audio, exc, requested_at)
             return
-        begin_trace()
-        try:
-            self._deliver_transcribed_text(result)
-        finally:
-            trace = end_trace()
+        trace = self._deliver_transcribed_text(result)
         self._diagnostics.transcription_finished(
             audio, result, requested_at, trace=trace,
         )
@@ -307,7 +308,7 @@ class RecordAndTranscribeUseCase:
     ) -> None:
         # No state change: a new dictation may already be under way.
         _logger.error("Transcribing the kept recording failed: %s", error)
-        self._diagnostics.transcription_finished(audio, error, requested_at)
+        self._diagnostics.transcription_finished(audio, error, requested_at, trace=self._untyped())
         self._event_bus.publish(
             TranscriptionFailedEvent(
                 error=str(error), recoverable=self._keep_unfinished(audio),
@@ -441,7 +442,7 @@ class RecordAndTranscribeUseCase:
             )
             _logger.info("Recording cancelled.")
             self._dispatcher.dispatch(
-                lambda: self._diagnostics.recording_cancelled(audio),
+                lambda: self._diagnostics.recording_cancelled(None if self._into_password_box() else audio),
             )
 
     def _handle_activate(self) -> None:
@@ -460,7 +461,10 @@ class RecordAndTranscribeUseCase:
             # TRANSCRIBING is intentionally ignored; no action while engine is busy.
             opening = self._opening
         if opening is not None:
+            live = self._streaming_active
             self._announce_at_first_sound(opening)
+            if live:
+                self._stream_is_secret = self._into_password_box()
 
     def _announce_at_first_sound(self, opening: _Opening) -> None:
         """Say "recording" once the microphone sends sound, however long after Windows opened it.
@@ -681,6 +685,7 @@ class RecordAndTranscribeUseCase:
             return
         self._paused = False
         self._reset_cap()
+        self._stream_is_secret = False
         self._streaming_active = True
         self._opening = _Opening()
 
@@ -714,9 +719,10 @@ class RecordAndTranscribeUseCase:
         self._finish_streaming()
         requested_at = self._stream_requested_at or datetime.now(UTC)
         self._stream_requested_at = None
+        trace = DictationTrace(secret=True) if self._stream_is_secret else self._untyped()
         if error is not None:
             self._diagnostics.transcription_finished(
-                audio, error, requested_at,
+                audio, error, requested_at, trace=trace,
             )
             self._report_error(
                 "Streaming failed",
@@ -733,7 +739,7 @@ class RecordAndTranscribeUseCase:
         # writer; this only mirrors the batch path's terminal log and
         # completion event so streaming has the same observability.
         self._diagnostics.transcription_finished(
-            audio, result, requested_at,
+            audio, result, requested_at, trace=trace,
         )
         self._state_machine.transition_to(AppState.IDLE)
         self._say_if_empty(result, audio)
@@ -743,6 +749,10 @@ class RecordAndTranscribeUseCase:
                 transcription_seconds=result.transcription_seconds,
             )
         )
+
+    def _untyped(self) -> DictationTrace | None:
+        """The trace of a dictation that didn't read the box it was meant for."""
+        return DictationTrace(secret=True) if self._into_password_box() else None
 
     def _reset_cap(self) -> None:
         self._cap_seconds = self._max_recording_seconds()
@@ -894,7 +904,7 @@ class RecordAndTranscribeUseCase:
             self._transcribe_and_publish(audio, requested_at, ahead)
         except Exception as exc:
             self._diagnostics.transcription_finished(
-                audio, exc, requested_at,
+                audio, exc, requested_at, trace=self._untyped(),
             )
             recoverable = self._keep_unfinished(audio)
             self._report_error(
@@ -910,11 +920,7 @@ class RecordAndTranscribeUseCase:
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.
         output_started = time.monotonic()
-        begin_trace()
-        try:
-            self._deliver_transcribed_text(result)
-        finally:
-            trace = end_trace()
+        trace = self._deliver_transcribed_text(result)
         self._diagnostics.transcription_finished(
             audio, result, requested_at,
             output_seconds=time.monotonic() - output_started,
@@ -931,15 +937,19 @@ class RecordAndTranscribeUseCase:
         )
         _logger.debug("post-transcribe: completion event published")
 
-    def _deliver_transcribed_text(self, result: TranscriptionResult) -> None:
+    def _deliver_transcribed_text(self, result: TranscriptionResult) -> DictationTrace | None:
         if result.is_empty:
-            return
+            return self._untyped()
         _logger.debug("output.output: calling")
+        begin_trace()
         try:
             self._output.output(result.text)
         except ClipboardWriteError as exc:
             self._handle_clipboard_write_failure(exc)
+        finally:
+            trace = end_trace()
         _logger.debug("output.output: returned")
+        return trace
 
     def _say_if_empty(self, result: TranscriptionResult, audio: AudioSegment | None) -> None:
         if result.is_empty:

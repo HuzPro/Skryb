@@ -69,6 +69,7 @@ class PasteMemory:
         self._before_last_paste = ""
         self._hwnd = 0
         self._clicks = 0
+        self._keys = 0
         self._held: set[int] = set()
         self._hotkeys: tuple[frozenset[int], ...] = ()
 
@@ -76,6 +77,11 @@ class PasteMemory:
         """The shortcuts' keys, whose presses are not typing."""
         with self._lock:
             self._hotkeys = tuple(frozenset(vks) for vks in key_sets)
+
+    def moves(self) -> int:
+        """Grows with every key and every click that can put the caret somewhere else."""
+        with self._lock:
+            return self._keys + self._click_count()
 
     def remember(self, text: str) -> None:
         """Record a paste that is about to land in the foreground window."""
@@ -163,6 +169,7 @@ class PasteMemory:
         follow. Any manual keystroke also invalidates undo-last-paste so
         take-back never deletes what the user typed since.
         """
+        self._keys += 1
         self._last_paste = ""
         self._before_last_paste = ""
         if flags & _LLKHF_INJECTED or self._held & _CTRL_ALT_KEYS:
@@ -208,6 +215,7 @@ _PREFETCH_WAIT_SECONDS = 0.15
 @dataclass(frozen=True)
 class _PrefetchedContext:
     hwnd: int
+    moves: int
     started_at: float
     future: Future[CaretContext]
 
@@ -216,17 +224,20 @@ class CaretContextPrefetcher:
     """Starts reading the focused text box while ASR runs so paste never waits on UI Automation.
 
     The prefetched reading is used only when the foreground window handle has not changed
-    since ASR started and the reading is still fresh.
+    since ASR started, no key or click has moved the caret on, say into the password box
+    below, and the reading is still fresh.
     """
 
     def __init__(
         self,
         read: Callable[[], CaretContext],
         foreground: Callable[[], int],
+        moves: Callable[[], int],
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._read = read
         self._foreground = foreground
+        self._moves = moves
         self._clock = clock
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="caret-prefetch")
         self._lock = threading.Lock()
@@ -239,6 +250,7 @@ class CaretContextPrefetcher:
         with self._lock:
             self._pending = _PrefetchedContext(
                 hwnd=hwnd,
+                moves=self._moves(),
                 started_at=self._clock(),
                 future=self._pool.submit(self._read_safely),
             )
@@ -250,7 +262,7 @@ class CaretContextPrefetcher:
         if pending is None:
             return None
         hwnd = self._foreground() if current_hwnd is None else current_hwnd
-        if hwnd == 0 or hwnd != pending.hwnd:
+        if hwnd == 0 or hwnd != pending.hwnd or self._moves() != pending.moves:
             return None
         if self._clock() - pending.started_at > _PREFETCH_MAX_AGE_SECONDS:
             return None
@@ -311,7 +323,7 @@ def read_or_remember(
         if trace is not None:
             trace.secret = memory.in_password_box
         remembered = memory.context()
-        if remembered == NO_CONTEXT:
+        if remembered == NO_CONTEXT or memory.in_password_box:
             return found
         if found == NO_CONTEXT:
             _logger.debug("Caret context unreadable; using the last paste.")

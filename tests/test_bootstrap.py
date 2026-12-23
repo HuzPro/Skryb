@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,7 +61,7 @@ from skryb.output.app_aware_delivery import DeliveryFailure
 from skryb.output.caps_lock_uppercase_decorator import (
     CapsLockUppercaseDecorator,
 )
-from skryb.output.caret_context import NO_CONTEXT
+from skryb.output.caret_context import NO_CONTEXT, PASSWORD_BOX, CaretContext
 from skryb.output.clipboard_adapter import ClipboardAdapter
 from skryb.output.clipboard_preserving_decorator import (
     ClipboardPreservingDecorator,
@@ -69,6 +70,7 @@ from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.gui_thread_output_decorator import (
     GuiThreadOutputDecorator,
 )
+from skryb.output.dictation_trace import begin_trace, end_trace
 from skryb.output.last_dictation import UndoOutcome
 from skryb.output.output_mode import OutputMode
 from skryb.output.paste_and_clipboard_adapter import PasteAndClipboardAdapter
@@ -1810,6 +1812,32 @@ class TestAppAwareOutputChain:
         }.items():
             monkeypatch.setattr(f"skryb.bootstrap.{name}", stand_in)
         return fakes
+
+    @pytest.mark.parametrize("box", [PASSWORD_BOX, NO_CONTEXT], ids=["a password box", "any other box"])
+    def test_a_password_stays_out_of_the_clipboard_history_edit_capture_and_undo(
+        self, windows: SimpleNamespace, box: CaretContext, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        kept_out: list[bool] = []
+        captured: list[str] = []
+
+        def clipboard(sleeper: object, keep_out_of_history: Callable[[], bool]) -> MagicMock:
+            windows.clipboard.set_text.side_effect = lambda _text: kept_out.append(keep_out_of_history())
+            return windows.clipboard
+
+        monkeypatch.setattr("skryb.bootstrap.Win32ClipboardWriter", clipboard)
+        monkeypatch.setattr("skryb.bootstrap.read_caret_context", lambda: box)
+        hooks = self._hooks([])
+
+        output = _build_output(OutputMode.DIRECT_PASTE, windows.dispatcher, on_delivered=captured.append, hooks=hooks)
+        begin_trace()
+        output.output("Correct horse battery.")
+        end_trace()
+
+        secret = box is PASSWORD_BOX
+        assert kept_out == [secret]
+        assert captured == ([] if secret else ["Correct horse battery. "])
+        assert (bootstrap._paste_memory.take_last_paste() is None) is secret
+        assert (hooks.last_dictation.text() == "") is secret
 
     @pytest.mark.parametrize("reliable", [False, True])
     def test_when_windows_refuses_the_keys_the_text_stays_on_the_clipboard_and_undo_touches_nothing(
