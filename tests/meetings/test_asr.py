@@ -2,6 +2,7 @@
 
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_turns import EngineTurns
 from skryb.transcription.result import TranscriptionResult
+from skryb.transcription.work_ahead import TextSoFar
 from tests.meetings.fakes import LevelLabeller
 
 _CLIP = np.full(16000 * 3, 0.2, np.float32)
@@ -294,6 +296,46 @@ def test_a_meeting_with_its_own_copy_never_holds_up_dictation() -> None:
     clip.join(5)
 
     assert waited < 0.5
+
+
+class _SteppingQwen(FakeQwen):
+    """Like the native engine on a graphics card: it stops between two steps for a dictation."""
+
+    works_ahead = True
+
+    def __init__(self, text: str = "Let's begin.") -> None:
+        super().__init__(text)
+        self.on_step: Callable[[], object] = lambda: None
+
+    def transcribe_prompted(
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
+        self.on_step()
+        if so_far is not None and so_far.drop.value:
+            return TranscriptionResult("", language or "", 0.0, 0.0)
+        return super().transcribe_prompted(audio, context, language)
+
+
+def test_a_dictation_gets_the_shared_model_in_the_middle_of_a_meetings_line_which_is_finished_afterwards() -> None:
+    turns, dictation, log = EngineTurns(), _SteppingQwen("Let's look at the numbers."), []
+    models, _ = _models(dictation, turns=turns)
+
+    def dictate() -> None:
+        with turns.dictation():
+            log.append("dictated")
+
+    def somebody_dictates() -> None:
+        log.append("a step of the line")
+        if len(log) == 1:
+            threading.Thread(target=dictate, daemon=True).start()
+            deadline = time.monotonic() + 5
+            while not turns._dictations_waiting.value and time.monotonic() < deadline:
+                time.sleep(0.001)
+
+    dictation.on_step = somebody_dictates
+
+    assert models.transcribe(_CLIP, None) == "Let's look at the numbers."
+    assert log == ["a step of the line", "dictated", "a step of the line"]
 
 
 class _FakeProcessorDiarizer(LevelLabeller, asr.CpuDiarizer):

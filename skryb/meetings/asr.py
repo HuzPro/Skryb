@@ -9,6 +9,7 @@ Qwen3-ASR has no Urdu, and keep Qwen3-ASR for the lines that come out English.
 Arabic meetings run Jais-ASR when it is downloaded, else ask Qwen3-ASR for Arabic.
 """
 
+import ctypes
 import importlib.util
 import logging
 import re
@@ -41,6 +42,7 @@ from skryb.transcription.model_info import get_model_info
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, native_diarizer_dll
 from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber
 from skryb.transcription.roman_urdu import romanize, urdu_spelling
+from skryb.transcription.work_ahead import TextSoFar
 
 # Confirmed Urdu turns in an English-mode meeting before switching the rest of the call to Apex-first routing.
 _URDU_PROMOTE_TURNS = 2
@@ -108,7 +110,7 @@ class MeetingModels:
         *,
         language: str,
         dictation_engine: Callable[[], TranscriptionEngine],
-        turn: Callable[[], AbstractContextManager[None]],
+        turn: Callable[[], AbstractContextManager[ctypes.c_int]],
         build_asr: Callable[[], TranscriptionEngine],
         diarizer_snapshot: Callable[[], Path],
         roman_urdu_snapshot: Callable[[], Path],
@@ -123,7 +125,7 @@ class MeetingModels:
         self._asr_language = "ar" if language == "ar" else "en"
         self._jais = asr_model == JAIS_ASR
         self._dictation_engine = dictation_engine
-        self._turn = turn  # on dictation's engine
+        self._turn = turn  # on dictation's engine, with how many dictations wait for its end
         self._build_asr = build_asr
         self._diarizer_snapshot = diarizer_snapshot
         self._roman_urdu_snapshot = roman_urdu_snapshot
@@ -192,13 +194,26 @@ class MeetingModels:
         return text
 
     def _transcribe_primary(self, audio: np.ndarray, context: str | None) -> str:
-        clip = AudioSegment(audio, RATE)
-        with self._turn():
-            engine = self._dictation_engine()
-            if self._can_borrow(engine):
-                return transcribe_with_hint(engine, clip, context, self._asr_language).text
+        clip, so_far = AudioSegment(audio, RATE), TextSoFar()
+        while True:
+            with self._turn() as so_far.drop:
+                engine = self._dictation_engine()
+                if not self._can_borrow(engine):
+                    break
+                text = self._write(engine, clip, context, so_far)
+            if text is not None:
+                return text
         # If dictation switches to Qwen3-ASR mid-meeting, the meeting keeps its own copy until it ends.
-        return transcribe_with_hint(self._own_engine(), clip, context, self._asr_language).text
+        return self._write(self._own_engine(), clip, context, TextSoFar()) or ""
+
+    def _write(
+        self, engine: PromptedTranscriber, clip: AudioSegment, context: str | None, so_far: TextSoFar,
+    ) -> str | None:
+        """The text of *clip*; None when the engine let a dictation go first and has to be asked again."""
+        if not getattr(engine, "works_ahead", False):
+            return transcribe_with_hint(engine, clip, context, self._asr_language).text
+        text = transcribe_with_hint(engine, clip, context, self._asr_language, so_far).text
+        return None if so_far.drop.value else text
 
     def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:
         apex = self._lazy_roman_urdu_engine()

@@ -1,3 +1,4 @@
+import ctypes
 import logging
 import threading
 import time
@@ -335,16 +336,16 @@ class RecordAndTranscribeUseCase:
         with self._engine_in_use():
             return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
 
-    def meeting_turn(self) -> AbstractContextManager[None]:
-        """A turn on the model for a line of a meeting. Every dictation goes before it."""
+    def meeting_turn(self) -> AbstractContextManager[ctypes.c_int]:
+        """A turn on the model for a line of a meeting, and how many dictations wait for its end. Each goes before the next line."""
         return self._engine_in_use(self.engine_turns.meeting())
 
     @contextmanager
-    def _engine_in_use(self, turn: AbstractContextManager[None] | None = None) -> Iterator[None]:
+    def _engine_in_use(self, turn: AbstractContextManager[ctypes.c_int | None] | None = None) -> Iterator[ctypes.c_int | None]:
         """Dictation's turn on the model, or *turn*. One that rests comes back for it, and Skryb says once when it can't."""
         try:
-            with self._noted_as_use(turn or self.engine_turns.dictation()):
-                yield
+            with self._noted_as_use(turn or self.engine_turns.dictation()) as waiting:
+                yield waiting
         except ModelReloadError as exc:
             if not self._model_missing:
                 self._model_missing = True
@@ -355,12 +356,12 @@ class RecordAndTranscribeUseCase:
             self._event_bus.publish(EngineLoadCompletedEvent())
 
     @contextmanager
-    def _noted_as_use(self, turn: AbstractContextManager[None]) -> Iterator[None]:
-        with turn:
+    def _noted_as_use(self, turn: AbstractContextManager[ctypes.c_int | None]) -> Iterator[ctypes.c_int | None]:
+        with turn as waiting:
             try:
                 if self._engine.is_resting():
                     self._make_room()
-                yield
+                yield waiting
             finally:
                 self._engine_used_at = self._clock()
 

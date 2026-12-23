@@ -1,3 +1,5 @@
+import threading
+import time
 from datetime import UTC
 from unittest.mock import MagicMock, patch
 
@@ -996,6 +998,26 @@ class TestDispatchesThroughActionDispatcher:
         dispatcher.drain_next()  # runs _do_transcription
         assert state_machine.state == AppState.IDLE
         engine.transcribe.assert_called_once()
+
+
+class TestMeetingTurn:
+    def test_a_line_of_a_meeting_can_see_that_a_dictation_waits_for_the_end_of_its_turn(self):
+        use_case = _build_use_case()[0]
+
+        def dictate() -> None:
+            with use_case.engine_turns.dictation():
+                pass
+
+        dictation = threading.Thread(target=dictate, daemon=True)
+        with use_case.meeting_turn() as waiting:
+            assert waiting.value == 0
+            dictation.start()
+            deadline = time.monotonic() + 5
+            while not waiting.value and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert waiting.value == 1
+        dictation.join(5)
+        assert waiting.value == 0
 
 
 class TestDispose:

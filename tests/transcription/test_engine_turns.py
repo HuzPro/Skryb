@@ -42,7 +42,7 @@ def test_a_dictation_waits_only_for_the_meeting_clip_already_decoding_and_goes_b
     queued = [_waiting_for_turn(turns, "meeting", log, f"clip {n}") for n in (2, 3, 4)]
     time.sleep(0.05)
     dictation = _waiting_for_turn(turns, "dictation", log, "dictation")
-    _until(lambda: turns._dictations_waiting == 1)
+    _until(lambda: turns._dictations_waiting.value == 1)
     release_clip.set()
     for thread in (decoding, dictation, *queued):
         thread.join(_WAIT_SECONDS)
@@ -69,7 +69,7 @@ def test_a_model_somebody_is_still_using_when_skryb_closes_has_to_stay_and_nobod
     with turns.meeting():
         _waiting_for_turn(turns, "dictation", log, "dictation")
         _waiting_for_turn(turns, "meeting", log, "clip")
-        _until(lambda: turns._dictations_waiting == 1)
+        _until(lambda: turns._dictations_waiting.value == 1)
 
         assert not turns.close()
 
@@ -86,6 +86,18 @@ def test_meeting_clips_wait_while_any_dictation_is_decoding() -> None:
         assert log == []
     clip.join(_WAIT_SECONDS)
     assert log == ["clip"]
+
+
+def test_a_meeting_clip_can_see_during_its_turn_that_dictations_wait() -> None:
+    turns, log = EngineTurns(), []
+    with turns.meeting() as waiting:
+        assert waiting.value == 0
+        threads = [_waiting_for_turn(turns, "dictation", log, "dictation") for _ in range(3)]
+        _until(lambda: waiting.value == 3)
+    for thread in threads:
+        thread.join(_WAIT_SECONDS)
+    with turns.meeting() as waiting:
+        assert waiting.value == 0 and len(log) == 3
 
 
 def test_only_one_decode_runs_at_a_time_among_hundreds_of_clips_and_dictations() -> None:
@@ -111,7 +123,7 @@ def test_only_one_decode_runs_at_a_time_among_hundreds_of_clips_and_dictations()
         thread.join(_WAIT_SECONDS)
 
     assert most == 1
-    assert turns._busy is False and turns._dictations_waiting == 0
+    assert turns._busy is False and turns._dictations_waiting.value == 0
 
 
 def test_a_decode_that_fails_still_hands_the_turn_on() -> None:
