@@ -557,6 +557,7 @@ export function DictionaryPage() {
                 Add
               </Button>
             </TermFields>
+            {termError && !editingTerm ? <InlineError>{termError}</InlineError> : null}
           </form>
           {termRows.shown.length ? (
             termRows.shown.map(({ rule: term, index }) => (
@@ -579,6 +580,7 @@ export function DictionaryPage() {
                       Done
                     </Button>
                   </TermFields>
+                  {termError ? <InlineError>{termError}</InlineError> : null}
                 </div>
               ) : (
                 <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 border-t px-4 py-2">
@@ -595,7 +597,7 @@ export function DictionaryPage() {
                   </span>
                   <span className="flex items-center justify-end gap-1">
                     {term.phonetic ? <Badge>And soundalikes</Badge> : null}
-                    <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => setEditingTerm({ target: term, editor: termEditorFor(term) })}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => (setEditingTerm({ target: term, editor: termEditorFor(term) }), setTermError(""))}>
                       <Pencil />
                     </Button>
                     <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => deleteTerm(term)}>
@@ -611,7 +613,6 @@ export function DictionaryPage() {
             <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">Nothing here yet. Add the people and products you talk about most.</p>
           )}
         </Card>
-        {termError ? <InlineError>{termError}</InlineError> : null}
       </Section>
 
       <Section
@@ -632,6 +633,7 @@ export function DictionaryPage() {
                 Add
               </Button>
             </RuleEditor>
+            {error && !editing ? <InlineError>{error}</InlineError> : null}
           </form>
           {ruleRows.shown.length ? (
             ruleRows.shown.map(({ rule, index }) => (
@@ -654,6 +656,7 @@ export function DictionaryPage() {
                       Done
                     </Button>
                   </RuleEditor>
+                  {error ? <InlineError>{error}</InlineError> : null}
                 </div>
               ) : (
                 <div className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_auto] items-center gap-2 border-t px-4 py-2">
@@ -681,7 +684,7 @@ export function DictionaryPage() {
                       checked={rule.enabled}
                       onCheckedChange={(enabled) => editRules((rules) => rules.map((other) => (other === rule ? { ...other, enabled } : other)))}
                     />
-                    <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => setEditing({ target: rule, editor: editorFor(rule) })}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => (setEditing({ target: rule, editor: editorFor(rule) }), setError(""))}>
                       <Pencil />
                     </Button>
                     <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => deleteRule(rule)}>
@@ -697,7 +700,6 @@ export function DictionaryPage() {
             <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">Nothing here yet.</p>
           )}
         </Card>
-        {error ? <InlineError>{error}</InlineError> : null}
       </Section>
       </TwoColumnGrid>
     </PageBody>
