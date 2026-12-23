@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from skryb.downloads import chunked_file_downloader
 from skryb.transcription import whole_file
 from skryb.transcription.whole_file import written_whole
 
@@ -63,6 +64,7 @@ def test_the_second_of_two_skrybs_goes_on_with_the_file_the_first_one_has_open(t
     def refuse(_path: Path, _target: Path) -> None:
         raise PermissionError("Windows doesn't replace a file in use")
 
+    monkeypatch.setattr(chunked_file_downloader, "_SECONDS_BETWEEN_RENAMES", 0)
     monkeypatch.setattr(Path, "replace", refuse)
     with pytest.raises(PermissionError):
         _write_graph(tmp_path / "graph.xml")
@@ -70,6 +72,21 @@ def test_the_second_of_two_skrybs_goes_on_with_the_file_the_first_one_has_open(t
 
     for name in ("graph.xml", "graph.bin"):
         (tmp_path / name).write_text("the first one's")
+    _write_graph(tmp_path / "graph.xml")
+
+    assert _names(tmp_path) == ["graph.bin", "graph.xml"]
+
+
+def test_a_file_that_a_virus_scanner_is_still_looking_at_gets_its_name_a_moment_later(tmp_path, monkeypatch) -> None:
+    looks, replace = iter([True, True, False]), Path.replace
+
+    def replace_when_nobody_looks(path: Path, target: Path) -> None:
+        if path.name == "graph.xml" and next(looks):
+            raise PermissionError("Windows doesn't rename a file in use")
+        replace(path, target)
+
+    monkeypatch.setattr(chunked_file_downloader, "_SECONDS_BETWEEN_RENAMES", 0)
+    monkeypatch.setattr(Path, "replace", replace_when_nobody_looks)
     _write_graph(tmp_path / "graph.xml")
 
     assert _names(tmp_path) == ["graph.bin", "graph.xml"]
