@@ -420,11 +420,34 @@ class TestTheSetupScript:
     def test_setup_stops_before_it_copies_anything_when_another_program_uses_a_file(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
         steps = code.split("procedure CurStepChanged(", 1)[1]
-        # ssInstall comes after Windows was asked to close what it can, and before the first file.
+        # ssInstall comes before the first file is copied, and Abort() still stops Setup there.
         before_copying = steps.split("if CurStep = ssInstall then", 1)[1].split("if CurStep = ssPostInstall then", 1)[0]
 
         assert before_copying.index("StopIfFilesAreHeld();") < before_copying.index("NoteInstalled(")
         assert "Abort();" in code.split("procedure StopIfFilesAreHeld();", 1)[1].split("{ ---", 1)[0]
+
+    def test_a_running_skryb_is_closed_before_setup_gives_up_on_the_files_it_holds(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        waiting = code.split("function WaitForHeldFiles(", 1)[1].split("{ Before the first file", 1)[0]
+        closing = code.split("procedure CloseProgramsUsing(", 1)[1].split("{ Some programs", 1)[0]
+        allowed = code.split("function MayCloseWhatIsInTheWay(", 1)[1].split("end;", 1)[0]
+
+        # Setup's own request to close programs comes after ssInstall. Left to that, 0.31.0 and 0.32.0
+        # stopped with "Another program is using python3.dll" whenever Skryb was open.
+        assert waiting.index("FirstHeldFile();") < waiting.index("CloseProgramsUsing(HeldFile);") < waiting.index("Sleep(")
+        assert "MayCloseWhatIsInTheWay()" in waiting
+        assert closing.index("RmRegisterResources(") < closing.index("RmShutdown(") < closing.index("RmEndSession(")
+        # Without force Windows leaves a program that has no window open, which Skryb mostly is.
+        assert "RmShutdown(Session, RM_FORCE_SHUTDOWN, 0)" in closing
+        # Someone who answered "do not close them" is asked to close the program instead.
+        assert "WizardForm.PreparingYesRadio.Checked" in allowed and "'/NOCLOSEAPPLICATIONS'" in allowed
+
+    def test_a_stuck_skryb_is_closed_even_when_the_update_keeps_its_python(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        also_looked_at = code.split("procedure RegisterExtraCloseApplicationsResources();", 1)[1].split("end;", 1)[0]
+
+        # Setup closes what uses the files it copies, and such an update copies none that Skryb has open.
+        assert r"ExpandConstant('{app}\python\python3.dll')" in also_looked_at
 
     def test_an_update_that_stops_starts_the_skryb_it_closed(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
@@ -462,6 +485,15 @@ class TestTheSetupScript:
         # First, or the Skryb it starts would not find the page the window was on.
         assert reopening.index("WaitForOldSettingsWindows(False);") < reopening.index("Exec(")
         assert "WaitForOldSettingsWindows(not InstallFailed);" in code
+
+    def test_the_old_settings_window_is_closed_after_setup_run_by_hand_too(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        after_copying = code.split("if CurStep = ssPostInstall then", 1)[1].split("if CurStep = ssDone then", 1)[0]
+
+        # Left open, it takes the place of the new Skryb's window. A Skryb without a model then took
+        # its own window for closed and quit with "Skryb needs a model before it can work".
+        assert after_copying.index("InstallDependencies()") < after_copying.index("WaitForOldSettingsWindows(")
+        assert "UpdatingCopyPid()" not in after_copying
 
     def test_a_silent_update_never_waits_on_a_message_nobody_sees(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]

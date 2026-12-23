@@ -129,6 +129,8 @@ const
   WaitForExitMilliseconds = 60000;
   LookForHeldFilesTimes = 20;
   BetweenLooksMilliseconds = 500;
+  RM_SESSION_KEY_LENGTH = 32;
+  RM_FORCE_SHUTDOWN = 1;
 
 var
   TargetPage: TInputOptionWizardPage;
@@ -398,16 +400,68 @@ begin
   end;
 end;
 
-{ Windows has closed what it could by now; some programs take a moment. }
+function RmStartSession(var Session: DWORD; Flags: DWORD; SessionKey: String): DWORD;
+  external 'RmStartSession@rstrtmgr.dll stdcall';
+function RmRegisterResources(Session, FileCount: DWORD; var FileName: String;
+  ProgramCount, Programs, ServiceCount, Services: DWORD): DWORD;
+  external 'RmRegisterResources@rstrtmgr.dll stdcall';
+function RmShutdown(Session, ActionFlags, StatusCallback: DWORD): DWORD;
+  external 'RmShutdown@rstrtmgr.dll stdcall';
+function RmEndSession(Session: DWORD): DWORD;
+  external 'RmEndSession@rstrtmgr.dll stdcall';
+
+function WasStartedWith(const Switch: String): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 1 to ParamCount do
+    if CompareText(ParamStr(Index), Switch) = 0 then
+      Result := True;
+end;
+
+{ The answer on the page that lists the programs in the way. A silent Setup
+  shows no page, and its answer is yes. }
+function MayCloseWhatIsInTheWay(): Boolean;
+begin
+  Result := WizardForm.PreparingYesRadio.Checked and not WasStartedWith('/NOCLOSEAPPLICATIONS');
+end;
+
+{ Setup asks Windows to close Skryb only after CurStepChanged(ssInstall), too
+  late for the look at held files, so it is asked here for the same thing. By
+  force: Skryb mostly has no window open, and Windows closes a program without
+  one in no other way. }
+procedure CloseProgramsUsing(FileName: String);
+var
+  Session, Failure: DWORD;
+  SessionKey: String;
+begin
+  SetLength(SessionKey, RM_SESSION_KEY_LENGTH + 1);
+  if RmStartSession(Session, 0, SessionKey) <> 0 then
+    Exit;
+  Failure := RmRegisterResources(Session, 1, FileName, 0, 0, 0, 0);
+  if Failure = 0 then
+    Failure := RmShutdown(Session, RM_FORCE_SHUTDOWN, 0);
+  Log(Format('Asked Windows to close the programs using %s: %d', [FileName, Failure]));
+  RmEndSession(Session);
+end;
+
+{ Some programs take a moment to close. }
 function WaitForHeldFiles(): Boolean;
 var
   Look: Integer;
+  AskedToClose: String;
 begin
   for Look := 1 to LookForHeldFilesTimes do
   begin
     HeldFile := FirstHeldFile();
     if HeldFile = '' then
       Break;
+    if (HeldFile <> AskedToClose) and MayCloseWhatIsInTheWay() then
+    begin
+      AskedToClose := HeldFile;
+      CloseProgramsUsing(HeldFile);
+    end;
     Sleep(BetweenLooksMilliseconds);
   end;
   Result := HeldFile = '';
@@ -634,8 +688,8 @@ end;
   window carries on from the renamed file while the new Skryb.exe is copied
   in. This runs before Setup looks for programs to close, so it finds
   nothing using Skryb.exe and leaves the window open. A Skryb that is still
-  running is closed all the same, for the Python DLLs it has loaded; the
-  window loads none of them. }
+  running is closed all the same, for the Python library it has loaded; the
+  window doesn't load it. }
 procedure SetRunningAppExeAside();
 var
   Exe: String;
@@ -665,6 +719,13 @@ begin
   FindWhatToKeep();
   SetRunningAppExeAside();
   Result := '';
+end;
+
+{ An update that keeps the bundled Python copies no library, so Setup would
+  leave a stuck Skryb running under the new files. }
+procedure RegisterExtraCloseApplicationsResources();
+begin
+  RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\python\python3.dll'));
 end;
 
 { The old version's Settings window saves where it was and closes itself
@@ -760,8 +821,7 @@ begin
     end
     else
       WriteProgress('starting', 100, '');
-    if UpdatingCopyPid() > 0 then
-      WaitForOldSettingsWindows(not InstallFailed);
+    WaitForOldSettingsWindows(not InstallFailed);
   end;
   if CurStep = ssDone then
     InstallFinished := True;
