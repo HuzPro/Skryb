@@ -482,7 +482,7 @@ class TestChunkedFileDownloaderMidStreamError:
                 pause_event=threading.Event(),
             )
 
-        assert set(Counter(http.range_calls).values()) == {3}
+        assert max(Counter(http.range_calls).values()) == 3, "the first of the four to give up stops the others"
 
     def test_a_chunk_that_keeps_making_progress_is_never_given_up_on(self, tmp_path):
         size = 1000
