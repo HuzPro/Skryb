@@ -29,6 +29,7 @@ from skryb.transcription import openvino_qwen3_asr_adapter as adapter_module  # 
 from skryb.transcription.engine import TranscriptionEngine  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_adapter import PASS_WIDTH, OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
 from skryb.transcription.openvino_graph import Safetensors, opset, widen_bf16  # noqa: E402
+from skryb.transcription.qwen3_asr_adapter import new_token_budget  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, build_audio, build_decoder,
     window_tokens,
@@ -212,6 +213,20 @@ def test_drafted_decoding_writes_exactly_what_plain_greedy_decoding_writes_whate
 
     assert len(plain) > 20
     assert all(decoder.decode(prompt, lambda: draft, embed, 80, _EOS) == plain for draft in drafts)
+
+
+def test_a_model_stuck_on_a_word_stops_long_before_its_limit_and_at_the_same_token_whatever_the_draft(snapshot, decoder_graph) -> None:
+    """Random weights repeat the token they were last given, so this one is stuck from its first word."""
+    embedding = widen_bf16(Safetensors(snapshot / "model.safetensors").bf16_rows(EMBEDDING))
+    embed = lambda ids: embedding[np.asarray(ids, np.int64)].reshape(len(ids), -1)
+    prompt, decoder = embed(np.random.default_rng(1).integers(0, _VOCAB - 3, 170).tolist()), _Decoder(decoder_graph, on_npu=False)
+    eight_seconds = new_token_budget(8.0)
+
+    written = _greedy(decoder, prompt, embed, eight_seconds)
+
+    assert written == written[:1] * 48 and eight_seconds == 192
+    for draft in (written * 6, written[:20] + [3, 4, 5], [3, 4, 5]):
+        assert decoder.decode(prompt, lambda: draft, embed, eight_seconds, _EOS) == written
 
 
 def test_the_processor_scores_only_the_last_words_of_a_prompt_and_scores_them_the_same(snapshot, decoder_graph) -> None:
@@ -507,7 +522,8 @@ def test_a_smaller_engine_loads_behind_qwen_on_the_npu_and_its_guess_saves_passe
 ) -> None:
     clip = AudioSegment(_speechlike(6.0, seed=11), 16000)
     plain = engine.transcribe(clip).text
-    small = _SmallEngine(plain) if guess == "all of it right" else _SmallEngine()
+    written = plain.split()[:1] * 36  # random weights get stuck on their first word, which the text then has only twice
+    small = _SmallEngine(" ".join(written)) if guess == "all of it right" else _SmallEngine()
     qwen, _ = engine_with_npu(draft_engine=small)
     qwen.load_model()
     decoder = qwen._decoder._compiled

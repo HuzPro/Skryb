@@ -28,7 +28,7 @@ from skryb.transcription.openvino_qwen3_asr_adapter import (
     _load_embedding,
     _tokenizer,
 )
-from skryb.transcription.qwen3_asr_adapter import new_token_budget
+from skryb.transcription.qwen3_asr_adapter import is_looping, new_token_budget
 from skryb.transcription.speculative_draft import Draft
 from skryb.transcription.whisper_features import log_mel_features
 
@@ -127,12 +127,12 @@ class _NativeQwen:
             while accepted < len(proposal) and choices[accepted] == proposal[accepted]:
                 accepted += 1
             new = [*proposal[:accepted], int(choices[accepted])]
-            ended = next((i for i, token in enumerate(new) if token in eos), None)
-            if ended is not None:
-                return tokens + new[:ended]
-            tokens += new
-            if len(tokens) >= budget:
-                return tokens[:budget]
+            for token in new:
+                if token in eos:
+                    return tokens
+                tokens.append(token)
+                if len(tokens) == budget or is_looping(tokens, budget):
+                    return tokens
             draft.advance(new)
             kept += accepted
             proposal = draft.propose(PASS_WIDTH - 1)

@@ -42,7 +42,7 @@ from skryb.transcription.openvino_graph import open_checkpoint, opset, widen_bf1
 from skryb.transcription.openvino_qwen3_asr_graph import (
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
 )
-from skryb.transcription.qwen3_asr_adapter import fold_loops, new_token_budget
+from skryb.transcription.qwen3_asr_adapter import fold_loops, is_looping, new_token_budget
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES, prompt_text
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
@@ -413,12 +413,12 @@ class _Decoder:
             while accepted < len(proposal) and int(rows[accepted].argmax()) == proposal[accepted]:
                 accepted += 1
             new = proposal[:accepted] + [int(rows[accepted].argmax())]
-            ended = next((i for i, token in enumerate(new) if token in eos), None)
-            if ended is not None:
-                return tokens + new[:ended]
-            tokens += new
-            if len(tokens) >= budget:
-                return tokens[:budget]
+            for token in new:
+                if token in eos:
+                    return tokens
+                tokens.append(token)
+                if len(tokens) == budget or is_looping(tokens, budget):
+                    return tokens
             draft.advance(new)
             kept += accepted
             proposal = draft.propose(PASS_WIDTH - 1)

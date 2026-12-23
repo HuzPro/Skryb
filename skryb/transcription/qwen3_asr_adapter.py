@@ -25,11 +25,31 @@ _SAMPLE_RATE = 16000
 # 45 s Hindi pieces lost their last words.
 _TOKENS_PER_SECOND = 16
 _MIN_NEW_TOKENS = 64
+# Asked to repeat one syllable as fast as they can, adults manage 5 to 7 a second, for one breath. The fewest is more
+# than the 20 that a loop needs to be tidied up afterwards.
+_REPEATS_PER_SECOND = 6
+_FEWEST_REPEATS = 24
+_LONGEST_REPEATED = 4
 _LOOP = re.compile(r"(.{1,20}?)\1{19,}", re.DOTALL)
 
 
 def new_token_budget(seconds: float) -> int:
     return _MIN_NEW_TOKENS + int(seconds * _TOKENS_PER_SECOND)
+
+
+def is_looping(tokens: list[int], budget: int) -> bool:
+    """Whether the model is stuck: *tokens* end in the same 1 to 4 tokens more often than anyone could have said them.
+
+    Left alone it repeats them until *budget*. People do say "no, no, no" and laugh, and what they say after it must not
+    be lost, so the repeats allowed grow with the length of the recording that *budget* is for. engine.hip has this too.
+    """
+    times = max(_FEWEST_REPEATS, (budget - _MIN_NEW_TOKENS) * _REPEATS_PER_SECOND // _TOKENS_PER_SECOND)
+    for size in range(1, _LONGEST_REPEATED + 1):
+        # The first copy begins with another token than the rest ("Oh", then " oh"): this many end on a whole word.
+        length = size * (times + 1) - 1
+        if len(tokens) >= length and tokens[size - length:] == tokens[-length:-size]:
+            return True
+    return False
 
 
 def fold_loops(text: str) -> str:
@@ -91,9 +111,11 @@ class Qwen3AsrAdapter(TranscriptionEngine):
             audio=np.ascontiguousarray(audio.data, dtype=np.float32), language=language, prompt=context,
         ).to(self._device, self._dtype)
         prompt_length = inputs["input_ids"].shape[1]
+        budget = new_token_budget(audio.data.size / _SAMPLE_RATE)
         with torch.inference_mode():
             output = self._model.generate(
-                **inputs, max_new_tokens=new_token_budget(audio.data.size / _SAMPLE_RATE),
+                **inputs, max_new_tokens=budget,
+                stopping_criteria=[lambda ids, *_, **__: is_looping(ids[0, prompt_length:].tolist(), budget)],
             )
         text = self._processor.decode(output[0, prompt_length:], return_format="transcription_only")
         return TranscriptionResult(

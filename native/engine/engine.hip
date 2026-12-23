@@ -200,6 +200,16 @@ std::u32string fix_pattern_repeats(const std::u32string& s, size_t thresh, size_
     return result;
 }
 
+// Stuck on a word: is_looping in skryb/transcription/qwen3_asr_adapter.py, which has the reasons for the numbers.
+bool is_looping(const std::vector<int>& out, int max_new) {
+    const int times = std::max(24, (max_new - 64) * 6 / 16);
+    for (int size = 1; size <= 4; size++) {
+        const int length = size * (times + 1) - 1;
+        if ((int)out.size() >= length && std::equal(out.end() - length + size, out.end(), out.end() - length)) return true;
+    }
+    return false;
+}
+
 bool is_space(char32_t c) {
     return c == U' ' || (c >= 0x09 && c <= 0x0d) || (c >= 0x1c && c <= 0x1f) || c == 0x85 || c == 0xa0 || c == 0x1680 ||
            (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
@@ -890,7 +900,7 @@ std::vector<int> QasrEngine::generate(const bf16* last_row, int L, int max_new) 
         at_guess = std::min(at_guess + 1, guess.size());
         streak = 0;
     };
-    auto finished = [&](int t) { return t == cfg.eos1 || t == cfg.eos2 || (int)out.size() >= max_new; };
+    auto finished = [&](int t) { return t == cfg.eos1 || t == cfg.eos2 || (int)out.size() >= max_new || is_looping(out, max_new); };
     // Each kept token records per-mark odds when it is "." or "?" and updates the final-mark odds.
     auto keep = [&](int t, const float* logits, const float* comma_logits) {
         const size_t idx = out.size();

@@ -18,6 +18,7 @@ from skryb.transcription.cpu_pack_file import packed_once, read_pack
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter, _NativeQwen
 from skryb.transcription.cpu_qwen3_asr_pack import linear, pack
 from skryb.transcription.openvino_graph import Safetensors, widen_bf16
+from skryb.transcription.qwen3_asr_adapter import is_looping, new_token_budget
 
 _EOS = (48, 49)
 
@@ -67,7 +68,10 @@ def _rows(tokens: list[int]) -> np.ndarray:
 
 def _one_by_one(prompt: list[int], budget: int) -> list[int]:
     written: list[int] = []
-    while len(written) < budget and (token := _MadeUpModel.next_token(prompt + written)) not in _EOS:
+    while len(written) < budget and not is_looping(written, budget):
+        token = _MadeUpModel.next_token(prompt + written)
+        if token in _EOS:
+            break
         written.append(token)
     return written
 
@@ -81,6 +85,22 @@ def test_a_draft_changes_no_token_however_wrong_it_is(seed: int) -> None:
     drafts = [[], expected, expected[:3], a_word_off, expected[4:], [*expected, *expected], rng.integers(0, 50, 60).tolist()]
 
     assert [_MadeUpModel().decode(_rows(prompt), draft, _rows, 40, _EOS) for draft in drafts] == [expected] * len(drafts)
+
+
+class _StuckModel(_MadeUpModel):
+    @staticmethod
+    def next_token(tokens: list[int]) -> int:
+        return 7 + len(tokens) % 2
+
+
+@pytest.mark.parametrize("draft", [[], [8, 7] * 200, [8, 7, 8, 9] * 20, [3] * 30])
+def test_a_model_stuck_on_a_word_stops_halfway_to_its_limit_and_at_the_same_token_whatever_the_draft(draft: list[int]) -> None:
+    eight_seconds = new_token_budget(8.0)
+
+    written = _StuckModel().decode(_rows([1, 2, 3]), draft, _rows, eight_seconds, _EOS)
+
+    assert written == [8, 7] * 48 + [8]
+    assert len(written) == eight_seconds // 2 + 1
 
 
 def test_rows_a_prompt_shares_with_the_last_one_are_not_read_again() -> None:
