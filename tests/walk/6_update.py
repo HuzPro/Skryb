@@ -28,6 +28,7 @@ SPOKEN = (
     "The boat back to the village leaves at six, and it never waits for anybody."
 )
 AFTERWARDS = "The village bakery is closed until the new oven arrives."
+IN_THE_WINDOWS_OWN_FOLDER = Path(os.environ["LOCALAPPDATA"]) / "com.skryb.ui" / "put there before the update"
 
 
 def play_github() -> None:
@@ -74,6 +75,7 @@ with step(f"Skryb finds version {VERSION}, downloads it and offers it"):
 
 with step("“Restart and update” waits for the dictation that is just being written"):
     mine, dictations, before = settings(), saved_dictations(), len(log())
+    IN_THE_WINDOWS_OWN_FOLDER.touch()
     box = notepad()
     press(*DICTATE)
     time.sleep(0.6)
@@ -92,6 +94,7 @@ with step("It closes, installs and is back by itself"):
 with step("Everything of mine is still there, and it dictates"):
     assert_settings_are(mine)
     assert dictations and set(dictations) <= set(saved_dictations()), f"Of {dictations} it has kept {saved_dictations()}"
+    assert IN_THE_WINDOWS_OWN_FOLDER.exists(), "What the window keeps for itself is gone"
     put_the_icon_on_the_taskbar()
     window().get_by_text(VERSION).first.wait_for()
     close_the_window()
