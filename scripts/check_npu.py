@@ -148,8 +148,8 @@ def _race(openvino: object, models_dir: Path, repo_id: str, device: str, clips: 
     lengths = npu_engine.BUCKET_FRAMES if device != "CPU" else (0,)
     # The NPU reuses Skryb's own compiled lengths; the others compile into a folder that goes away after.
     with tempfile.TemporaryDirectory(prefix=f"skryb-{device.lower()}-", ignore_cleanup_errors=True) as scratch:
-        folder = None if device == "NPU" else Path(scratch)
-        compiled = {frames: npu_engine.compile_length(core, model, ir_path, device, frames, folder=folder) for frames in lengths}
+        folder, way = (None, npu_engine._FOLDED) if device == "NPU" else (Path(scratch), npu_engine._WHOLE)
+        compiled = {n: npu_engine.compile_length(core, model, ir_path, device, n, way, folder=folder) for n in lengths}
     where = sorted({npu_engine.CompiledEncoder({0: c}).device for c in compiled.values()})
     print(f"\n{device}: {len(compiled)} lengths up in {time.monotonic() - started:.1f}s, "
           f"OpenVINO says they run on {where}")

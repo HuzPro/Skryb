@@ -4,6 +4,8 @@ The same sums as nano-parakeet's encoder, with int8 weights from the start. A cl
 masked the way NeMo masks a padded batch: every convolution over time sees zeros past the clip's end, as it would
 at the edge of an unpadded clip, and attention skips the padded keys. Otherwise the padding leaks into the last
 real frames.
+
+All 24 layers are the same subgraph, which lets the NPU plugin compile one of them and run it 24 times.
 """
 
 import os
@@ -122,6 +124,25 @@ def build_encoder(openvino: object, weights: object, layers: int = _LAYERS) -> o
         x = ops.add(x, feed_forward(g.layer_norm(x, p + "norm_feed_forward2"), p + "feed_forward2."))
         x = g.layer_norm(x, p + "norm_out")
     return openvino.Model([ops.result(x), ops.result(n)], [features, length], "parakeet-encoder")
+
+
+def at_length(model: object, frames: int) -> object:
+    """A copy of the encoder for clips of *frames* feature frames, with all that follows from the length worked out.
+
+    OpenVINO 2026.4 and 2026.5 can't save a folded graph (see ``NPUW_FOLD``) when they come upon such a value
+    themselves: they drop the step, trip over the hole and swallow the error, so every start would compile again.
+    """
+    from openvino.passes import ConstantFolding, Manager
+
+    shaped = model.clone()
+    shaped.reshape({"features": [1, _N_MELS, frames], "length": [1]})
+    for op in shaped.get_ops():
+        if op.get_type_name() == "Convert":  # these widen the int8 weights, which must stay int8
+            op.get_rt_info()["DisableConstantFolding_0"] = True
+    passes = Manager()
+    passes.register_pass(ConstantFolding())
+    passes.run_passes(shaped)
+    return shaped
 
 
 def _positions() -> np.ndarray:

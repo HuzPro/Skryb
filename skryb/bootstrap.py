@@ -1391,7 +1391,7 @@ def _play_kept_recording(use_case: RecordAndTranscribeUseCase) -> None:
         play_audio(audio)
 
 
-# The NPU engine's first load converts and compiles the model, about five minutes on a Core 5 320.
+# An NPU engine's first load converts and compiles the model, which can take minutes.
 _ENGINE_LOAD_TIMEOUT_SECONDS = 600.0
 # A restart onto newer code waits while either is under way.
 _DICTATING = (AppState.RECORDING, AppState.TRANSCRIBING)

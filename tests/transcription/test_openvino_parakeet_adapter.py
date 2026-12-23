@@ -18,6 +18,7 @@ import pytest
 
 from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription import openvino_parakeet_adapter
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.openvino_parakeet_adapter import (
     BUCKET_FRAMES,
@@ -170,14 +171,17 @@ class _WrongCompiled(_FakeCompiled):
 
 
 class _FakeModel:
-    def __init__(self, shapes: dict | None = None) -> None:
-        self.shapes = shapes
+    def __init__(self, frames: int = 0) -> None:
+        self.frames = frames
 
     def clone(self) -> "_FakeModel":
-        return _FakeModel(self.shapes)
+        return _FakeModel(self.frames)
 
-    def reshape(self, shapes: dict) -> None:
-        self.shapes = shapes
+
+@pytest.fixture(autouse=True)
+def fake_models_take_a_length(monkeypatch) -> None:
+    """The real step is tested on a real graph, in test_openvino_parakeet_graph."""
+    monkeypatch.setattr(openvino_parakeet_adapter, "at_length", lambda model, frames: _FakeModel(frames))
 
 
 class _FakeCore:
@@ -207,7 +211,7 @@ class _FakeCore:
             self.compared_on_cpu += 1
             return _HonestCompiled(device)
         assert config["CACHE_DIR"].endswith("compiled-lengths")
-        frames = model.shapes["features"][2] if model.shapes else 0
+        frames = model.frames
         first = frames == FIRST_BUCKET_FRAMES
         with self._lock:
             self._running += 1
@@ -220,6 +224,8 @@ class _FakeCore:
             self.compiled.append((device, frames))
             self.configs.append(config)
         behaviour = self._behaviour[device]
+        if behaviour.endswith(" folded"):
+            behaviour = behaviour.removesuffix(" folded") if "NPUW_FOLD" in config else "ok"
         if behaviour == "refuse" or behaviour == f"refuse {frames}":
             raise RuntimeError(f"{device} cannot compile this graph")
         # The real one saves what it compiled, which is what the engine's note about the comparison goes by.
@@ -243,12 +249,22 @@ class _FakeOpenVino:
 def _graph_file(folder: Path) -> Path:
     """The encoder's two files, as far as an engine on a fake OpenVINO looks at them."""
     path = folder / "parakeet-encoder.xml"
-    path.write_text("ir")
-    path.with_suffix(".bin").write_bytes(b"weights")
+    if not path.exists():
+        path.write_text("ir")
+        path.with_suffix(".bin").write_bytes(b"weights")
     return path
 
 
 class TestCompilingOneLength:
+    def test_the_npu_gets_the_encoder_folded_into_one_layer_so_it_compiles_in_a_sixth_of_the_time(self, engine_on) -> None:
+        core = _FakeCore({"NPU": "ok", "CPU": "ok"})
+        engine, _, _ = engine_on(core)
+
+        engine.load_model()
+        _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
+
+        assert all(config.get("NPUW_FOLD") == "YES" for config in core.configs)
+
     def test_the_npu_gets_the_length_baked_in_at_full_clock_and_high_priority(self, tmp_path) -> None:
         core = _FakeCore({"NPU": "ok"})
 
@@ -282,13 +298,6 @@ class TestCompilingOneLength:
             compile_length(core, _FakeModel(), ir_path, "NPU", FIRST_BUCKET_FRAMES)
 
         assert core.compared_on_cpu == 1
-
-    def test_each_length_reshapes_its_own_copy_of_the_model(self, tmp_path) -> None:
-        model = _FakeModel()
-
-        compile_length(_FakeCore({"NPU": "ok"}), model, _graph_file(tmp_path), "NPU", max(BUCKET_FRAMES))
-
-        assert model.shapes is None
 
 
 @pytest.mark.skipif(importlib.util.find_spec("openvino") is None, reason="openvino is not installed")
@@ -598,6 +607,22 @@ class TestWhenTheNpuWillNotRunIt:
         assert engine.encoder_device == "CPU"
         assert "Your NPU couldn't run the model" in engine.device_note
         assert engine.transcribe(_speech(3)).text == "from openvino"
+
+    @pytest.mark.parametrize("trouble", ["refuse folded", "wrong folded", "nan folded"])
+    def test_an_npu_that_wont_run_the_folded_encoder_runs_it_whole_and_later_starts_go_straight_to_that(
+        self, engine_on, trouble: str,
+    ) -> None:
+        folded = []
+        for _ in range(2):
+            core = _FakeCore({"NPU": trouble, "CPU": "ok"})
+            engine, _, _ = engine_on(core)
+            engine.load_model()
+            _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
+            assert engine.encoder_device == "NPU" and engine.device_note is None
+            folded.append(["NPUW_FOLD" in config for config in core.configs])
+
+        whole = [False] * len(BUCKET_FRAMES)
+        assert folded == [[True, *whole], whole]
 
     def test_an_npu_that_overflows_to_nan_hands_the_model_to_the_cpu(self, engine_on) -> None:
         engine, _, _ = engine_on(_FakeCore({"NPU": "nan", "CPU": "ok"}))

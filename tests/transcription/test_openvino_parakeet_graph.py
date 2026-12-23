@@ -10,11 +10,15 @@ import torch
 openvino = pytest.importorskip("openvino")
 
 from skryb.transcription.openvino_int8_weights import int8_rows  # noqa: E402
-from skryb.transcription.openvino_parakeet_graph import build_encoder, write_decoder, write_encoder  # noqa: E402
+from skryb.transcription.openvino_parakeet_graph import (  # noqa: E402
+    at_length, build_encoder, write_decoder, write_encoder,
+)
 from skryb.transcription.parakeet_hf_checkpoint import nano_parakeet_key  # noqa: E402
 from skryb.transcription.parakeet_numpy import DECODING_TENSORS  # noqa: E402
 
 _LONGEST = 401
+# Without OpenVINO's own rounding of what flows through, so only the graph itself is compared.
+_EXACT = {"INFERENCE_PRECISION_HINT": "f32", "DYNAMIC_QUANTIZATION_GROUP_SIZE": 0}
 
 
 def _transformers_names() -> list[str]:
@@ -52,9 +56,7 @@ def weights(reference) -> dict[str, np.ndarray]:
 
 @pytest.fixture(scope="module")
 def graph(weights):
-    # Without its own rounding of what flows through, so only the graph itself is compared.
-    exact = {"INFERENCE_PRECISION_HINT": "f32", "DYNAMIC_QUANTIZATION_GROUP_SIZE": 0}
-    return openvino.Core().compile_model(build_encoder(openvino, weights, layers=1), "CPU", exact)
+    return openvino.Core().compile_model(build_encoder(openvino, weights, layers=1), "CPU", _EXACT)
 
 
 def _clip(length: int) -> np.ndarray:
@@ -98,15 +100,31 @@ def test_told_that_the_padding_is_speech_the_last_real_frames_come_out_different
     assert not np.allclose(leaked[0, len(expected) - 1], expected[-1], atol=1e-2)
 
 
+def _large_constants(model: object) -> list[str]:
+    constants = [op for op in model.get_ops() if op.get_type_name() == "Constant"]
+    return sorted(op.get_element_type().get_type_name() for op in constants if np.prod(op.get_output_shape(0)) > 100_000)
+
+
+def test_fixed_to_one_length_the_graph_has_nothing_left_to_work_out_and_keeps_its_weights_in_8_bits(weights, graph) -> None:
+    any_length = build_encoder(openvino, weights, layers=1)
+
+    fixed = at_length(any_length, _LONGEST)
+
+    assert not {"ShapeOf", "Range"} & {op.get_type_name() for op in fixed.get_ops()}
+    assert _large_constants(fixed).count("i8") == 12
+    assert any_length.input("features").get_partial_shape()[2].is_dynamic
+    clip = [_padded(_clip(208)), np.array([208])]
+    encoded = openvino.Core().compile_model(fixed, "CPU", _EXACT)(clip)[0]
+    np.testing.assert_allclose(encoded[0, :26], graph(clip)[0][0, :26], atol=1e-3)
+
+
 def test_the_written_graph_keeps_its_large_weights_in_8_bits_and_leaves_no_staged_files(weights, tmp_path) -> None:
     path = tmp_path / ".openvino" / "parakeet-encoder.xml"
 
     write_encoder(openvino, weights, path, layers=1)
 
-    constants = [op for op in openvino.Core().read_model(str(path)).get_ops() if op.get_type_name() == "Constant"]
-    large = [op.get_element_type() for op in constants if np.prod(op.get_output_shape(0)) > 100_000]
     # The projection after the subsampling, eleven in the layer, and the table of position waves in full.
-    assert large.count(openvino.Type.i8) == 12 and large.count(openvino.Type.f32) == 1 and len(large) == 13
+    assert _large_constants(openvino.Core().read_model(str(path))) == ["f32"] + ["i8"] * 12
     assert sorted(file.name for file in path.parent.iterdir()) == ["parakeet-encoder.bin", "parakeet-encoder.xml"]
 
 
