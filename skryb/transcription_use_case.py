@@ -233,8 +233,9 @@ class RecordAndTranscribeUseCase:
     def is_recording(self) -> bool:
         return self._opening is not None or self._state_machine.state == AppState.RECORDING
 
-    def _is_dictating(self) -> bool:
-        return self.is_recording() or self._state_machine.state is AppState.TRANSCRIBING
+    def is_dictating(self) -> bool:
+        """Whether somebody records or a text is still to come."""
+        return self.is_recording() or bool(self._unwritten) or self._state_machine.state is AppState.TRANSCRIBING
 
     def has_more_to_write(self) -> bool:
         """Whether another text follows the one that is being typed right now."""
@@ -339,7 +340,7 @@ class RecordAndTranscribeUseCase:
     def rest_engine_if_quiet(self, seconds: float, in_meeting: bool) -> None:
         """Let the model rest once nobody has used it for *seconds*. The next recording has it back by itself."""
         with self.engine_turns.dictation():
-            if in_meeting or self._is_dictating() or self._unwritten:
+            if in_meeting or self.is_dictating():
                 self._engine_used_at = self._clock()
             elif self._clock() - self._engine_used_at >= seconds:
                 self._engine.rest()
@@ -583,7 +584,7 @@ class RecordAndTranscribeUseCase:
         with self.engine_turns.dictation():
             with self._action_lock:
                 # What was said before the first model was there waits for this one.
-                if self._quitting or (self._is_dictating() and not self._state_machine.is_loading()):
+                if self._quitting or (self.is_dictating() and not self._state_machine.is_loading()):
                     return False
                 old_engine, self._engine = self._engine, engine
                 if self._streaming is not None:

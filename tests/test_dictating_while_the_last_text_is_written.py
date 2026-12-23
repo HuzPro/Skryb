@@ -436,6 +436,42 @@ def test_the_notice_that_comes_last_is_about_the_recording_that_is_kept() -> Non
     assert (kept is cancelled) is isinstance(told[-1], RecordingCancelledEvent)
 
 
+def test_an_update_or_another_model_waits_from_the_press_until_the_last_text_is_typed() -> None:
+    desk = Desk()
+    while_the_microphone_opens = []
+
+    def no_sound_yet(_seconds: float) -> bool:
+        while_the_microphone_opens.append((desk.state.state, desk.skryb.is_dictating()))
+        return True
+
+    desk.microphone.wait_for_sound = no_sound_yet
+    assert not desk.skryb.is_dictating()
+    desk.dictate(FIRST, SECOND)
+    assert while_the_microphone_opens[0] == (AppState.IDLE, True)
+    assert desk.skryb.is_dictating()
+    desk.finish_writing()
+
+    assert desk.typed.outputs == [FIRST, SECOND]
+    assert not desk.skryb.is_dictating()
+
+
+def test_an_update_or_another_model_waits_for_a_recording_that_is_tried_again() -> None:
+    desk = Desk()
+    desk.press()
+    desk.say(FIRST)
+    desk.esc()
+    assert not desk.skryb.is_dictating()
+
+    desk.skryb.retry_last_recording()
+    _until(lambda: desk.engine.asked == [FIRST])
+
+    assert desk.state.state is AppState.IDLE
+    assert desk.skryb.is_dictating()
+    desk.finish_writing()
+    assert desk.typed.outputs == [FIRST]
+    assert not desk.skryb.is_dictating()
+
+
 def test_pause_and_esc_act_on_the_recording_and_never_on_the_text_being_written() -> None:
     desk = Desk()
     desk.dictate(FIRST)

@@ -1437,8 +1437,6 @@ def _play_kept_recording(use_case: RecordAndTranscribeUseCase) -> None:
 
 # An NPU engine's first load converts and compiles the model, which can take minutes.
 _ENGINE_LOAD_TIMEOUT_SECONDS = 600.0
-# A restart onto newer code waits while either is under way.
-_DICTATING = (AppState.RECORDING, AppState.TRANSCRIBING)
 
 
 def _build_settings_service(
@@ -1767,7 +1765,7 @@ def build_app(
     # Bound late: the app, the API and the notice all come after it.
     updater = _release_updater(
         config,
-        is_busy=lambda: state_machine.state in _DICTATING,
+        is_busy=record_and_transcribe_use_case.is_dictating,
         quit_into=lambda start: gui_dispatcher.dispatch(lambda: app.restart(start)),
         on_change=lambda _status: api.publish_app_info(),
         offer=lambda version: gui_dispatcher.dispatch(
@@ -2101,7 +2099,7 @@ def build_app(
         source_changed=functools.partial(
             source_changed_since, process_started_at().timestamp(),
         ),
-        is_busy=lambda: state_machine.state in _DICTATING,
+        is_busy=record_and_transcribe_use_case.is_dictating,
         restart=app.restart,
         tell=lambda message: gui_dispatcher.dispatch(lambda: notice.show(message)),
         on_gui_thread=gui_dispatcher.dispatch,
