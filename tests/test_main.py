@@ -384,6 +384,22 @@ class TestDoctorCli:
         mutex.release.assert_called_once()
 
 
+@windows_startup_only
+def test_a_start_that_fails_closes_skryb_at_once_as_its_model_may_be_loading_on_the_card() -> None:
+    with (
+        patch.object(sys, "argv", ["skryb"]),
+        patch("skryb.core.single_instance.SingleInstanceMutex"),
+        patch("skryb.__main__._prepare_startup"),
+        patch("skryb.__main__._run", side_effect=RuntimeError("the tray icon couldn't be drawn")),
+        patch("skryb.__main__._show_error") as shown,
+        patch("skryb.tray.app._exit_now") as exit_now,
+    ):
+        main()
+
+    assert "the tray icon couldn't be drawn" in shown.call_args.args[0]
+    exit_now.assert_called_once_with(1)
+
+
 class TestMaintenanceStartupIsolation:
     @windows_startup_only
     @pytest.mark.parametrize(
