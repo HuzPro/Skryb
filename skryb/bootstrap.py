@@ -813,9 +813,10 @@ def _microphone_menu(
     return [(name, labels.get(name, name)) for name in names], _chosen_microphone(config)
 
 
-def _choose_microphone(config: JsonConfigAdapter, name: str) -> None:
+def _choose_microphone(config: JsonConfigAdapter, tell_the_window: Callable[[], None], name: str) -> None:
     config.set("audio.input_device", name)
     config.save()
+    tell_the_window()
     _logger.info("Microphone set to %r.", name or "the Windows default")
 
 
@@ -1961,7 +1962,7 @@ def build_app(
             on_paste_last_clicked=record_and_transcribe_use_case.paste_last,
             on_copy_last_clicked=record_and_transcribe_use_case.copy_last,
             list_microphones=functools.partial(_microphone_menu, config, microphones),
-            on_microphone_chosen=functools.partial(_choose_microphone, config),
+            on_microphone_chosen=functools.partial(_choose_microphone, config, api.publish_settings),
             choice_menus=(
                 ChoiceMenu(
                     "Language",

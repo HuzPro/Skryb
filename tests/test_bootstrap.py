@@ -1445,12 +1445,15 @@ class TestMicrophoneWiring:
     def test_an_unset_microphone_means_the_windows_default(self, saved):
         assert bootstrap._chosen_microphone(FakeConfig({"audio.input_device": saved})) == ""
 
-    def test_choosing_from_the_tray_saves_it(self):
-        config = FakeConfig()
+    def test_choosing_from_the_tray_saves_it_and_tells_an_open_window_whose_next_save_would_undo_it(self):
+        config, window = FakeConfig(), []
 
-        bootstrap._choose_microphone(config, "Microphone (Maono PD300X Microp")
+        bootstrap._choose_microphone(
+            config, lambda: window.append(config.get("audio.input_device")), "Microphone (Maono PD300X Microp",
+        )
 
         assert config.get("audio.input_device") == "Microphone (Maono PD300X Microp"
+        assert window == ["Microphone (Maono PD300X Microp"]
 
 
 class TestLanguageAndModelInTheTray:
