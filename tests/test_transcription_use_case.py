@@ -542,6 +542,18 @@ class TestLoadingStateBehaviour:
         recorder.start_recording.assert_called_once()
         assert state_machine.state == AppState.RECORDING
 
+    def test_live_text_does_not_start_when_the_shortcut_was_let_go_before_its_model_was_there(self):
+        use_case, recorder, _, _, _, state_machine = _build_use_case(
+            initial_state=AppState.LOADING, live_text=True,
+        )
+        use_case.on_hotkey_activated()
+        use_case.on_hotkey_deactivated()
+
+        state_machine.transition_to(AppState.IDLE)
+
+        recorder.start_recording.assert_not_called()
+        assert state_machine.state == AppState.IDLE
+
     def test_should_do_nothing_on_loading_to_idle_when_no_hotkey_queued(
         self,
     ):

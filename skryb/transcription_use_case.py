@@ -526,16 +526,12 @@ class RecordAndTranscribeUseCase:
 
     def _on_session_changed(self, event: SessionChangedEvent) -> None:
         if event.change in (SessionChange.LOCKED, SessionChange.ASLEEP):
-            self._dispatcher.dispatch(self._end_unattended_recording)
-
-    def _end_unattended_recording(self) -> None:
-        with self._action_lock:
-            # A press still waiting for the model would start one behind the lock screen.
-            self._queued_activation = False
-        self._handle_deactivate()
+            self._dispatcher.dispatch(self._handle_deactivate)
 
     def _handle_deactivate(self) -> None:
         with self._action_lock:
+            # A press still waiting for the model would start a recording that nobody ends any more.
+            self._queued_activation = False
             if self._opening is not None:
                 # A tap on the shortcut is over before a slow microphone sends anything, and needs no message.
                 if self._opening.late:
