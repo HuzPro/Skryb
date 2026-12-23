@@ -20,9 +20,9 @@ _logger = logging.getLogger(__name__)
 
 _CPU_DEVICE = "cpu"
 _SAMPLE_RATE = 16000
-# Speech runs about 3 words (4 to 5 tokens) a second; this leaves room for fast talkers, and a
-# fixed cap would cut a long dictation short.
-_TOKENS_PER_SECOND = 10
+# English runs 3 to 6 tokens a second, but Hindi script (Urdu too) 9 to 17: at 10 a second 28% of full
+# 45 s Hindi pieces lost their last words.
+_TOKENS_PER_SECOND = 16
 _MIN_NEW_TOKENS = 64
 
 

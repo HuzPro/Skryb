@@ -60,6 +60,8 @@ MAX_PROMPT_TOKENS = 1024
 MAX_RESPONSE_TOKENS = 512
 # 13 audio tokens a second: 45 s leaves room in the prompt for names to spell and the drafted tokens.
 PIECE_SECONDS = 45
+# Hindi script takes up to 17 tokens a second, and an answer stops at MAX_RESPONSE_TOKENS.
+HINDI_PIECE_SECONDS = 28
 _NPU_DECODER_CONFIG = {
     "NPU_USE_NPUW": "YES",
     "NPUW_LLM": "YES",
@@ -147,7 +149,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         started_at = time.monotonic()
         samples = np.ascontiguousarray(audio.data, dtype=np.float32)
         with self._lock:
-            pieces = split_at_pauses(samples, PIECE_SECONDS * _SAMPLE_RATE) or [samples]
+            longest = HINDI_PIECE_SECONDS if language in ("hi", None) else PIECE_SECONDS
+            pieces = split_at_pauses(samples, longest * _SAMPLE_RATE) or [samples]
             text = " ".join(part for part in (self._transcribe_piece(p, context, language) for p in pieces) if part)
         return TranscriptionResult(
             # Qwen3-ASR has no Urdu: it writes spoken Urdu in Hindi script.

@@ -282,6 +282,20 @@ def test_long_audio_is_cut_at_pauses_and_each_piece_drafted_on_its_own(engine, m
     assert len(asked) == 3 and sum(asked) == 15
 
 
+def test_hindi_is_cut_into_pieces_short_enough_for_its_longer_answers(engine, monkeypatch) -> None:
+    pieces = []
+    monkeypatch.setattr(engine, "_transcribe_piece", lambda samples, *_: pieces.append(samples.size / 16000) or "w1")
+    clip = AudioSegment(_speechlike(44.0, seed=5), 16000)
+
+    engine.transcribe_prompted(clip, None, "en")
+    assert len(pieces) == 1
+
+    engine.transcribe_prompted(clip, None, "hi")
+    hindi = pieces[1:]
+    assert sum(hindi) == pytest.approx(44.0)
+    assert max(hindi) * 17 <= adapter_module.MAX_RESPONSE_TOKENS - adapter_module.PASS_WIDTH
+
+
 def test_transcribing_before_loading_or_at_the_wrong_rate_is_refused(models_dir, engine) -> None:
     from skryb.core.exceptions import TranscriptionError
 
