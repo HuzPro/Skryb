@@ -11,6 +11,7 @@ import functools
 import importlib
 import json
 import sys
+from importlib.machinery import PathFinder
 from pathlib import Path
 
 from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader
@@ -49,12 +50,16 @@ def can_run_pytorch(hardware: HardwareProfile | None) -> bool:
 
 
 def use_downloaded_pytorch(models_dir: Path, hardware: HardwareProfile | None) -> None:
-    """Have this process import the downloaded PyTorch, when there is one for this card."""
+    """Have this process import the downloaded PyTorch, when there is one for this card.
+
+    What Skryb was installed with goes before it, as a later version can bring a newer copy of a library in there. Only a
+    PyTorch that was installed for another card has to give way.
+    """
     if hardware is None:
         return
     folder = _folder(models_dir, hardware)
     if (folder / _LANDMARK).is_file() and str(folder) not in sys.path:
-        sys.path.insert(0, str(folder))
+        sys.path.insert(0 if PathFinder.find_spec("torch") else len(sys.path), str(folder))
         importlib.invalidate_caches()
 
 

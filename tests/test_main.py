@@ -623,7 +623,7 @@ def test_a_start_finds_the_pytorch_that_a_model_brought_along(monkeypatch: pytes
     with patch("skryb.core.torch_prewarm.start_torch_prewarm", return_value=_resolved_prewarm()):
         _prepare_startup(SimpleNamespace(config_path=tmp_path / "config.json", models_dir=tmp_path / "models"))
 
-    assert sys.path[0] == str(brought)
+    assert str(brought) in sys.path
 
 
 @pytest.mark.parametrize(("picked", "after"), [("openvino_parakeet", "auto"), ("nemotron_streaming", "nemotron_streaming"), ("auto", "auto")])

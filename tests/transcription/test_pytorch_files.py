@@ -1,10 +1,9 @@
 """PyTorch, which comes along with the first model that runs on it."""
 
-import importlib
-import importlib.util
 import json
 import re
 import sys
+from importlib.machinery import PathFinder
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -47,6 +46,17 @@ def _downloaded(models_dir: Path, *kinds: str) -> None:
         package = models_dir / "pytorch" / kind / "torch"
         package.mkdir(parents=True)
         (package / "__init__.py").write_text(f"kind = {kind!r}\n", encoding="utf-8")
+
+
+def _package(folder: Path, name: str) -> None:
+    (folder / name).mkdir(parents=True)
+    (folder / name / "__init__.py").touch()
+
+
+def _imported_from(name: str) -> Path:
+    found = PathFinder.find_spec(name)
+    assert found is not None and found.origin is not None
+    return Path(found.origin).parents[1]
 
 
 def _kinds_left(models_dir: Path) -> list[str]:
@@ -93,17 +103,27 @@ def test_another_python_than_setups_never_downloads_it(monkeypatch: pytest.Monke
     assert can_run_pytorch(_RX_9070) is False
 
 
-def test_an_import_finds_the_downloaded_one_first_from_the_moment_it_is_there(tmp_path: Path) -> None:
-    use_downloaded_pytorch(tmp_path, _RX_9070)
-    importlib.util.find_spec("torch")
-    _downloaded(tmp_path, "amd_rocm", "nvidia_cuda")
-    use_downloaded_pytorch(tmp_path, _RX_9070)
-    use_downloaded_pytorch(tmp_path, _RX_9070)
+@pytest.mark.parametrize("installed_for_another_card", [False, True])
+def test_an_import_finds_the_downloaded_pytorch_and_a_library_a_newer_skryb_was_installed_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, installed_for_another_card: bool,
+) -> None:
+    libraries, models = tmp_path / "site-packages", tmp_path / "models"
+    for name in ("pydantic", *(["torch"] if installed_for_another_card else [])):
+        _package(libraries, name)
+    monkeypatch.setattr(sys, "path", [str(libraries)])
+    use_downloaded_pytorch(models, _RX_9070)
+    assert sys.path == [str(libraries)]
 
-    folder = tmp_path / "pytorch" / "amd_rocm"
-    importlib.invalidate_caches()
-    assert [entry for entry in sys.path if str(tmp_path) in entry] == [str(folder)]
-    assert sys.path[0] == str(folder)
+    _downloaded(models, "amd_rocm", "nvidia_cuda")
+    for name in ("pydantic", "transformers"):
+        _package(models / "pytorch" / "amd_rocm", name)
+    use_downloaded_pytorch(models, _RX_9070)
+    use_downloaded_pytorch(models, _RX_9070)
+
+    brought = models / "pytorch" / "amd_rocm"
+    assert _imported_from("torch") == _imported_from("transformers") == brought
+    assert _imported_from("pydantic") == (brought if installed_for_another_card else libraries)
+    assert sorted(sys.path) == sorted([str(libraries), str(brought)])
 
 
 def test_the_finished_download_is_used_without_a_restart(tmp_path: Path) -> None:
@@ -113,7 +133,7 @@ def test_the_finished_download_is_used_without_a_restart(tmp_path: Path) -> None
 
     job.run(lambda _done, _total: None, MagicMock(), MagicMock())
 
-    assert sys.path[0] == str(tmp_path / "pytorch" / "amd_rocm")
+    assert str(tmp_path / "pytorch" / "amd_rocm") in sys.path
 
 
 @pytest.mark.parametrize(("card", "needed", "left"), [
