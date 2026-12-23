@@ -1,7 +1,9 @@
+import errno
 import logging
 import os
+import shutil
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_EXCEPTION
+from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_EXCEPTION
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable, Iterable, Sequence
@@ -18,7 +20,14 @@ from skryb.downloads.state import ChunkState
 
 _logger = logging.getLogger(__name__)
 
+# Connections at once.
 _DEFAULT_N_CHUNKS = 8
+# A longer file gets more ranges than connections. They are handed out in file order, so a hard disk
+# writes, and later reads, the file nearly in one go.
+_CHUNK_BYTES = 32 * 1024 * 1024
+# How often what has arrived is put on disk and recorded, which is all a power cut can lose.
+_CHECKPOINT_SECONDS = 2.0
+_FSCTL_SET_SPARSE = 0x900C4
 _SIDECAR_BACKUP_SUFFIX = ".bak"
 # Servers and CDNs drop long connections now and then; each chunk resumes
 # where it stopped. The waits restart whenever an attempt made progress, so
@@ -59,16 +68,53 @@ class _SharedDownloadState:
     sidecar: Sidecar
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def update_chunk(self, index: int, bytes_done: int, meta_path: Path) -> None:
+    def update_chunk(self, index: int, bytes_done: int) -> None:
         with self.lock:
             self.sidecar = self.sidecar.with_chunk_progress(
                 index=index, bytes_done=bytes_done
             )
-            self.sidecar.save(meta_path)
+
+    def checkpoint(self, part_path: Path, meta_path: Path) -> None:
+        """Record what has arrived, once those bytes are on disk."""
+        with self.lock:
+            arrived = self.sidecar
+        with open(part_path, "r+b") as fd:
+            os.fsync(fd.fileno())
+        try:
+            arrived.save(meta_path)
+        except OSError as exc:  # a virus scanner can have it open; the next one replaces it
+            _logger.warning("The progress of %s wasn't recorded: %s", part_path.name, exc)
 
     def chunk(self, index: int) -> ChunkState:
         with self.lock:
             return next(c for c in self.sidecar.chunks if c.index == index)
+
+
+def _create_part_file(part_path: Path, size: int) -> None:
+    """An empty file whose ranges can arrive in any order.
+
+    Sparse, because Windows otherwise writes zeros up to each range first, and Python's ``truncate``
+    writes the whole file as zeros: every model reached the disk twice.
+    """
+    if part_path.exists():
+        return
+    if shutil.disk_usage(part_path.parent).free < size:  # said now, not once the disk is full
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    with open(part_path, "wb") as fd:
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd.fileno()))
+            ctypes.windll.kernel32.DeviceIoControl(
+                handle, _FSCTL_SET_SPARSE, None, 0, None, 0, ctypes.byref(ctypes.c_ulong()), None,
+            )
+
+
+def _still_running(futures: Sequence[Future[None]]) -> bool:
+    """Wait for the next checkpoint; false once every range is in or one of them failed."""
+    done, waiting = wait(futures, timeout=_CHECKPOINT_SECONDS, return_when=FIRST_EXCEPTION)
+    return bool(waiting) and not any(future.exception() for future in done)
 
 
 class ChunkedFileDownloader:
@@ -158,7 +204,7 @@ class ChunkedFileDownloader:
         plan: FileDownloadPlan,
         head: HeadResult,
     ) -> Sidecar:
-        if meta_path.exists():
+        if meta_path.exists() and part_path.exists():
             try:
                 existing = Sidecar.load(meta_path)
             except (SidecarCorruptError, SidecarVersionError):
@@ -166,8 +212,8 @@ class ChunkedFileDownloader:
             else:
                 if self._sidecar_matches_server(existing, head):
                     return existing
-            # Mismatch → wipe and start fresh
-            self._wipe_partial(part_path=part_path, meta_path=meta_path)
+        # Nothing to resume, or not this file → wipe and start fresh
+        self._wipe_partial(part_path=part_path, meta_path=meta_path)
 
         return self._create_fresh_sidecar(meta_path=meta_path, plan=plan, head=head)
 
@@ -185,7 +231,7 @@ class ChunkedFileDownloader:
         total = head.content_length
         supports_ranges = (head.accept_ranges or "").lower() == "bytes"
         if supports_ranges and total > 0:
-            ranges = plan_chunks(total_size=total, n_chunks=self._n_chunks)
+            ranges = plan_chunks(total_size=total, n_chunks=max(self._n_chunks, total // _CHUNK_BYTES))
             chunks = [
                 ChunkState(index=r.index, start=r.start, end=r.end, bytes_done=0)
                 for r in ranges
@@ -222,7 +268,7 @@ class ChunkedFileDownloader:
         cancel_event: threading.Event,
         pause_event: threading.Event,
     ) -> Sidecar:
-        self._ensure_part_file_sized(part_path=part_path, size=sidecar.content_length)
+        _create_part_file(part_path, sidecar.content_length)
         shared = _SharedDownloadState(sidecar=sidecar)
 
         workers = min(len(sidecar.chunks), self._n_chunks)
@@ -230,15 +276,20 @@ class ChunkedFileDownloader:
             futures = [
                 pool.submit(
                     self._download_one_chunk,
-                    chunk, plan, part_path, meta_path,
+                    chunk, plan, part_path,
                     shared, on_progress, cancel_event, pause_event,
                 )
                 for chunk in sidecar.chunks
             ]
-            wait(futures, return_when=FIRST_EXCEPTION)
+            try:
+                while _still_running(futures):
+                    shared.checkpoint(part_path, meta_path)
+            finally:
+                pool.shutdown(cancel_futures=True)
+        shared.checkpoint(part_path, meta_path)
 
         for future in futures:
-            if future.exception() is not None:
+            if not future.cancelled() and future.exception() is not None:
                 raise FileDownloadError(
                     f"Chunk download failed: {future.exception()}"
                 )
@@ -255,7 +306,6 @@ class ChunkedFileDownloader:
         chunk: ChunkState,
         plan: FileDownloadPlan,
         part_path: Path,
-        meta_path: Path,
         shared: _SharedDownloadState,
         on_progress: Callable[[int], None],
         cancel_event: threading.Event,
@@ -269,7 +319,7 @@ class ChunkedFileDownloader:
             failure: Exception | None = None
             try:
                 self._stream_chunk(
-                    current, plan, part_path, meta_path,
+                    current, plan, part_path,
                     shared, on_progress, cancel_event, pause_event,
                 )
             except Exception as exc:
@@ -297,7 +347,6 @@ class ChunkedFileDownloader:
         chunk: ChunkState,
         plan: FileDownloadPlan,
         part_path: Path,
-        meta_path: Path,
         shared: _SharedDownloadState,
         on_progress: Callable[[int], None],
         cancel_event: threading.Event,
@@ -311,7 +360,6 @@ class ChunkedFileDownloader:
                 stream=stream,
                 chunk=chunk,
                 part_path=part_path,
-                meta_path=meta_path,
                 shared=shared,
                 on_progress=on_progress,
                 cancel_event=cancel_event,
@@ -328,7 +376,6 @@ class ChunkedFileDownloader:
         stream: Iterable[bytes],
         chunk: ChunkState,
         part_path: Path,
-        meta_path: Path,
         shared: "_SharedDownloadState",
         on_progress: Callable[[int], None],
         cancel_event: threading.Event,
@@ -345,20 +392,12 @@ class ChunkedFileDownloader:
                 fd.seek(cursor)
                 fd.write(piece)
                 fd.flush()
-                os.fsync(fd.fileno())  # bytes on disk BEFORE we claim them
                 cursor += len(piece)
                 bytes_in_chunk += len(piece)
-                shared.update_chunk(chunk.index, bytes_in_chunk, meta_path)
+                shared.update_chunk(chunk.index, bytes_in_chunk)
                 on_progress(len(piece))
                 if pause_event.is_set():
                     return
-
-    @staticmethod
-    def _ensure_part_file_sized(part_path: Path, size: int) -> None:
-        if part_path.exists() and part_path.stat().st_size == size:
-            return
-        with open(part_path, "ab") as fd:
-            fd.truncate(size)
 
     # ------------------------------------------------------------------
     # Single-connection fallback

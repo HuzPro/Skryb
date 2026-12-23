@@ -1,10 +1,14 @@
+import os
+import stat
 import threading
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
 
 import pytest
 
+from skryb.downloads import chunked_file_downloader
 from skryb.downloads.chunked_file_downloader import (
     ChunkedFileDownloader,
     FileDownloadError,
@@ -252,6 +256,42 @@ class TestChunkedFileDownloaderPause:
         assert (tmp_path / "file.bin.part.meta").exists()
         assert not (tmp_path / "file.bin").exists()
 
+    def test_nothing_is_written_to_the_disk_before_it_has_arrived(self, tmp_path):
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=1000, etag=None, accept_ranges="bytes"), bodies={},
+        )
+        pause = threading.Event()
+        pause.set()
+
+        with pytest.raises(FileDownloadError, match="Paused"):
+            ChunkedFileDownloader(http=http, n_chunks=4).download(
+                plan=_make_plan(tmp_path, 1000),
+                on_progress=lambda n: None,
+                cancel_event=threading.Event(),
+                pause_event=pause,
+            )
+
+        part = (tmp_path / "file.bin.part").stat()
+        assert part.st_size == 0
+        if os.name == "nt":  # or Windows fills the gap before each range with zeros
+            assert part.st_file_attributes & stat.FILE_ATTRIBUTE_SPARSE_FILE
+
+    def test_a_disk_without_room_for_the_file_is_noticed_before_anything_is_downloaded(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunked_file_downloader.shutil, "disk_usage", lambda _folder: SimpleNamespace(free=999))
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=1000, etag=None, accept_ranges="bytes"), bodies={},
+        )
+
+        with pytest.raises(OSError, match="No space left on device"):
+            ChunkedFileDownloader(http=http, n_chunks=4).download(
+                plan=_make_plan(tmp_path, 1000),
+                on_progress=lambda n: None,
+                cancel_event=threading.Event(),
+                pause_event=threading.Event(),
+            )
+
+        assert http.range_calls == []
+
 
 class TestChunkedFileDownloaderSizeMismatch:
     def test_should_raise_when_final_size_does_not_match(self, tmp_path):
@@ -412,7 +452,7 @@ class TestChunkedFileDownloaderMidStreamError:
                 pause_event=threading.Event(),
             )
 
-        assert len(http.range_calls) == 4 * 3
+        assert set(Counter(http.range_calls).values()) == {3}
 
     def test_a_chunk_that_keeps_making_progress_is_never_given_up_on(self, tmp_path):
         size = 1000
@@ -547,53 +587,98 @@ class TestChunkedFileDownloaderMidStreamError:
         assert (0, 249) not in http.range_calls
         assert (tmp_path / "file.bin").read_bytes() == body
 
-    def test_should_flush_part_file_before_recording_offset_in_sidecar(self, tmp_path):
+    def test_the_resume_record_only_claims_bytes_the_part_file_already_holds(self, tmp_path, monkeypatch):
         size = 1000
-        body = b"F" * size
-        bodies = {
-            (0, 249): body[0:250],
-            (250, 499): body[250:500],
-            (500, 749): body[500:750],
-            (750, 999): body[750:1000],
-        }
+        body = bytes(i % 251 for i in range(size))
+        bodies = {(start, start + 249): body[start : start + 250] for start in range(0, size, 250)}
         http = _FakeHttpClient(
-            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"),
-            bodies=bodies,
+            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"), bodies=bodies,
         )
-        downloader = ChunkedFileDownloader(http=http, n_chunks=4)
-
+        monkeypatch.setattr(chunked_file_downloader, "_CHECKPOINT_SECONDS", 0)
         part_path = tmp_path / "file.bin.part"
-        chunk_by_index = {
-            0: (0, 249),
-            1: (250, 499),
-            2: (500, 749),
-            3: (750, 999),
-        }
+        recorded: list[int] = []
+        save = Sidecar.save
 
-        from skryb.downloads import chunked_file_downloader as cfd
+        def _checked_save(self: Sidecar, path: Path) -> None:
+            if self.bytes_done:
+                held = part_path.read_bytes()
+                for chunk in self.chunks:
+                    claimed = slice(chunk.start, chunk.start + chunk.bytes_done)
+                    assert held[claimed] == body[claimed]
+            recorded.append(self.bytes_done)
+            save(self, path)
 
-        original_update = cfd._SharedDownloadState.update_chunk
+        monkeypatch.setattr(Sidecar, "save", _checked_save)
 
-        def _verifying_update(self, index, bytes_done, meta_path):
-            start_offset, _ = chunk_by_index[index]
-            full_chunk_body = bodies[chunk_by_index[index]]
-            expected = full_chunk_body[:bytes_done]
-            # bytes must be on disk BEFORE the sidecar claims them
-            with open(part_path, "rb") as fd:
-                fd.seek(start_offset)
-                actual = fd.read(bytes_done)
-            assert actual == expected, (
-                f"Sidecar claimed {bytes_done} bytes for chunk {index} "
-                f"but disk only had {len(actual.rstrip(bytes([0])))} non-zero bytes"
-            )
-            return original_update(self, index, bytes_done, meta_path)
-
-        with patch.object(cfd._SharedDownloadState, "update_chunk", _verifying_update):
-            downloader.download(
-                plan=_make_plan(tmp_path, size),
-                on_progress=lambda n: None,
-                cancel_event=threading.Event(),
-                pause_event=threading.Event(),
-            )
+        ChunkedFileDownloader(http=http, n_chunks=4).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
 
         assert (tmp_path / "file.bin").read_bytes() == body
+        assert recorded[-1] == size
+
+    def test_a_resume_record_that_cant_be_written_doesnt_fail_the_download(self, tmp_path, monkeypatch):
+        size = 1000
+        body = bytes(i % 251 for i in range(size))
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"),
+            bodies={(start, start + 249): body[start : start + 250] for start in range(0, size, 250)},
+        )
+        monkeypatch.setattr(chunked_file_downloader, "_CHECKPOINT_SECONDS", 0)
+        save = Sidecar.save
+
+        def _held_by_a_virus_scanner(self: Sidecar, path: Path) -> None:
+            if self.bytes_done:
+                raise PermissionError(13, "Access is denied")
+            save(self, path)
+
+        monkeypatch.setattr(Sidecar, "save", _held_by_a_virus_scanner)
+
+        ChunkedFileDownloader(http=http, n_chunks=4).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert (tmp_path / "file.bin").read_bytes() == body
+
+    def test_a_longer_leftover_without_its_resume_record_is_thrown_away(self, tmp_path):
+        size = 1000
+        body = bytes(i % 251 for i in range(size))
+        (tmp_path / "file.bin.part").write_bytes(b"old" * size)
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"),
+            bodies={(start, start + 249): body[start : start + 250] for start in range(0, size, 250)},
+        )
+
+        ChunkedFileDownloader(http=http, n_chunks=4).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert (tmp_path / "file.bin").read_bytes() == body
+
+    def test_a_long_file_is_fetched_from_start_to_end_and_not_in_far_apart_pieces(self, tmp_path, monkeypatch):
+        size = 1000
+        body = bytes(i % 251 for i in range(size))
+        monkeypatch.setattr(chunked_file_downloader, "_CHUNK_BYTES", 100)
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"),
+            bodies={(start, start + 99): body[start : start + 100] for start in range(0, size, 100)},
+        )
+
+        ChunkedFileDownloader(http=http, n_chunks=1).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert (tmp_path / "file.bin").read_bytes() == body
+        assert http.range_calls == [(start, start + 99) for start in range(0, size, 100)]
