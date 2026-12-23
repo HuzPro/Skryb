@@ -1,6 +1,8 @@
 """Which version of an installed Skryb starts, on a folder laid out as Setup leaves it, with empty files for the big ones."""
 
+import contextlib
 import ctypes
+import importlib.metadata
 import os
 import re
 import shutil
@@ -124,6 +126,70 @@ def test_once_the_new_one_has_come_up_only_what_it_still_uses_of_035_stays(app: 
     tidy_up(version=version)  # a later start, when nothing runs on PyTorch any more
 
     assert sorted(_files(app / "python")) == ["Skryb.exe", "skryb-cli.exe"]
+
+
+def _with_openvino_and_what_says_that_pytorch_is_there(app: Path) -> Path:
+    packages = _skryb_035(app) / "Lib" / "site-packages"
+    for file in ("torch-2.9.1+cpu.dist-info/METADATA", "torch-2.9.1+cpu.dist-info/licenses/NOTICE", "openvino/__init__.py"):
+        (packages / file).parent.mkdir(parents=True, exist_ok=True)
+        (packages / file).write_text("Name: torch\nVersion: 2.9.1+cpu\n", encoding="utf-8")
+    return packages
+
+
+@pytest.mark.parametrize("still_needed", ["openvino", ""])
+def test_a_library_of_035_is_there_whole_or_not_at_all_while_the_rest_is_deleted(
+    app: Path, monkeypatch: pytest.MonkeyPatch, still_needed: str,
+) -> None:
+    packages = _with_openvino_and_what_says_that_pytorch_is_there(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+    seen: set[tuple[str, str]] = set()
+    delete = shutil.rmtree
+
+    def look() -> None:
+        about = next((str(torch.version) for torch in importlib.metadata.distributions(name="torch", path=[str(packages)])), "not installed")
+        files = [(packages / "torch" / file).exists() for file in ("__init__.py", "lib/torch_cpu.dll")]
+        seen.add((about, "whole" if all(files) else "half" if any(files) else "gone"))
+
+    def rmtree(folder: Path, **options: bool) -> None:
+        files = sorted(path for path in folder.rglob("*") if path.is_file())
+        next((path for path in files if "torch" in path.parts[-2]), files[0]).unlink()
+        look()
+        delete(folder, **options)
+        look()
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    tidy_up([packages / still_needed] if still_needed else [], version)
+
+    # Skryb may ask for it at any time. The page of meetings failed while its version was gone and the rest wasn't.
+    assert seen <= {("2.9.1+cpu", "whole"), ("not installed", "whole"), ("not installed", "gone")}
+    assert ("not installed", "gone") in seen
+    assert [path.name for path in packages.iterdir()] == [still_needed] if still_needed else not packages.exists()
+
+
+@pytest.mark.parametrize("folders_that_went", range(6))
+def test_what_a_power_cut_left_of_035_goes_at_the_next_start(app: Path, monkeypatch: pytest.MonkeyPatch, folders_that_went: int) -> None:
+    packages = _with_openvino_and_what_says_that_pytorch_is_there(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+    delete, went = shutil.rmtree, []
+
+    def rmtree(folder: Path, **options: bool) -> None:
+        if len(went) == folders_that_went:
+            raise KeyboardInterrupt
+        went.append(folder)
+        delete(folder, **options)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    with contextlib.suppress(KeyboardInterrupt):
+        tidy_up([packages / "openvino"], version)
+    monkeypatch.setattr(shutil, "rmtree", delete)
+    tidy_up([packages / "openvino"], version)
+
+    assert sorted(path.name for path in (app / "python").iterdir()) == ["Lib", "Skryb.exe", "skryb-cli.exe"]
+    assert [path.name for path in packages.iterdir()] == ["openvino"]
 
 
 def test_a_pytorch_that_is_still_in_use_stays_with_all_it_needs_but_without_skryb_and_amds_compiler(app: Path) -> None:

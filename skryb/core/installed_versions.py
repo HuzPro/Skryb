@@ -141,7 +141,7 @@ def tidy_up(keep: Collection[Path] = (), version: Path = Path(sys.prefix)) -> No
         if len(starts) > 1:
             write_whole(app / _STARTS, f"{version.name}\n")
         for folder in _no_longer_started(app, version, starts):
-            _delete_version(folder)
+            _delete_at_once(folder)
         if _same(version / "programs" / SKRYB, program(SKRYB, version)):  # else its own Setup is putting 0.35 back there
             _delete_035(app, {program(SKRYB, version), program(IN_A_TERMINAL, version), *keep})
 
@@ -232,8 +232,8 @@ def _no_longer_started(app: Path, version: Path, starts: list[str]) -> Iterator[
                 yield folder
 
 
-def _delete_version(folder: Path) -> None:
-    """Under another name first: half of it must never pass for a version, and Windows renames none that is in use."""
+def _delete_at_once(folder: Path) -> None:
+    """Under another name first: half of it must never pass for a version or a library, and Windows renames none that is in use."""
     try:
         if not folder.name.startswith(_DELETED):
             folder = folder.rename(folder.with_name(_DELETED + folder.name))
@@ -255,11 +255,14 @@ def _delete_035(app: Path, keep: Collection[Path]) -> None:
 
 
 def _delete_all_but(folder: Path, keep: Collection[Path]) -> None:
-    for entry in folder.iterdir():
+    """Skryb goes on meanwhile and may ask for a library, so what tells Python that it is there goes before the library."""
+    for entry in sorted(folder.iterdir(), key=lambda entry: entry.suffix != ".dist-info"):
         if entry in keep:
             continue
         if any(entry in kept.parents for kept in keep):
             _delete_all_but(entry, keep)
+        elif entry.is_dir():
+            _delete_at_once(entry)
         else:
             _delete(entry)
 
