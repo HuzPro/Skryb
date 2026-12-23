@@ -13,6 +13,7 @@ from skryb.recording.input_devices import (
     SYSTEM_DEFAULT,
     Microphones,
     connected_preferred_microphone,
+    default_microphone,
     full_names,
     input_device_index,
     input_device_names,
@@ -227,6 +228,21 @@ class TestNoticingThatWindowsChanged:
         monkeypatch.setattr(input_devices, "_windows_inputs", lambda: (1, winmm.names))
 
         assert windows_endpoint(name) == f"{{0.0.1.00000000}}.{{{number}}}"
+
+    def test_a_microphone_whose_name_windows_cuts_at_a_space_is_recognised_everywhere(self, monkeypatch):
+        laptop = "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)"
+        as_windows_cuts_them = [laptop[:31], "Blue Yeti"]
+        portaudio = _as_portaudio_lists(as_windows_cuts_them, 0)
+        monkeypatch.setitem(sys.modules, "sounddevice", portaudio)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=FakeWinmm(0, as_windows_cuts_them)), raising=False)
+        monkeypatch.setattr(input_devices, "_windows_inputs", _windows_inputs)
+
+        listed, _yeti = input_device_names(lambda: (portaudio.query_devices(), _MME))
+
+        assert default_microphone() == listed
+        assert windows_endpoint(listed) == "{0.0.1.00000000}.{0}"
+        assert microphones_changed() is False
 
     def test_there_is_no_windows_to_ask_on_another_system(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")

@@ -149,7 +149,7 @@ def _windows_inputs() -> tuple[int, list[str]] | None:
     caps = _WaveInCaps()
     for number in range(winmm.waveInGetNumDevs()):
         if winmm.waveInGetDevCapsW(number, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
-            names.append(caps.name)
+            names.append(caps.name.strip())  # Windows cuts them at 31 characters, also right after a space
     return default.value, names
 
 
@@ -187,7 +187,7 @@ def _portaudio_inputs() -> tuple[int, list[str]]:
         devices, host_api, default = sd.query_devices(), sd.default.hostapi, sd.default.device[0]
     # The first entry is the Sound Mapper, which Windows doesn't count as a microphone.
     names = [
-        device["name"] for device in devices
+        device["name"].strip() for device in devices
         if device["hostapi"] == host_api and device["max_input_channels"] > 0
     ][1:]
     return max(default - 1, -1), names
