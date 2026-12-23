@@ -1503,7 +1503,7 @@ class TestWindowPixels:
         assert target.tobytes() == frame
         window._user32.UpdateLayeredWindow.assert_called_once()
 
-    def test_says_once_that_windows_refuses_its_frames_and_again_after_one_that_worked(self, caplog):
+    def test_says_once_that_windows_refuses_its_frames_and_again_after_one_that_worked(self, app_caplog):
         window = Win32LayeredOverlayWindow.__new__(Win32LayeredOverlayWindow)
         window._pixels = numpy.zeros(CANVAS_WIDTH * CANVAS_HEIGHT * 4, dtype=numpy.uint8)
         window._scale, window._hwnd, window._screen_dc, window._memory_dc = 1.0, 1, 0, 0
@@ -1520,7 +1520,7 @@ class TestWindowPixels:
                 raised.append(True)
 
         assert raised == [True, True, True, False, True, True]
-        assert len(caplog.records) == 2
+        assert len(app_caplog.records) == 2
 
     def test_draws_nothing_before_it_has_a_bitmap(self):
         window = Win32LayeredOverlayWindow.__new__(Win32LayeredOverlayWindow)
