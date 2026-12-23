@@ -31,7 +31,7 @@ def main(out: Path, sources: list[str], variants: dict[str, list[str]]) -> None:
         for name, flags in variants.items():
             subprocess.run(
                 [str(CLANG), "-O3", "-std=c11", "-shared", "-ffp-contract=fast", "-fno-math-errno", "-Wall",
-                 "-Wno-unused-parameter", "-Wno-unused-function", *flags, str(HERE / f"{source}.c"),
+                 "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-microsoft-anon-tag", *flags, str(HERE / f"{source}.c"),
                  "-o", str(out / f"{source}_{name}.dll"), "-lSynchronization"],
                 check=True, env=environment,
             )
