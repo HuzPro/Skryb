@@ -178,7 +178,9 @@ class Capture:
         self.warning: str | None = None
         self._microphones = microphones
         self._pa: Any = None  # pyaudiowpatch ships no types
-        self._inputs: dict[str, DeviceInfo | None] = {}  # by Windows' id, None for one PyAudio doesn't have
+        # By Windows' id and by name, None for one PyAudio doesn't have.
+        self._inputs: dict[str, DeviceInfo | None] = {}
+        self._outputs: dict[str | None, DeviceInfo | None] = {}
         self._loopback: _Stream | None = None
         self._mic: _Stream | None = None
         self._mic_id: str | None = None  # until one has opened
@@ -212,16 +214,24 @@ class Capture:
         import pyaudiowpatch
 
         self._pa = pyaudiowpatch.PyAudio()
+        for info in self._pa.get_loopback_device_info_generator():
+            self._outputs.setdefault(str(info["name"]).removesuffix(_LOOPBACK_SUFFIX), info)
 
     def _end_audio(self) -> None:
         for stream in (self._loopback, self._mic):
             _close(stream)
         self._loopback = self._mic = None
-        self._inputs = {}
+        self._inputs, self._outputs = {}, {}
         self._audio().terminate()
 
+    def _find_new_devices(self) -> None:
+        """PyAudio lists the devices only when it starts. For one plugged in since it has to start again,
+        which ends its streams, and the checks that come next open them anew."""
+        self._end_audio()
+        self._start_audio()
+
     def _open_first_loopback(self) -> None:
-        busy, communications, default = _output_state()
+        busy, communications, default, _connected = _output_state()
         self._open_loopback(pick_output(busy, None, communications, default))
 
     def _audio(self) -> Any:
@@ -259,16 +269,14 @@ class Capture:
 
     def _open_loopback(self, output_name: str | None) -> None:
         _close(self._loopback)
-        info = self._loopback_for(output_name) or self._audio().get_default_wasapi_loopback()
+        self._loopback = None
+        if output_name not in self._outputs:
+            self._find_new_devices()
+            self._outputs.setdefault(output_name, None)
+        info = self._outputs[output_name] or self._audio().get_default_wasapi_loopback()
         self._loopback = self._open(info, self.them)
         self.output_name = str(info["name"]).removesuffix(_LOOPBACK_SUFFIX)
         _log.info("Meeting speakers: %s", self.output_name)
-
-    def _loopback_for(self, output_name: str | None) -> DeviceInfo | None:
-        for info in self._audio().get_loopback_device_info_generator():
-            if str(info["name"]).removesuffix(_LOOPBACK_SUFFIX) == output_name:
-                return info
-        return None
 
     def _open(self, info: DeviceInfo, track: Track, *, start: bool = True) -> _Stream:
         import pyaudiowpatch
@@ -303,11 +311,8 @@ class Capture:
                 _log.exception("A check of what the meeting records failed.")
 
     def _look_for_new_microphones(self) -> None:
-        """PyAudio lists the devices only when it starts. For one plugged in since it has to start again,
-        which ends its streams, and the other two checks open them anew."""
         if any(one and one not in self._inputs for one in self._microphones()):
-            self._end_audio()
-            self._start_audio()
+            self._find_new_devices()
 
     def _follow_microphones(self) -> None:
         first = self._mic_id is None
@@ -317,8 +322,9 @@ class Capture:
             self.warning = "Your microphone works now, so it's being recorded too."
 
     def _follow_meeting_output(self) -> None:
-        busy, communications, default = _output_state()
-        wanted = pick_output(busy, self.output_name, communications, default)
+        busy, communications, default, connected = _output_state()
+        current = self.output_name if self.output_name in connected else None
+        wanted = pick_output(busy, current, communications, default)
         if self._loopback is None or not self._loopback.is_active():
             _log.warning("The speaker stream stopped; reopening it on %s.", wanted)
             self._open_loopback(wanted)
@@ -379,15 +385,16 @@ def _devices(kind: str) -> Any:
         return AudioUtilities.GetAllDevices(EDataFlow[kind].value, DEVICE_STATE.ACTIVE.value)
 
 
-def _output_state() -> tuple[list[str], str | None, str | None]:
-    """Output devices another process is playing on, plus the communications and normal defaults."""
+def _output_state() -> tuple[list[str], str | None, str | None, list[str]]:
+    """Output devices another process is playing on, the communications and normal defaults, and all there are."""
     from pycaw.api.audiopolicy import IAudioSessionControl2
     from pycaw.constants import EDataFlow, ERole
     from pycaw.pycaw import AudioUtilities
 
     me = os.getpid()
     busy: list[str] = []
-    for device in _devices("eRender"):
+    devices = _devices("eRender")
+    for device in devices:
         sessions = device.AudioSessionManager.GetSessionEnumerator()
         for i in range(sessions.GetCount()):
             control = sessions.GetSession(i)
@@ -402,7 +409,7 @@ def _output_state() -> tuple[list[str], str | None, str | None]:
     for role in (ERole.eCommunications, ERole.eConsole):
         device = AudioUtilities.CreateDevice(enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender.value, role.value))
         defaults.append(str(device.FriendlyName) if device else None)
-    return busy, defaults[0], defaults[1]
+    return busy, defaults[0], defaults[1], [str(device.FriendlyName) for device in devices]
 
 
 def _peak(output_name: str | None) -> float:
