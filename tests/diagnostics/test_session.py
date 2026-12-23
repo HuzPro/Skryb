@@ -448,6 +448,27 @@ class TestSessionRetention:
             "20260803T000000Z-00000003",
         ]
 
+    def test_saved_dictations_outlive_the_session_limit_until_history_deletes_them(self, tmp_path: Path) -> None:
+        paths = AppPaths(base=tmp_path)
+        paths.ensure_dirs()
+        names = [f"20260{month}{day:02d}T000000Z-{month}{day:07d}" for month in (7, 8) for day in range(1, 29)]
+        for name in names:
+            (paths.diagnostics_dir / name).mkdir()
+            (paths.diagnostics_dir / name / SESSION_MARKER).write_text(name[-8:] + "0" * 24, encoding="ascii")
+        spoken, only_text, emptied = names[0], names[1], names[2]
+        for name, folder, file in ((spoken, "audio", "0001.wav"), (only_text, "transcripts", "0007.txt")):
+            (paths.diagnostics_dir / name / folder).mkdir()
+            (paths.diagnostics_dir / name / folder / file).write_bytes("Zoë ✓".encode())
+        (paths.diagnostics_dir / emptied / "audio").mkdir()
+        current = paths.diagnostics_dir / "20260901T000000Z-99999999"
+        current.mkdir()
+        paths.activate_session(current)
+
+        SessionDiagnostics(paths, FakeConfig(), _REGISTRY, _HARDWARE)
+
+        kept = {path.name for path in paths.diagnostics_dir.iterdir()}
+        assert kept == {spoken, only_text, *names[-49:], current.name}
+
     @pytest.mark.parametrize("retain", [0, -1])
     def test_should_keep_every_session_when_retention_is_zero_or_less(
         self, tmp_path: Path, retain: int,

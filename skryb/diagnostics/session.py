@@ -97,6 +97,10 @@ def _noise_floor(samples: np.ndarray, sample_rate: int) -> float:
     return float(np.quantile(frame_levels, _NOISE_FLOOR_QUANTILE))
 
 
+def _holds_dictations(session_dir: Path) -> bool:
+    return any(any((session_dir / folder).glob("*")) for folder in ("audio", "transcripts"))
+
+
 class SessionDiagnostics:
     def __init__(
         self,
@@ -395,6 +399,8 @@ class SessionDiagnostics:
             return
         expired_count = max(len(previous) - retained_previous, 0)
         for path in previous[:expired_count]:
+            if _holds_dictations(path):
+                continue  # those stay as long as the history's own "Keep for" setting says
             self._attempt_write(
                 f"prune {path.name}",
                 lambda path=path: shutil.rmtree(path),
