@@ -172,6 +172,12 @@ def test_the_files_are_those_of_the_pytorch_in_the_requirements() -> None:
     assert index is not None and re.search(rf"/{index[1]}/torch-[\d.]+%2B{index[1]}-cp312-cp312-win_amd64\.whl", listed["nvidia_cuda"])
 
 
+def test_the_transformers_that_comes_along_starts_with_the_libraries_of_an_old_install() -> None:
+    """From 5.25 on it asks for a newer huggingface_hub than pip leaves in place at an update, and refuses to start."""
+    for files in json.loads(FILES.read_text(encoding="utf-8")).values():
+        assert [file["url"].rsplit("/", 1)[1] for file in files if "/transformers-" in file["url"]] == ["transformers-5.24.1-py3-none-any.whl"]
+
+
 def test_every_file_can_be_fetched_and_checked() -> None:
     for files in json.loads(FILES.read_text(encoding="utf-8")).values():
         assert len({file["url"] for file in files}) == len(files)
