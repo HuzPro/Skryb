@@ -226,6 +226,7 @@ def test_a_power_cut_cannot_empty_the_libraries_either_that_run_while_the_new_ve
 
 
 def test_an_import_finds_what_035_has_after_everything_the_new_version_came_with(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(installed_versions, "_PYTHON_OF_035", sys.version_info[:2])
     monkeypatch.setattr(sys, "path", ["its own"])
     version = _unpacked(app, "0.36.0")
     use_packages_of_035(version)
@@ -236,6 +237,10 @@ def test_an_import_finds_what_035_has_after_everything_the_new_version_came_with
     assert sys.path == ["its own", str(packages_of_035(version))]
 
     use_packages_of_035(app / "venv")  # a source checkout, whatever is in the folder beside it
+    assert len(sys.path) == 2
+
+    monkeypatch.setattr(installed_versions, "_PYTHON_OF_035", (3, 1))  # a later Skryb, whose Python can't load them
+    use_packages_of_035(version)
     assert len(sys.path) == 2
 
 
@@ -336,7 +341,9 @@ def test_the_version_skryb_went_back_to_knows_which_update_did_not_start(app: Pa
     it_works(old)
     new = _unpacked(app, folder)
     take_over(new)
+    assert did_not_come_up(old) == ""  # nobody has started it yet, or setup had to stop here
 
+    (new / "tried").touch()  # as Skryb.exe leaves it
     assert did_not_come_up(old) == number
     assert did_not_come_up(new) == ""
 
@@ -403,6 +410,22 @@ def test_an_update_from_035_fails_while_its_skryb_exe_can_not_be_replaced(app: P
         take_over(_unpacked(app, "0.36.0"))
 
     assert _files(app / "python")["Skryb.exe"] == before["Skryb.exe"]
+
+
+def test_an_install_fails_when_it_would_leave_no_skryb_exe(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first one, and one that is to repair a Skryb whose program a virus scanner took away."""
+    first = _unpacked(app, "0.36.0")
+    with monkeypatch.context() as while_a_scanner_refuses_it:
+        _keep_open(while_a_scanner_refuses_it, "Skryb.exe")
+        with pytest.raises(PermissionError):
+            take_over(first)
+    take_over(first)
+    it_works(first)
+
+    program("Skryb.exe", first).unlink()
+    _keep_open(monkeypatch, "Skryb.exe")
+    with pytest.raises(PermissionError):
+        take_over(_unpacked(app, "0.36.0.2"))
 
 
 def test_an_update_can_do_without_newer_programs_and_the_next_one_puts_them_in_place(app: Path, monkeypatch: pytest.MonkeyPatch) -> None:

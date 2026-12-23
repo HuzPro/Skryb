@@ -37,6 +37,7 @@ _TRIED = "tried"
 _WORKS = "works"
 _DELETED = "deleted-"
 _LOOKED_AT_BY_035 = "python3.dll"
+_PYTHON_OF_035 = (3, 12)
 _STAYS_FOR_NOW = "An older Skryb in %s is still in use, so it stays for now."
 _A_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?")
 _LEFT_BY_SETUPS_UP_TO_035 = (
@@ -63,7 +64,7 @@ def packages_of_035(version: Path = Path(sys.prefix)) -> Path:
 def use_packages_of_035(version: Path = Path(sys.prefix)) -> None:
     """Have this process find PyTorch or OpenVINO where a Skryb up to 0.35 has them. What this one came with goes first."""
     packages = packages_of_035(version)
-    if (version / _HOST).is_file() and packages.is_dir():
+    if sys.version_info[:2] == _PYTHON_OF_035 and (version / _HOST).is_file() and packages.is_dir():
         sys.path.append(str(packages))
 
 
@@ -89,7 +90,8 @@ def take_over(new: Path) -> None:
     try:
         put_programs_in_place(new)
     except PermissionError:
-        if before == PROGRAMS:  # what is there then is all of 0.35, and not what runs the new one
+        # A Skryb.exe from an update before runs this version too. The one of 0.35 runs only itself.
+        if before == PROGRAMS or not program(SKRYB, new).exists():
             raise
 
 
@@ -126,9 +128,10 @@ def be_found_by_setups_up_to_035(version: Path = Path(sys.prefix)) -> int | None
 def did_not_come_up(version: Path = Path(sys.prefix)) -> str:
     """The number of the update that Skryb came back from to this version, or ""."""
     starts = _read_starts(version.parent)
-    if len(starts) < 2 or starts[1] != version.name or (version.parent / starts[0] / _WORKS).exists():
+    if len(starts) < 2 or starts[1] != version.name:
         return ""
-    return ".".join(starts[0].split(".")[:3])
+    update = version.parent / starts[0]
+    return ".".join(starts[0].split(".")[:3]) if (update / _TRIED).exists() and not (update / _WORKS).exists() else ""
 
 
 def tidy_up(keep: Collection[Path] = (), version: Path = Path(sys.prefix)) -> None:
