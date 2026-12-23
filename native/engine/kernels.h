@@ -51,6 +51,8 @@ constexpr int kMaxQ4K = 10240;
 void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e);
 // C[M][N] = A[M][K] * dequant(W)[N][K]^T, K a multiple of 32.
 void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e);
+// The same from 4-bit weights, unpacked inside the kernel.
+void gemm_q4(hipStream_t s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e);
 // 3x3 stride-2 pad-1 conv over channels-last [chunk][ih][iw][480] input, as an implicit GEMM.
 void conv3x3_480(hipStream_t s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e);
 // Kernel-3 pad-1 1D conv over channels-last [t_in][C] input as an implicit GEMM: W is [N][K] with
@@ -80,8 +82,6 @@ void quantize_q4(hipStream_t s, const bf16* w, int N, int K, uint4* q, f16* scal
 void quantize_q4_from_q8(hipStream_t s, const Q8& w, int N, int K, uint4* q, f16* scale);
 // One activation row times 4-bit weights, same epilogue rules as gemm.
 void gemv_q4(hipStream_t s, const bf16* x, const Q4& w, int N, int K, const Epi& e);
-// The 4-bit weights as bf16 [N][K], for a GEMM over many rows.
-void dequant_q4(hipStream_t s, const Q4& w, int N, int K, bf16* out);
 void silu_mul(hipStream_t s, const bf16* gu, bf16* out, int rows, int d);
 // Decoder input rows: ids[r] >= 0 takes that embedding row, -1 takes the next audio row.
 void embed(hipStream_t s, const int* ids, const bf16* table, const bf16* audio, int audio_start, bf16* out, int rows, int d);

@@ -743,11 +743,8 @@ void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_ti
     };
     auto mm = [&](const bf16* a, int lda, const bf16* wt, const Q4& wq, const Q8& w8, int N, int K, const Epi& e) {
         if (draft || (cfg.q4 && M == 1)) gemv_q4(s, a, wq, N, K, e);
-        else if (cfg.q4) {
-            bf16* unpacked = buf<bf16>("wdq", (size_t)N * K);
-            dequant_q4(s, wq, N, K, unpacked);
-            gemm(s, a, lda, unpacked, M, N, K, e);
-        } else if (cfg.q8) {
+        else if (cfg.q4) gemm_q4(s, a, lda, wq, M, N, K, e);
+        else if (cfg.q8) {
             gemm_q8(s, a, lda, w8, M, N, K, e);
         } else gemm(s, a, lda, wt, M, N, K, e);
     };
@@ -1091,8 +1088,6 @@ std::string QasrEngine::transcribe(const float* pcm, int n, const std::vector<in
     buf<bf16>("dattn", rows * cfg.q_w());
     buf<bf16>("dgu", rows * 2 * cfg.dec_ffn);
     buf<bf16>("dact", rows * cfg.dec_ffn);
-    if (cfg.q4)
-        buf<bf16>("wdq", std::max({(size_t)cfg.qkv_w() * DD, (size_t)DD * cfg.q_w(), (size_t)2 * cfg.dec_ffn * DD}));
 
     std::vector<float> padded(pcm, pcm + n);
     padded.resize(n_eff, 0.f);

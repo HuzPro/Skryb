@@ -122,6 +122,17 @@ struct Q8W {
     }
 };
 
+struct Q4W {
+    Q4 w;
+    __device__ uint4 load(int n, int k, int N, int K) const {
+        if (n >= N) return uint4{0, 0, 0, 0};
+        const unsigned q = ((const unsigned*)w.q)[((size_t)n * K + k) >> 3];
+        const float sc = (float)w.s[(size_t)n * (K >> 5) + (k >> 5)];
+        auto at = [&](int i) { return (unsigned)bf16_bits(b(sc * (float)((int)((q >> (4 * i)) & 15) - 8))); };
+        return uint4{at(0) | (at(1) << 16), at(2) | (at(3) << 16), at(4) | (at(5) << 16), at(6) | (at(7) << 16)};
+    }
+};
+
 // Block tile BM x BN, K step BK; 8 waves as 2 (M) x 4 (N), each wave (BM/2) x (BN/4).
 // grid.z splits K: each split stores its fp32 partials in ws[split], and gemm_finish sums them and applies
 // the epilogue (plain stores: fp32 atomics to VRAM are several times slower here).
@@ -899,17 +910,6 @@ __global__ __launch_bounds__(256) void gemv_q4_kernel(const bf16* __restrict__ X
     }
 }
 
-// Each weight as bf16 for the prefill GEMM: one thread per group of 32.
-__global__ void dequant_q4_kernel(Q4 w, int N, int K, bf16* out) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x, groups = K / 32;
-    if (i >= N * groups) return;
-    const uint4 qv = w.q[i];
-    const unsigned qw[4] = {qv.x, qv.y, qv.z, qv.w};
-    const float sc = (float)w.s[i];
-    bf16* dst = out + (size_t)i * 32;
-    for (int j = 0; j < 32; j++) dst[j] = b(sc * (float)((int)((qw[j >> 3] >> ((j & 7) * 4)) & 15) - 8));
-}
-
 // Like embed_kernel, with the token rows read from 4-bit weights.
 __global__ void embed_q4_kernel(const int* __restrict__ ids, Q4 table, const bf16* __restrict__ audio, int audio_start,
                                 bf16* out, int d) {
@@ -1080,6 +1080,10 @@ void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, i
     launch_gemm(s, DenseA{A, lda}, Q8W{W}, M, N, K, e);
 }
 
+void gemm_q4(hipStream_t s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e) {
+    launch_gemm(s, DenseA{A, lda}, Q4W{W}, M, N, K, e);
+}
+
 void conv3x3_480(hipStream_t s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e) {
     const int oh = (ih + 1) / 2, ow = (iw + 1) / 2;
     launch_gemm(s, ConvA{in, ih, iw, oh, ow}, DenseW{W}, chunks * oh * ow, N, 4320, e);
@@ -1153,10 +1157,6 @@ void quantize_q4_from_q8(hipStream_t s, const Q8& w, int N, int K, uint4* q, f16
 
 void gemv_q4(hipStream_t s, const bf16* x, const Q4& w, int N, int K, const Epi& e) {
     gemv_q4_kernel<<<e.silu_gate ? cdiv(N, 8) : cdiv(N, 16), 256, 0, s>>>(x, w, N, K, e);
-}
-
-void dequant_q4(hipStream_t s, const Q4& w, int N, int K, bf16* out) {
-    dequant_q4_kernel<<<cdiv(N * (K / 32), 256), 256, 0, s>>>(w, N, K, out);
 }
 
 void embed_q4(hipStream_t s, const int* ids, const Q4& table, const bf16* audio, int audio_start, bf16* out, int rows, int d) {
@@ -1314,19 +1314,22 @@ float attention_error(DeviceScratch& dev, int D, bool causal) {
     return relative_error(dev.download(a.o, ref.size()), ref);
 }
 
-// 4-bit weights quantized on the GPU, then multiplied (gemv_q4) and unpacked (dequant_q4) against the CPU
+// 4-bit weights quantized on the GPU, then multiplied by one row (gemv_q4) and by many (gemm_q4) against the CPU
 // reading the same nibbles and scales back. Returns the worse of the two errors.
 float q4_error(DeviceScratch& dev, int N, int K) {
-    const Bf16Data w = random_bf16((size_t)N * K, 11 + N), x = random_bf16(K, 12 + K);
+    const int M = 40;
+    const Bf16Data w = random_bf16((size_t)N * K, 11 + N), x = random_bf16((size_t)M * K, 12 + K);
     uint4* q = dev.zeros<uint4>((size_t)N * K / 32);
     f16* sc = dev.zeros<f16>((size_t)N * K / 32);
     quantize_q4(dev.s, (const bf16*)dev.upload(w.bits), N, K, q, sc);
     Epi e;
     e.out = dev.zeros<bf16>(N);
     e.ldo = N;
-    gemv_q4(dev.s, (const bf16*)dev.upload(x.bits), Q4{q, sc}, N, K, e);
-    bf16* unpacked = dev.zeros<bf16>((size_t)N * K);
-    dequant_q4(dev.s, Q4{q, sc}, N, K, unpacked);
+    const bf16* rows = (const bf16*)dev.upload(x.bits);
+    gemv_q4(dev.s, rows, Q4{q, sc}, N, K, e);
+    Epi many = e;
+    many.out = dev.zeros<bf16>((size_t)M * N);
+    gemm_q4(dev.s, rows, K, Q4{q, sc}, M, N, K, many);
     std::vector<uint32_t> qh((size_t)N * K / 8);
     std::vector<uint16_t> sh((size_t)N * K / 32);
     gpu_ok(hipMemcpyAsync(qh.data(), q, qh.size() * 4, hipMemcpyDeviceToHost, dev.s), "hipMemcpyAsync");
@@ -1336,14 +1339,12 @@ float q4_error(DeviceScratch& dev, int N, int K) {
         const int nib = (int)((qh[i / 8] >> ((i % 8) * 4)) & 15) - 8;
         return (double)(float)*(const f16*)&sh[i / 32] * nib;
     };
-    std::vector<double> ref(N), ref_w((size_t)N * K);
-    for (int n = 0; n < N; n++)
-        for (int k = 0; k < K; k++) {
-            const size_t i = (size_t)n * K + k;
-            ref_w[i] = weight(i);
-            ref[n] += ref_w[i] * x.values[k];
-        }
-    return std::max(relative_error(dev.download(e.out, N), ref), relative_error(dev.download(unpacked, ref_w.size()), ref_w));
+    std::vector<double> ref((size_t)M * N);
+    for (int m = 0; m < M; m++)
+        for (int n = 0; n < N; n++)
+            for (int k = 0; k < K; k++) ref[(size_t)m * N + n] += weight((size_t)n * K + k) * x.values[(size_t)m * K + k];
+    const std::vector<double> first(ref.begin(), ref.begin() + N);
+    return std::max(relative_error(dev.download(e.out, N), first), relative_error(dev.download(many.out, ref.size()), ref));
 }
 
 float q8_error(DeviceScratch& dev, int M, int N, int K) {
