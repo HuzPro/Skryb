@@ -151,6 +151,7 @@ class ShellLauncher:
         self._is_hidden = is_hidden
         self._lock = threading.Lock()
         self._children: list[ShellProcess] = []
+        self._started = False
         self._quiet_checks = 0
         self._closed = False
 
@@ -164,10 +165,9 @@ class ShellLauncher:
             if self._closed:
                 return False
             self._quiet_checks = 0
-            started = bool(self._children)
             self._children = [child for child in self._children if child.poll() is None]
             # Its page counts as connected for up to a heartbeat more, and would be asked to show itself.
-            ended = started and not self._children
+            ended = self._started and not self._children
         if not restore and not ended and self._present_running is not None:
             _let_the_shell_come_to_the_front()
             if self._present_running(page):
@@ -229,6 +229,9 @@ class ShellLauncher:
             self._quiet_checks = 0
             _notify_quit_quietly(notify_quit)
             _wait_then_terminate(live, _QUIET_GRACE_SECONDS, _QUIT_POLL_SECONDS, sleep, clock)
+            # One that had to be terminated still runs for a moment. It counts as gone, however long that takes.
+            _wait_for_exit(live, _QUIET_GRACE_SECONDS, _QUIT_POLL_SECONDS, sleep, clock)
+            self._children.clear()
         _logger.info("The window was closed for %d minutes, so its process has ended.", _QUIET_MINUTES)
 
     def close(
@@ -269,6 +272,7 @@ class ShellLauncher:
         with self._lock:
             if not self._closed:
                 self._children.append(child)
+                self._started = True
                 return True
         _terminate_quietly(child)
         return False

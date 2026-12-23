@@ -409,6 +409,7 @@ class _Skryb:
         # The event stream only notices at its next heartbeat that a page has gone.
         self.page_counts_as_connected = False
         self.quits_when_asked = True
+        self.now = 0.0
         exe = _exe(tmp_path)
         self.launcher = ShellLauncher(
             _Address(), MagicMock(), spawn=self.spawn, candidates=lambda: [exe],
@@ -437,11 +438,11 @@ class _Skryb:
             self.spawn.shells[-1].exit_code = 0
 
     def minutes_pass(self, minutes: int, busy: bool = False, sleep: Callable[[float], None] | None = None) -> None:
-        now = [0.0]
         for _ in range(minutes):
-            self.launcher.rest_if_quiet(
-                busy, self._quit, sleep=sleep or (lambda seconds: now.__setitem__(0, now[0] + seconds)), clock=lambda: now[0],
-            )
+            self.launcher.rest_if_quiet(busy, self._quit, sleep=sleep or self._wait, clock=lambda: self.now)
+
+    def _wait(self, seconds: float) -> None:
+        self.now += seconds
 
     @property
     def window_runs(self) -> bool:
@@ -552,6 +553,28 @@ def test_a_click_while_the_window_is_ending_waits_for_it_and_is_not_lost(skryb: 
     assert skryb.spawn.shells[0].terminated is False
     assert [command[-1] for command in skryb.spawn.commands] == ["settings", "history"]
     assert skryb.asked_to_show == []
+
+
+@pytest.mark.parametrize(("seconds", "waited_for"), [(0.01, True), (1.5, True), (3_600, False)])
+def test_a_click_just_after_the_window_had_to_be_ended_by_force_opens_a_new_one(
+    skryb: _Skryb, seconds: float, waited_for: bool,
+) -> None:
+    skryb.click()
+    skryb.close_the_window()
+    skryb.quits_when_asked = False
+    window, told_to_end = skryb.spawn.shells[0], []
+    # Windows ends a process in its own time: this comes back at once, and until it has gone the process looks alive.
+    window.terminate = lambda: told_to_end.append(skryb.now)
+    window.poll = lambda: 1 if told_to_end and skryb.now >= told_to_end[0] + seconds else None
+
+    skryb.minutes_pass(11)
+    assert len(told_to_end) == 1
+    has_gone = window.poll() is not None
+    skryb.click("history")
+
+    assert ([command[-1] for command in skryb.spawn.commands], skryb.asked_to_show) == (["settings", "history"], [])
+    # A new window hands its page to an old one that hasn't gone yet. One that never goes must not keep the click waiting.
+    assert has_gone is waited_for
 
 
 @pytest.mark.parametrize(("windows", "hidden"), [
