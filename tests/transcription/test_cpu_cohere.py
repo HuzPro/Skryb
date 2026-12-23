@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription import cpu_cohere_adapter, native_engine_dll
+from skryb.transcription import cohere_adapter, cpu_cohere_adapter, native_engine_dll
 from skryb.transcription.cohere_adapter import CohereEngine
 from skryb.transcription.cohere_pack import pack
 from skryb.transcription.cpu_cohere_adapter import CpuCohereAdapter, open_engine
@@ -237,6 +237,16 @@ def test_its_first_words_are_transformers_own_in_either_mode(cohere, tiny) -> No
         official = cohere._writer.text(_greedy(tiny[1], sound, prompt, 3))
 
         assert cohere.transcribe(AudioSegment(sound, _RATE), clean=clean).text.startswith(official.split(" ")[0])
+
+
+@pytest.mark.parametrize("loudest", [0.0, 0.0002, 0.02, 1.0])
+def test_the_voice_detector_hears_every_recording_equally_loud(monkeypatch, loudest: float) -> None:
+    heard = []
+    monkeypatch.setattr(cohere_adapter, "Silero", lambda: lambda sound: heard.append(sound) or np.zeros(len(sound) // 512))
+    sound = np.sin(np.arange(1700, dtype=np.float32) * np.float32(np.pi / 8))
+
+    assert len(cohere_adapter._chances_of_a_voice(sound * np.float32(loudest))) == 3
+    np.testing.assert_allclose(heard[0], sound[:1536] * (0.5 if loudest else 0), atol=1e-4)
 
 
 def test_damaged_word_pieces_are_noticed_and_the_file_is_let_go_of(cohere, tiny) -> None:

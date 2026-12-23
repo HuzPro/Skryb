@@ -266,34 +266,75 @@ def test_a_model_stuck_on_two_words_is_stopped_halfway_to_its_limit(writer) -> N
 def test_nothing_more_is_read_once_the_text_is_not_needed(writer) -> None:
     engine = _Engine()
 
-    writer.write(engine.read, [1, 2], 40, dropped=lambda: len(engine.reads) == 3, speech=lambda: pytest.fail("asked about speech"))
+    writer.write(engine.read, [1, 2], 40, dropped=lambda: len(engine.reads) == 3)
 
     assert len(engine.reads) == 3
 
 
-@pytest.mark.parametrize("clean", [False, True])
-@pytest.mark.parametrize(("sure_of_silence", "speech", "text"), [(0.96, True, "the"), (0.96, False, ""), (0.9998, True, "")])
-def test_words_the_model_half_heard_are_written_and_silence_stays_empty(
-    writer, sure_of_silence: float, speech: bool, text: str, clean: bool,
-) -> None:
-    """Each time it would rather write a lone word mark and end, which is how the real one says that there is nothing."""
-    prompt = writer.prompt("en", clean)
-    first = {"▁": sure_of_silence, "▁the": 1 - sure_of_silence}
-    engine = _Engine(lambda tokens: _chances(first if len(tokens) == len(prompt) else {_PIECES[_END]: 1}))
+def _asked_by_accident() -> np.ndarray:
+    pytest.fail("the detector was asked, though the model is sure")
 
-    assert writer.text(writer.write(engine.read, prompt, 40, speech=lambda: speech)) == text
+
+def _heard(chance: float, windows: int = 30) -> Callable[[], np.ndarray]:
+    """A detector that finds a voice this likely in so many windows, and hardly any in the rest."""
+    return lambda: np.array([0.01] * 50 + [chance] * windows, np.float32)
+
+
+@pytest.mark.parametrize(("doubt", "voice", "text"), [
+    (0.02, _heard(0.29), ""), (0.02, _heard(0.31, windows=1), "the"), (0.00005, _asked_by_accident, "the"),
+])
+def test_words_the_model_doubts_are_only_written_where_there_may_be_a_voice(writer, doubt: float, voice, text: str) -> None:
+    engine = _Engine(_written_after({"": {"▁the": 1 - doubt, "▁": doubt}}))
+
+    assert writer.text(writer.write(engine.read, [1, 2], 40, voice=voice)) == text
+
+
+@pytest.mark.parametrize(("doubt", "voice", "text"), [
+    (0.02, _heard(0.29), ""), (0.02, _heard(0.31, windows=1), "日本"), (0.00005, _asked_by_accident, "日本"),
+])
+def test_a_japanese_text_begins_with_the_same_lone_mark_as_silence_and_is_judged_by_what_comes_next(
+    writer, doubt: float, voice, text: str,
+) -> None:
+    after = {"": {"▁": 0.99, "▁the": 0.01}, "▁": {"日本": 1 - doubt, _PIECES[_END]: doubt}}
+
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40, voice=voice)) == text
+
+
+def _lost(words: list[str], sure_of_silence: float = 0.96) -> Callable[[list[int]], np.ndarray]:
+    """A model that would rather write nothing, a lone word mark and the end, and *words* if it has to begin with one."""
+    after = {"".join(words[:at]): {word: 1} for at, word in enumerate(words)}
+    return _written_after({**after, "": {"▁": sure_of_silence, words[0]: 1 - sure_of_silence}})
+
+
+@pytest.mark.parametrize("clean", [False, True])
+@pytest.mark.parametrize(("words", "windows", "sure_of_silence", "text"), [
+    (["▁the", "▁Obi", "▁met", "▁Ada", "."], 12, 0.996, "the Obi met Ada."),
+    (["▁the", "▁Obi", "▁met", "▁Ada", "."], 11, 0.96, ""),  # hardly a voice
+    (["▁the", "▁Obi", "▁met", "▁Ada", "."], 90, 0.9998, ""),  # as sure as it is of silence
+    (["▁the", "▁Obi", "▁met", "."], 90, 0.96, ""),  # as short as a made-up "Thank you."
+    (["▁a", "▁a", "▁a", "▁a", "▁a", "."], 90, 0.96, ""),  # laughter
+])
+def test_a_sentence_the_model_lost_is_written_after_all_and_what_it_finds_in_laughter_is_not(
+    writer, words: list[str], windows: int, sure_of_silence: float, text: str, clean: bool,
+) -> None:
+    lost, prompt = _lost(words, sure_of_silence), writer.prompt("en", clean)
+    engine = _Engine(lambda tokens: lost(tokens[len(prompt) - 2:]))
+
+    assert writer.text(writer.write(engine.read, prompt, 40, voice=_heard(0.95, windows))) == text
 
 
 def test_an_um_stays_out_of_a_clean_text(writer) -> None:
     """The model isn't sure of silence there either, but asked for every sound it writes one."""
+    lost = _lost(["▁the", "▁Obi", "▁met", "▁Ada", "."])
+
     def an_um(tokens: list[int]) -> np.ndarray:
-        if len(tokens) > 6:
-            return _chances({_PIECES[_END]: 1})
-        return _chances({"▁": 0.7, "▁a": 0.3} if _PIECES.index("<|clean|>") in tokens else {"▁a": 1})
+        if _PIECES.index("<|clean|>") in tokens:
+            return lost(tokens[4:])
+        return _chances({"▁a": 1} if len(tokens) == 6 else {_PIECES[_END]: 1})
 
-    texts = [writer.text(writer.write(_Engine(an_um).read, writer.prompt("en", clean), 40, speech=lambda: True)) for clean in (False, True)]
+    written = lambda clean: writer.write(_Engine(an_um).read, writer.prompt("en", clean), 40, voice=_heard(0.95))
 
-    assert texts == ["a", ""]
+    assert writer.text(written(False)) == "a" and writer.text(written(True)) == ""
 
 
 def test_raw_bytes_and_word_marks_become_text_and_control_tokens_leave_none(writer) -> None:

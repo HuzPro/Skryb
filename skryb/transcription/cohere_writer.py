@@ -27,13 +27,18 @@ _NAME_START, _LOWEST_LIMIT, _HIGHEST_LIMIT = 5.0, 8, 20
 # So many tokens behind itself a name isn't taken from the list again, nor is another one in its place. The model still wants to write
 # what it heard there, so the names that sound like it ("EUR", "Euro", "European Union") would take turns until the text is full.
 _NOT_AGAIN_WITHIN = 8
-# Where the model lost what was said, it was 0.52 to 0.996 sure of there being no words. Of silence it is over 0.999 sure.
-_SURE_OF_SILENCE = 0.998
+# With this much doubt whether anything was said the detector is asked, for 4 in 100 dictations. Where it never finds a voice this
+# likely, nobody speaks. That is wrong for 1 of 20,000 public recordings with words, very quiet and whispered ones among them.
+_DOUBT, _MAYBE_A_VOICE = 0.0001, 0.3
+# A text that came out empty is written again where a voice is sure for so many windows of 32 ms and the model isn't this sure of
+# silence, as it is where there is none. It loses whole sentences. In laughter it only finds "Thank you." or "Ha ha ha".
+_SURELY_A_VOICE, _FEWEST_WINDOWS, _SURE_OF_SILENCE, _FEWEST_WORDS = 0.8, 12, 0.998, 4
 _WORD_MARK = "\u2581"
 # What may follow a listed name inside the same word: "Ngozis", "Slacked".
 _ENDINGS = frozenset({"s", "es", "ed", "er", "ing"})
 _CONTROL = re.compile(r"<\|.*\|>|<unk>|<pad>")
 _RAW_BYTE = re.compile(r"<0x([0-9A-F]{2})>")
+_WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]|[\w'\u2019-]+")  # Japanese and Chinese have no spaces, so each letter counts
 
 _logger = logging.getLogger(__name__)
 
@@ -76,24 +81,27 @@ class CohereWriter:
 
     def write(
         self, read: Read, prompt: list[int], budget: int, draft: Sequence[int] = (), dropped: Callable[[], bool] = lambda: False,
-        speech: Callable[[], bool] = lambda: False,
+        voice: Callable[[], np.ndarray] = lambda: np.full(1, 0.5),
     ) -> list[int]:
         """The tokens after *prompt*, at most *budget* and until the model ends them, or *dropped*.
 
-        Once in about 1,500 recordings the model writes nothing for something that was said, often a whole sentence. Where there is
-        *speech*, which is only asked then, and it isn't sure of silence, it has to begin with a word, and what was said comes out.
+        *voice* gives the chance of a voice in each 32 ms of the sound. It is only asked where the model isn't sure that there are words.
+        Those it finds without a voice are made up. And once in about 1,500 recordings it writes nothing for a whole sentence. Where
+        somebody speaks, it then has to begin with a word, and what was said comes out.
         """
-        written = self._write(read, prompt, budget, draft, dropped)
-        if self.text(written) or dropped() or not speech():
+        written = self._write(read, prompt, budget, draft, dropped, voice)
+        if self.text(written) or dropped() or (voice() > _SURELY_A_VOICE).sum() < _FEWEST_WINDOWS:
             return written
         if self._clean in prompt:
             word_for_word = [self._verbatim if token == self._clean else token for token in prompt]
-            if self.text(self._write(read, word_for_word, budget, (), dropped)):  # nothing but ums, so rightly left out
+            if self.text(self._write(read, word_for_word, budget, (), dropped, voice)):  # nothing but ums, so rightly left out
                 return written
-        return self._write(read, prompt, budget, (), dropped, again=True)
+        found = self._write(read, prompt, budget, (), dropped, voice, again=True)
+        return found if len(set(_WORD.findall(self.text(found).casefold()))) >= _FEWEST_WORDS else written
 
     def _write(
-        self, read: Read, prompt: list[int], budget: int, draft: Sequence[int], dropped: Callable[[], bool], again: bool = False,
+        self, read: Read, prompt: list[int], budget: int, draft: Sequence[int], dropped: Callable[[], bool],
+        voice: Callable[[], np.ndarray], again: bool = False,
     ) -> list[int]:
         ahead = Draft([*draft, self._end] if draft else [])
         written: list[int] = []
@@ -115,13 +123,14 @@ class CohereWriter:
                 at = len(written)
                 scores = rows[at - began]
                 if again and not written:
-                    chances = np.exp(scores - scores.max())
-                    sure = float(chances[self._no_words].sum() / chances.sum())
-                    if sure > _SURE_OF_SILENCE:
+                    if (sure := self._sure_of_silence(scores)) > _SURE_OF_SILENCE:
                         return []
-                    _logger.info("Nothing written, though only %.4f sure of silence. Written again, from a word on.", sure)
+                    _logger.info("Nothing written though somebody speaks, only %.4f sure of silence. Written again, from a word on.", sure)
                     scores[self._no_words] = -np.inf
                 best = int(scores.argmax())
+                if best not in self._no_words and all(token in self._no_words for token in written):  # its first word
+                    if self._sure_of_silence(scores) > _DOUBT and voice().max(initial=0) < _MAYBE_A_VOICE:
+                        return []
                 likely = self._likely_names(scores) if not written or best in self._starts_word else []
                 if not written and best in self._no_words:  # nobody speaks, or a text whose first word has no piece with the mark
                     likely = [(name, limit) for name, limit in likely if name[0] == best]
@@ -136,6 +145,10 @@ class CohereWriter:
                     held = min(held, len(prompt) + at)
             ahead.advance(written[began:])
         return written
+
+    def _sure_of_silence(self, scores: np.ndarray) -> float:
+        chances = np.exp(scores - scores.max())
+        return float(chances[self._no_words].sum() / chances.sum())
 
     def _likely_names(self, scores: np.ndarray) -> list[tuple[list[int], int]]:
         """Each name whose beginning is likely here, whichever piece the model would begin it with."""

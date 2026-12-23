@@ -8,7 +8,7 @@ import ctypes
 import json
 import time
 from collections.abc import Callable, Sequence
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,7 +34,7 @@ _INTS = np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")
 _SAMPLE_RATE = 16_000
 _LONGEST_SECONDS = 35
 _WITHOUT_SPACES = ("ja", "zh")
-_SURELY_SPEECH, _FEWEST_WINDOWS = 0.8, 12
+_LOUD = 0.5
 
 
 class CohereEngine:
@@ -144,7 +144,8 @@ class CohereAdapter(TranscriptionEngine):
         if not self._engine.listen(samples, drop):
             return []
         budget, prompt = min(new_token_budget(samples.size / _SAMPLE_RATE), MOST_WRITTEN), self._writer.prompt(self._language, clean)
-        return self._writer.write(self._engine.read, prompt, budget, draft, lambda: bool(drop.value), lambda: _holds_speech(samples))
+        voice = cache(partial(_chances_of_a_voice, samples))
+        return self._writer.write(self._engine.read, prompt, budget, draft, lambda: bool(drop.value), voice)
 
     def dispose(self) -> None:
         engine, self._engine = self._engine, None
@@ -152,6 +153,7 @@ class CohereAdapter(TranscriptionEngine):
             engine.close()
 
 
-def _holds_speech(samples: np.ndarray) -> bool:
-    """Whether somebody surely speaks, for 0.4 s in all. In 741 public recordings of noise, music, breathing and coughs it's said of 2."""
-    return int((Silero()(samples[:samples.size // WINDOW * WINDOW]) > _SURELY_SPEECH).sum()) >= _FEWEST_WINDOWS
+def _chances_of_a_voice(samples: np.ndarray) -> np.ndarray:
+    """In each window of 32 ms, by the detector that meetings use. It overlooks quiet voices, so it hears every recording equally loud."""
+    louder = samples * np.float32(_LOUD / max(float(np.abs(samples).max()), 1e-6))
+    return Silero()(louder[:louder.size // WINDOW * WINDOW])
