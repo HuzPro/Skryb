@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -71,6 +72,14 @@ class _FakeStreamingEngine:
 
     def dispose(self) -> None:
         self.disposed = True
+
+
+def _in_the_background(swap, engine) -> threading.Thread:
+    """The thread that loaded *engine*, which has had time to put it in if nothing made it wait."""
+    thread = threading.Thread(target=swap, args=(engine,), daemon=True)
+    thread.start()
+    thread.join(timeout=0.35)
+    return thread
 
 
 def _make(controller, streaming: bool = True):
@@ -342,6 +351,34 @@ class TestEngineSlots:
         use_case.set_engine(FakeTranscriptionEngine())
 
         assert controller.set_engine_calls[-1] is None
+
+    def test_live_text_under_way_is_finished_by_the_model_it_began_with(self):
+        controller = _StubController(has_engine=True)
+        use_case, recorder, batch, state_machine, bus = _make(controller)
+        use_case.on_hotkey_activated()
+
+        loading = _in_the_background(use_case.set_engine, FakeTranscriptionEngine())
+        assert controller.set_engine_calls == []
+        use_case.on_hotkey_activated()
+        loading.join(timeout=10)
+
+        assert controller.stop_calls == 1
+        assert controller.set_engine_calls == [None]
+
+    def test_live_text_that_is_ready_in_the_middle_of_a_recording_starts_with_the_next_one(self):
+        controller = _StubController(has_engine=False)
+        use_case, recorder, batch, state_machine, bus = _make(controller)
+        recorder.will_return(AudioSegment(np.full(32000, 0.1, np.float32), 16000))
+        batch.will_return(TranscriptionResult("bonjour", "fr", 1.0, 0.1))
+        use_case.on_hotkey_activated()
+
+        loading = _in_the_background(use_case.set_streaming_engine, _FakeStreamingEngine())
+        use_case.on_hotkey_activated()
+        loading.join(timeout=10)
+        use_case.on_hotkey_activated()
+
+        assert len(batch.transcribe_calls) == 1
+        assert controller.start_calls == 1
 
     def test_dispose_disposes_both_slots(self):
         controller = _StubController(has_engine=True)

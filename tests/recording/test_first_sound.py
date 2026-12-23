@@ -1,5 +1,6 @@
 """A recording counts from the first block of sound, not from Windows accepting the stream."""
 
+import threading
 from collections.abc import Callable, Sequence
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +18,7 @@ from skryb.core.events import (
     TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
 )
-from skryb.core.exceptions import EngineSwapError, MicrophoneError
+from skryb.core.exceptions import MicrophoneError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.recording.audio_segment import AudioSegment
@@ -170,18 +171,22 @@ class TestLettingGoBeforeTheFirstSound:
     def test_another_model_can_not_take_over_while_the_microphone_still_opens(self) -> None:
         microphone = SlowMicrophone(first_sound=0.5)
         dictation = Dictation(microphone)
+        another = FakeTranscriptionEngine()
+        loading = threading.Thread(target=dictation.use_case.set_engine, args=(another,), daemon=True)
 
         def another_model_is_ready() -> None:
-            with pytest.raises(EngineSwapError):
-                dictation.use_case.set_engine(FakeTranscriptionEngine())
+            loading.start()
+            loading.join(timeout=0.35)
+            assert loading.is_alive()
 
         microphone.meanwhile[0.3] = another_model_is_ready
 
         dictation.use_case.on_hotkey_activated()
         dictation.use_case.on_hotkey_deactivated()
+        loading.join(timeout=10)
 
-        assert microphone.meanwhile == {}
         assert len(dictation.engine.transcribe_calls) == 1
+        assert dictation.use_case.current_engine() is another
 
     def test_letting_go_after_the_no_sound_yet_message_says_nothing_was_recorded(self) -> None:
         microphone = SlowMicrophone(first_sound=None)

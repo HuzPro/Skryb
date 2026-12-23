@@ -16,9 +16,8 @@ def make_engine_installer(
 ) -> EngineInstaller:
     """Wrap *engine* + its *install* step into an idempotent installer.
 
-    The installer disposes *engine* if the use case rejects the swap
-    (e.g. a recording is in progress), so a rejected load never leaks a
-    loaded model.
+    The installer disposes *engine* if the use case rejects the swap, so a
+    rejected load never leaks a loaded model.
     """
 
     def installer(use_case: object) -> None:

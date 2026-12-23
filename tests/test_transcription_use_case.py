@@ -24,7 +24,7 @@ from skryb.core.events import (
     TranscriptionFailedEvent,
     TranscriptionStartedEvent,
 )
-from skryb.core.exceptions import AudioRecorderError, EngineSwapError
+from skryb.core.exceptions import AudioRecorderError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.output.clipboard_write_error import ClipboardWriteError
@@ -386,19 +386,9 @@ class TestHotSwapEngine:
         new_engine.transcribe.assert_called_once()
         engine.transcribe.assert_not_called()
 
-    def test_should_reject_engine_swap_when_not_idle(self):
-        use_case, _, _, _, _, _ = _build_use_case()
-        use_case.on_hotkey_activated()
-
-        with pytest.raises(EngineSwapError, match="idle"):
-            use_case.set_engine(_plain_engine())
-
     def test_should_allow_swap_after_recovering_from_a_failed_load(self):
-        # Bug 7: a failed load used to strand the machine in ERROR, where
-        # every set_engine raised "Can only swap engine when idle or
-        # loading", locking the app until restart. The bootstrap recovery
-        # drives ERROR -> IDLE; once idle, the swap must succeed so the
-        # user can pick another model without restarting.
+        # The bootstrap recovery drives ERROR -> IDLE; once idle, the swap must
+        # succeed so the user can pick another model without restarting.
         use_case, _, old_engine, _, _, state_machine = _build_use_case()
         state_machine.transition_to(AppState.ERROR)
         state_machine.transition_to(AppState.IDLE)
@@ -415,17 +405,6 @@ class TestHotSwapEngine:
         use_case.set_engine(new_engine)
 
         old_engine.dispose.assert_called_once()
-
-    def test_should_not_dispose_new_engine_when_swap_rejected(self):
-        use_case, _, old_engine, _, _, _ = _build_use_case()
-        use_case.on_hotkey_activated()
-        new_engine = _plain_engine()
-
-        with pytest.raises(EngineSwapError):
-            use_case.set_engine(new_engine)
-
-        old_engine.dispose.assert_not_called()
-        new_engine.dispose.assert_not_called()
 
 
 class _Clock:

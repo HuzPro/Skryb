@@ -1162,13 +1162,10 @@ def _recover_from_failed_load(
     state_machine: AppStateMachine,
     event_bus: EventBus,
 ) -> None:
-    """Surface a failed initial load, then return to a swappable IDLE state.
+    """Surface a failed initial load, then return to ``IDLE``.
 
-    ``RecordAndTranscribeUseCase._require_swappable_state`` only permits
-    ``IDLE``/``LOADING``, so leaving the machine in ``ERROR`` would make
-    every later model swap raise ``EngineSwapError`` and lock the app until
-    restart (the reported "Can only swap engine when idle or loading"). The
-    machine passes *through* ``ERROR`` - the tray paints its sticky error
+    A machine left in ``ERROR`` would answer no shortcut until a restart. It
+    only passes *through* ``ERROR`` - the tray paints its sticky error
     icon on :class:`EngineLoadFailedEvent` and holds it across the
     subsequent ``ERROR → IDLE`` change - then settles on ``IDLE`` so the
     user can pick or re-download a working model. Going via ``ERROR``

@@ -192,6 +192,7 @@ class RecordAndTranscribeUseCase:
         self._engine_used_at = clock()
         # The model gave its memory back in a quiet spell, and the last try to have it again failed.
         self._model_missing = False
+        self._quitting = False
         # The people and terms list, read at each decode so an edit applies to the next dictation.
         self._terms = terms
         self._language = language
@@ -219,6 +220,9 @@ class RecordAndTranscribeUseCase:
 
     def is_recording(self) -> bool:
         return self._opening is not None or self._state_machine.state == AppState.RECORDING
+
+    def _is_dictating(self) -> bool:
+        return self.is_recording() or self._state_machine.state is AppState.TRANSCRIBING
 
     def paste_last(self) -> None:
         """Deliver the last dictation's final text again, as output is set up now."""
@@ -344,7 +348,7 @@ class RecordAndTranscribeUseCase:
     def rest_engine_if_quiet(self, seconds: float, in_meeting: bool) -> None:
         """Let the model rest once nobody has used it for *seconds*. The next recording has it back by itself."""
         with self.engine_turns.dictation():
-            if in_meeting or self._state_machine.state is not AppState.IDLE or self._opening is not None:
+            if in_meeting or self._is_dictating():
                 self._engine_used_at = self._clock()
             elif self._clock() - self._engine_used_at >= seconds:
                 self._engine.rest()
@@ -552,17 +556,8 @@ class RecordAndTranscribeUseCase:
         return self._engine
 
     def set_engine(self, engine: TranscriptionEngine) -> None:
-        self._require_swappable_state()
-        # Under the engine lock, so a wake or a history retry still
-        # decoding finishes before its engine is disposed.
-        with self.engine_turns.dictation():
-            old_engine = self._engine
-            self._engine = engine
-            old_engine.dispose()
-            self._engine_used_at = self._clock()
-            self._model_missing = False
-        if self._streaming is not None:
-            self._streaming.set_engine(None)
+        """Put *engine* in use as soon as nobody dictates, and return then. Never call it on a dictation's own thread."""
+        self._swap_between_dictations(engine, None)
 
     def set_streaming_engine(
         self, engine: StreamingTranscriptionEngine,
@@ -572,21 +567,35 @@ class RecordAndTranscribeUseCase:
         The batch engine is replaced with a :class:`PlaceholderEngine` so
         its model frees its VRAM while streaming mode is active.
         """
-        self._require_swappable_state()
         if self._streaming is None:
             engine.dispose()
             raise EngineSwapError("no streaming controller configured")
-        self._streaming.set_engine(engine)
-        with self.engine_turns.dictation():
-            old_engine = self._engine
-            self._engine = PlaceholderEngine()
-            old_engine.dispose()
+        self._swap_between_dictations(PlaceholderEngine(), engine)
 
-    def _require_swappable_state(self) -> None:
-        if self._state_machine.is_loading():
-            return  # a recording begun before the first model was there waits for the engine
-        if self._opening is not None or self._state_machine.state is not AppState.IDLE:
-            raise EngineSwapError("Can only swap engine when idle or loading")
+    def _swap_between_dictations(
+        self, engine: TranscriptionEngine, live_text: StreamingTranscriptionEngine | None,
+    ) -> None:
+        """Wait for the end of a dictation under way: a model picked in Settings can be ready in the middle of one."""
+        while not self._swap_if_nobody_dictates(engine, live_text):
+            time.sleep(0.1)
+
+    def _swap_if_nobody_dictates(
+        self, engine: TranscriptionEngine, live_text: StreamingTranscriptionEngine | None,
+    ) -> bool:
+        # The turn comes first: a wake or a history retry still decoding
+        # finishes before its engine is disposed, and holds up no press.
+        with self.engine_turns.dictation():
+            with self._action_lock:
+                # What was said before the first model was there waits for this one.
+                if self._quitting or (self._is_dictating() and not self._state_machine.is_loading()):
+                    return False
+                old_engine, self._engine = self._engine, engine
+                if self._streaming is not None:
+                    self._streaming.set_engine(live_text)
+                self._engine_used_at = self._clock()
+                self._model_missing = False
+            old_engine.dispose()
+        return True
 
     def set_output(self, output: TextOutputHandler) -> None:
         self._output = output
@@ -594,6 +603,7 @@ class RecordAndTranscribeUseCase:
             self._streaming.set_output(output)
 
     def dispose(self) -> None:
+        self._quitting = True
         self._stop_working_ahead(wait=True)
         self._diagnostics.dispose()
         # Taking the model away from a run still going crashes in the graphics driver. Windows frees it with the process.
