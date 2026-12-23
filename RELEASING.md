@@ -89,7 +89,8 @@ requirements files, and now and then for the packages' own repairs.
 ## What the installer does on the user's machine
 
 It installs per user, in `%LOCALAPPDATA%\Programs\Skryb`, with no admin prompt.
-Every version has a folder of its own there:
+In a folder that holds anything else it makes one called `Skryb`, so `D:\Programs`
+becomes `D:\Programs\Skryb`. Every version has a folder of its own there:
 
 ```
 python\Skryb.exe, skryb-cli.exe   what shortcuts, the taskbar and agents start
@@ -130,7 +131,9 @@ which the build makes. A start uses it only while every source it was made from
 is still the one on disk (`skryb/_bundle.py`), so changing a file of an installed
 Skryb by hand takes effect at once and only makes the next starts slower.
 
-Uninstalling removes the whole folder. Settings, history and models stay.
+Uninstalling removes what is Skryb's, by name, and the folder if nothing else is
+in it. Up to 0.35 setup took any folder that was typed, with whatever was in it.
+Settings, history and models stay.
 
 ## Silent / unattended install
 
@@ -139,8 +142,8 @@ Skryb-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 It ends with 0, with 7 when it hasn't begun because another setup is at work or
-the disk is too full, and with 4 or 5 when it failed. `/TARGET=`, which chose the
-graphics card up to 0.35, is ignored.
+the disk is too full, and with 4 or 5 when it failed. `/DIR=` chooses the folder.
+`/TARGET=`, which chose the graphics card up to 0.35, is ignored.
 
 ## In-app updates
 

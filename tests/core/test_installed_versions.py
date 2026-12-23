@@ -57,16 +57,62 @@ def _skryb_035(app: Path) -> Path:
     """An install as Setup made it up to 0.35, everything in one folder, with PyTorch in it."""
     python = app / "python"
     for file in (
-        "Skryb.exe", "skryb-cli.exe", "python.exe", "pythonw.exe", "python312.dll", "DLLs/_ssl.pyd",
+        "Skryb.exe", "skryb-cli.exe", "python.exe", "pythonw.exe", "python312.dll", "DLLs/_ssl.pyd", "Scripts/.empty", "Scripts/pip.exe",
         "Lib/site-packages/skryb/__init__.py", "Lib/site-packages/numpy/__init__.py",
         "Lib/site-packages/torch/__init__.py", "Lib/site-packages/torch/lib/torch_cpu.dll",
     ):
         (python / file).parent.mkdir(parents=True, exist_ok=True)
         (python / file).write_text(f"0.35.0 {file}", encoding="utf-8")
-    for file in ("requirements/requirements-amd.txt", "tools/release/notices.py", "installed.ini", "THIRD-PARTY-NOTICES.txt", "bin/skryb.cmd"):
+    for file in (
+        "wheels/skryb-0.35.0-py3-none-any.whl", "requirements/requirements-amd.txt", "requirements/requirements.txt",
+        "tools/release/__init__.py", "tools/release/notices.py", "tools/release/__pycache__/notices.cpython-312.pyc",
+        "installed.ini", "LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt", "bin/skryb.cmd",
+    ):
         (app / file).parent.mkdir(parents=True, exist_ok=True)
-        (app / file).touch()
+        (app / file).write_text(f"0.35.0 {file}", encoding="utf-8")
     return python
+
+
+def _link(link: Path, folder: Path) -> None:
+    """To another folder, as Windows' mklink /J makes one without an administrator."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
+@pytest.fixture
+def mine(app: Path) -> dict[str, bytes]:
+    """What somebody keeps in the folder that Skryb was installed into, with a link to a folder elsewhere. By its full path."""
+    elsewhere = app.parent / "Photos 2025"
+    for file in (
+        app / "Notes für Zoë.txt", app / "20.1.0" / "node.exe", app / "deleted-photos" / "beach.jpg", app / "bin" / "ffmpeg.exe",
+        app / "tools" / "hammer.exe", app / "tools" / "release" / "publish.py", app / "requirements" / "mine.txt",
+        app / "wheels" / "numpy-2.5.5-cp312-cp312-win_amd64.whl", app / "python" / "backup photos.py", app / "python" / "scraper" / "main.py",
+        app / "python" / "Scripts" / "rename.ps1",
+        elsewhere / "2025-07" / "lake.jpg",
+    ):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"mine: {file.name}", encoding="utf-8")
+    for link in (app / "photos", app / "python" / "photos"):
+        _link(link, elsewhere)
+    long_ago = time.time() - _A_DAY_AND_A_BIT
+    os.utime(app / "20.1.0", (long_ago, long_ago))
+    return _by_path(app.parent)
+
+
+def _by_path(folder: Path) -> dict[str, bytes]:
+    found = {}
+    for inside, _folders, files in os.walk(folder, followlinks=True):
+        found.update({os.path.join(inside, name): Path(inside, name).read_bytes() for name in files})
+    return found
+
+
+def _assert_all_is_there(mine: dict[str, bytes], folder: Path) -> None:
+    now = _by_path(folder)
+    assert {name: now.get(name) for name in mine} == mine
 
 
 def _starts(app: Path) -> list[str]:
@@ -118,6 +164,7 @@ def test_once_the_new_one_has_come_up_only_what_it_still_uses_of_035_stays(app: 
     tidy_up([packages_of_035(version) / "torch"], version)
 
     assert sorted(_files(app / "python")) == [
+        "Lib/site-packages/skryb/__init__.py",  # which says whose Python this is, for as long as there is something of it
         "Lib/site-packages/torch/__init__.py", "Lib/site-packages/torch/lib/torch_cpu.dll", "Skryb.exe", "skryb-cli.exe",
     ]
     assert sorted(entry.name for entry in app.iterdir()) == ["0.36.0", "bin", "python", "starts.txt", "unins000.exe"]
@@ -165,7 +212,7 @@ def test_a_library_of_035_is_there_whole_or_not_at_all_while_the_rest_is_deleted
     # Skryb may ask for it at any time. The page of meetings failed while its version was gone and the rest wasn't.
     assert seen <= {("2.9.1+cpu", "whole"), ("not installed", "whole"), ("not installed", "gone")}
     assert ("not installed", "gone") in seen
-    assert [path.name for path in packages.iterdir()] == [still_needed] if still_needed else not packages.exists()
+    assert sorted(path.name for path in packages.iterdir()) == [still_needed, "skryb"] if still_needed else not packages.exists()
 
 
 @pytest.mark.parametrize("folders_that_went", range(6))
@@ -189,12 +236,15 @@ def test_what_a_power_cut_left_of_035_goes_at_the_next_start(app: Path, monkeypa
     tidy_up([packages / "openvino"], version)
 
     assert sorted(path.name for path in (app / "python").iterdir()) == ["Lib", "Skryb.exe", "skryb-cli.exe"]
-    assert [path.name for path in packages.iterdir()] == ["openvino"]
+    assert sorted(path.name for path in packages.iterdir()) == ["openvino", "skryb"]
 
 
 def test_a_pytorch_that_is_still_in_use_stays_with_all_it_needs_but_without_skryb_and_amds_compiler(app: Path) -> None:
     packages = _skryb_035(app) / "Lib" / "site-packages"
-    for file in ("_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/lib/hiprtc.lib", "_rocm_sdk_core/lib/llvm/bin/clang.exe", "sympy/__init__.py"):
+    for file in (
+        "_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/lib/hiprtc.lib", "_rocm_sdk_core/lib/llvm/bin/clang.exe", "skryb/transcription/qasr.dll",
+        "sympy/__init__.py",
+    ):
         (packages / file).parent.mkdir(parents=True, exist_ok=True)
         (packages / file).touch()
     version = _unpacked(app, "0.36.0")
@@ -204,7 +254,7 @@ def test_a_pytorch_that_is_still_in_use_stays_with_all_it_needs_but_without_skry
     tidy_up([packages], version)
 
     assert sorted(_files(packages)) == [
-        "_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/lib/hiprtc.lib", "numpy/__init__.py", "sympy/__init__.py",
+        "_rocm_sdk_core/bin/amdhip64_7.dll", "_rocm_sdk_core/lib/hiprtc.lib", "numpy/__init__.py", "skryb/__init__.py", "sympy/__init__.py",
         "torch/__init__.py", "torch/lib/torch_cpu.dll",
     ]
     assert sorted(entry.name for entry in (app / "python").iterdir()) == ["Lib", "Skryb.exe", "skryb-cli.exe"]
@@ -367,17 +417,109 @@ def test_what_a_setup_that_was_ended_left_goes_after_a_day_and_nothing_else_does
     version = _unpacked(app, "0.36.0")
     take_over(version)
     it_works(version)
-    for name in ("0.37.0", "0.37.0.2", "deleted-0.35.9", "bin", "My notes", "3.12"):
+    for name in ("0.37.0", "0.37.0.2", "skryb-deleted-0.35.9", "deleted-photos", "bin", "My notes", "3.12", "20.1.0", "0.36.0 as it was"):
         (app / name / "Lib").mkdir(parents=True)
         (app / name / "Lib" / "file.txt").touch()
+    for name in ("0.37.0", "0.37.0.2", "0.36.0 as it was"):  # Setup unpacks this one first
+        (app / name / "skryb_host.dll").touch()
     long_ago = time.time() - _A_DAY_AND_A_BIT
-    for name in ("0.37.0", "bin", "My notes", "3.12", "0.36.0"):
+    for name in ("0.37.0", "bin", "My notes", "3.12", "20.1.0", "0.36.0", "0.36.0 as it was"):
         os.utime(app / name, (long_ago, long_ago))
 
     tidy_up(version=version)
 
-    # The second one may be another Setup, unpacking right now.
-    assert sorted(entry.name for entry in app.iterdir() if entry.is_dir()) == ["0.36.0", "0.37.0.2", "3.12", "My notes", "bin", "python"]
+    # The second one may be another Setup, unpacking right now. The numbers without Skryb in them are other programs' versions.
+    assert sorted(entry.name for entry in app.iterdir() if entry.is_dir()) == [
+        "0.36.0", "0.36.0 as it was", "0.37.0.2", "20.1.0", "3.12", "My notes", "bin", "deleted-photos", "python",
+    ]
+
+
+@pytest.mark.parametrize("still_needed", [["Lib/site-packages"], []])
+def test_of_an_older_skryb_among_other_things_only_skryb_goes(app: Path, mine: dict[str, bytes], still_needed: list[str]) -> None:
+    """Setup installed into any folder that was typed, D:\\Projects too, with a "python" and "tools" of somebody's own in it."""
+    _skryb_035(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+
+    tidy_up([app / "python" / name for name in still_needed], version)
+
+    _assert_all_is_there(mine, app.parent)
+    left = {Path(name).relative_to(app).as_posix() for name in set(_by_path(app)) - set(mine)}
+    of_035 = {name for name in left if not name.startswith(("0.36.0/", "python/Lib/"))}
+    assert of_035 == {"starts.txt", "bin/skryb.cmd", "python/Skryb.exe", "python/skryb-cli.exe"}
+    assert bool(still_needed) == (app / "python" / "Lib" / "site-packages" / "torch").is_dir()
+
+    # Later somebody has files with the names of those that went.
+    for file in ("LICENSE.txt", "requirements/requirements.txt", "tools/release/startup_file.py"):
+        (app / file).write_text("mine", encoding="utf-8")
+    tidy_up([app / "python" / name for name in still_needed], version)
+
+    assert [(app / file).read_text(encoding="utf-8") for file in ("LICENSE.txt", "requirements/requirements.txt", "tools/release/startup_file.py")] == ["mine"] * 3
+
+
+def _a_python_of_ones_own(app: Path) -> Path:
+    python = app / "python"
+    for file in ("python.exe", "pythonw.exe", "python3.dll", "python312.dll", "DLLs/_ssl.pyd", "Lib/site-packages/torch/__init__.py", "Scripts/pip.exe"):
+        (python / file).parent.mkdir(parents=True, exist_ok=True)
+        (python / file).write_text(f"mine {file}", encoding="utf-8")
+    return python
+
+
+@pytest.mark.parametrize("comes", ["before Skryb", "after Skryb"])
+def test_somebodys_own_python_is_no_older_skryb(app: Path, monkeypatch: pytest.MonkeyPatch, comes: str) -> None:
+    monkeypatch.setattr(installed_versions, "_PYTHON_OF_035", sys.version_info[:2])
+    monkeypatch.setattr(sys, "path", ["its own"])
+    python = _a_python_of_ones_own(app) if comes == "before Skryb" else app / "python"
+    first = _unpacked(app, "0.36.0")
+    take_over(first)
+    it_works(first)
+    mine = _files(_a_python_of_ones_own(app))
+
+    tidy_up(version=first)
+    use_packages_of_035(first)
+    assert {name: content for name, content in _files(python).items() if name in mine} == mine
+    assert sys.path == ["its own"]
+
+    take_over(_unpacked(app, "0.37.0"))  # and later an update
+    assert _starts(app) == ["0.37.0", "0.36.0"]
+    assert {name: content for name, content in _files(python).items() if name in mine} == mine
+
+
+@pytest.mark.parametrize("not_there_yet", [("python/Lib/site-packages/skryb",), ("python/Lib", "python/pythonw.exe", "python/python312.dll", "tools")])
+def test_what_a_setup_of_035_that_was_ended_halfway_left_goes_too(app: Path, not_there_yet: tuple[str, ...]) -> None:
+    """Skryb itself came last, after minutes of downloading the rest."""
+    python = _skryb_035(app)
+    for name in not_there_yet:
+        shutil.rmtree(app / name) if (app / name).is_dir() else (app / name).unlink()
+    for name in ("python/is-UWQHOWJG60.tmp", "requirements/is-OQYYWWZ1N2.tmp"):  # what it was just writing
+        (app / name).touch()
+    version = _unpacked(app, "0.36.0")
+
+    take_over(version)
+    assert _starts(app) == ["0.36.0"]  # that one can't start
+    it_works(version)
+    tidy_up(version=version)
+
+    assert sorted(_files(python)) == ["Skryb.exe", "skryb-cli.exe"]
+    assert sorted(entry.name for entry in app.iterdir()) == ["0.36.0", "bin", "python", "starts.txt", "unins000.exe"]
+
+
+def test_a_library_of_035_that_is_only_a_link_goes_without_what_it_leads_to(app: Path) -> None:
+    """Whoever was short of room put PyTorch on another drive."""
+    packages = _skryb_035(app) / "Lib" / "site-packages"
+    elsewhere = app.parent / "On another drive"
+    (packages / "torch").rename(elsewhere)
+    _link(packages / "torch", elsewhere)
+    kept = _files(elsewhere)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+
+    tidy_up([packages / "numpy"], version)
+
+    assert _files(elsewhere) == kept
+    assert sorted(path.name for path in packages.iterdir()) == ["numpy", "skryb"]
 
 
 @pytest.mark.parametrize("damage", [b"", b"\x00\x00\x00\x00", b"\xff\xfe0\x00", b"no such folder\n"])
