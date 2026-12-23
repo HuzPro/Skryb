@@ -5,6 +5,8 @@
 ;   PayloadDir  - staged payload (standalone python, wheel, requirements, tools)
 ;   WheelFile   - the app wheel filename inside PayloadDir\wheels
 ;   ReqCpu/ReqCuda/ReqRocm - the three requirements filenames
+;   PythonDigest/PackagesDigest - what the bundled Python and the requirements
+;                 files contain, so an update can tell whether they changed
 ;
 ; The installer bundles a standalone CPython runtime and the app wheel but
 ; NOT PyTorch. At setup it detects the GPU, lets the user pick a runtime
@@ -15,9 +17,11 @@
 ; It installs per user, so neither a first install nor an in-app update
 ; asks for admin rights. An in-app update runs this very silently with
 ; /WAITPID=<pid>: setup waits for that Skryb to exit, installs over it
-; with the runtime chosen last time, and starts Skryb again. With
-; /PROGRESSFILE=<path> it writes each step there as JSON, for the Settings
-; window to show in place of setup's own window.
+; with the runtime chosen last time, and starts Skryb again. It leaves out
+; the bundled Python and the packages while they are still the same. If it
+; has to stop, it starts the Skryb it closed. With /PROGRESSFILE=<path> it
+; writes each step there as JSON, for the Settings window to show in place of
+; setup's own window.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -36,6 +40,12 @@
 #endif
 #ifndef ReqRocm
   #define ReqRocm "requirements-amd.txt"
+#endif
+#ifndef PythonDigest
+  #define PythonDigest ""
+#endif
+#ifndef PackagesDigest
+  #define PackagesDigest ""
 #endif
 
 #define AppName "Skryb"
@@ -77,15 +87,23 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Put Skryb on the desktop"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
+[InstallDelete]
+; Up to 0.30 every update left its wheel behind, and pip left what it couldn't delete at the time.
+Type: files; Name: "{app}\wheels\*.whl"
+Type: filesandordirs; Name: "{app}\python\Lib\site-packages\~*"
+
 [Files]
-Source: "{#PayloadDir}\python\*"; DestDir: "{app}\python"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "{#PayloadDir}\wheels\*"; DestDir: "{app}\wheels"; Flags: recursesubdirs
+; Skryb's own files first: an update that keeps the bundled Python never has to unpack it.
+Source: "{#PayloadDir}\wheels\*"; DestDir: "{app}\wheels"; Flags: recursesubdirs deleteafterinstall
+Source: "{#PayloadDir}\python\{#AppName}.exe"; DestDir: "{app}\python"; Flags: ignoreversion
+Source: "{#PayloadDir}\python\{#CliName}-cli.exe"; DestDir: "{app}\python"; Flags: ignoreversion
 Source: "{#PayloadDir}\requirements\*"; DestDir: "{app}\requirements"; Flags: recursesubdirs
 Source: "{#PayloadDir}\tools\*"; DestDir: "{app}\tools"; Flags: recursesubdirs createallsubdirs
 Source: "{#PayloadDir}\bin\skryb.cmd"; DestDir: "{app}\bin"
 Source: "{#PayloadDir}\LICENSE.txt"; DestDir: "{app}"
 Source: "{#PayloadDir}\NOTICE.txt"; DestDir: "{app}"
 Source: "..\brand\skryb.ico"; DestDir: "{app}"
+Source: "{#PayloadDir}\python\*"; Excludes: "\{#AppName}.exe,\{#CliName}-cli.exe"; DestDir: "{app}\python"; Flags: recursesubdirs createallsubdirs ignoreversion; Check: CopiesPython
 
 [Icons]
 ; Skryb.exe is Skryb's own program beside the bundled Python (release/app_exe.py), so Windows
@@ -109,6 +127,8 @@ const
   EnvironmentKey = 'Environment';
   SYNCHRONIZE = $00100000;
   WaitForExitMilliseconds = 60000;
+  LookForHeldFilesTimes = 20;
+  BetweenLooksMilliseconds = 500;
 
 var
   TargetPage: TInputOptionWizardPage;
@@ -119,6 +139,10 @@ var
   InstallFinished: Boolean;
   InstallFailed: Boolean;
   AppExeSetAside: String;    { Skryb.exe's path once it was renamed for the copy }
+  KeepsPython: Boolean;      { this update leaves the bundled Python as it is }
+  KeepsPackages: Boolean;    { and the packages installed in it }
+  HeldFile: String;          { the file another program had open, when that stopped Setup }
+  DownloadFailed: Boolean;   { or pip could not fetch the packages }
 
 { --- progress for the Settings window ----------------------------------- }
 
@@ -134,12 +158,16 @@ end;
 
 procedure WriteFailure();
 var
-  Log: String;
+  Log, Why: String;
 begin
   InstallFailed := True;
   Log := ExpandConstant('{log}');
   StringChangeEx(Log, '\', '\\', True);
-  WriteProgress('failed', 0, ',"log":"' + Log + '"');
+  if HeldFile <> '' then
+    Why := ',"held":"' + ExtractFileName(HeldFile) + '"'
+  else if DownloadFailed then
+    Why := ',"download":true';
+  WriteProgress('failed', 0, ',"log":"' + Log + '"' + Why);
 end;
 
 procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
@@ -265,6 +293,138 @@ begin
   end;
 end;
 
+{ --- what an update can leave as it is ---------------------------------- }
+
+function UpdatingCopyPid(): Integer;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:WaitPid|0}'), 0);
+end;
+
+{ Setup notes in this file what it has finished installing. }
+function InstalledList(): String;
+begin
+  Result := ExpandConstant('{app}\installed.ini');
+end;
+
+{ An empty note means "not known": the part is being replaced, or that failed. }
+procedure NoteInstalled(const Part, Contents: String);
+begin
+  SetIniString('Installed', Part, Contents, InstalledList());
+end;
+
+{ Only an in-app update leaves anything out. Setup run by hand installs every
+  part again, to repair a damaged Skryb. }
+function StillInstalled(const Part, Contents: String): Boolean;
+begin
+  Result := (UpdatingCopyPid() > 0) and (Contents <> '')
+    and (GetIniString('Installed', Part, '', InstalledList()) = Contents);
+end;
+
+function ChosenPackages(): String;
+begin
+  if '{#PackagesDigest}' = '' then
+    Result := ''
+  else
+    Result := ChosenRequirements() + ' {#PackagesDigest}';
+end;
+
+{ The bundled Python is some 3,400 files, which Windows scans again after each
+  copy, and pip then reads every package: most of the time Skryb is closed for
+  an update. Both change in few releases. }
+procedure FindWhatToKeep();
+begin
+  KeepsPython := StillInstalled('Python', '{#PythonDigest}');
+  KeepsPackages := KeepsPython and StillInstalled('Packages', ChosenPackages());
+end;
+
+{ Called once for every file of the bundled Python. }
+function CopiesPython(): Boolean;
+begin
+  Result := not KeepsPython;
+end;
+
+{ --- files another program is using ------------------------------------- }
+
+function CanBeReplaced(const FileName: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := True;
+  if not FileExists(FileName) then
+    Exit;
+  try
+    Stream := TFileStream.Create(FileName, fmOpenReadWrite or fmShareExclusive);
+    Stream.Free;
+  except
+    Result := False;
+  end;
+end;
+
+function FirstHeldFileOf(const Pattern: String): String;
+var
+  Found: TFindRec;
+  FileName: String;
+begin
+  Result := '';
+  if not FindFirst(Pattern, Found) then
+    Exit;
+  try
+    repeat
+      FileName := ExtractFilePath(Pattern) + Found.Name;
+      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and not CanBeReplaced(FileName) then
+        Result := FileName;
+    until (Result <> '') or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+{ The programs and libraries Setup is about to copy over: Windows refuses that
+  for one that is running. }
+function FirstHeldFile(): String;
+var
+  Python: String;
+begin
+  Python := ExpandConstant('{app}\python\');
+  if KeepsPython then
+    Result := FirstHeldFileOf(Python + '{#CliName}-cli.exe')
+  else
+  begin
+    Result := FirstHeldFileOf(Python + '*.exe');
+    if Result = '' then
+      Result := FirstHeldFileOf(Python + '*.dll');
+    if Result = '' then
+      Result := FirstHeldFileOf(Python + 'DLLs\*');
+  end;
+end;
+
+{ Windows has closed what it could by now; some programs take a moment. }
+function WaitForHeldFiles(): Boolean;
+var
+  Look: Integer;
+begin
+  for Look := 1 to LookForHeldFilesTimes do
+  begin
+    HeldFile := FirstHeldFile();
+    if HeldFile = '' then
+      Break;
+    Sleep(BetweenLooksMilliseconds);
+  end;
+  Result := HeldFile = '';
+end;
+
+{ Before the first file is copied, so a Setup that stops here leaves Skryb whole. }
+procedure StopIfFilesAreHeld();
+begin
+  while not WaitForHeldFiles() do
+  begin
+    Log('Another program is using ' + HeldFile);
+    if SuppressibleMsgBox('Another program is using ' + ExtractFileName(HeldFile) + ' in Skryb''s folder.'
+        + ' Close that program, then click Retry.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+      Abort();
+  end;
+end;
+
 { --- dependency installation ------------------------------------------- }
 
 function RunPython(const Args, WorkingDir, StatusText, Step: String): Integer;
@@ -285,41 +445,45 @@ begin
     Result := ResultCode;
 end;
 
-function InstallDependencies(): Boolean;
-var
-  Code: Integer;
-  ReqPath, WheelPath, NoticesPath, ToolsDir: String;
+{ --isolated makes pip ignore the user's global pip.ini and PIP_* env vars
+  (e.g. a constraints file pinning a ROCm torch), so the install is hermetic
+  and not broken by the machine's ambient pip config. }
+function PipInstall(const What, StatusText, Step: String): Boolean;
 begin
-  ReqPath := ExpandConstant('{app}\requirements\') + ChosenRequirements();
-  { --isolated makes pip ignore the user's global pip.ini and PIP_* env
-    vars (e.g. a constraints file pinning a ROCm torch), so the install
-    is hermetic and not broken by the machine's ambient pip config. }
-  Code := RunPython(
-    '-m pip install --isolated --no-warn-script-location -r "' + ReqPath + '"',
-    '', 'Installing transcription runtime. This downloads the PyTorch build'
-        + ' for your hardware and can take several minutes...', 'runtime');
-  if Code <> 0 then
-  begin
-    Result := False;
-    Exit;
-  end;
+  Result := RunPython('-m pip install --isolated --no-warn-script-location ' + What, '', StatusText, Step) = 0;
+end;
 
-  WheelPath := ExpandConstant('{app}\wheels\{#WheelFile}');
-  Code := RunPython(
-    '-m pip install --isolated --no-deps --no-warn-script-location "' + WheelPath + '"',
-    '', 'Installing Skryb...', 'app');
-  if Code <> 0 then
-  begin
-    Result := False;
-    Exit;
-  end;
+function InstallPackages(): Boolean;
+begin
+  NoteInstalled('Packages', '');
+  Result := PipInstall('-r "' + ExpandConstant('{app}\requirements\') + ChosenRequirements() + '"',
+    'Downloading what Skryb needs to run on your PC. This can take several minutes...', 'runtime');
+  DownloadFailed := not Result;
+end;
 
-  NoticesPath := ExpandConstant('{app}\THIRD-PARTY-NOTICES.txt');
-  ToolsDir := ExpandConstant('{app}\tools');
-  { Best effort: a failed notices pass must not fail the whole install. }
-  RunPython('-m release.notices "' + NoticesPath + '"', ToolsDir,
-            'Writing third-party license notices...', 'notices');
-  Result := True;
+{ pip leaves a wheel of the version it already has alone unless it is told to
+  install it again, so running Setup twice would not mend a damaged Skryb. }
+function InstallApp(): Boolean;
+begin
+  Result := PipInstall('--no-deps --force-reinstall "' + ExpandConstant('{app}\wheels\{#WheelFile}') + '"',
+    'Installing Skryb...', 'app');
+end;
+
+{ Best effort: a failed notices pass must not fail the whole install. }
+procedure WriteNotices();
+begin
+  RunPython('-m release.notices "' + ExpandConstant('{app}\THIRD-PARTY-NOTICES.txt') + '"',
+    ExpandConstant('{app}\tools'), 'Writing down the licences...', 'notices');
+end;
+
+function InstallDependencies(): Boolean;
+begin
+  Result := (KeepsPackages or InstallPackages()) and InstallApp();
+  if Result and not KeepsPackages then
+  begin
+    WriteNotices();
+    NoteInstalled('Packages', ChosenPackages());
+  end;
 end;
 
 { --- user PATH ---------------------------------------------------------- }
@@ -447,11 +611,6 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
-function UpdatingCopyPid(): Integer;
-begin
-  Result := StrToIntDef(ExpandConstant('{param:WaitPid|0}'), 0);
-end;
-
 { Skryb starts this and quits; its files are locked until that process is
   gone. Past the minute, Restart Manager closes whatever is left. }
 procedure WaitForUpdatingCopy();
@@ -503,18 +662,20 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  FindWhatToKeep();
   SetRunningAppExeAside();
   Result := '';
 end;
 
 { The old version's Settings window saves where it was and closes itself
-  once it reads the "starting" step; the new version reopens it there. A
-  window that doesn't (one from before this handover existed) would keep
-  showing the old version, so after three seconds it is closed. Up to 0.18
-  the window was its own skryb-ui.exe; since then it is a Skryb.exe started
-  with "--settings-window". Windows goes on reporting that process under the
-  name it was started by after its file is renamed. }
-procedure CloseOldSettingsWindows();
+  once it reads the "starting" or "failed" step; the Skryb started next
+  reopens it there. A window that doesn't (one from before this handover
+  existed) would keep showing the old version, so after three seconds it is
+  closed, unless it says that the update failed. Up to 0.18 the window was its
+  own skryb-ui.exe; since then it is a Skryb.exe started with
+  "--settings-window". Windows goes on reporting that process under the name
+  it was started by after its file is renamed. }
+procedure WaitForOldSettingsWindows(ThenClose: Boolean);
 var
   AppDir, Command: String;
   ResultCode: Integer;
@@ -527,8 +688,11 @@ begin
     + ' $line.IndexOf($app, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and ($_.Name -eq ''skryb-ui.exe'''
     + ' -or ($_.Name -eq ''{#AppName}.exe'' -and $line.Contains('' --settings-window''))) }'
     + ' | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue });'
-    + ' $old | Wait-Process -Timeout 3 -ErrorAction SilentlyContinue;'
-    + ' $old | Where-Object { -not $_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue"';
+    + ' $old | Wait-Process -Timeout 3 -ErrorAction SilentlyContinue;';
+  if ThenClose then
+    Command := Command
+      + ' $old | Where-Object { -not $_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue';
+  Command := Command + '"';
   Exec('powershell.exe', Command, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
@@ -541,39 +705,63 @@ begin
   Result := True;
 end;
 
+{ [Run] starts the new version. An update that stopped before that closed
+  Skryb for nothing, so the version that is still there is started again. }
+procedure ReopenAfterStoppedUpdate();
+var
+  ResultCode: Integer;
+begin
+  if UpdatingCopyPid() <= 0 then
+    Exit;
+  try
+    WaitForOldSettingsWindows(False);
+    Exec(ExpandConstant('{app}\python\{#AppName}.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode);
+  except
+    Log('Skryb was not started again: ' + GetExceptionMessage);
+  end;
+end;
+
 { Setup ending any other way than a finished install, cancelled or failed,
   still tells the Settings window, which would otherwise wait forever. }
 procedure DeinitializeSetup();
 begin
   SettleAppExeSetAside();
-  if not InstallFinished and not InstallFailed then
+  if InstallFinished then
+    Exit;
+  if not InstallFailed then
     WriteFailure();
+  ReopenAfterStoppedUpdate();
 end;
 
 { --- step hooks --------------------------------------------------------- }
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+  begin
+    StopIfFilesAreHeld();
+    if CopiesPython() then
+      NoteInstalled('Python', '');
+  end;
   if CurStep = ssPostInstall then
   begin
+    NoteInstalled('Python', '{#PythonDigest}');
     AddBinToPath();
     PointOldShortcutsAtSkryb();
     if not InstallDependencies() then
     begin
       WriteFailure();
-      MsgBox('Setup couldn''t download everything Skryb needs. Check your'
+      SuppressibleMsgBox('Setup couldn''t download everything Skryb needs. Check your'
         + ' internet connection and run setup again.' + #13#10#13#10
         + 'If that doesn''t help, this command shows what goes wrong:' + #13#10#13#10
         + ExpandConstant('{app}') + '\python\python.exe -m pip install -r '
         + ExpandConstant('{app}') + '\requirements\' + ChosenRequirements(),
-        mbError, MB_OK);
+        mbError, MB_OK, IDOK);
     end
     else
-    begin
       WriteProgress('starting', 100, '');
-      if UpdatingCopyPid() > 0 then
-        CloseOldSettingsWindows();
-    end;
+    if UpdatingCopyPid() > 0 then
+      WaitForOldSettingsWindows(not InstallFailed);
   end;
   if CurStep = ssDone then
     InstallFinished := True;

@@ -8,6 +8,7 @@ thin I/O steps exercised in CI. The launcher shim and the runtime NOTICE
 text are also pinned down, since both ship verbatim to users.
 """
 
+import os
 import sys
 import tomllib
 import zipfile
@@ -18,10 +19,12 @@ import pytest
 from release.errors import InstallerBuildError
 from release.installer import (
     _UI_SHELL_IN_WHEEL,
+    _drop_developer_files,
     _require_standalone_runtime,
     _stage_wheel_source,
     build_iscc_args,
     bundle_stdlib_zip,
+    contents_digest,
     cmd_shim_text,
     iss_defines,
     notice_text,
@@ -30,7 +33,55 @@ from release.installer import (
 from skryb.ui.launcher import SETTINGS_WINDOW_FLAG
 
 
+class TestTellingWhetherAPartChanged:
+    def _python(self, folder: Path, *, seconds: int = 0) -> Path:
+        """A bundled Python in small; *seconds* moves the time it was built."""
+        (folder / "Lib" / "site-packages" / "pip" / "__pycache__").mkdir(parents=True)
+        (folder / "python.exe").write_bytes(b"MZ python")
+        (folder / "python312.dll").write_bytes(b"MZ dll")
+        (folder / "Lib" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+        os.utime(folder / "Lib" / "helper.py", (1_765_000_000, 1_765_000_000))
+        (folder / "Lib" / "site-packages" / "pip" / "ünïcode.txt").write_text("نعم", encoding="utf-8")
+        bundle_stdlib_zip(folder, compiler_exe=Path(sys.executable))
+        (folder / "Skryb.exe").write_bytes(b"MZ built at %d" % seconds)
+        (folder / "skryb-cli.exe").write_bytes(b"MZ built at %d" % seconds)
+        (folder / "Lib" / "site-packages" / "pip" / "__pycache__" / "x.pyc").write_bytes(b"%d" % seconds)
+        for path in folder.rglob("*"):
+            os.utime(path, (seconds, seconds))
+        return folder
+
+    def test_two_builds_of_the_same_python_look_the_same(self, tmp_path: Path):
+        first, second = self._python(tmp_path / "a", seconds=1), self._python(tmp_path / "b", seconds=2_000_000)
+
+        assert contents_digest(first) == contents_digest(second)
+
+    @pytest.mark.parametrize("change", [
+        lambda python: (python / "python312.dll").write_bytes(b"MZ newer"),
+        lambda python: (python / "Lib" / "new.txt").write_text("", encoding="utf-8"),
+        lambda python: (python / "python.exe").rename(python / "python3.exe"),
+        lambda python: (python / "python312.zip").unlink(),
+    ])
+    def test_a_file_changed_added_renamed_or_gone_makes_it_look_different(self, tmp_path: Path, change):
+        python = self._python(tmp_path / "python")
+        before = contents_digest(python)
+
+        change(python)
+
+        assert contents_digest(python) != before
+
+
 class TestIssDefines:
+    def test_says_what_the_python_and_the_requirements_contain(self, tmp_path: Path):
+        for folder in ("python", "requirements"):
+            (tmp_path / folder).mkdir()
+            (tmp_path / folder / "file.txt").write_text(folder, encoding="utf-8")
+
+        defines = iss_defines("0.2.0", tmp_path, "app.whl")
+
+        assert defines["PythonDigest"] == contents_digest(tmp_path / "python")
+        assert defines["PackagesDigest"] == contents_digest(tmp_path / "requirements")
+        assert defines["PythonDigest"] != defines["PackagesDigest"]
+
     def test_carries_the_version_payload_and_wheel(self):
         defines = iss_defines("0.2.0", Path("payload"), "skryb-0.2.0-py3-none-any.whl")
 
@@ -125,6 +176,20 @@ class TestBundlingStdlibZip:
         assert (lib / "site-packages" / "third_party" / "__init__.py").is_file()
         assert (lib / "ensurepip" / "__init__.py").is_file()
         assert (lib / "ctypes" / "macholib" / "README.ctypes").is_file()
+
+
+class TestLeavingOutWhatOnlyDevelopersNeed:
+    def test_the_headers_the_editor_and_the_demos_go_and_the_rest_stays(self, tmp_path: Path):
+        gone = ("include", "libs", "Lib/idlelib", "Lib/turtledemo", "Lib/ensurepip", "tcl/tk8.6/demos")
+        kept = ("Lib/site-packages/pip", "Lib/venv", "Lib/tkinter", "tcl/tk8.6/ttk", "DLLs")
+        for folder in (*gone, *kept):
+            (tmp_path / folder / "inner").mkdir(parents=True)
+            (tmp_path / folder / "inner" / "file.txt").write_text("x", encoding="utf-8")
+
+        _drop_developer_files(tmp_path)
+
+        assert not [folder for folder in gone if (tmp_path / folder).exists()]
+        assert all((tmp_path / folder / "inner" / "file.txt").is_file() for folder in kept)
 
 
 class TestRuntimeNotice:
@@ -321,14 +386,88 @@ class TestTheSetupScript:
         # An install that stopped before the copy must not leave the shortcuts without their exe.
         assert "SettleAppExeSetAside();" in when_setup_ends
 
+    def test_only_an_in_app_update_leaves_parts_out_and_only_when_nothing_in_them_changed(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        still_installed = code.split("function StillInstalled(", 1)[1].split("end;", 1)[0]
+        before_the_copy = code.split("function PrepareToInstall(", 1)[1].split("end;", 1)[0]
+        entries = [_entry(line) for line in _setup_script_section("Files")]
+        skipped = [entry["Source"] for entry in entries if "Check" in entry]
+
+        assert "UpdatingCopyPid() > 0" in still_installed and "<> ''" in still_installed
+        # Setup asks which files it will copy right after this, to see what is using them.
+        assert "FindWhatToKeep();" in before_the_copy
+        assert skipped == [r"{#PayloadDir}\python\*"]
+
+    def test_skrybs_own_programs_are_copied_even_when_the_python_is_kept(self):
+        entries = {entry["Source"]: entry for entry in map(_entry, _setup_script_section("Files"))}
+
+        for program in (r"{#PayloadDir}\python\{#AppName}.exe", r"{#PayloadDir}\python\{#CliName}-cli.exe"):
+            assert "Check" not in entries[program]
+        assert entries[r"{#PayloadDir}\python\*"]["Excludes"] == r"\{#AppName}.exe,\{#CliName}-cli.exe"
+
+    def test_a_part_is_noted_as_installed_only_after_it_is(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        steps = code.split("procedure CurStepChanged(", 1)[1].split("procedure CurUninstallStepChanged(", 1)[0]
+        packages = code.split("function InstallPackages(", 1)[1].split("procedure InitializeWizard", 1)[0]
+
+        copying, copied = steps.split("if CurStep = ssPostInstall then", 1)
+        assert "NoteInstalled('Python', '')" in copying
+        assert "NoteInstalled('Python', '{#PythonDigest}')" in copied
+        assert packages.index("NoteInstalled('Packages', '')") < packages.index("InstallApp()") < packages.index(
+            "NoteInstalled('Packages', ChosenPackages())",
+        )
+
+    def test_setup_stops_before_it_copies_anything_when_another_program_uses_a_file(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        steps = code.split("procedure CurStepChanged(", 1)[1]
+        # ssInstall comes after Windows was asked to close what it can, and before the first file.
+        before_copying = steps.split("if CurStep = ssInstall then", 1)[1].split("if CurStep = ssPostInstall then", 1)[0]
+
+        assert before_copying.index("StopIfFilesAreHeld();") < before_copying.index("NoteInstalled(")
+        assert "Abort();" in code.split("procedure StopIfFilesAreHeld();", 1)[1].split("{ ---", 1)[0]
+
+    def test_an_update_that_stops_starts_the_skryb_it_closed(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        when_setup_ends = code.split("procedure DeinitializeSetup();", 1)[1].split("end;", 1)[0]
+        reopening = code.split("procedure ReopenAfterStoppedUpdate();", 1)[1].split("{ Setup ending", 1)[0]
+
+        # Its exe is back under its own name first, and a finished install is started by [Run].
+        in_order = ["SettleAppExeSetAside();", "if InstallFinished then", "ReopenAfterStoppedUpdate();"]
+        assert [when_setup_ends.index(line) for line in in_order] == sorted(when_setup_ends.index(line) for line in in_order)
+        assert "UpdatingCopyPid() <= 0" in reopening
+        assert r"ExpandConstant('{app}\python\{#AppName}.exe')" in reopening
+
+    def test_updates_leave_no_wheels_or_half_deleted_packages_behind(self):
+        cleared = {_entry(line)["Name"] for line in _setup_script_section("InstallDelete")}
+        wheels = next(_entry(line) for line in _setup_script_section("Files") if "wheels" in line)
+
+        assert cleared == {r"{app}\wheels\*.whl", r"{app}\python\Lib\site-packages\~*"}
+        assert "deleteafterinstall" in wheels["Flags"].split()
+
     def test_an_old_settings_window_is_found_whichever_program_it_runs_as(self):
         code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
-        closing = code.split("procedure CloseOldSettingsWindows();", 1)[1].split("end;", 1)[0]
+        closing = code.split("procedure WaitForOldSettingsWindows(", 1)[1].split("end;", 1)[0]
 
         # Up to 0.18 the window was skryb-ui.exe; now it is Skryb.exe started with this flag.
         assert "''skryb-ui.exe''" in closing
         assert "''{#AppName}.exe''" in closing
         assert f"'' {SETTINGS_WINDOW_FLAG}''" in closing
+
+    def test_after_a_failed_update_the_window_gets_time_to_hand_over_but_is_never_closed(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+        waiting = code.split("procedure WaitForOldSettingsWindows(", 1)[1].split("end;", 1)[0]
+        reopening = code.split("procedure ReopenAfterStoppedUpdate();", 1)[1].split("{ Setup ending", 1)[0]
+
+        assert waiting.index("Wait-Process") < waiting.index("if ThenClose then") < waiting.index("Stop-Process")
+        # First, or the Skryb it starts would not find the page the window was on.
+        assert reopening.index("WaitForOldSettingsWindows(False);") < reopening.index("Exec(")
+        assert "WaitForOldSettingsWindows(not InstallFailed);" in code
+
+    def test_a_silent_update_never_waits_on_a_message_nobody_sees(self):
+        code = _SETUP_SCRIPT.read_text(encoding="utf-8").split("[Code]", 1)[1]
+
+        assert "MsgBox(" in code
+        assert code.count("MsgBox(") == code.count("SuppressibleMsgBox(")
 
     def test_skryb_exe_looks_for_the_settings_window_where_the_wheel_puts_it(self):
         host = (_SETUP_SCRIPT.parents[1] / "native" / "host" / "skryb_host.c").read_text(encoding="utf-8")

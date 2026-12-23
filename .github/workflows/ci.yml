@@ -392,21 +392,20 @@ jobs:
 
       # Bundle a relocatable CPython 3.12 (python-build-standalone). AMD's
       # Windows ROCm wheels are cp312-only, so the bundled runtime is 3.12.
+      # One fixed build, checked against its SHA-256: while it stays the same,
+      # an update leaves the user's copy of Python alone, which is most of the
+      # time an update takes. Move to a newer one for its security fixes, not
+      # with every release. "stripped" is the build without debug symbols.
       - name: Fetch standalone CPython 3.12
         id: cpython
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          CPYTHON: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
+          CPYTHON_SHA256: 51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da
         run: |
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "skryb-release" }
-          $release = Invoke-RestMethod -Headers $headers `
-            -Uri "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"
-          $asset = $release.assets |
-            Where-Object { $_.name -match 'cpython-3\.12\.\d+\+.*-x86_64-pc-windows-msvc-install_only\.tar\.gz$' } |
-            Select-Object -First 1
-          if (-not $asset) { throw "No cp312 install_only Windows asset found in the latest release." }
-          Write-Host "Using $($asset.name)"
-          Invoke-WebRequest -Headers $headers -Uri $asset.browser_download_url -OutFile cpython.tar.gz
+          Invoke-WebRequest -Uri $env:CPYTHON -OutFile cpython.tar.gz
+          $digest = (Get-FileHash cpython.tar.gz -Algorithm SHA256).Hash
+          if ($digest -ne $env:CPYTHON_SHA256) { throw "CPython's SHA-256 is $digest, not the one expected." }
           New-Item -ItemType Directory -Force -Path cpython | Out-Null
           tar -xzf cpython.tar.gz -C cpython
           # The archive extracts to a top-level `python/` directory.

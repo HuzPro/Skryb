@@ -12,6 +12,7 @@ the runtime NOTICE are pure functions (unit-tested); copying files and
 running subprocesses are thin, separately-named steps.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -22,7 +23,7 @@ import zipfile
 from pathlib import Path
 
 from release import APP_NAME
-from release.app_exe import CONSOLE_EXE, build_app_exes
+from release.app_exe import CONSOLE_EXE, WINDOWED_EXE, build_app_exes
 from release.build_target import BuildTarget
 from release.errors import InstallerBuildError
 
@@ -65,10 +66,29 @@ def iss_defines(version: str, payload_dir: Path, wheel_filename: str) -> dict[st
         "AppVersion": version,
         "PayloadDir": str(payload_dir),
         "WheelFile": wheel_filename,
+        "PythonDigest": contents_digest(payload_dir / "python"),
+        "PackagesDigest": contents_digest(payload_dir / "requirements"),
     }
     for target in BuildTarget:
         defines[_define_name(target)] = target.requirements_file
     return defines
+
+
+def contents_digest(folder: Path) -> str:
+    """A digest of the files under *folder*, the same for every build of the same contents.
+
+    An update skips a part whose digest is the one Setup noted last time. So it leaves out what
+    differs from build to build without mattering: Skryb's own programs, which are always copied,
+    and Python's caches of compiled code.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*")):
+        relative = path.relative_to(folder)
+        if not path.is_file() or "__pycache__" in relative.parts or relative.name in (WINDOWED_EXE, CONSOLE_EXE):
+            continue
+        digest.update(f"{relative.as_posix()}\0{path.stat().st_size}\0".encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def build_iscc_args(
@@ -140,6 +160,7 @@ def stage_payload(repo_root: Path, payload_dir: Path, python_dir: Path, version:
     wheel_filename = _build_app_wheel(python_dir, repo_root, payload_dir / "wheels")
     _copy_python_runtime(python_dir, payload_dir / "python")
     build_app_exes(repo_root, payload_dir / "python", version)
+    _drop_developer_files(payload_dir / "python")
     _copy_requirements(repo_root, payload_dir / "requirements")
     _copy_notices_tool(repo_root, payload_dir / "tools" / "release")
     _copy_license(repo_root, payload_dir / "LICENSE.txt")
@@ -303,6 +324,12 @@ _KEEP_LOOSE_STDLIB_DIRS = frozenset({
     "__pycache__",
 })
 
+# Parts of CPython nobody can reach from Skryb: its C headers and link libraries (the exes are
+# built with them, before they go), its editor and demos, and the installer of pip, which is there.
+_DEVELOPER_FOLDERS = (
+    "include", "libs", "Lib/idlelib", "Lib/turtledemo", "Lib/ensurepip", "tcl/tk8.6/demos",
+)
+
 _PACK_STDLIB_SCRIPT = (
     "import pathlib, py_compile, sys, zipfile\n"
     "lib_dir = pathlib.Path(sys.argv[1])\n"
@@ -319,7 +346,8 @@ _PACK_STDLIB_SCRIPT = (
     "        cfile = tmp_pyc / rel.with_suffix('.pyc')\n"
     "        cfile.parent.mkdir(parents=True, exist_ok=True)\n"
     "        py_compile.compile(str(src), cfile=str(cfile), dfile=rel.as_posix(), doraise=True)\n"
-    "        zf.write(cfile, rel.with_suffix('.pyc').as_posix())\n"
+    # Not zf.write: it stores when the file was compiled, so no two builds would be the same.
+    "        zf.writestr(zipfile.ZipInfo(rel.with_suffix('.pyc').as_posix()), cfile.read_bytes())\n"
 )
 
 
@@ -383,6 +411,11 @@ def _rmdir_if_empty(path: Path) -> None:
 def _copy_python_runtime(python_dir: Path, destination: Path) -> None:
     shutil.copytree(python_dir, destination)
     bundle_stdlib_zip(destination)
+
+
+def _drop_developer_files(python_dir: Path) -> None:
+    for folder in _DEVELOPER_FOLDERS:
+        shutil.rmtree(python_dir / folder, ignore_errors=True)
 
 
 def _copy_requirements(repo_root: Path, destination: Path) -> None:
