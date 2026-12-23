@@ -3,8 +3,8 @@
     python scripts/list_pytorch_files.py
 
 Run it on Windows with Python 3.12 after a change to PyTorch in requirements-amd.txt or requirements-nvidia.txt, or to
-transformers in requirements.txt. pip says what it would install for them on each card, and what Skryb needs anyway comes
-off that list. AMD publishes no checksums, so its 2 GB of files are read once to make them.
+transformers below. pip says what it would install for them on each card, and what Skryb needs anyway comes off that
+list. AMD publishes no checksums, so a new file of its is read once to make one, and the big ones are over 2 GB.
 """
 
 import hashlib
@@ -19,22 +19,27 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 _CARDS = {"amd_rocm": "requirements-amd.txt", "nvidia_cuda": "requirements-nvidia.txt"}
 _RUN_ON_PYTORCH = {"transformers", "torchaudio"}
+# The newest one that starts with the huggingface_hub 1.31 of an old install. pip leaves a library alone at an update
+# while it is new enough for Skryb, and transformers 5.25 asks for a newer one than that.
+_TRANSFORMERS = "transformers==5.24.1"
 # They ask for PyTorch as well, but Skryb has them for files and code that do without it.
 _ONLY_ASK_FOR_IT = {"nano_parakeet", "silero_vad", "fermion_research"}
 _UNUSED = {"torchvision"}
+_LIST = _ROOT / "skryb" / "transcription" / "pytorch_files.json"
 
 
 def main() -> None:
+    known = {file["url"]: file for files in json.loads(_LIST.read_text(encoding="utf-8")).values() for file in files}
     skryb = _requirements("requirements.txt")
     needed_anyway = _what_pip_installs([line for line in skryb if _name(line) not in _RUN_ON_PYTORCH | _ONLY_ASK_FOR_IT])
     files = {}
     for kind, name in _CARDS.items():
         lines = [line for line in _requirements(name) if _name(line) not in _UNUSED]
-        packages = _what_pip_installs([*lines, *(line for line in skryb if _name(line) in _RUN_ON_PYTORCH)])
-        files[kind] = [_listed(packages[package]) for package in sorted(packages.keys() - needed_anyway.keys())]
+        packages = _what_pip_installs([*lines, *(line for line in skryb if _name(line) in _RUN_ON_PYTORCH), _TRANSFORMERS])
+        come_along = [packages[package] for package in sorted(packages.keys() - needed_anyway.keys())]
+        files[kind] = [known.get(source["url"]) or _listed(source) for source in come_along]
         print(kind, len(files[kind]), "files,", sum(file["size"] for file in files[kind]) // 1_000_000, "MB")
-    out = _ROOT / "skryb" / "transcription" / "pytorch_files.json"
-    out.write_text(json.dumps(files, indent=1) + "\n", encoding="utf-8")
+    _LIST.write_text(json.dumps(files, indent=1) + "\n", encoding="utf-8")
 
 
 def _requirements(name: str) -> list[str]:
