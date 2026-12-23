@@ -473,6 +473,8 @@ def test_settings_export_and_import_round_trip_through_a_file_and_apply_at_once(
     document = json.loads(exported.read_text(encoding="utf-8"))
     assert document["transcription"]["model_size"] == PARAKEET
 
+    assert document["people"] == [] and document["dictionary"]["rules"] == []
+    document["people"] = [{"written": "Skryb", "heard_as": ["scribe"]}]
     document["output"]["mode"] = "paste_and_clipboard"
     document["hotkey"] = {"bindings": [{"keys": "ctrl+shift+f9", "mode": "hold", "action": "dictate"}]}
     exported.write_text(json.dumps(document), encoding="utf-8")
@@ -483,6 +485,11 @@ def test_settings_export_and_import_round_trip_through_a_file_and_apply_at_once(
     assert [(c.output_changed, c.hotkey_changed, c.engine_reload_required) for c in rig.saved] == [
         (True, True, False),
     ]
+
+    # A file that changes no setting still puts its names into effect.
+    assert rig.call("GET", "/api/dictionary")[1]["people"][0]["heard_as"] == ["scribe"]
+    assert rig.call("POST", "/api/settings/import", {"path": str(exported)})[0] == 204
+    assert (rig.saved[-1].output_changed, rig.saved[-1].hotkey_changed) == (True, False)
 
     rig.state_machine.transition_to(AppState.RECORDING)
     assert rig.call("POST", "/api/settings/import", {"path": str(exported)})[0] == 409

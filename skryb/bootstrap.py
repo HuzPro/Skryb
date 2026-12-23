@@ -1379,6 +1379,7 @@ def _build_settings_service(
         registry=registry,
         hardware_detector=hardware_detector,
         repaint_app_icon=_app_icon_painter(config),
+        people_path=paths.people_path,
     )
     # Populate the cache on a background thread once IDLE so startup pays zero scan cost.
     _start_once_idle(

@@ -224,6 +224,18 @@ def with_terms(people: PeopleList, terms: tuple[Term, ...]) -> PeopleList:
     return replace(people, terms=terms, suggestions=remaining)
 
 
+def joined(first: Iterable[Term], second: Iterable[Term]) -> tuple[Term, ...]:
+    """Both lists as one. An entry in both is written as in *first* and keeps the spellings heard in either."""
+    terms = {term.written.casefold(): term for term in first}
+    for term in second:
+        known = terms.setdefault(term.written.casefold(), term)
+        if known is not term:
+            terms[term.written.casefold()] = replace(
+                known, note=known.note or term.note, heard_as=known.heard_as + term.heard_as,
+            )
+    return _tidy(terms.values())
+
+
 def _suggestion_for(people: PeopleList, heard: str) -> Suggestion:
     folded = heard.strip().casefold()
     for suggestion in people.suggestions:

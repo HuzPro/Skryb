@@ -34,11 +34,16 @@ from skryb.hotkeys.bindings import (
 from skryb.history.retention import history_retention_days
 from skryb.output.dictionary_config import (
     DictionaryConfig,
+    dictionary_from_json,
+    dictionary_to_json,
     save_dictionary,
+    update_dictionary,
+    with_missing_rules,
 )
 from skryb.output.output_mode import OutputMode
 from skryb.output.paste_method import paste_method_overrides
 from skryb.output.text_filter_decorator import load_dictionary
+from skryb.people.terms import joined, load_terms, term_json, terms_from_json, update_people, with_terms
 from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.recording.preferences import (
     RecordingPreferences,
@@ -143,10 +148,12 @@ class SettingsService:
         registry: EngineRegistry | None = None,
         hardware_detector: HardwareDetector | None = None,
         repaint_app_icon: Callable[[], None] = lambda: None,
+        people_path: Path | None = None,
     ) -> None:
         self._config = config
         self._repaint_app_icon = repaint_app_icon
         self._dictionary_path = dictionary_path
+        self._people_path = people_path
         self._model_manager = model_manager
         self._event_bus = event_bus
         self._install_cache = install_cache
@@ -419,14 +426,12 @@ class SettingsService:
             self._install_cache.clear()
 
     def export_settings(self, path: Path) -> None:
-        path.write_text(
-            json.dumps(
-                self._config.get_all(),
-                ensure_ascii=False,
-                indent=2,
-            ) + "\n",
-            encoding="utf-8",
-        )
+        """Every setting, with the dictionary and the names, which are saved in files of their own."""
+        document = self._config.get_all()
+        document["dictionary"] = dictionary_to_json(self.dictionary_rules())
+        if self._people_path is not None:
+            document["people"] = [term_json(term) for term in load_terms(self._people_path)]
+        path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def reset_pill_position(self) -> None:
         save_pill_position(self._config, DEFAULT_PILL_POSITION)
@@ -440,7 +445,20 @@ class SettingsService:
         self._config.save()
 
     def import_settings(self, path: Path) -> None:
+        """The file's settings, dictionary and names. Words that are only on this PC stay.
+
+        Raises ``ValueError`` before anything is saved when a part of the file can't be used.
+        """
         imported = load_json_object(path)
+        raw_words, raw_people = imported.pop("dictionary", None), imported.pop("people", None)
+        if not isinstance(raw_words, dict | None) or not isinstance(raw_people, list | None):
+            raise ValueError("The words or names in it can't be read.")
+        words = None if raw_words is None else dictionary_from_json(cast(dict[object, object], raw_words))
+        people = None if raw_people is None else terms_from_json(cast(list[object], raw_people))
+        if words is not None:
+            update_dictionary(self._dictionary_path, lambda saved: with_missing_rules(words, saved))
+        if people is not None and self._people_path is not None:
+            update_people(self._people_path, lambda saved: with_terms(saved, joined(people, saved.terms)))
         colourway = active_colourway(self._config)
         self._config.replace_all(deep_merge_config(DEFAULT_CONFIG, imported))
         migrate_legacy_hotkey(self._config)

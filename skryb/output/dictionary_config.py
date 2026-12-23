@@ -210,6 +210,25 @@ def dictionary_from_json(document: dict[object, object]) -> DictionaryConfig:
     return DictionaryConfig(options=options, rules=tuple(rules))
 
 
+def with_missing_rules(config: DictionaryConfig, other: DictionaryConfig) -> DictionaryConfig:
+    """*config* plus the rules only *other* has. A phrase or pattern in both keeps *config*'s replacement."""
+    taken = {key for rule in config.rules for key in _phrases(rule)}
+    added: list[DictionaryRule] = []
+    for rule in other.rules:
+        missing = {key: phrase for key, phrase in _phrases(rule).items() if key not in taken}
+        if missing:
+            added.append(replace(rule, spoken=tuple(missing.values())) if isinstance(rule, LiteralRule) else rule)
+    return replace(config, rules=config.rules + tuple(added))
+
+
+def _phrases(rule: DictionaryRule) -> dict[tuple[str, bool], str]:
+    """What *rule* matches, keyed so that two rules for the same words share a key."""
+    if isinstance(rule, RegexRule):
+        return {(f"pattern {rule.pattern}", True): rule.pattern}
+    exact = rule.case_sensitive
+    return {(phrase.strip() if exact else phrase.strip().casefold(), exact): phrase for phrase in rule.spoken}
+
+
 def _is_version_two(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == 2
 

@@ -32,8 +32,10 @@ from skryb.output.dictionary_config import (
     DictionaryOptions,
     LiteralRule,
     RegexRule,
+    load_dictionary,
 )
 from skryb.output.output_mode import OutputMode
+from skryb.people.terms import Suggestion, Term, load_people, update_people
 from skryb.recording.preferences import RecordingPreferences
 from skryb.settings.download_coordinator import DownloadCoordinator
 from skryb.settings.engine_hot_swap import EngineHotSwapCoordinator
@@ -75,6 +77,7 @@ def _build_service(
     models=None,
     config_store: ConfigurationStore | None = None,
     dictionary_path: Path | None = None,
+    people_path: Path | None = None,
     license_policy=None,
     repaint_app_icon=lambda: None,
 ):
@@ -114,8 +117,13 @@ def _build_service(
             None if hardware is None else FakeHardwareDetector(hardware)
         ),
         repaint_app_icon=repaint_app_icon,
+        people_path=people_path,
     )
     return service, config, manager, bus, hot_swap
+
+
+def _service_on(pc: Path) -> SettingsService:
+    return _build_service(dictionary_path=pc / "dictionary.json", people_path=pc / "people.json")[0]
 
 
 class TestEngineCandidatesFor:
@@ -508,6 +516,92 @@ class TestSettingsTransfer:
             Binding("f12", BindingMode.HOLD, BindingAction.DICTATE),
         )
         assert config.get("hotkey.mode") is None
+
+    def test_names_and_words_move_to_another_pc_and_the_ones_already_there_stay(self, tmp_path: Path) -> None:
+        old_pc, new_pc, file = tmp_path / "old", tmp_path / "new", tmp_path / "Einstellungen für Zuhause.json"
+        many = tuple(LiteralRule((f"product {n}", f"produkt {n}"), f"PRD-{n}") for n in range(3000))
+        moved = DictionaryConfig(
+            DictionaryOptions(remove_fillers=True, numbers=True),
+            (LiteralRule(("btw", "BTW"), "by the way"), LiteralRule(("US",), "United States", case_sensitive=True),
+             RegexRule(r"\bticket (\d+)\b", r"#\1"), *many),
+        )
+        _service_on(old_pc).save_dictionary_rules(moved)
+        update_people(old_pc / "people.json", lambda people: replace(people, terms=(
+            Term("Ümit O'Neil", "from accounts", ("Umit O'Neal", "omit oh neil")), Term("Łódź"), Term("東京"),
+        )))
+        _service_on(new_pc).save_dictionary_rules(DictionaryConfig(rules=(
+            LiteralRule(("Btw", "by the by"), "incidentally"), LiteralRule(("us",), "all of us"),
+            LiteralRule(("brb",), "be right back", enabled=False),
+            RegexRule(r"\bticket (\d+)\b", r"ticket \1"), RegexRule(r"\bpage (\d+)\b", r"p. \1"),
+        )))
+        update_people(new_pc / "people.json", lambda people: replace(
+            people,
+            terms=(Term("ümit o'neil", "the plumber", ("you meet",)), Term("Priya", heard_as=("pria", "omit oh neil"))),
+            suggestions=(Suggestion("Umit O'Neal", "Priya"), Suggestion("Skrib", "Skryb")),
+        ))
+
+        _service_on(old_pc).export_settings(file)
+        for _ in range(2):  # importing the same file again changes nothing more
+            _service_on(new_pc).import_settings(file)
+
+            assert load_dictionary(new_pc / "dictionary.json") == DictionaryConfig(moved.options, moved.rules + (
+                LiteralRule(("by the by",), "incidentally"), LiteralRule(("us",), "all of us"),
+                LiteralRule(("brb",), "be right back", enabled=False), RegexRule(r"\bpage (\d+)\b", r"p. \1"),
+            ))
+            people = load_people(new_pc / "people.json")
+            assert people.terms == (
+                Term("Ümit O'Neil", "from accounts", ("Umit O'Neal", "omit oh neil", "you meet")), Term("Łódź"),
+                Term("東京"), Term("Priya", heard_as=("pria",)),
+            )
+            assert people.suggestions == (Suggestion("Skrib", "Skryb"),)
+
+    def test_a_file_from_before_words_were_in_it_leaves_them_alone_and_none_end_up_in_the_settings(
+        self, tmp_path: Path,
+    ) -> None:
+        config = JsonConfigAdapter(tmp_path / "config.json")
+        config.load()
+        service, *_ = _build_service(
+            config_store=config, dictionary_path=tmp_path / "dictionary.json", people_path=tmp_path / "people.json",
+        )
+        words = DictionaryConfig(rules=(LiteralRule(("btw",), "by the way"),))
+        service.save_dictionary_rules(words)
+        update_people(tmp_path / "people.json", lambda people: replace(people, terms=(Term("Priya"),)))
+        file = tmp_path / "settings.json"
+
+        file.write_text(json.dumps({"transcription": {"language": "fr"}}), encoding="utf-8")
+        service.import_settings(file)
+
+        assert config.get("transcription.language") == "fr"
+        assert service.dictionary_rules() == words
+        assert load_people(tmp_path / "people.json").terms == (Term("Priya"),)
+
+        service.export_settings(file)
+        service.import_settings(file)
+        assert {"dictionary", "people"}.isdisjoint(config.get_all())
+
+    @pytest.mark.parametrize("broken", [
+        {"dictionary": []},
+        {"dictionary": {"options": {}, "rules": [{"type": "regex", "pattern": "(", "replacement": ""}]}},
+        {"dictionary": {"options": {}, "rules": [{"type": "literal", "spoken": ["  "], "replacement": "x"}]}},
+        {"people": {"Priya": ""}},
+        {"people": [{"written": "  "}]},
+        {"people": [{"written": "Priya"}, {"written": "PRIYA"}]},
+    ])
+    def test_a_file_with_broken_words_changes_nothing_at_all(
+        self, broken: dict[str, object], tmp_path: Path,
+    ) -> None:
+        service, config, *_ = _build_service(
+            dictionary_path=tmp_path / "dictionary.json", people_path=tmp_path / "people.json",
+        )
+        good = {"dictionary": {"options": {}, "rules": []}, "people": [{"written": "Kestrel"}]}
+        file = tmp_path / "settings.json"
+        file.write_text(json.dumps({"output": {"mode": "clipboard_only"}, **good, **broken}), encoding="utf-8")
+
+        with pytest.raises(ValueError):
+            service.import_settings(file)
+
+        assert config.get("output.mode") == "direct_paste"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["settings.json"]
 
     @pytest.mark.parametrize("value", [[], "settings", 1, None])
     def test_should_reject_import_when_json_is_not_an_object(

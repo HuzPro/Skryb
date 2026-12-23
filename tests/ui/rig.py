@@ -151,6 +151,7 @@ class Rig:
             license_policy=LicensePolicy(self.config),
             registry=build_engine_registry(),
             hardware_detector=hardware or FakeHardwareDetector(),
+            people_path=tmp_path / "people.json",
         )
         self.saved: list[ChangeSet] = []
         self.listener = FakeHotkeyListener()

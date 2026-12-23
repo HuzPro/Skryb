@@ -266,6 +266,7 @@ export function SettingsPage() {
       await api.post("/api/settings/import", { path });
       discardSettings();
       await client.invalidateQueries({ queryKey: ["settings"] });
+      await client.invalidateQueries({ queryKey: ["dictionary"] });
       return "Imported.";
     });
 
@@ -347,7 +348,7 @@ export function SettingsPage() {
       <Section title="Files">
         <Rows>
           <Row
-            title="Your settings"
+            title="Your settings, names and words"
             description="Take them to another PC."
             error={fileNote.error ? fileNote.text : undefined}
           >

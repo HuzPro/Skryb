@@ -11,7 +11,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol, TypeVar
@@ -537,7 +537,9 @@ class CoreApi:
             self._service.import_settings(path)
         except (OSError, ValueError) as exc:
             raise ApiError(400, f"Couldn't import those settings. {exc}") from exc
-        self._put_into_effect(ChangeSet.between(before, self._service.current_draft()))
+        changes = ChangeSet.between(before, self._service.current_draft())
+        # The file's words and names are not part of the draft, and they work from the next dictation on.
+        self._put_into_effect(replace(changes, output_changed=True))
         self._publish_settings()
         return _NO_CONTENT
 
