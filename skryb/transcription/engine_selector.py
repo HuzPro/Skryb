@@ -111,7 +111,7 @@ def _to_candidates(
 
 
 def _reason_for(hardware: HardwareProfile, engine_id: str) -> str:
-    if hardware.npu and engine_id in ("openvino_parakeet", "openvino_qwen3_asr", "openvino_jais_asr"):
+    if (hardware.npu or hardware.has_npu) and engine_id in ("openvino_parakeet", "openvino_qwen3_asr", "openvino_jais_asr"):
         return "Best for your Intel NPU."
     return f"Best for your {_HARDWARE_LABELS[hardware.kind]}."
 

@@ -66,7 +66,7 @@ def npu_check(hardware: HardwareProfile | None) -> Check:
     title = "Intel NPU"
     if hardware is None:
         return Check("npu", title, "Checking…", "pending")
-    if hardware.npu:
+    if hardware.npu or hardware.has_npu:
         return Check("npu", title, "Found", "ok", "Skryb can run on it.")
     return Check("npu", title, "Not found", "absent", "That's fine. Skryb doesn't need one.")
 

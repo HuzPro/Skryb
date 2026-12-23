@@ -27,6 +27,7 @@ SMALL, LARGE = "phonon-2.5-english", "qwen3-asr-1.7b"
 OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon VII", gfx_arch="gfx906")
 NO_GPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None)
 NPU_LAPTOP = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, npu="FD3E")
+LAPTOP_WITH_ANOTHER_NPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, has_npu=True)
 
 
 def _checks(rig, **choices) -> dict[str, dict]:
@@ -78,8 +79,9 @@ def test_a_card_whose_driver_crashed_is_named_with_what_to_do_about_it(make_rig)
     )
 
 
-def test_a_pc_with_an_intel_npu_and_no_graphics_card_says_so_on_both_rows(make_rig) -> None:
-    rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(NPU_LAPTOP))
+@pytest.mark.parametrize("laptop", [NPU_LAPTOP, LAPTOP_WITH_ANOTHER_NPU], ids=["Core Series 3", "Core Ultra"])
+def test_a_pc_with_an_intel_npu_and_no_graphics_card_says_so_on_both_rows(make_rig, laptop: HardwareProfile) -> None:
+    rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(laptop))
 
     checks = _checks(rig)
 

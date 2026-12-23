@@ -630,6 +630,14 @@ class TestTheProcessorEngine:
     def test_with_an_npu_skryb_was_not_tuned_on_the_engine_that_ran_before_stays_first(self, model: str, todays: str) -> None:
         assert self._picked(model, self._OTHER_NPU) == todays
 
+    def test_the_model_page_names_an_npu_skryb_was_not_tuned_on_too(self) -> None:
+        from skryb.transcription.engine_selector import rank_engines
+
+        descriptors = [replace(d, available=True) for d in build_engine_registry().all_descriptors()]
+        best = rank_engines(get_model_info("qwen3-asr-1.7b"), self._OTHER_NPU, descriptors)[0]
+
+        assert (best.engine_id, best.reason) == ("openvino_qwen3_asr", "Best for your Intel NPU.")
+
     @pytest.mark.parametrize(("model", "engine"), [
         ("parakeet-ultra", "cpu_parakeet"), ("qwen3-asr-1.7b", "cpu_qwen3_asr"),
     ])
