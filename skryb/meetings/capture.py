@@ -20,6 +20,7 @@ _GAP = int(0.2 * RATE)  # this far behind the clock means the device went quiet
 _MARGIN = int(0.05 * RATE)  # room for a packet still in flight
 _POLL_SECONDS = 2.0
 _STALL_SECONDS = 5.0
+_ASLEEP_SECONDS = 600.0  # neither a block nor a read for this long means the PC slept
 _AUDIBLE_PEAK = 0.01
 _ZERO_CROSSINGS = 8
 _PASSBAND = 0.92
@@ -86,19 +87,21 @@ class Track:
 
     WASAPI loopback sends nothing at all while nothing plays, so read() fills
     those gaps with silence from the wall clock instead of letting time collapse.
+    Only the time the PC slept is left out: a night of silence is 2 GB a track.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._blocks: collections.deque[tuple[float, int, int, bytes]] = collections.deque()
         self._t0 = 0.0
+        self._awake_at = 0.0
         self._emitted = 0
         self._resampler: Resampler | None = None
         self.last_block_at = 0.0
 
     def start(self) -> None:
         self._t0 = self._clock()
-        self.last_block_at = self._t0
+        self.last_block_at = self._awake_at = self._t0
 
     def feed(self, data: bytes, rate: int, channels: int) -> None:
         """Audio-callback side: stash the block; read() does the work."""
@@ -127,6 +130,9 @@ class Track:
         return np.concatenate([tail, self._resampler(mono)])
 
     def _position(self, t: float) -> int:
+        if t - self._awake_at > _ASLEEP_SECONDS:
+            self._t0 += t - self._awake_at
+        self._awake_at = t
         return int((t - self._t0) * RATE)
 
     def _pad_to(self, position: int, out: list[Samples]) -> None:

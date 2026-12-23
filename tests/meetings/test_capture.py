@@ -71,6 +71,43 @@ def test_reading_during_a_long_silence_keeps_the_clock_moving() -> None:
     assert abs(total - 60 * RATE) <= 0.06 * RATE
 
 
+def test_an_hour_in_which_nothing_plays_stays_an_hour_long() -> None:
+    clock = FakeClock()
+    track = Track(clock)
+    track.start()
+    total = 0
+    for _ in range(3600):
+        clock.now += 1
+        total += len(track.read())
+    assert abs(total - 3600 * RATE) <= 0.06 * RATE
+
+
+def test_a_meeting_goes_on_where_it_was_after_the_pc_slept() -> None:
+    clock = FakeClock()
+    track = Track(clock)
+    track.start()
+    play(track, clock, 48000, 3)
+    before = track.read()
+    play(track, clock, 48000, 0.05)  # not read yet when the PC goes to sleep
+    clock.now += 20 * 60
+    play(track, clock, 48000, 2)
+    after = track.read()
+    total = np.concatenate([before, after])
+    assert abs(len(total) - 5.05 * RATE) < 0.1 * RATE
+    assert np.abs(after[-RATE:]).max() > 0.4
+
+
+def test_a_pc_that_sleeps_before_the_first_read_loses_nothing_said_before() -> None:
+    clock = FakeClock()
+    track = Track(clock)
+    track.start()
+    play(track, clock, 48000, 4)  # the speaker models are still loading, so nobody reads
+    clock.now += 20 * 60
+    audio = track.read()
+    assert abs(len(audio) - 4 * RATE) < 0.1 * RATE
+    assert np.abs(audio[:RATE]).max() > 0.4
+
+
 def test_steady_audio_is_never_padded() -> None:
     clock = FakeClock()
     track = Track(clock)
