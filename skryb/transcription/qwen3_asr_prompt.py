@@ -14,8 +14,13 @@ from skryb.transcription.result import TranscriptionResult
 if TYPE_CHECKING:
     from skryb.transcription.work_ahead import TextSoFar
 
-# Qwen3-ASR has no Urdu: spoken Urdu is asked for as Hindi, then romanized.
+# Qwen3-ASR has no Urdu: spoken Urdu is asked for as Hindi, then romanized. Each name is one token, which the engines count on.
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "ar": "Arabic"}
+ASR_TEXT_MARK = "<asr_text>"
+# A model that is told the language has to write something, and for silence it makes something up. So the engines look first
+# at what it would have named itself: where nobody speaks this, in place of a language.
+NOBODY = " None"
+SURE_OF_NOBODY = 0.99
 _CONTROL_MARKS = ("<|", "|>")
 
 
@@ -27,7 +32,7 @@ def prompt_text(context: str | None, language: str | None) -> tuple[str, str]:
     prefix = f"<|im_start|>system\n{hint}<|im_end|>\n<|im_start|>user\n<|audio_start|>"
     suffix = "<|audio_end|><|im_end|>\n<|im_start|>assistant\n"
     if language:
-        suffix += f"language {LANGUAGE_NAMES[language]}<asr_text>"
+        suffix += f"language {LANGUAGE_NAMES[language]}{ASR_TEXT_MARK}"
     return prefix, suffix
 
 

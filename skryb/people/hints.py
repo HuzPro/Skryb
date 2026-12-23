@@ -66,15 +66,17 @@ def transcribe_with_hint(
     engine: PromptedTranscriber, audio: AudioSegment, hint: str | None, language: str | None,
     so_far: TextSoFar | None = None,
 ) -> TranscriptionResult:
-    """Qwen3-ASR told what may come up, except on a clip too short to trust with it or when it reads the hint back."""
+    """Qwen3-ASR told what may come up, except on a clip too short to trust with it or when only the hint or nothing comes out."""
     transcribe = engine.transcribe_prompted
     if so_far is not None:
         transcribe = functools.partial(transcribe, so_far=so_far)
     hint = _hint_for(audio, hint)
     result = transcribe(audio, hint, language)
-    if hint is None or not echoes_hint(result.text, hint):
+    dropped = so_far is not None and so_far.drop.value
+    # Nothing, because the hint can make the model sure that nobody speaks where somebody does, only very quietly.
+    if hint is None or dropped or result.text and not echoes_hint(result.text, hint):
         return result
-    _logger.warning("The transcript read the names hint back; transcribing the clip again without it.")
+    _logger.info("The names hint gave %s; transcribing the clip again without it.", "itself back" if result.text else "no text")
     return transcribe(audio, None, language)
 
 

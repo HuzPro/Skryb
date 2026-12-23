@@ -27,6 +27,7 @@ from skryb.transcription.openvino_qwen3_asr_adapter import (
     _tokenizer,
 )
 from skryb.transcription.qwen3_asr_adapter import is_looping, new_token_budget
+from skryb.transcription.qwen3_asr_prompt import NOBODY, SURE_OF_NOBODY
 from skryb.transcription.speculative_draft import Draft
 from skryb.transcription.whisper_features import log_mel_features
 
@@ -65,7 +66,8 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
         prefix, suffix = (self._ids(text) for text in self._prompt(context, language))
         prompt = np.concatenate([self._embeds(prefix), self._audio(samples), self._embeds(suffix)])
         budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
-        tokens = self._decoder.decode(prompt, draft, self._embeds, budget, self._eos)
+        told = len(self._told(suffix))
+        tokens = self._decoder.decode(prompt, draft, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0])
         return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
 
     def _audio(self, samples: np.ndarray) -> np.ndarray:
@@ -91,6 +93,8 @@ class _NativeQwen:
         lib.q_open.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
         lib.q_audio.argtypes = [ctypes.c_void_p, _FLOATS, ctypes.c_int, _FLOATS]
         lib.q_text.argtypes = [ctypes.c_void_p, _FLOATS, ctypes.c_int, ctypes.c_int, ctypes.c_int, _INTS]
+        lib.q_likely.restype = ctypes.c_double
+        lib.q_likely.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.q_close.argtypes = [ctypes.c_void_p]
         self._handle = lib.q_open(str(packed), engine_threads())
         if not self._handle:
@@ -103,11 +107,15 @@ class _NativeQwen:
 
     def decode(
         self, prompt: np.ndarray, drafted: list[int], embeds: Callable[[list[int]], np.ndarray], budget: int,
-        eos: tuple[int, ...],
+        eos: tuple[int, ...], told: int = 0, nobody: int = -1,
     ) -> list[int]:
+        """The last *told* rows of *prompt* tell the model the language. Nothing is written where it would have named *nobody*."""
         draft = Draft([*drafted, eos[-1]] if drafted else [])
         proposal = draft.propose(len(drafted) + 1)
-        choices = self._read_prompt(prompt, embeds(proposal) if proposal else prompt[:0])
+        choices = self._read_prompt(prompt, embeds(proposal) if proposal else prompt[:0], told)
+        if told and choices[0] == nobody and self._likely(nobody) > SURE_OF_NOBODY:
+            return []
+        choices = choices[told:]
         kept, tokens = len(prompt), []
         while True:
             accepted = 0
@@ -126,12 +134,12 @@ class _NativeQwen:
             choices = self._run(embeds([new[-1], *proposal]), kept, 1 + len(proposal))
             kept += 1
 
-    def _read_prompt(self, prompt: np.ndarray, drafted: np.ndarray) -> np.ndarray:
-        """The next token after the prompt and after each drafted one. Rows the last prompt began with too, such as the
-        names list, are still cached."""
+    def _read_prompt(self, prompt: np.ndarray, drafted: np.ndarray, told: int) -> np.ndarray:
+        """The next token before each of the last *told* rows of the prompt, after it and after each drafted one. Rows the last
+        prompt began with too, such as the names list, are still cached."""
         cached, self._cached_prompt = self._cached_prompt, None  # nothing is, should this pass fail
-        known = _shared_rows(cached, prompt) if cached is not None else 0
-        choices = self._run(np.concatenate([prompt[known:], drafted]), known, 1 + len(drafted))
+        known = _shared_rows(cached, prompt[:len(prompt) - told]) if cached is not None else 0
+        choices = self._run(np.concatenate([prompt[known:], drafted]), known, told + 1 + len(drafted))
         self._cached_prompt = prompt
         return choices
 
@@ -140,6 +148,10 @@ class _NativeQwen:
         choices = np.empty(wanted, np.int32)
         self._lib.q_text(self._handle, np.ascontiguousarray(rows, np.float32), len(rows), start, wanted, choices)
         return choices
+
+    def _likely(self, token: int) -> float:
+        """How sure the model is of *token* after the first of the rows that *_run* just wanted."""
+        return self._lib.q_likely(self._handle, token)
 
     def close(self) -> None:
         self._lib.q_close(self._handle)

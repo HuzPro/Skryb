@@ -80,6 +80,7 @@ def models_dir(tmp_path_factory):
     (repo / "refs" / "main").write_text(_SHA)
     (snapshot / "generation_config.json").write_text(json.dumps({"eos_token_id": list(_EOS)}))
     words = [f"w{i}" for i in range(_VOCAB - len(_SPECIALS) - 1)]
+    words[400:403] = "language", "English", "None"
     vocab = {word: i for i, word in enumerate(["[UNK]", *_SPECIALS, *words])}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -220,6 +221,38 @@ def test_drafted_decoding_writes_exactly_what_plain_greedy_decoding_writes_whate
 
     assert len(plain) > 20
     assert all(decoder.decode(prompt, lambda: draft, embed, 80, _EOS) == plain for draft in drafts)
+
+
+def test_told_the_language_it_writes_the_same_unless_it_is_sure_that_nobody_speaks(snapshot, decoder_graph, monkeypatch) -> None:
+    embedding = widen_bf16(Safetensors(snapshot / "model.safetensors").bf16_rows(EMBEDDING))
+    embed = lambda ids: embedding[np.asarray(ids, np.int64)].reshape(len(ids), -1)
+    before, told = np.random.default_rng(6).integers(0, _VOCAB - 3, 150).tolist(), [31, 32]
+    prompt, decoder = embed(before), _Decoder(decoder_graph, on_npu=False)
+    plain = _greedy(decoder, embed([*before, *told]), embed, 80)
+    decoder.start_over()
+    scores = decoder.scores(prompt, 0)[-1]
+    nobody = int(scores.argmax())
+    sureness = float(np.exp(scores - scores.max()).sum() ** -1)
+    written = lambda draft, token: decoder.decode(prompt, lambda: draft, embed, 80, _EOS, told, token)
+
+    assert len(plain) > 20
+    for draft in (plain, plain[:5], [3, 4, 5], []):
+        monkeypatch.setattr(adapter_module, "SURE_OF_NOBODY", sureness * 1.01)
+        assert written(draft, nobody) == plain
+        monkeypatch.setattr(adapter_module, "SURE_OF_NOBODY", sureness * 0.99)
+        assert written(draft, nobody) == []
+        assert written(draft, int(scores.argmin())) == plain
+
+
+@pytest.mark.parametrize(("language", "is_asked"), [("en", True), ("hi", True), ("ar", True), (None, False)])
+def test_a_clip_nobody_speaks_in_gives_no_text_wherever_the_language_is_set(engine, monkeypatch, language, is_asked) -> None:
+    clip = AudioSegment(_speechlike(3.0, seed=2), 16000)
+    text = engine.transcribe_prompted(clip, None, language).text
+    # Random weights name the word they were last given.
+    monkeypatch.setattr(adapter_module, "NOBODY", "language")
+    monkeypatch.setattr(adapter_module, "SURE_OF_NOBODY", 0.0)
+
+    assert text != "" and engine.transcribe_prompted(clip, None, language).text == ("" if is_asked else text)
 
 
 def test_a_model_stuck_on_a_word_stops_long_before_its_limit_and_at_the_same_token_whatever_the_draft(snapshot, decoder_graph) -> None:

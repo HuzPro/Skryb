@@ -23,7 +23,7 @@ import threading
 import time
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -47,7 +47,7 @@ from skryb.transcription.openvino_qwen3_asr_graph import (
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
 )
 from skryb.transcription.qwen3_asr_adapter import fold_loops, is_looping, new_token_budget
-from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES, prompt_text
+from skryb.transcription.qwen3_asr_prompt import ASR_TEXT_MARK, LANGUAGE_NAMES, NOBODY, SURE_OF_NOBODY, prompt_text
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
 from skryb.transcription.speculative_draft import Draft
@@ -85,7 +85,6 @@ _NPU_DECODER_CONFIG = {
     "NPUW_LLM_PREFILL_CHUNK_SIZE": PREFILL_CHUNK,
     "NPUW_LLM_PREFILL_ATTENTION_HINT": "STATIC",
 }
-_ASR_TEXT_MARK = "<asr_text>"
 # Per model folder. A settings change during a start, or a model picked again while its new decoder is still being made,
 # would write the same files from two threads.
 _ONE_LOAD_AT_A_TIME: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
@@ -343,9 +342,10 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             drafting = beside.submit(self._draft, samples, language)
             audio = self._audio(samples)
             prefix, suffix = self._words_around(len(audio), context, language)
-            prompt = np.concatenate([self._embeds(prefix), audio, self._embeds(suffix)])
+            told = self._told(suffix)
+            prompt = np.concatenate([self._embeds(prefix), audio, self._embeds(suffix[:len(suffix) - len(told)])])
             budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
-            tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos)
+            tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0])
         return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
 
     def _words_around(self, audio_tokens: int, context: str | None, language: str | None) -> list[list[int]]:
@@ -362,8 +362,12 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _prompt(self, context: str | None, language: str | None) -> tuple[str, str]:
         return prompt_text(context, language)
 
+    def _told(self, suffix: list[int]) -> list[int]:
+        """The language's name and the mark after it, where *suffix* ends by telling the model the language."""
+        return suffix[-2:] if suffix[-1:] == self._ids(ASR_TEXT_MARK) else []
+
     def _finish(self, text: str) -> str:
-        return text.split(_ASR_TEXT_MARK)[-1].strip()
+        return text.split(ASR_TEXT_MARK)[-1].strip()
 
     def _audio(self, samples: np.ndarray) -> np.ndarray:
         samples = np.pad(samples, (0, max(0, _SHORTEST_SAMPLES - samples.size)))
@@ -433,15 +437,24 @@ class _Decoder:
 
     def decode(
         self, prompt: np.ndarray, drafted: Callable[[], list[int]], embeds: Callable[[list[int]], np.ndarray],
-        budget: int, eos: tuple[int, ...],
+        budget: int, eos: tuple[int, ...], told: Sequence[int] = (), nobody: int = -1,
     ) -> list[int]:
-        """What greedy decoding writes after *prompt*; *drafted* is asked for its guess once the prompt is in."""
+        """What greedy decoding writes after *prompt* and *told*; *drafted* is asked for its guess once the prompt is in.
+
+        *told* tells the model the language. Nothing is written where it would have named *nobody*.
+        """
         self.start_over()
         # The draft starts after the prompt: NPUW fails when a rejected draft is cut back out of the prompt's chunk.
         rows = self.scores(prompt, 0)[-1:]
+        if told and _likely(rows[0], nobody) > SURE_OF_NOBODY:
+            return []
         guess = drafted()
         draft = Draft(guess + [eos[-1]] if guess else [])
         kept, proposal, tokens = len(prompt), [], []
+        if told:
+            proposal = draft.propose(PASS_WIDTH - len(told))
+            rows = self.scores(embeds([*told, *proposal]), kept)[-1 - len(proposal):]
+            kept += len(told)
         while True:
             accepted = 0
             while accepted < len(proposal) and int(rows[accepted].argmax()) == proposal[accepted]:
@@ -480,6 +493,11 @@ class _Decoder:
         })
         self._cache_len = end
         return result[self._compiled.output("logits")][0]
+
+
+def _likely(scores: np.ndarray, token: int) -> float:
+    """How sure the model is of *token*, from 0 to 1."""
+    return 1 / np.exp(np.float64(scores) - scores[token]).sum()
 
 
 def _with_the_newest_names(hint: str, fits: Callable[[str], bool]) -> str | None:

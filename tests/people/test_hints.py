@@ -8,6 +8,7 @@ from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.result import TranscriptionResult
+from skryb.transcription.work_ahead import TextSoFar
 
 _RATE = 16000
 _TERMS = (Term("Skryb", note="the app I'm building"), Term("Ngozi Adébáyọ̀"), Term("QuoteDesk"))
@@ -23,10 +24,10 @@ def _result(text: str) -> TranscriptionResult:
 
 
 class FakeQwen(TranscriptionEngine):
-    """Answers with the hint read back when told to, else with what was said."""
+    """Answers with what was said, or with *with_a_hint* when it gets one."""
 
-    def __init__(self, said: str = "Skryb pasted it.", echo: str = "") -> None:
-        self.said, self.echo = said, echo
+    def __init__(self, said: str = "Skryb pasted it.", with_a_hint: str | None = None) -> None:
+        self.said, self.with_a_hint = said, said if with_a_hint is None else with_a_hint
         self.calls: list[tuple[float, str | None, str | None]] = []
 
     def load_model(self) -> None:
@@ -40,10 +41,18 @@ class FakeQwen(TranscriptionEngine):
 
     def transcribe_prompted(self, audio: AudioSegment, context: str | None, language: str | None) -> TranscriptionResult:
         self.calls.append((round(audio.duration_seconds, 2), context, language))
-        return _result(self.echo if context and self.echo else self.said)
+        return _result(self.with_a_hint if context else self.said)
 
     def dispose(self) -> None:
         return None
+
+
+class QwenReadingAhead(FakeQwen):
+    def transcribe_prompted(
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
+        self.known = so_far
+        return super().transcribe_prompted(audio, context, language)
 
 
 class FakePhonon(TranscriptionEngine):
@@ -105,13 +114,22 @@ def test_a_clip_shorter_than_the_threshold_is_decoded_without_the_hint() -> None
     assert engine.calls == [(MIN_HINT_SECONDS - 0.01, None, "en"), (MIN_HINT_SECONDS, _HINT, "en")]
 
 
-def test_a_transcript_that_echoes_the_hint_is_decoded_again_without_it() -> None:
-    engine = FakeQwen(said="Ship it on Friday.", echo=_HINT)
+@pytest.mark.parametrize("with_a_hint", [_HINT, ""])
+def test_a_clip_that_gives_only_the_hint_or_nothing_is_decoded_again_without_it(with_a_hint: str) -> None:
+    engine = FakeQwen(said="Ship it on Friday.", with_a_hint=with_a_hint)
 
     result = transcribe_with_hint(engine, _clip(3.3), _HINT, "en")
 
     assert result.text == "Ship it on Friday."
     assert engine.calls == [(3.3, _HINT, "en"), (3.3, None, "en")]
+
+
+def test_a_run_dropped_before_it_wrote_anything_is_not_started_again() -> None:
+    engine, so_far = QwenReadingAhead(with_a_hint=""), TextSoFar()
+    so_far.drop.value = 1
+
+    assert transcribe_with_hint(engine, _clip(3.3), _HINT, "en", so_far).text == ""
+    assert engine.calls == [(3.3, _HINT, "en")]
 
 
 def test_dictation_hands_qwen_the_list_in_the_language_set() -> None:
@@ -124,15 +142,6 @@ def test_dictation_hands_qwen_the_list_in_the_language_set() -> None:
 
 
 def test_what_is_known_of_a_recording_still_being_made_goes_to_the_engine_that_reads_along() -> None:
-    from skryb.transcription.work_ahead import TextSoFar
-
-    class QwenReadingAhead(FakeQwen):
-        def transcribe_prompted(
-            self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
-        ) -> TranscriptionResult:
-            self.known = so_far
-            return super().transcribe_prompted(audio, context, language)
-
     class PhononReadingAhead(FakePhonon):
         def transcribe(self, audio: AudioSegment, so_far: TextSoFar | None = None) -> TranscriptionResult:
             self.known = so_far

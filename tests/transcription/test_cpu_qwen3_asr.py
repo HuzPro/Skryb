@@ -49,6 +49,7 @@ class _MadeUpModel(_NativeQwen):
         self._cache: list[int] = []
         self.rows_read = 0
         self.fails = False
+        self.sureness = 1.0
 
     def _run(self, rows: np.ndarray, start: int, wanted: int) -> np.ndarray:
         if self.fails:
@@ -58,6 +59,9 @@ class _MadeUpModel(_NativeQwen):
         self.rows_read += len(rows)
         first = len(self._cache) - wanted + 1
         return np.array([self.next_token(self._cache[:first + i]) for i in range(wanted)], np.int32)
+
+    def _likely(self, token: int) -> float:
+        return self.sureness
 
     @staticmethod
     def next_token(tokens: list[int]) -> int:
@@ -87,6 +91,45 @@ def test_a_draft_changes_no_token_however_wrong_it_is(seed: int) -> None:
     drafts = [[], expected, expected[:3], a_word_off, expected[4:], [*expected, *expected], rng.integers(0, 50, 60).tolist()]
 
     assert [_MadeUpModel().decode(_rows(prompt), draft, _rows, 40, _EOS) for draft in drafts] == [expected] * len(drafts)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_nothing_is_written_only_where_the_model_is_sure_that_nobody_speaks(seed: int) -> None:
+    prompt = np.random.default_rng(seed).integers(0, 48, 30).tolist()
+    text, instead_of_the_language = _one_by_one(prompt, 40), _MadeUpModel.next_token(prompt[:-2])
+    another_language = (instead_of_the_language + 1) % 50
+
+    def written(sureness: float, nobody: int, draft: list[int]) -> list[int]:
+        model = _MadeUpModel()
+        model.sureness = sureness
+        return model.decode(_rows(prompt), draft, _rows, 40, _EOS, told=2, nobody=nobody)
+
+    for draft in ([], text, [*text[:5], 1, *text[6:]]):
+        assert written(0.999, instead_of_the_language, draft) == []
+        assert written(0.98, instead_of_the_language, draft) == text
+        assert written(0.999, another_language, draft) == text
+
+
+def test_the_same_clip_twice_is_heard_as_silence_twice_and_words_after_it_as_words() -> None:
+    model, prompt = _MadeUpModel(), [3, 1, 4, 1, 5, 9, 2, 6]
+    heard = lambda nobody: model.decode(_rows(prompt), [], _rows, 20, _EOS, told=2, nobody=nobody)
+
+    assert [heard(model.next_token(prompt[:-2])) for _ in range(2)] == [[], []]
+    assert [heard(-1) for _ in range(2)] == [_one_by_one(prompt, 20)] * 2
+
+
+@pytest.mark.parametrize(("language", "told"), [("en", 2), ("hi", 2), ("ar", 2), (None, 0)])
+def test_the_model_is_asked_whether_anybody_speaks_wherever_it_is_told_the_language(language: str | None, told: int) -> None:
+    engine, asked = CpuQwen3AsrAdapter(Path("not read"), "qwen"), []
+    pieces = {"<asr_text>": [9], " None": [7]}
+    engine._ids = lambda text: pieces.get(text) or [1] * 5 + ([8, 9] if text.endswith("<asr_text>") else [])
+    engine._embeds, engine._audio, engine._eos = _rows, lambda samples: _rows([0]), _EOS
+    engine._decoder = SimpleNamespace(decode=lambda *given: asked.append(given[-2:]) or [])
+    engine._tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
+
+    text = engine.transcribe_prompted(AudioSegment(np.zeros(16_000, np.float32), 16_000), None, language).text
+
+    assert text == "" and asked == [(told, 7)]
 
 
 class _StuckModel(_MadeUpModel):
@@ -328,6 +371,23 @@ def test_the_engine_writes_what_transformers_writes_whole_or_token_by_token(engi
     # In 8 bits a near tie can fall the other way.
     assert (whole == expected).mean() > 0.9
     assert (in_steps == whole).mean() > 0.97
+
+
+def test_the_engine_is_as_sure_of_a_token_as_transformers(engine, tiny_snapshot) -> None:
+    torch, transformers = pytest.importorskip("torch"), pytest.importorskip("transformers")
+    reference = transformers.Qwen3ASRForConditionalGeneration.from_pretrained(tiny_snapshot, dtype=torch.float32).eval()
+    embedding = widen_bf16(Safetensors(tiny_snapshot / "model.safetensors").bf16_rows("model.language_model.embed_tokens.weight"))
+    rows = embedding[np.random.default_rng(2).integers(0, 500, 40)]
+    with torch.no_grad():
+        hidden = reference.model.language_model(inputs_embeds=torch.from_numpy(rows[None])).last_hidden_state
+        expected = reference.lm_head(hidden)[0].softmax(-1).numpy()
+
+    for wanted in (1, 3, 20):
+        first = 40 - wanted
+        likeliest, *_ = engine._run(rows, 0, wanted)
+
+        assert engine._likely(int(likeliest)) == pytest.approx(expected[first, likeliest], abs=0.03)
+        assert engine._likely(int(expected[first].argmin())) < 0.01
 
 
 def test_the_engine_refuses_a_file_without_a_model_in_it(tmp_path, monkeypatch) -> None:
