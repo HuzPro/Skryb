@@ -37,6 +37,11 @@ def _change(file: Path, at: int, new: bytes) -> None:
         opened.write(new)
 
 
+def _is(file: Path, whole: bytes) -> bool:
+    """Outside the assert: on GitHub pytest would look for every difference between them, for hours."""
+    return file.read_bytes() == whole
+
+
 def _change_with_the_checksum(file: Path, at: int, new: bytes) -> None:
     header = bytearray(file.read_bytes()[:_HEADER])
     header[at:at + len(new)] = new
@@ -301,7 +306,7 @@ def test_a_model_with_a_wrong_size_in_its_file_is_packed_again(build, tmp_path: 
     run(engine)
     close(engine)
 
-    assert file.read_bytes() == whole
+    assert _is(file, whole)
 
 
 def _spoil_the_last_words(file: Path) -> None:
@@ -326,4 +331,4 @@ def test_parakeet_is_packed_again_when_what_picks_its_words_is_damaged(build, tm
     parakeet.load_model()
     parakeet.dispose()
 
-    assert parakeet._packed.read_bytes() == whole
+    assert _is(parakeet._packed, whole)

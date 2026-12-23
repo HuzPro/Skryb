@@ -107,7 +107,8 @@ def test_a_pack_that_lost_its_end_is_made_again(tmp_path, length: int) -> None:
     whole = target.read_bytes()
     target.write_bytes(whole[:length])
 
-    assert packed_once(target, _two_tensors).read_bytes() == whole
+    made_again = packed_once(target, _two_tensors).read_bytes() == whole
+    assert made_again
 
 
 @pytest.mark.parametrize("at", [8, 11, 16, 60, 64, 131_071])
@@ -116,7 +117,8 @@ def test_a_pack_with_one_wrong_byte_in_its_table_of_contents_is_made_again(tmp_p
     whole = target.read_bytes()
     target.write_bytes(whole[:at] + bytes([whole[at] ^ 0xFF]) + whole[at + 1:])
 
-    assert packed_once(target, _two_tensors).read_bytes() == whole
+    made_again = packed_once(target, _two_tensors).read_bytes() == whole
+    assert made_again
 
 
 def test_a_pack_another_version_wrote_is_made_again_and_its_room_is_free_by_then(tmp_path, monkeypatch) -> None:
