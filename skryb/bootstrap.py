@@ -1495,6 +1495,7 @@ def build_app(
         mode=lambda: preferences().duck_other_audio,
         level=lambda: preferences().duck_level,
         list_sessions=core_audio_sessions,
+        notes=local_data_dir() / "lowered-volumes.json",
     )
 
     # The GUI thread is the only thread that owns a window and a

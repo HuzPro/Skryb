@@ -1,5 +1,7 @@
+import json
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,7 +25,8 @@ class Mixer:
     """Windows' volume mixer as the ducker sees it: sessions by key, volumes
     kept as 32-bit floats the way Core Audio stores them."""
 
-    def __init__(self) -> None:
+    def __init__(self, notes: Path) -> None:
+        self.notes = notes
         self.volumes: dict[str, float] = {}
         self.pids: dict[str, int] = {}
         self.closed: set[str] = set()
@@ -39,6 +42,12 @@ class Mixer:
 
     def close(self, key: str) -> None:
         self.closed.add(key)
+
+    def plays_again(self, key: str, new_key: str) -> None:
+        """The app starts again at the volume Windows remembers for it."""
+        with self.lock:
+            self.volumes[new_key] = self.volumes.pop(key)
+            self.pids[new_key] = self.pids.pop(key) + 1
 
     def sessions(self) -> list[AudioSession]:
         with self.lock:
@@ -61,8 +70,8 @@ class Mixer:
 
 
 @pytest.fixture
-def mixer() -> Mixer:
-    mixer = Mixer()
+def mixer(tmp_path) -> Mixer:
+    mixer = Mixer(tmp_path / "Skryb" / "lowered-volumes.json")
     mixer.play("spotify", 1000, 0.8)
     mixer.play("chrome-tab-1", 1001, 1.0)
     mixer.play("chrome-tab-2", 1001, 0.33)
@@ -73,7 +82,7 @@ def mixer() -> Mixer:
 
 class TestSessionDucker:
     def test_lowering_turns_every_other_app_down_to_the_share_it_keeps(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
 
         ducker.duck(0.2)
 
@@ -83,7 +92,7 @@ class TestSessionDucker:
         assert mixer.volumes["system-sounds"] == pytest.approx(0.1, abs=1e-6)
 
     def test_our_own_sounds_are_never_lowered(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
 
         ducker.duck(0.0)
 
@@ -91,7 +100,7 @@ class TestSessionDucker:
 
     def test_restoring_puts_every_volume_back_exactly(self, mixer):
         before = dict(mixer.volumes)
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
 
         ducker.duck(0.2)
         ducker.restore()
@@ -99,7 +108,7 @@ class TestSessionDucker:
         assert mixer.volumes == before
 
     def test_a_volume_the_user_moved_while_lowered_is_left_where_they_put_it(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
         ducker.duck(0.2)
 
         mixer.user_sets("spotify", 0.45)
@@ -109,7 +118,7 @@ class TestSessionDucker:
         assert mixer.volumes["chrome-tab-1"] == pytest.approx(1.0)
 
     def test_an_app_that_starts_playing_mid_recording_is_lowered_too(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
         ducker.duck(0.0)
 
         mixer.play("teams-call", 2000, 0.9)
@@ -120,7 +129,7 @@ class TestSessionDucker:
         assert mixer.volumes["teams-call"] == pytest.approx(0.9)
 
     def test_polling_again_never_lowers_an_already_lowered_app_twice(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
         ducker.duck(0.5)
 
         for _ in range(5):
@@ -129,7 +138,7 @@ class TestSessionDucker:
         assert mixer.volumes["spotify"] == pytest.approx(0.4)
 
     def test_an_app_that_closed_meanwhile_does_not_stop_the_rest_coming_back(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
         ducker.duck(0.2)
 
         mixer.close("chrome-tab-1")
@@ -138,12 +147,12 @@ class TestSessionDucker:
         assert mixer.volumes["spotify"] == pytest.approx(0.8)
         assert mixer.volumes["system-sounds"] == pytest.approx(0.5)
 
-    def test_hundreds_of_sessions_come_back_as_they_were(self):
-        mixer = Mixer()
+    def test_hundreds_of_sessions_come_back_as_they_were(self, tmp_path):
+        mixer = Mixer(tmp_path / "lowered-volumes.json")
         for index in range(600):
             mixer.play(f"app-{index}", 3000 + index % 50, (index % 101) / 100)
         before = dict(mixer.volumes)
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
 
         ducker.duck(0.2)
         ducker.restore()
@@ -151,7 +160,7 @@ class TestSessionDucker:
         assert mixer.volumes == before
 
     def test_nothing_is_polled_once_restored(self, mixer):
-        ducker = SessionDucker(mixer.sessions, _OUR_PID)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
         ducker.duck(0.2)
         ducker.restore()
 
@@ -160,6 +169,86 @@ class TestSessionDucker:
 
         assert ducker.active is False
         assert mixer.volumes["late-app"] == pytest.approx(0.7)
+
+
+SPOTIFY = r"{0.0.0}.{speakers}|\Device\HarddiskVolume3\Spotify.exe%b{0}|1%b"
+
+
+class TestVolumesLeftLow:
+    """Windows remembers a lowered volume for the next time the app plays."""
+
+    @pytest.fixture
+    def mixer(self, tmp_path) -> Mixer:
+        mixer = Mixer(tmp_path / "Skryb" / "lowered-volumes.json")
+        mixer.play(SPOTIFY + "7001", 7001, 0.8)
+        mixer.play("Müller Player", 7002, 1.0)
+        return mixer
+
+    def test_after_a_crash_every_app_is_back_at_its_volume_when_skryb_starts(self, mixer):
+        SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).duck(0.2)
+
+        SessionDucker(mixer.sessions, _OUR_PID + 1, mixer.notes).restore()
+
+        assert mixer.volumes[SPOTIFY + "7001"] == pytest.approx(0.8)
+        assert mixer.volumes["Müller Player"] == pytest.approx(1.0)
+        assert not mixer.notes.exists()
+
+    def test_after_a_crash_a_volume_the_user_moved_since_stays_where_they_put_it(self, mixer):
+        SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).duck(0.2)
+        mixer.user_sets(SPOTIFY + "7001", 0.6)
+
+        SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).restore()
+
+        assert mixer.volumes[SPOTIFY + "7001"] == pytest.approx(0.6)
+        assert not mixer.notes.exists()
+
+    def test_an_app_closed_while_lowered_gets_its_volume_back_the_next_time_it_plays(self, mixer):
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
+        ducker.duck(0.2)
+        quiet = mixer.volumes.pop(SPOTIFY + "7001")
+        ducker.restore()
+        assert SPOTIFY + "7001" in json.loads(mixer.notes.read_text(encoding="utf-8"))
+
+        mixer.play(SPOTIFY + "9120", 9120, quiet)
+        SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).restore()
+
+        assert mixer.volumes[SPOTIFY + "9120"] == pytest.approx(0.8)
+        assert not mixer.notes.exists()
+
+    @pytest.mark.parametrize("keep", [0.0, 0.2])
+    def test_an_app_restarted_during_a_recording_is_neither_lowered_twice_nor_left_low(self, mixer, keep):
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
+        ducker.duck(keep)
+
+        mixer.plays_again(SPOTIFY + "7001", SPOTIFY + "7443")
+        ducker.duck_new_sessions()
+        assert mixer.volumes[SPOTIFY + "7443"] == pytest.approx(0.8 * keep, abs=1e-6)
+        ducker.restore()
+
+        assert mixer.volumes[SPOTIFY + "7443"] == pytest.approx(0.8)
+        assert not mixer.notes.exists()
+
+    def test_a_second_window_of_an_app_keeps_its_own_volume(self, mixer):
+        mixer.play(SPOTIFY + "7005", 7005, 0.16)
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
+
+        ducker.duck(0.2)
+        ducker.restore()
+
+        assert mixer.volumes[SPOTIFY + "7001"] == pytest.approx(0.8)
+        assert mixer.volumes[SPOTIFY + "7005"] == pytest.approx(0.16)
+
+    @pytest.mark.parametrize("text", ["", "{", "[]", '{"spotify": 3}', '{"spotify": ["a", "b"]}', "null"])
+    def test_a_damaged_file_is_ignored(self, mixer, text):
+        mixer.notes.parent.mkdir()
+        mixer.notes.write_text(text, encoding="utf-8")
+        before = dict(mixer.volumes)
+
+        ducker = SessionDucker(mixer.sessions, _OUR_PID, mixer.notes)
+        ducker.duck(0.2)
+        ducker.restore()
+
+        assert mixer.volumes == before
 
 
 def eventually(condition) -> None:
@@ -183,6 +272,7 @@ class Recording:
             mode=lambda: self.mode,
             level=lambda: self.level,
             list_sessions=self._list,
+            notes=mixer.notes,
             own_pid=_OUR_PID,
         )
 
@@ -245,6 +335,13 @@ class TestDuckingDuringARecording:
         recording.ducking.dispose()
 
         assert recording.listings == 0
+
+    def test_volumes_left_low_by_a_crash_come_back_at_start_even_with_lowering_now_off(self, mixer):
+        SessionDucker(mixer.sessions, _OUR_PID, mixer.notes).duck(0.2)
+
+        Recording(mixer, mode="off")
+
+        eventually(lambda: _restored(mixer))
 
     def test_quitting_mid_recording_puts_every_volume_back(self, mixer):
         before = dict(mixer.volumes)

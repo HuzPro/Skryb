@@ -4,14 +4,20 @@ Windows keeps a volume per app per playback device (an audio session), the
 same one its volume mixer shows. Every session but our own is turned down
 when a recording starts or resumes and restored when it pauses or ends;
 one the user moves meanwhile is theirs again and stays where they put it.
+
+Windows also remembers an app's volume for the next time it plays. What was
+lowered is therefore kept in a file until it is back up, so an app that closed
+meanwhile, or a Skryb that did, never leaves anything quiet for good.
 """
 
+import json
 import logging
 import os
 import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from skryb.core.event_bus import EventBus
@@ -22,6 +28,7 @@ from skryb.core.events import (
     StateChangedEvent,
 )
 from skryb.core.state_machine import AppState
+from skryb.meetings.query import write_atomic
 
 _logger = logging.getLogger(__name__)
 
@@ -41,17 +48,19 @@ class AudioSession:
 
 
 ListSessions = Callable[[], list[AudioSession]]
+# A lowered session's volume before, and the volume we set.
+Lowered = tuple[float, float]
 
 
 class SessionDucker:
     """Turns sessions down and back up; call it from one thread only."""
 
-    def __init__(self, list_sessions: ListSessions, own_pid: int) -> None:
+    def __init__(self, list_sessions: ListSessions, own_pid: int, notes: Path) -> None:
         self._list_sessions = list_sessions
         self._own_pid = own_pid
+        self._notes = notes
         self._keep: float | None = None
-        # Each ducked session's volume before, and the volume we set.
-        self._ducked: dict[str, tuple[float, float]] = {}
+        self._ducked: dict[str, Lowered] = _read_notes(notes)
 
     @property
     def active(self) -> bool:
@@ -64,45 +73,96 @@ class SessionDucker:
     def duck_new_sessions(self) -> None:
         if self._keep is None:
             return
-        for session in self._list_sessions():
-            if session.pid != self._own_pid and session.key not in self._ducked:
-                self._lower(session, self._keep)
+        new = [
+            session for session in self._list_sessions()
+            if session.pid != self._own_pid and session.key not in self._ducked
+        ]
+        already = dict(self._ducked)
+        for session in new:
+            self._lower(session, self._keep, already)
+        if new:
+            _write_notes(self._notes, self._ducked)
 
     def restore(self) -> None:
         self._keep = None
         if not self._ducked:
             return
         sessions = self._list_sessions()
-        ducked, self._ducked = self._ducked, {}
         for session in sessions:
-            if session.key in ducked:
-                _restore(session, *ducked[session.key])
+            _restore(session, _noted(self._ducked, session.key))
+        playing = {_app(session.key) for session in sessions}
+        self._ducked = {
+            key: lowered for key, lowered in self._ducked.items() if _app(key) not in playing
+        }
+        _write_notes(self._notes, self._ducked)
 
-    def _lower(self, session: AudioSession, keep: float) -> None:
+    def _lower(self, session: AudioSession, keep: float, already: dict[str, Lowered]) -> None:
         try:
-            self._ducked[session.key] = _turn_down(session, keep)
+            self._ducked[session.key] = _turn_down(session, keep, _noted(already, session.key))
         except Exception:  # an app that closed meanwhile must not stop the rest
             _logger.debug("Lowering an app's volume failed.", exc_info=True)
 
 
-def _turn_down(session: AudioSession, keep: float) -> tuple[float, float]:
-    before = session.volume()
+def _app(key: str) -> str:
+    """The part of a session's key that stays the same when its app starts again."""
+    return key.rpartition("|")[0] or key
+
+
+def _noted(ducked: dict[str, Lowered], key: str) -> list[Lowered]:
+    """What is known of a session: its own entry, or else those of the same app."""
+    if key in ducked:
+        return [ducked[key]]
+    return [lowered for other, lowered in ducked.items() if _app(other) == _app(key)]
+
+
+def _read_notes(notes: Path) -> dict[str, Lowered]:
+    try:
+        saved = json.loads(notes.read_text(encoding="utf-8"))
+        return {str(key): (float(before), float(lowered)) for key, (before, lowered) in saved.items()}
+    except FileNotFoundError:
+        return {}
+    except Exception:  # a damaged file must not stop Skryb from starting
+        _logger.warning("Reading which apps were lowered failed.", exc_info=True)
+        return {}
+
+
+def _write_notes(notes: Path, ducked: dict[str, Lowered]) -> None:
+    try:
+        if ducked:
+            notes.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(notes, json.dumps(ducked))
+        else:
+            notes.unlink(missing_ok=True)
+    except OSError:  # only an app that closes, or a crash, needs the file
+        _logger.warning("Noting which apps are lowered failed.", exc_info=True)
+
+
+def _turn_down(session: AudioSession, keep: float, noted: list[Lowered]) -> Lowered:
+    volume = session.volume()
+    # Already at the lowered volume: Windows kept it from last time.
+    before = next((before for before, lowered in noted if _same(volume, lowered)), volume)
     lowered = before * keep
     session.set_volume(lowered)
     return before, lowered
 
 
-def _restore(session: AudioSession, before: float, lowered: float) -> None:
+def _restore(session: AudioSession, noted: list[Lowered]) -> None:
     try:
-        _put_back(session, before, lowered)
+        _put_back(session, noted)
     except Exception:  # an app that closed meanwhile must not stop the rest
         _logger.debug("Restoring an app's volume failed.", exc_info=True)
 
 
-def _put_back(session: AudioSession, before: float, lowered: float) -> None:
+def _put_back(session: AudioSession, noted: list[Lowered]) -> None:
     # Moved by the user while lowered: their volume now, not ours to undo.
-    if abs(session.volume() - lowered) <= _SAME_VOLUME:
+    volume = session.volume() if noted else 0.0
+    before = next((before for before, lowered in noted if _same(volume, lowered)), None)
+    if before is not None:
         session.set_volume(before)
+
+
+def _same(volume: float, other: float) -> bool:
+    return abs(volume - other) <= _SAME_VOLUME
 
 
 class AudioDucking:
@@ -119,12 +179,13 @@ class AudioDucking:
         mode: Callable[[], str],
         level: Callable[[], float],
         list_sessions: ListSessions,
+        notes: Path,
         own_pid: int | None = None,
     ) -> None:
         self._mode = mode
         self._level = level
         self._ducker = SessionDucker(
-            list_sessions, os.getpid() if own_pid is None else own_pid,
+            list_sessions, os.getpid() if own_pid is None else own_pid, notes,
         )
         self._commands: queue.Queue[Callable[[], None]] = queue.Queue()
         self._worker: threading.Thread | None = None
@@ -132,6 +193,8 @@ class AudioDucking:
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
         event_bus.subscribe(RecordingPausedEvent, self._on_paused)
         event_bus.subscribe(RecordingResumedEvent, self._on_resumed)
+        if notes.exists():
+            self._send(self._ducker.restore)
 
     def dispose(self) -> None:
         """Put every app's volume back before the process goes."""
