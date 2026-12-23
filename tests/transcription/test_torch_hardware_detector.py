@@ -83,11 +83,12 @@ class TestTorchHardwareDetector:
 
         assert detector.detect().gfx_arch == "sm_120"
 
-    def test_should_detect_amd_rocm_with_gfx_arch(self):
+    @pytest.mark.parametrize("named", ["gfx1200", "gfx1200:sramecc-:xnack-"])
+    def test_should_detect_amd_rocm_with_gfx_arch(self, named):
         fake = _fake_torch(
             hip_version="6.2.0",
             device_name="AMD Radeon RX 9060 XT",
-            gfx_arch="gfx1200",
+            gfx_arch=named,
         )
         detector = TorchHardwareDetector(torch_loader=lambda: fake)
 

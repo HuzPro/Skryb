@@ -1,15 +1,17 @@
+import contextlib
 import errno
+import functools
 import logging
 import os
 import shutil
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_EXCEPTION
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol, TypeVar
 
-from skryb.core.text_file import replace_patiently
 from skryb.downloads.chunk_plan import plan_chunks
 from skryb.downloads.failure import disk_is_full
 from skryb.downloads.sidecar import (
@@ -35,6 +37,10 @@ _SIDECAR_BACKUP_SUFFIX = ".bak"
 # where it stopped. The waits restart whenever an attempt made progress, so
 # only a connection that stays dead fails the download.
 _RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0, 8.0, 16.0)
+# A minute in all, as npm gives them: some virus scanners need that long for a large file or a folder full of new ones.
+_RENAMES = 120
+_SECONDS_BETWEEN_RENAMES = 0.5
+STILL_IN_USE = "A virus scanner or another program is still using Skryb's files. Try again in a few minutes."
 
 _T = TypeVar("_T")
 
@@ -55,6 +61,28 @@ class HeadResult:
     content_length: int
     etag: str | None
     accept_ranges: str | None
+
+
+def renamed_in_time(rename: Callable[[], object], stop_if_asked: Callable[[], None]) -> bool:
+    """Try *rename* for a minute, and say whether it worked.
+
+    Windows gives nothing a new name while a program has it open, or a file in it, and a virus scanner opens every new file.
+    A folder's new name also has to be free, and an older folder stays while a file in it is in use.
+    """
+    for _ in range(_RENAMES):
+        with contextlib.suppress(PermissionError, FileExistsError):
+            rename()
+            return True
+        stop_if_asked()
+        time.sleep(_SECONDS_BETWEEN_RENAMES)
+    return False
+
+
+def _stop_if_asked(cancel_event: threading.Event, pause_event: threading.Event) -> None:
+    if pause_event.is_set():
+        raise FileDownloadError("Paused")
+    if cancel_event.is_set():
+        raise FileDownloadError("Cancelled")
 
 
 class HttpClient(Protocol):
@@ -194,7 +222,7 @@ class ChunkedFileDownloader:
                 cancel_event=cancel_event,
             )
 
-        self._finalize(plan=plan, part_path=part_path, meta_path=meta_path)
+        self._finalize(plan, part_path, meta_path, functools.partial(_stop_if_asked, cancel_event, pause_event))
 
     def _retrying(
         self, call: Callable[[], _T], url: str, cancel_event: threading.Event,
@@ -312,11 +340,7 @@ class ChunkedFileDownloader:
                     raise failure
                 raise FileDownloadError(f"Chunk download failed: {failure}") from failure
 
-        if pause_event.is_set():
-            raise FileDownloadError("Paused")
-        if cancel_event.is_set():
-            raise FileDownloadError("Cancelled")
-
+        _stop_if_asked(cancel_event, pause_event)
         return shared.sidecar
 
     def _download_one_chunk(
@@ -434,26 +458,21 @@ class ChunkedFileDownloader:
         data = self._retrying(lambda: self._http.get_full(plan.url), plan.url, cancel_event)
         part_path.write_bytes(data)
         on_progress(len(data))
-        if meta_path.exists():
-            meta_path.unlink()
 
     # ------------------------------------------------------------------
     # Finalization
     # ------------------------------------------------------------------
 
     def _finalize(
-        self, plan: FileDownloadPlan, part_path: Path, meta_path: Path
+        self, plan: FileDownloadPlan, part_path: Path, meta_path: Path, stop_if_asked: Callable[[], None],
     ) -> None:
         actual_size = part_path.stat().st_size
         if actual_size != plan.expected_size:
             raise FileDownloadError(
                 f"Downloaded size {actual_size} != expected {plan.expected_size}"
             )
-        replace_patiently(part_path, plan.target)
-        if meta_path.exists():
-            meta_path.unlink()
-        meta_backup = meta_path.with_suffix(
-            meta_path.suffix + _SIDECAR_BACKUP_SUFFIX
-        )
-        if meta_backup.exists():
-            meta_backup.unlink()
+        if not renamed_in_time(functools.partial(os.replace, part_path, plan.target), stop_if_asked):
+            raise FileDownloadError(STILL_IN_USE)
+        for record in (meta_path, meta_path.with_suffix(meta_path.suffix + _SIDECAR_BACKUP_SUFFIX)):
+            with contextlib.suppress(OSError):  # one that a virus scanner has open can stay: it counts only beside a .part
+                record.unlink()

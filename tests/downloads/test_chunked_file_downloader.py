@@ -1,3 +1,4 @@
+import math
 import os
 import stat
 import threading
@@ -675,31 +676,72 @@ class TestChunkedFileDownloaderMidStreamError:
 
         assert (tmp_path / "file.bin").read_bytes() == body
 
-    def test_a_virus_scanner_that_reads_the_finished_file_only_delays_its_name(self, tmp_path, monkeypatch):
-        size = 1000
-        body = bytes(i % 251 for i in range(size))
-        http = _FakeHttpClient(
-            head=_HeadResult(content_length=size, etag=None, accept_ranges="bytes"),
-            bodies={(start, start + 249): body[start : start + 250] for start in range(0, size, 250)},
-        )
+    @staticmethod
+    def _scanned(monkeypatch, times, meanwhile=lambda: None):
+        """The first *times* times the finished file can't get its name, as on Windows while a virus scanner reads it."""
         replace, refused = os.replace, []
 
-        def refuse_twice(source: Path, target: Path) -> None:
-            if Path(source).suffix == ".part" and len(refused) < 2:
+        def refuse_or_replace(source: Path, target: Path) -> None:
+            if Path(source).suffix == ".part" and len(refused) < times:
                 refused.append(source)
+                meanwhile()
                 raise PermissionError(13, "The process cannot access the file", str(source))
             replace(source, target)
 
-        monkeypatch.setattr(os, "replace", refuse_twice)
+        monkeypatch.setattr(os, "replace", refuse_or_replace)
+        monkeypatch.setattr(chunked_file_downloader, "_SECONDS_BETWEEN_RENAMES", 0)
 
-        ChunkedFileDownloader(http=http, n_chunks=4).download(
+    @staticmethod
+    def _download(tmp_path, *, ranges="bytes", pause_event=None):
+        size = 1000
+        body = bytes(i % 251 for i in range(size))
+        pieces = 4 if ranges else 1
+        length = size // pieces
+        http = _FakeHttpClient(
+            head=_HeadResult(content_length=size, etag=None, accept_ranges=ranges),
+            bodies={(start, start + length - 1): body[start : start + length] for start in range(0, size, length)},
+        )
+        ChunkedFileDownloader(http=http, n_chunks=pieces).download(
             plan=_make_plan(tmp_path, size),
             on_progress=lambda n: None,
             cancel_event=threading.Event(),
-            pause_event=threading.Event(),
+            pause_event=pause_event or threading.Event(),
         )
+        return (tmp_path / "file.bin").read_bytes() == body
 
-        assert len(refused) == 2 and (tmp_path / "file.bin").read_bytes() == body
+    def test_a_virus_scanner_that_reads_the_finished_file_only_delays_its_name(self, tmp_path, monkeypatch):
+        self._scanned(monkeypatch, times=100)
+
+        assert self._download(tmp_path)
+        assert [path.name for path in tmp_path.iterdir()] == ["file.bin"]
+
+    def test_a_finished_file_that_stays_in_use_ends_the_download_with_a_sentence_and_nothing_is_fetched_twice(self, tmp_path, monkeypatch):
+        with monkeypatch.context() as patched, pytest.raises(FileDownloadError, match="virus scanner or another program is still using"):
+            self._scanned(patched, times=math.inf)
+            self._download(tmp_path)
+        monkeypatch.setattr(_FakeHttpClient, "stream_range", lambda *_args: pytest.fail("it was fetched again"))
+
+        assert self._download(tmp_path)
+
+    def test_a_download_that_waits_for_a_virus_scanner_can_be_paused(self, tmp_path, monkeypatch):
+        paused = threading.Event()
+        self._scanned(monkeypatch, times=math.inf, meanwhile=paused.set)
+
+        with pytest.raises(FileDownloadError, match="Paused"):
+            self._download(tmp_path, pause_event=paused)
+
+    @pytest.mark.parametrize("ranges", ["bytes", None])
+    def test_a_finished_file_isnt_given_up_because_the_record_of_its_pieces_cant_be_deleted(self, tmp_path, monkeypatch, ranges):
+        delete = Path.unlink
+
+        def refuse_or_delete(path: Path, missing_ok: bool = False) -> None:
+            if ".part.meta" in path.name:
+                raise PermissionError(13, "The process cannot access the file", str(path))
+            delete(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", refuse_or_delete)
+
+        assert self._download(tmp_path, ranges=ranges)
 
     def test_a_longer_leftover_without_its_resume_record_is_thrown_away(self, tmp_path):
         size = 1000

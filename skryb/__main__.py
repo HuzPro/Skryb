@@ -359,7 +359,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
         migrate_engine_field,
         migrate_removed_models,
     )
-    from skryb.transcription.pytorch_files import use_downloaded_pytorch
+    from skryb.transcription.pytorch_files import pytorch_is_needed, use_downloaded_pytorch
 
     config = JsonConfigAdapter(paths.config_path)
     old_settings = _load_settings(config, paths)
@@ -368,8 +368,8 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     migrate_removed_models(config, lambda: _best_model_left(config, paths.models_dir))
     migrate_engine_field(config)
     hardware = _hardware_without_pytorch(config)
-    # Before the registry, which leaves out what needs PyTorch where there is none.
-    use_downloaded_pytorch(paths.models_dir, hardware)
+    # Before the registry, which leaves out what needs PyTorch where there is none. One that nothing needs goes later.
+    use_downloaded_pytorch(paths.models_dir, hardware, lambda: pytorch_is_needed(config, paths.models_dir))
     registry = build_engine_registry()
     forget_missing_engine(config, registry)
     return _Startup(

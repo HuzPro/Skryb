@@ -11,12 +11,15 @@ import functools
 import importlib
 import json
 import sys
+from collections.abc import Callable
 from importlib.machinery import PathFinder
 from pathlib import Path
 
+from skryb.core.config import ConfigurationStore
 from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.hf_model_manager import delete_whole
+from skryb.transcription.model_info import ALL_MODELS
 from skryb.transcription.torch_hardware_detector import pytorch_runs_on, skrybs_pytorch_runs_on
 
 FILES = Path(__file__).with_name("pytorch_files.json")
@@ -49,8 +52,20 @@ def can_run_pytorch(hardware: HardwareProfile | None) -> bool:
     return hardware is not None and (pytorch_runs_on(hardware) or (_FOR_THIS_PYTHON and skrybs_pytorch_runs_on(hardware)))
 
 
-def use_downloaded_pytorch(models_dir: Path, hardware: HardwareProfile | None) -> None:
-    """Have this process import the downloaded PyTorch, when there is one for this card.
+def pytorch_is_needed(config: ConfigurationStore, models_dir: Path) -> bool:
+    """Whether something on this PC runs on PyTorch: a model that is here, or Parakeet Ultra while it writes along."""
+    from skryb.meetings.models import ROMAN_URDU
+
+    return config.get("transcription.mode") == "streaming" or any(
+        info.needs_pytorch and (models_dir / f"models--{info.repo_id.replace('/', '--')}").exists()
+        for info in (*ALL_MODELS.values(), ROMAN_URDU)
+    )
+
+
+def use_downloaded_pytorch(
+    models_dir: Path, hardware: HardwareProfile | None, needed: Callable[[], bool] = lambda: True,
+) -> None:
+    """Have this process import the downloaded PyTorch, when there is one for this card and the installed one can't use it.
 
     What Skryb was installed with goes before it, as a later version can bring a newer copy of a library in there. Only a
     PyTorch that was installed for another card has to give way.
@@ -58,7 +73,7 @@ def use_downloaded_pytorch(models_dir: Path, hardware: HardwareProfile | None) -
     if hardware is None:
         return
     folder = _folder(models_dir, hardware)
-    if (folder / _LANDMARK).is_file() and str(folder) not in sys.path:
+    if (folder / _LANDMARK).is_file() and str(folder) not in sys.path and not pytorch_runs_on(hardware) and needed():
         installed_for_another_card = PathFinder.find_spec("torch") is not None
         sys.path.insert(0 if installed_for_another_card else len(sys.path), str(folder))
         importlib.invalidate_caches()
@@ -68,9 +83,14 @@ def use_downloaded_pytorch(models_dir: Path, hardware: HardwareProfile | None) -
 
 
 def delete_unneeded_pytorch(models_dir: Path, hardware: HardwareProfile | None, needed: bool) -> None:
-    """Delete the downloaded PyTorch once no model here runs on it, and the other maker's after a change of card."""
+    """Delete the downloaded PyTorch once nothing here runs on it, and the other maker's after a change of card.
+
+    One that this process imports from stays until the next start.
+    """
     everything = models_dir / "pytorch"
-    if not needed:
+    in_use = hardware is not None and str(_folder(models_dir, hardware)) in sys.path
+    installed_one_will_do = hardware is not None and pytorch_runs_on(hardware)
+    if not in_use and (not needed or installed_one_will_do):
         delete_whole(everything, models_dir)
     elif hardware is not None and hardware.kind != "cpu":  # a card that is out for now gets its own one back
         for kind in ("amd_rocm", "nvidia_cuda"):

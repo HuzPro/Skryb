@@ -69,6 +69,16 @@ def test_the_program_and_the_model_arrive_as_one_download(tmp_path: Path) -> Non
     assert not list(tmp_path.rglob("*.zip"))
 
 
+def test_the_program_of_an_earlier_skryb_goes_as_soon_as_this_ones_is_here(tmp_path: Path) -> None:
+    older = tmp_path / "llama.cpp" / "llama-b12144-rocm"
+    older.mkdir(parents=True)
+    (older / "llama-server.exe").write_bytes(b"MZ")
+
+    _run(install.InstallJob(tmp_path, SMALL, Downloader()))
+
+    assert [build.name for build in older.parent.iterdir()] == [SMALL.runtime_name]
+
+
 @pytest.mark.parametrize("cancelled_at", [ARCHIVE.file_name, SMALL.model.file_name])
 def test_cancelling_it_leaves_neither_half_a_model_nor_the_program_that_needs_one(tmp_path: Path, cancelled_at: str) -> None:
     job = install.InstallJob(tmp_path, SMALL, Downloader(cancelled_at))

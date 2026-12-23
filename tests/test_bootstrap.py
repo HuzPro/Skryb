@@ -744,6 +744,7 @@ class TestLicenceGateAtStartupLoad:
             lambda model_info, paths: engine,
         )
         monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: True)
         config = FakeConfig(
             {"transcription.model_size": "nemotron-speech-streaming-en-0.6b"},
         )
@@ -1200,6 +1201,19 @@ class TestTextWhileYouTalkOnACardThatCannot:
             )
 
 
+    def test_on_a_card_that_came_after_skryb_was_installed_it_says_which_model_brings_what_is_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(bootstrap, "_build_streaming_engine_for", lambda *_args: pytest.fail("it loaded"))
+        monkeypatch.setattr(bootstrap, "can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: False)
+        card = HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89")
+
+        with pytest.raises(ConfigurationError, match="Download Nemotron Streaming on the Model page"):
+            _load_streaming_engine(
+                FakeConfig({"transcription.model_size": "parakeet-ultra"}), SimpleNamespace(models_dir=tmp_path),
+                FakeHardwareDetector(card), _ALLOW_ALL_LICENCES, MagicMock(spec=SessionDiagnostics),
+            )
+
+
 class TestThePytorchAModelBroughtAlong:
     @pytest.mark.parametrize(("mode", "model", "kept"), [
         ("batch", "nvidia--nemotron-speech-streaming-en-0.6b", True),
@@ -1207,7 +1221,8 @@ class TestThePytorchAModelBroughtAlong:
         ("batch", "moondream--parakeet-ultra", False),
         ("streaming", "moondream--parakeet-ultra", True),  # which runs on it while it writes along
     ])
-    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, tmp_path, mode, model, kept):
+    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, monkeypatch, tmp_path, mode, model, kept):
+        monkeypatch.setattr("skryb.transcription.pytorch_files.pytorch_runs_on", lambda _hardware: False)  # the installed one
         pytorch = tmp_path / "pytorch" / "amd_rocm"
         pytorch.mkdir(parents=True)
         (tmp_path / f"models--{model}").mkdir()

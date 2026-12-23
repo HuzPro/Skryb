@@ -171,6 +171,21 @@ class TestStreamingHardwareGate:
         assert service.supports_streaming_hardware() is False
 
 
+    @pytest.mark.parametrize(("installed_one_runs", "offered"), [(True, {_PARAKEET, _NEMOTRON}), (False, {_NEMOTRON})])
+    def test_on_a_card_that_came_after_skryb_was_installed_only_the_model_that_brings_what_is_missing_is_offered(
+        self, monkeypatch, installed_one_runs, offered,
+    ):
+        monkeypatch.setattr("skryb.settings.service.can_run_pytorch", lambda _hardware: True)
+        monkeypatch.setattr("skryb.settings.service.pytorch_runs_on", lambda _hardware: installed_one_runs)
+        service, *_ = _build_service(
+            models=ALL_MODELS, registry=build_engine_registry(), hardware=_gpu("nvidia_cuda"),
+            config_overrides={"transcription.mode": "streaming"},
+        )
+
+        assert {view.name for view in service.list_models()} == offered
+        assert service.model_supports_streaming(_PARAKEET) is installed_one_runs
+
+
 class TestQwen3RunsOnEveryComputer:
     """The native engine's kernels are compiled for the RX 9060 and 9070 and live in qasr.dll; other GPUs run Qwen3-ASR on
     its transformers engine, and a computer without a GPU on OpenVINO first."""
