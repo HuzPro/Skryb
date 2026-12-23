@@ -1535,6 +1535,7 @@ def build_app(
     SilenceWatchdog(
         event_bus,
         level=lambda: recorder.current_rms,
+        blocks=lambda: recorder.blocks,
         device_name=lambda: microphones.label(recorder.device_name),
         enabled=lambda: preferences().warn_when_silent,
     )

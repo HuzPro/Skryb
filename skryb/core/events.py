@@ -52,6 +52,11 @@ class MicrophoneLateEvent(DomainEvent):
 
 
 @dataclass(frozen=True)
+class MicrophoneStoppedEvent(DomainEvent):
+    """The recording microphone sends nothing any more, not even silence."""
+
+
+@dataclass(frozen=True)
 class MicrophoneFailedEvent(DomainEvent):
     """A recording ended because of the microphone; ``message`` tells the user why."""
 

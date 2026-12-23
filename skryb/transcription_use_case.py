@@ -12,6 +12,7 @@ from skryb.core.events import (
     ErrorOccurredEvent,
     MicrophoneFailedEvent,
     MicrophoneLateEvent,
+    MicrophoneStoppedEvent,
     NoLastDictationEvent,
     RecordingCancelledEvent,
     RecordingCapWarningEvent,
@@ -185,6 +186,7 @@ class RecordAndTranscribeUseCase:
         self._on_transcription_starting = on_transcription_starting
         self._is_silent = is_silent
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
+        event_bus.subscribe(MicrophoneStoppedEvent, self._on_microphone_stopped)
 
     def on_hotkey_activated(self) -> None:
         self._dispatcher.dispatch(self._handle_activate)
@@ -705,6 +707,19 @@ class RecordAndTranscribeUseCase:
                     max_duration_seconds=self._cap_seconds,
                 )
             )
+            self._end_capture()
+
+    def _on_microphone_stopped(self, _event: MicrophoneStoppedEvent) -> None:
+        self._dispatcher.dispatch(self._end_with_what_was_heard)
+
+    def _end_with_what_was_heard(self) -> None:
+        with self._action_lock:
+            if self._state_machine.state != AppState.RECORDING:
+                return
+            _logger.warning("The microphone sends no more sound; ending the recording.")
+            self._event_bus.publish(MicrophoneFailedEvent(
+                message="The microphone stopped working, so the recording ended there.",
+            ))
             self._end_capture()
 
     def _stop_and_transcribe(self) -> None:

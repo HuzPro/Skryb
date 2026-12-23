@@ -88,6 +88,8 @@ class SoundDeviceAdapter(AudioRecorder):
         self._heard = threading.Event()
         self._lock = threading.Lock()
         self.current_rms = 0.0
+        # Every block the driver ever handed over, silent and paused ones too.
+        self.blocks = 0
         # What the last recording opened; SYSTEM_DEFAULT for Windows' default.
         self.device_name = SYSTEM_DEFAULT
 
@@ -177,6 +179,9 @@ class SoundDeviceAdapter(AudioRecorder):
                 return None
             # stop() waits about 40 ms for the block being filled, and then never hands it over.
             self._stream.abort()
+            if not self._stream.stopped:
+                # An unplugged microphone can refuse abort(), and close() then leaves it open for good.
+                self._stream.stop()
             self._stream.close()
             self._stream = None
             self._is_recording = False
@@ -220,6 +225,7 @@ class SoundDeviceAdapter(AudioRecorder):
         time_info: object,
         status: sd.CallbackFlags,
     ) -> None:
+        self.blocks += 1
         self._heard.set()
         # sounddevice delivers (frames, channels); for our mono stream that
         # is (frames, 1). Flatten to a 1-D (frames,) mono buffer so every
