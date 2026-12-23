@@ -8,8 +8,12 @@ from skryb.transcription.cached_hardware_detector import (
     _HIP_DEVICE_KEY,
     _HIP_RUNTIME_KEY,
 )
+from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME
 from skryb.transcription.driver_hardware_detector import _OURS
+from skryb.transcription.model_info import ALL_MODELS
+from skryb.transcription.native_cohere_adapter import _FILES
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
+from skryb.transcription.native_qwen3_asr_adapter import packed_model_path
 
 _NATIVE = Path(__file__).resolve().parents[2] / "native"
 _RUNS_THE_CODE_OF = {"sm_87": "sm_86", "sm_121": "sm_120"}  # NVIDIA: code for 8.6 runs on every later 8.x
@@ -35,6 +39,24 @@ def test_the_launcher_starts_loading_the_model_on_the_same_chips_as_the_app() ->
     chips = _read("host/skryb_host.c").split("NATIVE_CHIPS[] = {")[1].split("};")[0]
 
     assert tuple(re.findall(r'"(\w+)"', chips)) == NATIVE_GPU_ARCHS
+
+
+def test_the_launcher_loads_the_very_file_early_that_the_app_loads() -> None:
+    """At the commit the app downloads. A model that runs on one of these engines and isn't in the list would come up later."""
+    table = _read("host/skryb_host.c").split("EARLY_MODELS[] = {")[1].split("\n};")[0]
+    early = {
+        model: (engine, repo.replace("--", "/"), revision, packed.replace("\\\\", "/"))
+        for model, engine, repo, revision, packed in re.findall(
+            r'{"([^"]+)", "([^"]+)",\s+L"models--([^"\\]+)\\\\snapshots\\\\(\w+)\\\\([^"]+)"', table,
+        )
+    }
+    files = {"native_qwen3_asr": packed_model_path(Path()).as_posix(), "native_cohere": f"{PACK_DIRECTORY_NAME}/{_FILES[8]}"}
+
+    assert len(early) == table.count("{")
+    assert all(packed == files[engine] for engine, _, _, packed in early.values())
+    for name, info in ALL_MODELS.items():
+        for engine in files.keys() & set(info.compatible_engines):
+            assert early[name] == (engine, info.repo_id, info.revision, files[engine])
 
 
 def test_the_launcher_loads_the_model_early_only_on_a_card_that_its_own_version_of_the_app_has_tried() -> None:

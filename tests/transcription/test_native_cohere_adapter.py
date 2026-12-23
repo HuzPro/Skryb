@@ -1,5 +1,6 @@
 """Cohere Transcribe 2.0 on the graphics card, over a made-up card: its model writes one word for every second it hears."""
 
+import ctypes
 import json
 import logging
 from pathlib import Path
@@ -9,6 +10,7 @@ import numpy as np
 import pytest
 
 from skryb.core.exceptions import GpuEngineError, ModelReloadError, TranscriptionError
+from skryb.core.host_bridge import PreloadedQasr
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import cohere_adapter, native_cohere_adapter
 from skryb.transcription.native_cohere_adapter import NativeCohereAdapter
@@ -227,6 +229,38 @@ def test_a_model_that_can_not_come_back_after_a_rest_says_so_and_is_tried_again(
         adapter.transcribe(_speech(1))
 
     assert adapter.transcribe(_speech(1)).text == "1"
+
+
+def test_the_model_skryb_exe_began_to_load_is_used_once_and_loads_as_ever_after_a_rest(
+    tmp_path: Path, card: _Card, packed: list[int], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    early = {tmp_path / ".native-cpu" / "cohere.bin": PreloadedQasr(dll_handle=111, engine_handle=222, load_ms=420.0)}
+    monkeypatch.setattr(native_cohere_adapter, "take_preloaded_qasr", lambda file: early.pop(file, None))
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name, handle: card.lib if handle == 111 else None)
+
+    adapter = _loaded(tmp_path)
+
+    assert (adapter.transcribe(_speech(2)).text, adapter.load_seconds, card.opened) == ("1 2", 0.42, [])
+    adapter.rest()
+    assert (adapter.transcribe(_speech(3)).text, card.closed, len(card.opened)) == ("1 2 3", [222], 1)
+
+
+def test_packing_a_new_download_does_not_count_as_loading(tmp_path: Path, card: _Card, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It takes half a minute, once. Counted, the model would keep its graphics memory until the next start."""
+    now = [0.0]
+    monkeypatch.setattr(native_cohere_adapter, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+
+    def pack(_snapshot: Path, out: object, bits: int) -> None:
+        now[0] += 30
+        out.tensor("vocab", np.frombuffer(json.dumps(_PIECES).encode(), np.uint8))
+
+    monkeypatch.setattr(cohere_adapter, "pack", pack)
+
+    adapter = _loaded(tmp_path)
+
+    assert adapter.load_seconds == 0
+    adapter.rest()
+    assert adapter.is_resting()
 
 
 def test_on_nvidia_it_looks_for_the_nvidia_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

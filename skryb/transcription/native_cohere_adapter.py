@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from skryb.core.exceptions import GpuEngineError
+from skryb.core.host_bridge import take_preloaded_qasr
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.cohere_adapter import CohereAdapter, CohereEngine
 from skryb.transcription.native_engine_dll import SHIPPED_DLL, cuda_dll_name, native_engine_dll
@@ -29,13 +30,22 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
         self._cuda, self._bits = cuda, bits
 
     def load_model(self) -> None:
-        started_at = time.perf_counter()
         if self._cuda:
             _logger.warning("Running the experimental NVIDIA build of the native engine: %s", self._dll_path.name)
-        self._open_packed(_FILES[self._bits], partial(_open, _open_library(self._dll_path)), self._bits)
+        self._open_packed(_FILES[self._bits], partial(self._open, _open_library(self._dll_path)), self._bits)
         self._handle = self._engine.handle
-        self.load_seconds = time.perf_counter() - started_at
         _logger.info("[load_model native cohere] complete in %.2fs", self.load_seconds)
+
+    def _open(self, lib: ctypes.CDLL, packed: Path) -> CohereEngine:
+        """The model from *packed*. Skryb.exe may have begun to load it before Python was up."""
+        started_at = time.perf_counter()
+        early = take_preloaded_qasr(packed)
+        if early is not None:
+            lib = ctypes.CDLL("", handle=early.dll_handle)
+        lib.ct_error.restype, lib.ct_error.argtypes = ctypes.c_char_p, [ctypes.c_void_p]
+        engine = CohereEngine(lib, _loaded(lib, packed) if early is None else early.engine_handle, packed)
+        self.load_seconds = time.perf_counter() - started_at if early is None else early.load_ms / 1000
+        return engine
 
     def transcribe(self, audio: AudioSegment, so_far: TextSoFar | None = None, clean: bool = False) -> TranscriptionResult:
         self._come_back()
@@ -45,15 +55,13 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
         CohereAdapter.dispose(self)
 
 
-def _open(lib: ctypes.CDLL, packed: Path) -> CohereEngine:
+def _loaded(lib: ctypes.CDLL, packed: Path) -> int:
     lib.ct_open.restype = ctypes.c_void_p
     lib.ct_open.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
-    lib.ct_error.restype = ctypes.c_char_p
-    lib.ct_error.argtypes = [ctypes.c_void_p]
     error = ctypes.create_string_buffer(_ERROR_BUFFER_BYTES)
     handle = lib.ct_open(str(packed).encode(), error, _ERROR_BUFFER_BYTES)
     if handle:
-        return CohereEngine(lib, handle, packed)
+        return handle
     why = error.value.decode(errors="replace")
     if why.startswith("damaged"):
         raise ValueError(why)  # so it is packed again
