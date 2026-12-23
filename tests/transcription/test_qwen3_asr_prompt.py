@@ -267,5 +267,5 @@ def test_finished_pieces_are_read_again_once_a_louder_moment_turns_the_whole_rec
 
     adapter.transcribe_prompted(AudioSegment(_speech(70).data * np.float32(0.5), 16000), None, "en", so_far)
 
-    assert len(pieces) == 3
+    assert len(pieces) == 3 + 2  # and what is heard across the two cuts
     assert lib.seconds == pieces * 2

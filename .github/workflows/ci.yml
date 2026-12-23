@@ -193,7 +193,7 @@ jobs:
       # So that calls into them are checked too.
       - run: pip install -q numpy requests pillow pytest huggingface_hub
       # Pyright exits with 1 whatever it finds; the next step decides what counts.
-      - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release > pyright.json || true
+      - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release scripts > pyright.json || true
       - run: python scripts/check_calls.py pyright.json
 
   # The settings window (Tauri), rebuilt only when its sources or the Rust compiler

@@ -439,7 +439,7 @@ class TestPerMarkPunctuation:
 
         result = adapter.transcribe(AudioSegment(data=samples, sample_rate=16000))
 
-        assert len(calls) == 2
+        assert len(calls) == 2 + 1  # and what is heard across the cut
         assert result.text == "Part 1. Part 2."
 
 
