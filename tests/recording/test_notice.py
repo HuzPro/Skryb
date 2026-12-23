@@ -326,6 +326,46 @@ def test_a_second_notice_replaces_the_first(setup) -> None:
     assert len(setup.window.shown) == 2
 
 
+def test_a_notice_made_while_the_pc_is_locked_comes_up_once_it_is_unlocked(setup) -> None:
+    setup.notice.hold_back(True)
+    setup.notice.show(
+        "No text box here, so it's on your clipboard.",
+        [("Open history", setup.action("history"))], warning=True,
+    )
+    setup.root.run(60.0)
+    assert setup.window.shown == []
+
+    setup.notice.hold_back(False)
+    setup.root.run(9.0)
+    setup.window.click(setup.button(0))
+
+    assert setup.pressed == ["history"]
+    assert len(setup.window.shown) == 1
+
+
+def test_an_offer_made_while_the_pc_is_locked_never_replaces_the_news_about_a_dictation(setup) -> None:
+    setup.notice.hold_back(True)
+    setup.notice.show("Skryb 0.41.0 is ready to install.", [("Restart and update", setup.action("early"))])
+    setup.notice.show("Skryb couldn't turn that into text.", [("Try again", setup.action("retry"))], warning=True)
+    setup.notice.show("Skryb 0.41.1 is ready to install.", [("Restart and update", setup.action("late"))])
+
+    setup.notice.hold_back(False)
+
+    assert setup.notice.message == "Skryb couldn't turn that into text."
+
+
+def test_a_notice_that_waited_for_the_unlock_does_not_come_up_a_second_time(setup) -> None:
+    setup.notice.hold_back(True)
+    setup.notice.show("No text box here, so it's on your clipboard.", warning=True)
+    setup.notice.hold_back(False)
+    setup.window.click(setup.close())
+
+    setup.notice.hold_back(True)
+    setup.notice.hold_back(False)
+
+    assert not setup.notice.visible
+
+
 def test_at_most_three_buttons_are_offered(setup) -> None:
     setup.notice.show("Choose", [(f"Option {n}", setup.action(str(n))) for n in range(5)])
 

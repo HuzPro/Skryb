@@ -16,6 +16,8 @@ from skryb.core.events import (
     RecordingResumedEvent,
     RecordingStartedEvent,
     RecordingStoppedEvent,
+    SessionChange,
+    SessionChangedEvent,
     TranscriptionCompletedEvent,
     TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
@@ -1110,6 +1112,52 @@ class TestCancel:
 
         assert state_machine.state == AppState.IDLE
         assert errors and "device gone" in errors[0].error
+
+
+class TestLockingThePcOrPuttingItToSleep:
+    @pytest.mark.parametrize("left", [SessionChange.LOCKED, SessionChange.ASLEEP])
+    @pytest.mark.parametrize("paused", [False, True])
+    def test_a_recording_ends_there_and_what_was_said_is_delivered(self, left, paused) -> None:
+        use_case, recorder, engine, output, event_bus, state_machine = _build_use_case()
+        recorder.stop_recording.return_value = _make_audio()
+        engine.transcribe.return_value = _make_result("Könnt ihr das bis Freitag prüfen?")
+        use_case.on_hotkey_activated()
+        if paused:
+            use_case.on_pause_toggled()
+
+        event_bus.publish(SessionChangedEvent(change=left))
+
+        output.output.assert_called_once_with("Könnt ihr das bis Freitag prüfen?")
+        assert state_machine.state == AppState.IDLE
+
+    @pytest.mark.parametrize("left", [SessionChange.LOCKED, SessionChange.ASLEEP])
+    def test_a_shortcut_pressed_while_the_model_loads_starts_no_recording_behind_the_lock_screen(self, left) -> None:
+        use_case, _, _, _, event_bus, state_machine = _build_use_case(initial_state=AppState.LOADING)
+        use_case.on_hotkey_activated()
+
+        event_bus.publish(SessionChangedEvent(change=left))
+        state_machine.transition_to(AppState.IDLE)
+
+        assert state_machine.state == AppState.IDLE
+
+    @pytest.mark.parametrize("back", [SessionChange.UNLOCKED, SessionChange.AWAKE])
+    def test_a_recording_started_as_soon_as_the_pc_is_back_runs_on(self, back) -> None:
+        use_case, _, _, _, event_bus, state_machine = _build_use_case()
+        use_case.on_hotkey_activated()
+
+        event_bus.publish(SessionChangedEvent(change=back))
+
+        assert state_machine.state == AppState.RECORDING
+
+    def test_nothing_starts_when_nothing_was_being_recorded(self) -> None:
+        _, recorder, _, output, event_bus, state_machine = _build_use_case()
+
+        for change in SessionChange:
+            event_bus.publish(SessionChangedEvent(change=change))
+
+        recorder.start_recording.assert_not_called()
+        output.output.assert_not_called()
+        assert state_machine.state == AppState.IDLE
 
 
 class TestTranscriptionEstimate:

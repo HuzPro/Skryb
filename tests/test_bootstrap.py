@@ -32,7 +32,7 @@ from skryb.bootstrap import (
     migrate_output_mode,
 )
 from skryb.core.event_bus import SimpleEventBus
-from skryb.core.events import EngineLoadFailedEvent, StateChangedEvent
+from skryb.core.events import EngineLoadFailedEvent, SessionChange, SessionChangedEvent, StateChangedEvent
 from skryb.core.exceptions import (
     EngineDependencyMissingError,
     EngineWarmupError,
@@ -1451,6 +1451,16 @@ class TestStartupWiring:
         assert actions.paste_last is use_case.paste_last
         assert actions.copy_last is use_case.copy_last
         assert actions.dictate_activate is use_case.on_hotkey_activated
+
+    def test_notices_wait_until_the_pc_is_unlocked_even_if_it_sleeps_and_wakes_up_locked(self):
+        notice = MagicMock()
+
+        for change in (SessionChange.LOCKED, SessionChange.ASLEEP, SessionChange.AWAKE):
+            bootstrap._hold_notices_while_locked(notice, SessionChangedEvent(change=change))
+        assert notice.hold_back.call_args_list == [call(True)]
+
+        bootstrap._hold_notices_while_locked(notice, SessionChangedEvent(change=SessionChange.UNLOCKED))
+        assert notice.hold_back.call_args_list == [call(True), call(False)]
 
 class TestAppAwareOutputChain:
     @pytest.fixture(autouse=True)

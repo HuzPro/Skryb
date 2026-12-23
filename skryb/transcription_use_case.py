@@ -22,6 +22,8 @@ from skryb.core.events import (
     RecordingStartedEvent,
     RecordingStoppedEvent,
     RetryStartedEvent,
+    SessionChange,
+    SessionChangedEvent,
     StateChangedEvent,
     TranscriptionCompletedEvent,
     TranscriptionEmptyEvent,
@@ -194,6 +196,7 @@ class RecordAndTranscribeUseCase:
         self._is_silent = is_silent
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
         event_bus.subscribe(MicrophoneStoppedEvent, self._on_microphone_stopped)
+        event_bus.subscribe(SessionChangedEvent, self._on_session_changed)
 
     def on_hotkey_activated(self) -> None:
         self._dispatcher.dispatch(self._handle_activate)
@@ -478,6 +481,16 @@ class RecordAndTranscribeUseCase:
             self._queued_activation = False
         _logger.info("Engine ready - firing queued hotkey.")
         self._dispatcher.dispatch(self._handle_activate)
+
+    def _on_session_changed(self, event: SessionChangedEvent) -> None:
+        if event.change in (SessionChange.LOCKED, SessionChange.ASLEEP):
+            self._dispatcher.dispatch(self._end_unattended_recording)
+
+    def _end_unattended_recording(self) -> None:
+        with self._action_lock:
+            # A press still waiting for the model would start one behind the lock screen.
+            self._queued_activation = False
+        self._handle_deactivate()
 
     def _handle_deactivate(self) -> None:
         with self._action_lock:

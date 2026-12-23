@@ -26,6 +26,7 @@ from skryb.core.events import (
     DeliveryFailedEvent,
     EngineLoadFailedEvent,
     MicrophoneMissingEvent,
+    SessionChange,
     SessionChangedEvent,
     StateChangedEvent,
     TextPastedEvent,
@@ -585,6 +586,12 @@ def _ignore_fired(_rules: object) -> None:
 
 def _foreground_process() -> str:
     return foreground_window().process
+
+
+def _hold_notices_while_locked(notice: Notice, event: SessionChangedEvent) -> None:
+    # Waking up tells nothing: the PC can still be locked.
+    if event.change in (SessionChange.LOCKED, SessionChange.UNLOCKED):
+        notice.hold_back(event.change is SessionChange.LOCKED)
 
 
 def _start_once_idle(
@@ -1851,6 +1858,7 @@ def build_app(
         pill_showing=lambda: overlay is not None and overlay.mode is not PillMode.CLOSED,
         skin=functools.partial(load_pill_skin, config),
     )
+    event_bus.subscribe(SessionChangedEvent, functools.partial(_hold_notices_while_locked, notice))
     RecoveryNotices(
         event_bus,
         notice,

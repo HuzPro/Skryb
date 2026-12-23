@@ -105,7 +105,8 @@ class Notice:
     changing its stacking, so the pill, shown after it, stays in front. A
     new notice replaces the one showing. Each fades away on its own: after
     ten seconds, or four once tucked, held for as long as it is pointed at.
-    Each one is drawn in the pill's ``skin`` of the moment it opens.
+    Each one is drawn in the pill's ``skin`` of the moment it opens. While
+    the PC is locked nobody would see one, so it waits for the unlock.
     """
 
     def __init__(
@@ -148,6 +149,8 @@ class Notice:
         self._pixels: dict[int | None, numpy.ndarray] = {}
         self._pushed: tuple[int | None, int, tuple[int, int] | None] | None = None
         self._pushed_behind: numpy.ndarray | None = None
+        self._held_back = False
+        self._waiting: Callable[[], None] | None = None
 
     @property
     def visible(self) -> bool:
@@ -175,6 +178,12 @@ class Notice:
         on_gone: Callable[[], None] = _nothing,
     ) -> None:
         """Show ``message`` for ``extra_seconds`` longer than usual; ``on_gone`` runs once it's away, however that went."""
+        if self._held_back:
+            if warning or self._waiting is None:
+                self._waiting = functools.partial(
+                    self.show, message, buttons, warning=warning, extra_seconds=extra_seconds, on_gone=on_gone,
+                )
+            return
         self.hide()
         self._on_gone = on_gone
         actions = list(buttons)[:_MAX_BUTTONS]
@@ -207,6 +216,13 @@ class Notice:
         window.show_at(self._x, y)
         self._draw()
         self._tick_after = self._root.after(_FRAME_MS, self._tick)
+
+    def hold_back(self, held_back: bool) -> None:
+        """Until this is called with False, new notices wait. Then one comes up, a warning rather than an offer."""
+        self._held_back = held_back
+        waiting, self._waiting = self._waiting, None
+        if waiting is not None:
+            waiting()
 
     def hide(self) -> None:
         """Put the notice away at once."""
