@@ -305,6 +305,11 @@ class TestTheWayDownFromAFailedEngine:
 
     _SELF_CHECK = GpuEngineError("Parakeet didn't start on your graphics card. GPU self-check failed: gemm 600x64x64 off by 0.31")
 
+    @pytest.fixture(autouse=True)
+    def _there_is_no_pytorch_to_download(self, monkeypatch):
+        """Else it depends on the Python the tests run on what is offered."""
+        monkeypatch.setattr("skryb.transcription.pytorch_files.FOR_THIS_PYTHON", False)
+
     @staticmethod
     def _engine(device: str, failing_with: Exception | None = None) -> FakeTranscriptionEngine:
         engine = FakeTranscriptionEngine()
