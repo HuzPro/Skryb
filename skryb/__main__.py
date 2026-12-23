@@ -176,7 +176,9 @@ def main() -> None:
 
         _logger.exception("Startup failed")
         _show_error(traceback.format_exc())
-        raise SystemExit(1)
+        from skryb.tray.app import _exit_now
+
+        _exit_now(1)
     finally:
         if mutex is not None:
             mutex.release()

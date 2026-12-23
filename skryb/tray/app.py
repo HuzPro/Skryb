@@ -44,12 +44,13 @@ _STATE_LABELS = {
 _QUIT_CLEANUP_TIMEOUT_SECONDS = 3.0
 
 
-def _exit_now() -> None:
+def _exit_now(code: int = 0) -> None:
     """End this process without running its libraries' shutdown code.
 
     ``os._exit`` still runs every loaded DLL's detach code. With ROCm GPU
-    work in flight, such as a model still loading, that code spins forever,
-    so the copy never exits and keeps the one-copy lock.
+    work nobody has waited for, such as a model that is loading or was only
+    just loaded, that code spins forever, so the copy never exits and keeps
+    the one-copy lock.
     """
     import ctypes
     import ctypes.wintypes as wintypes
@@ -58,8 +59,8 @@ def _exit_now() -> None:
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0)
-    os._exit(0)
+    kernel32.TerminateProcess(kernel32.GetCurrentProcess(), code)
+    os._exit(code)
 
 
 class TrayIcon(Protocol):
