@@ -625,18 +625,40 @@ class TestWindowProcedureNeverRunsAppCode:
             action()
         assert calls == ["settings", "history", "copy last", "mic Mic Été", "mic ", "quit"]
 
-    def test_a_double_click_on_the_icon_opens_settings_on_the_next_gui_drain(
-        self, monkeypatch,
+    # What Windows sends for the left button: 0x0201 down, 0x0202 up, 0x0203 the second press of a double click.
+    @pytest.mark.parametrize(("clicks", "mouse_messages"), [
+        ("one click", [0x0201, 0x0202]),
+        ("a double click", [0x0201, 0x0202, 0x0203, 0x0202]),
+        ("a double click let go of elsewhere", [0x0201, 0x0202, 0x0203]),
+        ("a click whose press never arrived", [0x0202]),
+    ])
+    def test_a_click_or_a_double_click_on_the_icon_opens_skryb_once_on_the_next_gui_drain(
+        self, monkeypatch, clicks, mouse_messages,
     ):
         calls: list[str] = []
         dispatcher = RecordingDispatcher()
         monkeypatch.setattr(mod, "_user32", MagicMock())
+        backend = self._backend(calls, dispatcher)
 
-        self._backend(calls, dispatcher)._window_proc(0, mod._WM_APP_TRAY, 1, 0x0203)
+        for opened in (1, 2):
+            for mouse_message in mouse_messages:
+                backend._window_proc(0, mod._WM_APP_TRAY, 1, mouse_message)
 
-        assert calls == []
-        dispatcher.actions[0]()
-        assert calls == ["settings"]
+            assert calls == ["settings"] * (opened - 1), clicks
+            for action in dispatcher.actions:
+                action()
+            dispatcher.actions.clear()
+            assert calls == ["settings"] * opened, clicks
+
+    def test_moving_over_the_icon_or_only_pressing_it_opens_nothing(self, monkeypatch):
+        dispatcher = RecordingDispatcher()
+        monkeypatch.setattr(mod, "_user32", MagicMock())
+        backend = self._backend([], dispatcher)
+
+        for mouse_message in (0x0200, 0x0200, 0x0201, 0x0200):
+            backend._window_proc(0, mod._WM_APP_TRAY, 1, mouse_message)
+
+        assert dispatcher.actions == []
 
     def test_odd_and_failing_messages_never_raise_into_windows(
         self, monkeypatch, app_caplog,

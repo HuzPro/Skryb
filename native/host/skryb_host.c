@@ -645,7 +645,7 @@ static LRESULT CALLBACK early_tray_wndproc(HWND hwnd, UINT msg, WPARAM wparam, L
             }
             return 0;
         }
-        if (mouse == WM_LBUTTONDBLCLK) {
+        if (mouse == WM_LBUTTONUP) {
             InterlockedExchange(&g_early_open_settings, 1);
             return 0;
         }

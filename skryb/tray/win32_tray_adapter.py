@@ -45,6 +45,8 @@ _NIIF_INFO = 0x1
 _WM_APP_TRAY = 0x0400 + 1  # WM_APP + 1: our tray callback message
 _WM_RBUTTONUP = 0x0205
 _WM_CONTEXTMENU = 0x007B
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
 _WM_LBUTTONDBLCLK = 0x0203
 _WM_DEVICECHANGE = 0x0219
 _DBT_DEVNODES_CHANGED = 0x0007
@@ -391,6 +393,7 @@ class Win32TrayBackend:
     """
 
     _failure_logged = False
+    _second_click = False
     _on_session_change: Callable[[SessionChange], None] | None = None
     # No update item until the release updater offers one.
     _update_offer: Callable[[], str] | None = None
@@ -557,7 +560,15 @@ class Win32TrayBackend:
     def _handle_tray_event(self, mouse_message: int) -> None:
         if mouse_message in (_WM_RBUTTONUP, _WM_CONTEXTMENU):
             self._show_context_menu()
-        elif mouse_message == _WM_LBUTTONDBLCLK and self._on_settings_clicked:
+        elif mouse_message in (_WM_LBUTTONDOWN, _WM_LBUTTONDBLCLK):
+            self._second_click = mouse_message == _WM_LBUTTONDBLCLK
+        elif mouse_message == _WM_LBUTTONUP:
+            self._handle_click()
+
+    def _handle_click(self) -> None:
+        """Open Skryb, at once; a double click lets go twice, and its second time does nothing."""
+        second, self._second_click = self._second_click, False
+        if self._on_settings_clicked is not None and not second:
             self._dispatcher.dispatch(self._on_settings_clicked)
 
     def _show_context_menu(self) -> None:
