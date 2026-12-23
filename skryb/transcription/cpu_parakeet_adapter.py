@@ -8,6 +8,7 @@ import ctypes
 import logging
 import time
 from collections.abc import Iterator, Sequence
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ import numpy as np
 
 from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, PackWriter, fetch, packed_once, read_pack
+from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, PackWriter, fetch, load_packed, read_pack
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.native_engine_dll import native_cpu_dll, native_tdt_dll
 from skryb.transcription.native_tdt_decoder import NativeTdtDecoder
@@ -54,10 +55,8 @@ class CpuParakeetAdapter(TranscriptionEngine):
     def load_model(self) -> None:
         started_at = time.monotonic()
         dll = processor_engine("npk")
-        self._packed = packed_once(self._snapshot / PACK_DIRECTORY_NAME / "parakeet.bin", self._pack)
-        tensors, self._pieces = decoding_half(read_pack(self._packed))
-        self._decoder = NativeTdtDecoder(native_tdt_dll(), tensors)
-        self._encoder = _Encoder(dll, self._packed)
+        self._packed = self._snapshot / PACK_DIRECTORY_NAME / "parakeet.bin"
+        self._decoder, self._pieces, self._encoder = load_packed(self._packed, self._pack, partial(_open, dll))
         _logger.info("[load_model parakeet cpu] %s in %.2fs", self._encoder.build, time.monotonic() - started_at)
 
     def _pack(self, out: PackWriter) -> None:
@@ -114,6 +113,11 @@ class CpuParakeetAdapter(TranscriptionEngine):
         encoder, self._encoder, self._decoder = self._encoder, None, None
         if encoder is not None:
             encoder.close()
+
+
+def _open(dll: Path, packed: Path) -> "tuple[NativeTdtDecoder, list[str], _Encoder]":
+    tensors, pieces = decoding_half(read_pack(packed))
+    return NativeTdtDecoder(native_tdt_dll(), tensors), pieces, _Encoder(dll, packed)
 
 
 class _Encoder:

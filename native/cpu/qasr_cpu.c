@@ -247,26 +247,28 @@ EXPORT Qd* q_open(const wchar_t* path, int threads) {
     Qd* q = (Qd*)calloc(1, sizeof(Qd));
     Pool* p = &q->p;
     if (!q) return NULL;
-    uint64_t bytes = 0;
-    const int* c = map_weights(p, path) ? (const int*)find(p, "config", &bytes) : NULL;
-    if (!c || bytes < 11 * sizeof *c) return q_close(q), NULL;
+    if (!map_weights(p, path)) return q_close(q), NULL;
+    static const int most[] = {MOST_LAYERS, 2048, 16, 16, 6144, 1 << 24, MOST_LAYERS, 2048, 32, 6144, 1 << 24}; /* the buffers' rows fit the 1.7B model */
+    const int* c = (const int*)need(p, "config", sizeof most);
+    for (int i = 0; i < 11 && !p->incomplete; i++) p->incomplete = c[i] < 1 || c[i] > most[i];
+    if (p->incomplete || c[3] > c[2] || c[7] % (c[8] * 64) || c[7] > c[8] * HDIM) return q_close(q), damaged();
     q->layers = c[0], q->hidden = c[1], q->theads = c[2], q->kv = c[3], q->ff = c[4], q->vocab = c[5];
     q->alayers = c[6], q->width = c[7], q->heads = c[8], q->middle = c[9], q->theta = (float)c[10], q->eps = 1e-6f, q->window = WIN;
-    /* The buffers' rows fit the 1.7B model. */
-    if (q->layers < 1 || q->alayers < 1 || q->theads < 1 || q->kv < 1 || q->heads < 1 || q->hidden > 2048 || q->ff > 6144 || q->theads > 16 ||
-        q->kv > q->theads || q->width > 2048 || q->width > q->heads * HDIM || q->middle > 6144)
-        return q_close(q), NULL;
     q->T = (Text*)calloc(q->layers, sizeof(Text)), q->A = (Encoder*)calloc(q->alayers, sizeof(Encoder));
     if (!q->T || !q->A) return q_close(q), NULL;
     for (int i = 0; i < q->layers; i++)
-        q->T[i] = (Text){layer_f32(p, 'T', i, "n1"), layer_f32(p, 'T', i, "n2"), layer_f32(p, 'T', i, "qn"), layer_f32(p, 'T', i, "kn"),
-                         layer_glin(p, 'T', i, "qkv"), layer_glin(p, 'T', i, "out"), layer_glin(p, 'T', i, "gu"), layer_glin(p, 'T', i, "down")};
+        q->T[i] = (Text){layer_f32(p, 'T', i, "n1", q->hidden), layer_f32(p, 'T', i, "n2", q->hidden), layer_f32(p, 'T', i, "qn", HDIM), layer_f32(p, 'T', i, "kn", HDIM),
+                         layer_glin(p, 'T', i, "qkv", (q->theads + 2 * q->kv) * HDIM, q->hidden), layer_glin(p, 'T', i, "out", q->hidden, q->theads * HDIM),
+                         layer_glin(p, 'T', i, "gu", 2 * q->ff, q->hidden), layer_glin(p, 'T', i, "down", q->hidden, q->ff)};
     for (int i = 0; i < q->alayers; i++)
-        q->A[i] = encoder_layer(p, i);
-    q->head = glin(p, "head"), q->conv2 = glin(p, "conv2"), q->conv3 = glin(p, "conv3"), q->conv_out = glin(p, "conv_out"), q->proj1 = glin(p, "proj1"), q->proj2 = glin(p, "proj2");
-    q->norm = tensor(p, -1, "norm"), q->c1w = tensor(p, -1, "conv1.w"), q->c1b = tensor(p, -1, "conv1.b"), q->sin13 = tensor(p, -1, "sin13");
-    q->post = (Norm){tensor(p, -1, "post.w"), tensor(p, -1, "post.b")};
-    if (p->incomplete || !groups_add_up(&q->T[0].qkv)) return q_close(q), NULL;
+        q->A[i] = encoder_layer(q, i);
+    q->head = glin(p, "head", q->vocab, q->hidden), q->conv2 = glin(p, "conv2", CH, 9 * CHP), q->conv3 = glin(p, "conv3", CH, 9 * CHP);
+    q->conv_out = glin(p, "conv_out", q->width, 16 * CHP), q->proj1 = glin(p, "proj1", q->width, q->width), q->proj2 = glin(p, "proj2", q->hidden, q->width);
+    q->norm = tensor(p, -1, "norm", q->hidden), q->c1w = tensor(p, -1, "conv1.w", 9 * CH), q->c1b = tensor(p, -1, "conv1.b", CH);
+    q->sin13 = tensor(p, -1, "sin13", (size_t)PER_CHUNK * q->width);
+    q->post = (Norm){tensor(p, -1, "post.w", q->width), tensor(p, -1, "post.b", q->width)};
+    if (p->incomplete) return q_close(q), damaged();
+    if (!groups_add_up(&q->T[0].qkv)) return q_close(q), NULL;
     start_threads(p, threads);
     return q;
 }

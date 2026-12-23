@@ -106,7 +106,7 @@ struct Pool {
     HANDLE file, map, fetching, workers[MAXT];
     const uint8_t* base;
     uint64_t size;
-    int incomplete; /* the file lacks something the engine needs */
+    int incomplete; /* the file lacks something the engine needs, or has less or more of it than the engine reads */
     int threads;
     volatile LONG generation, left, next, stop, held[MAXT]; /* held: the chunk a thread will do after its current one, or -1 */
     Fn fn;
@@ -149,16 +149,23 @@ static const void* find(const Pool* p, const char* name, uint64_t* size) {
     }
     return NULL;
 }
-/* The same for one the engine can't do without. */
-static const void* need(Pool* p, const char* name, uint64_t* size) {
-    const void* at = find(p, name, size);
-    if (!at) p->incomplete = 1;
+/* The same for one the engine can't do without, and reads this many bytes of. */
+static const void* need(Pool* p, const char* name, uint64_t bytes) {
+    uint64_t there = 0;
+    const void* at = find(p, name, &there);
+    if (!at || there != bytes) p->incomplete = 1;
     return at;
 }
-static const float* tensor(Pool* p, int layer, const char* name) {
+static const void* may_have(Pool* p, const char* name, uint64_t bytes) { return find(p, name, NULL) ? need(p, name, bytes) : NULL; }
+/* What an engine makes of a damaged file, once it has closed it. Raised as alloc's is: Skryb then packs the model again. */
+static void* damaged(void) {
+    RaiseException(ERROR_FILE_CORRUPT, 0, 0, NULL);
+    return NULL;
+}
+static const float* tensor(Pool* p, int layer, const char* name, size_t floats) {
     char full[64];
     if (layer < 0) snprintf(full, 64, "%s", name); else snprintf(full, 64, "L%d.%s", layer, name);
-    return (const float*)need(p, full, NULL);
+    return (const float*)need(p, full, floats * 4);
 }
 
 /* ---- threads --------------------------------------------------------------------------------------------- */
@@ -284,6 +291,7 @@ static void lnorm(const Norm* n, int d, const float* x, float* y) {
 #define STEPS (GROUP / 4)
 #define SHIFT 7 /* the zero point is 1 << SHIFT */
 #define MOST_PER_HEAD 128
+#define MOST_LAYERS 99
 
 #if W == 16
 #define widen16(p) _mm512_cvtepi16_epi32(_mm256_loadu_si256((const __m256i*)(p)))
@@ -457,26 +465,26 @@ static void to_groups(void* engine, const float* src, size_t stride, int ins, in
     run(&q->p, rows_chunk, ROW_CHUNKS(n), G_ROWS);
 }
 
-static GLin glin(Pool* p, const char* pre) {
+/* The packer pads both to whole blocks and groups. */
+static GLin glin(Pool* p, const char* pre, int outputs, int inputs) {
     char full[64];
-    uint64_t s = 0, bytes = 0;
-    GLin l;
-    snprintf(full, 64, "%s.q", pre), l.q = (const int8_t*)need(p, full, &bytes);
-    snprintf(full, 64, "%s.z", pre), l.z = (const int16_t*)need(p, full, NULL);
-    snprintf(full, 64, "%s.s", pre), l.s = (const float*)need(p, full, &s);
-    snprintf(full, 64, "%s.b", pre), l.b = (const float*)find(p, full, NULL);
-    l.blocks = (int)(s / 256), l.groups = l.blocks ? (int)(bytes / l.blocks / 256 / STEPS) : 0;
+    GLin l = {.blocks = (outputs + 63) / 64, .groups = (inputs + GROUP - 1) / GROUP};
+    const uint64_t rows = (uint64_t)l.blocks * 64, sums = rows * l.groups;
+    snprintf(full, 64, "%s.q", pre), l.q = (const int8_t*)need(p, full, sums * GROUP);
+    snprintf(full, 64, "%s.z", pre), l.z = (const int16_t*)need(p, full, sums * 2);
+    snprintf(full, 64, "%s.s", pre), l.s = (const float*)need(p, full, rows * 4);
+    snprintf(full, 64, "%s.b", pre), l.b = (const float*)may_have(p, full, rows * 4);
     return l;
 }
-static GLin layer_glin(Pool* p, char kind, int i, const char* name) {
+static GLin layer_glin(Pool* p, char kind, int i, const char* name, int outputs, int inputs) {
     char full[48];
     snprintf(full, 48, "%c%d.%s", kind, i, name);
-    return glin(p, full);
+    return glin(p, full, outputs, inputs);
 }
-static const float* layer_f32(Pool* p, char kind, int i, const char* name) {
+static const float* layer_f32(Pool* p, char kind, int i, const char* name, size_t floats) {
     char full[48];
     snprintf(full, 48, "%c%d.%s", kind, i, name);
-    return (const float*)need(p, full, NULL);
+    return (const float*)need(p, full, floats * 4);
 }
 /* As adds_up, for a product with a scale per group. */
 static int groups_add_up(const GLin* l) {
@@ -606,9 +614,12 @@ static void encode(void* engine, const Encoder* layers, int count, int n, size_t
         ggemm(q, &l->fc2, n, q->x, xs, G_ADD, G_LAYERS);
     }
 }
-static Encoder encoder_layer(Pool* p, int i) {
-    return (Encoder){{layer_f32(p, 'A', i, "n1.w"), layer_f32(p, 'A', i, "n1.b")}, {layer_f32(p, 'A', i, "n2.w"), layer_f32(p, 'A', i, "n2.b")},
-                     layer_glin(p, 'A', i, "qkv"), layer_glin(p, 'A', i, "out"), layer_glin(p, 'A', i, "fc1"), layer_glin(p, 'A', i, "fc2")};
+static Encoder encoder_layer(void* engine, int i) {
+    Groups* q = (Groups*)engine;
+    Pool* p = &q->p;
+    const int w = q->width, m = q->middle;
+    return (Encoder){{layer_f32(p, 'A', i, "n1.w", w), layer_f32(p, 'A', i, "n1.b", w)}, {layer_f32(p, 'A', i, "n2.w", w), layer_f32(p, 'A', i, "n2.b", w)},
+                     layer_glin(p, 'A', i, "qkv", 3 * w, w), layer_glin(p, 'A', i, "out", w, w), layer_glin(p, 'A', i, "fc1", m, w), layer_glin(p, 'A', i, "fc2", w, m)};
 }
 static void close_groups(Groups* q) {
     float* f[] = {q->x, q->h, q->g, q->gs, q->EK, q->EV, (float*)q->X};
