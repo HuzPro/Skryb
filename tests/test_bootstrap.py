@@ -542,7 +542,7 @@ class TestLicenceGateAtStartupLoad:
         from skryb.transcription import license_policy
         from skryb.transcription.model_info import ALL_MODELS
 
-        monkeypatch.setitem(ALL_MODELS, self._GATED, replace(ALL_MODELS["parakeet-ultra"], name=self._GATED, license_id="example-nc"))
+        monkeypatch.setitem(ALL_MODELS, self._GATED, replace(ALL_MODELS["parakeet-ultra"], name=self._GATED, label="Gated Example", license_id="example-nc"))
         monkeypatch.setattr(license_policy, "_license_bytes", lambda _license_id: b"Example licence")
 
     def _gated_config(self) -> FakeConfig:
@@ -553,7 +553,7 @@ class TestLicenceGateAtStartupLoad:
     ) -> None:
         paths = SimpleNamespace(models_dir=tmp_path)
 
-        with pytest.raises(LicenseNotAcceptedError, match=self._GATED):
+        with pytest.raises(LicenseNotAcceptedError, match="Gated Example"):
             _load_streaming_engine(
                 self._gated_config(), paths, _HARDWARE,
                 LicensePolicy(FakeConfig()), _DIAGNOSTICS,
@@ -602,7 +602,7 @@ class TestLicenceGateAtStartupLoad:
         )
 
         assert len(received) == 1
-        assert "You need to accept the licence for gated-example" in received[0].error
+        assert "You need to accept the licence for Gated Example" in received[0].error
         assert state_machine.state == AppState.IDLE
         use_case.set_engine.assert_not_called()
 

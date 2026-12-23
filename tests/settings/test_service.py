@@ -607,7 +607,7 @@ class TestLicenceConsent:
     def _a_gated_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from skryb.transcription import license_policy
 
-        gated = replace(ALL_MODELS[_PARAKEET], name=self._GATED, license_id="example-nc", license_url="https://example.com/LICENSE.md")
+        gated = replace(ALL_MODELS[_PARAKEET], name=self._GATED, label="Gated Example", license_id="example-nc", license_url="https://example.com/LICENSE.md")
         monkeypatch.setitem(ALL_MODELS, self._GATED, gated)
         monkeypatch.setattr(license_policy, "_license_bytes", lambda _license_id: b"# Example Licence\n\nResearch only.\n")
 
@@ -653,7 +653,7 @@ class TestLicenceConsent:
     def test_should_refuse_a_hot_swap_onto_an_unaccepted_gated_model(self):
         service = self._gated_service(FakeConfig())
 
-        with pytest.raises(LicenseNotAcceptedError, match=self._GATED):
+        with pytest.raises(LicenseNotAcceptedError, match="Gated Example"):
             service.trigger_engine_swap()
 
     def test_should_allow_a_hot_swap_once_the_licence_is_accepted(self):
