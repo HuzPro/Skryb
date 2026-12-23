@@ -425,6 +425,32 @@ def text_in(box: int) -> str:
     return text.value.replace("\r\n", "\n")
 
 
+class _Focus(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND), ("focus", wintypes.HWND), ("capture", wintypes.HWND),
+        ("menu", wintypes.HWND), ("moved", wintypes.HWND), ("caret", wintypes.HWND), ("caret_at", wintypes.RECT),
+    ]
+
+
+def choose_in_windows_file_dialog(file: Path) -> None:
+    """Type its name and look at what is there before Enter: while the dialog comes up, it can lose the first letters."""
+
+    def typed() -> bool:
+        front, kind = _Focus(ctypes.sizeof(_Focus)), ctypes.create_unicode_buffer(100)
+        user32.GetGUIThreadInfo(0, ctypes.byref(front))
+        user32.GetClassNameW(wintypes.HWND(front.focus), kind, 100)
+        if kind.value != "Edit":
+            return False
+        user32.SendMessageW(front.focus, 0x000C, 0, ctypes.create_unicode_buffer(""))  # WM_SETTEXT
+        type_text(str(file))
+        time.sleep(0.3)
+        return text_in(front.focus) == str(file)
+
+    until(lambda: windows("#32770"), 10, "Windows' file dialog")
+    until(typed, 20, "The name of the file in Windows' dialog")
+    press(ENTER)
+
+
 def text_that_lands(box: int, seconds: float = 30) -> str:
     """What comes into the box, and whatever still follows within a moment."""
     until(lambda: text_in(box), seconds, "a text in Notepad")
