@@ -270,9 +270,10 @@ export function MicrophonePage() {
             >
               <RefreshCw />
             </Button>
+            {/* Wide enough for a long name. In two narrow columns the title and the button keep the 12rem they need. */}
             <Select
               label="Microphone"
-              className="w-64"
+              className="w-[26rem] @min-[960px]:max-w-[calc(50cqw-12rem)]"
               align="end"
               value={chosen}
               options={microphoneOptions(microphones, chosen)}
