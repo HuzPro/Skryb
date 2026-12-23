@@ -81,7 +81,7 @@ TRIES = {
     "untested": (None, 4.2, None, 0.71, None),
 }
 USB_MICROPHONE = {"name": "USB Microphone (Røde NT-USB Mi", "label": "USB Microphone (Røde NT-USB Mini)",
-                  "connected": True, "is_default": False}
+                  "connected": True, "is_default": False, "bluetooth": False}
 HOT_PLUG_AFTER_SECONDS = 45.0
 
 MEETINGS_FOLDER = "D:\\Meetings"
@@ -647,9 +647,9 @@ class Core:
         self.microphone_blocked = False
         self.hardware = {"probe_pending": True, "streaming_supported": False, "kind": "", "device_name": ""}
         self.microphones = [
-            {"name": "Microphone (Blue Yeti)", "label": "Microphone (Blue Yeti)", "connected": True, "is_default": True},
-            {"name": "Headset Microphone (Jabra Evol", "label": "Headset Microphone (Jabra Evolve2 65)", "connected": True, "is_default": False},
-            {"name": "Microphone Array (Realtek(R) A", "label": "Microphone Array (Realtek(R) Audio)", "connected": True, "is_default": False},
+            {"name": "Microphone (Blue Yeti)", "label": "Microphone (Blue Yeti)", "connected": True, "is_default": True, "bluetooth": False},
+            {"name": "Headset Microphone (Jabra Evol", "label": "Headset Microphone (Jabra Evolve2 65)", "connected": True, "is_default": False, "bluetooth": True},
+            {"name": "Microphone Array (Realtek(R) A", "label": "Microphone Array (Realtek(R) Audio)", "connected": True, "is_default": False, "bluetooth": False},
         ]
         self.dictionary = {
             "options": {

@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import math
 import sys
@@ -17,6 +18,7 @@ from skryb.recording.input_devices import (
     full_names,
     input_device_index,
     input_device_names,
+    is_bluetooth,
     loudness,
     microphones_changed,
     preferred_microphone,
@@ -151,6 +153,25 @@ class FakeWinmm:
         return 0
 
 
+class FakeRegistry:
+    """``winreg`` with these keys, each with the one value read here or None without it."""
+
+    HKEY_LOCAL_MACHINE = "HKLM"
+
+    def __init__(self, keys: dict[str, str | None]) -> None:
+        self._keys = keys
+
+    def OpenKey(self, _root, path):
+        if path not in self._keys:
+            raise FileNotFoundError(path)
+        return contextlib.nullcontext(path)
+
+    def QueryValueEx(self, key, name):
+        if self._keys[key] is None or name != "{a45c254e-df1c-4efd-8020-67d146a850e0},24":
+            raise FileNotFoundError(name)
+        return self._keys[key], 1
+
+
 def _as_portaudio_lists(names: list[str], default: int) -> SimpleNamespace:
     """sounddevice with these microphones, after the entry PortAudio puts first, and other devices after."""
     devices = [_device("Microsoft Soundmapper - Input")] if names else []
@@ -228,6 +249,21 @@ class TestNoticingThatWindowsChanged:
         monkeypatch.setattr(input_devices, "_windows_inputs", lambda: (1, winmm.names))
 
         assert windows_endpoint(name) == f"{{0.0.1.00000000}}.{{{number}}}"
+
+    @pytest.mark.parametrize(("connected_through", "expected"), [
+        ("BTHHFENUM", True), ("BTHENUM", True), ("BTHLEENUM", True), ("USB", False), ("HDAUDIO", False), ("ROOT", False), (None, False),
+    ])
+    def test_a_microphone_is_on_bluetooth_when_windows_connects_it_that_way(self, monkeypatch, connected_through, expected):
+        registry = FakeRegistry({
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{1}\Properties": connected_through,
+        })
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setitem(sys.modules, "winreg", registry)
+        monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=FakeWinmm(1, ["Webcam", "Kopfhörer (Büro ✓)"])), raising=False)
+        monkeypatch.setattr(input_devices, "_windows_inputs", _windows_inputs)
+
+        assert is_bluetooth("Kopfhörer (Büro ✓)") is is_bluetooth(SYSTEM_DEFAULT) is expected
+        assert is_bluetooth("Webcam") is is_bluetooth("Unplugged since") is False
 
     def test_a_microphone_whose_name_windows_cuts_at_a_space_is_recognised_everywhere(self, monkeypatch):
         laptop = "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)"

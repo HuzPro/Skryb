@@ -20,6 +20,7 @@ const DUCK_CHOICES = [
 ];
 const METER_BARS = 12;
 const NO_SIGNAL_AFTER_MS = 2000;
+const OVER_BLUETOOTH = "Skryb gets more words wrong over Bluetooth. The microphone in your PC, or one on a cable, works better.";
 
 export function useMicrophones(): { microphones: Microphone[]; rescan: () => Promise<void> } {
   const client = useQueryClient();
@@ -140,7 +141,7 @@ function microphoneChoices(microphones: Microphone[], chosen: string): MicChoice
     ...microphones.map((microphone) => ({
       name: microphone.name,
       label: microphone.label,
-      note: microphone.connected ? "" : "Not connected.",
+      note: !microphone.connected ? "Not connected." : microphone.bluetooth ? OVER_BLUETOOTH : "",
     })),
   ];
   if (chosen && !microphones.some((microphone) => microphone.name === chosen)) {
@@ -158,6 +159,12 @@ export function microphoneOptions(microphones: Microphone[], chosen: string): Op
     ...microphones.map((microphone) => ({ value: microphone.name, label: microphone.connected ? microphone.label : unplugged(microphone.label) })),
     ...(chosen && !microphones.some((microphone) => microphone.name === chosen) ? [{ value: chosen, label: unplugged(chosen) }] : []),
   ];
+}
+
+/** What to know about the microphone in use: nothing, unless it is on Bluetooth. */
+export function microphoneNote(microphones: Microphone[], chosen: string): string {
+  const used = microphones.find((microphone) => (chosen ? microphone.name === chosen : microphone.is_default));
+  return used?.bluetooth ? OVER_BLUETOOTH : "";
 }
 
 /** One card per microphone, for first-run setup; the Microphone page has them in a dropdown. */
@@ -262,7 +269,7 @@ export function MicrophonePage() {
       <TwoColumnGrid>
       <Section title="Microphone">
         <Rows>
-          <Row title="Microphone" error={scanError}>
+          <Row title="Microphone" note={microphoneNote(microphones, chosen)} error={scanError}>
             {/* The dropdown keeps the right edge every other control on the page ends at; the button sits before it. */}
             <Button
               variant="ghost"

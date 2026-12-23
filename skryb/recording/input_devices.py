@@ -42,6 +42,8 @@ _WAVE_MAPPER = ctypes.c_void_p(0xFFFFFFFF)
 _DRVM_MAPPER_PREFERRED_GET = 0x2015
 _DRV_QUERYFUNCTIONINSTANCEID = 0x0811
 _DRV_QUERYFUNCTIONINSTANCEIDSIZE = 0x0812
+_WINDOWS_MICROPHONES = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
+_CONNECTED_THROUGH = "{a45c254e-df1c-4efd-8020-67d146a850e0},24"  # PKEY_Device_EnumeratorName
 
 # Returns ``sd.query_devices()`` and the default host API's index.
 DeviceQuery = Callable[[], tuple[Sequence[dict[str, Any]], int]]
@@ -162,6 +164,20 @@ def windows_endpoint(name: str) -> str:
     endpoint = ctypes.create_unicode_buffer(size.value // ctypes.sizeof(ctypes.c_wchar))
     winmm.waveInMessage(number, _DRV_QUERYFUNCTIONINSTANCEID, endpoint, size)
     return endpoint.value
+
+
+def is_bluetooth(name: str) -> bool:
+    """Whether the microphone called ``name`` is on Bluetooth, which carries its sound the way a phone call does."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        endpoint = windows_endpoint(name).rpartition(".")[2]
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{_WINDOWS_MICROPHONES}\{endpoint}\Properties") as properties:
+            return str(winreg.QueryValueEx(properties, _CONNECTED_THROUGH)[0]).startswith("BTH")
+    except (OSError, ValueError):  # only a hint on screen is at stake
+        return False
 
 
 def windows_has_no_microphone() -> bool:

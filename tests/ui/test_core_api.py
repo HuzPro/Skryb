@@ -758,8 +758,17 @@ def test_the_microphone_list_says_which_one_windows_uses_right_now(rig: Rig, mon
         assert [microphone["is_default"] for microphone in listed] == [default == 0, default == 1, False]
 
 
+def test_the_microphone_list_says_which_ones_are_on_bluetooth(rig: Rig, monkeypatch) -> None:
+    rig.config.set("audio.input_device", "Headset (unplugged) ✓")
+    monkeypatch.setattr("skryb.ui.api_handlers.is_bluetooth", lambda name: name.startswith("Headset"))
+
+    listed = rig.call("GET", "/api/microphones")[1]
+
+    assert [microphone["bluetooth"] for microphone in listed] == [False, True, False]
+
+
 def _microphone(name: str, label: str, *, connected: bool) -> dict[str, Any]:
-    return {"name": name, "label": label, "connected": connected, "is_default": False}
+    return {"name": name, "label": label, "connected": connected, "is_default": False, "bluetooth": False}
 
 
 def test_the_volume_slider_plays_the_tone_it_asks_for_at_its_unsaved_volume(rig: Rig) -> None:

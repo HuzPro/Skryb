@@ -7,7 +7,7 @@ import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, past
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, partName, rolled } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
-import { microphoneOptions, nextCue } from "./microphone";
+import { microphoneNote, microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys } from "./shortcuts";
@@ -29,8 +29,8 @@ describe("the volume slider's preview", () => {
 });
 
 describe("the microphone dropdown", () => {
-  const mic = (name: string, extra: Partial<{ label: string; connected: boolean; is_default: boolean }> = {}) => ({
-    name, label: name, connected: true, is_default: false, ...extra,
+  const mic = (name: string, extra: Partial<{ label: string; connected: boolean; is_default: boolean; bluetooth: boolean }> = {}) => ({
+    name, label: name, connected: true, is_default: false, bluetooth: false, ...extra,
   });
 
   it("lists Windows' default first, naming the microphone Windows is set to", () => {
@@ -48,6 +48,13 @@ describe("the microphone dropdown", () => {
     const options = microphoneOptions([mic("Mikrofon – Büro 🎙", { connected: false }), mic("Desk mic")], "Old webcam");
     expect(options.map((option) => option.label)).toEqual(["Windows default", "Mikrofon – Büro 🎙 (not connected)", "Desk mic", "Old webcam (not connected)"]);
     expect(options.at(-1)!.value).toBe("Old webcam");
+  });
+
+  it("warns about Bluetooth only while the microphone in use, or Windows' default, is on it", () => {
+    const microphones = [mic("Desk mic"), mic("Headset (WH-1000XM5)", { is_default: true, bluetooth: true }), mic("Mikrofon – Büro 🎙", { connected: false })];
+    expect(["", "Headset (WH-1000XM5)"].map((chosen) => microphoneNote(microphones, chosen))).toEqual(Array(2).fill(expect.stringContaining("Bluetooth")));
+    expect(["Desk mic", "Mikrofon – Büro 🎙", "Old webcam"].map((chosen) => microphoneNote(microphones, chosen))).toEqual(["", "", ""]);
+    expect(microphoneNote([], "")).toBe("");
   });
 
   it("shows a long name by its label and picks it by its name, and lists the chosen one once", () => {
@@ -688,7 +695,7 @@ describe("first-run setup", () => {
   });
 
   it("names the chosen microphone by its full label, and one Windows no longer lists by its name", () => {
-    const microphones = [{ name: "Headset (Jabra Evolve2 65 Mon", label: "Headset (Jabra Evolve2 65 Mono)", connected: true, is_default: false }];
+    const microphones = [{ name: "Headset (Jabra Evolve2 65 Mon", label: "Headset (Jabra Evolve2 65 Mono)", connected: true, is_default: false, bluetooth: false }];
     expect(microphoneName(microphones, "")).toBe("Windows default");
     expect(microphoneName(microphones, "Headset (Jabra Evolve2 65 Mon")).toBe("Headset (Jabra Evolve2 65 Mono)");
     expect(microphoneName(microphones, "Mikrofon – Büro 🎙")).toBe("Mikrofon – Büro 🎙");

@@ -179,6 +179,7 @@ export interface Microphone {
   label: string;
   connected: boolean;
   is_default: boolean;
+  bluetooth: boolean;
 }
 
 export interface LiteralRule {

@@ -65,12 +65,15 @@ export function Row({
   title,
   description,
   children,
+  note,
   error,
   stacked = false,
 }: {
   title: ReactNode;
   description?: ReactNode;
   children?: ReactNode;
+  /** A line under the whole row, for where the control leaves the description too little room. */
+  note?: string;
   error?: string;
   stacked?: boolean;
 }) {
@@ -83,6 +86,7 @@ export function Row({
         </div>
         {children ? <div className={cn("flex shrink-0 items-center gap-2", stacked && "w-full")}>{children}</div> : null}
       </div>
+      {note ? <p className="mt-2 text-[12.5px] text-muted-foreground">{note}</p> : null}
       {error ? <InlineError>{error}</InlineError> : null}
     </div>
   );
