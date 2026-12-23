@@ -123,7 +123,7 @@ void NpkEngine::load(const char* path) {
     HIP_OK(hipSetDevice(0));
     HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
     if (const std::string bad = gpu_self_check(s); !bad.empty()) throw std::runtime_error("GPU self-check failed: " + bad);
-    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE f = open_to_read(path, FILE_ATTRIBUTE_NORMAL);
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
     std::vector<char> head(kHeader);
     DWORD got = 0;

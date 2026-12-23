@@ -57,6 +57,7 @@ class _AmdDriver:
 def drivers(monkeypatch):
     installed: dict[str, object] = {}
     monkeypatch.setattr(driver_hardware_detector, "_library", lambda path: installed.get(path.name))
+    monkeypatch.setattr(driver_hardware_detector, "add_rocm_runtime", lambda: None)
     return installed
 
 

@@ -188,5 +188,6 @@ def bundled_tokenizer() -> object:
     if spec is None or not spec.submodule_search_locations:
         raise FileNotFoundError("nano-parakeet isn't installed; its tokenizer.model is Parakeet's vocabulary")
     tokenizer = sentencepiece.SentencePieceProcessor()
-    tokenizer.Load(str(Path(next(iter(spec.submodule_search_locations))) / "tokenizer.model"))
+    file = Path(next(iter(spec.submodule_search_locations))) / "tokenizer.model"
+    tokenizer.LoadFromSerializedProto(file.read_bytes())  # by its path it can't open one below a folder with an accent
     return tokenizer

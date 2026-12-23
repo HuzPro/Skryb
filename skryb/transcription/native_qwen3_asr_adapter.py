@@ -9,11 +9,9 @@ built once from the downloaded snapshot, inside the snapshot it came from
 from __future__ import annotations
 
 import ctypes
-import importlib.util
 import json
 import logging
 import math
-import os
 import re
 import threading
 import time
@@ -23,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.native_engine_dll import SHIPPED_DLL, cuda_dll_name, native_engine_dll
+from skryb.transcription.native_engine_dll import SHIPPED_DLL, add_rocm_runtime, cuda_dll_name, native_engine_dll
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.qwen3_asr_prompt import prompt_text
 from skryb.transcription.result import TranscriptionResult
@@ -600,9 +598,7 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
             f"Part of Skryb is missing ({dll_path}). "
             "Reinstall Skryb, or in a source checkout run native/engine/build.sh (native/cuda/build.py for NVIDIA)."
         )
-    hip_bin = _rocm_runtime_dir()
-    if hip_bin is not None:
-        os.add_dll_directory(str(hip_bin))
+    add_rocm_runtime()
     return _configure_library(ctypes.CDLL(str(dll_path)))
 
 
@@ -636,14 +632,6 @@ def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.qasr_free.restype = None
     lib.qasr_free.argtypes = [ctypes.c_void_p]
     return lib
-
-
-def _rocm_runtime_dir() -> Path | None:
-    """The HIP runtime the DLL links against, from the ROCm SDK wheel, found without importing it."""
-    spec = importlib.util.find_spec("_rocm_sdk_core")
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    return Path(next(iter(spec.submodule_search_locations))) / "bin"
 
 
 def _trim_incomplete_utf8_tail(raw: bytes) -> bytes:

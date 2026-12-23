@@ -474,7 +474,7 @@ void QasrEngine::load(const char* path) {
     const auto t0 = Clock::now();
     // Open the packed file and start prefetching weights into RAM BEFORE hipSetDevice / hipMalloc,
     // so NVMe / page-cache reads overlap completely with driver init and VRAM allocation.
-    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE f = open_to_read(path, FILE_ATTRIBUTE_NORMAL);
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
     std::vector<char> head(kHeader);
     DWORD got = 0;

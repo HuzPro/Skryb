@@ -752,6 +752,23 @@ typedef struct {
     char packed_utf8[4096];
 } QasrPreloadArgs;
 
+/* add_rocm_runtime in native_engine_dll.py, which says why the compiler goes first. */
+static void add_rocm_runtime(const wchar_t *folder)
+{
+    wchar_t compiler[MAX_PATH];
+    WIN32_FIND_DATAW found;
+    HANDLE search;
+
+    AddDllDirectory(folder);
+    if (_snwprintf(compiler, MAX_PATH, L"%s\\amd_comgr*.dll", folder) < 0)
+        return;
+    search = FindFirstFileW(compiler, &found);
+    if (search == INVALID_HANDLE_VALUE)
+        return;
+    FindClose(search);
+    LoadLibraryExW(found.cFileName, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+}
+
 static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
 {
     QasrPreloadArgs *args = (QasrPreloadArgs *)param;
@@ -768,9 +785,8 @@ static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
         fclose(mark);
     }
     QueryPerformanceCounter(&t0);
-    if (args->rocm_bin[0]) {
-        AddDllDirectory(args->rocm_bin);
-    }
+    if (args->rocm_bin[0])
+        add_rocm_runtime(args->rocm_bin);
     dll = LoadLibraryExW(args->dll_path, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     if (dll) {
         fn_load = (fn_qasr_load_t)GetProcAddress(dll, "qasr_load");

@@ -20,10 +20,10 @@ from typing import Any
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.native_engine_dll import (
     NATIVE_GPU_ARCHS,
+    add_rocm_runtime,
     native_diarizer_dll,
     native_engine_dll,
     native_parakeet_dll,
-    rocm_runtime_dir,
 )
 
 _logger = logging.getLogger(__name__)
@@ -111,8 +111,7 @@ def try_card() -> None:
 
 def _run_self_checks(cuda: bool) -> None:
     """Every engine compares its kernels with the processor before it says that this model isn't there."""
-    if hip := rocm_runtime_dir():
-        os.add_dll_directory(str(hip))
+    add_rocm_runtime()
     one_tensor = (ctypes.c_char_p * 1)(b"none"), (ctypes.c_uint64 * 1)(0), 1, 1
     for dll, load, model in (
         (native_parakeet_dll(cuda=cuda), "npk_load", ()),
@@ -150,7 +149,7 @@ def nvidia_card() -> HardwareProfile | None:
 
 def amd_card() -> HardwareProfile | None:
     """Through the HIP runtime the engines load: the one installed with Skryb if there is one, else the AMD driver's."""
-    hip = _library((rocm_runtime_dir() or _SYSTEM32) / "amdhip64_7.dll")
+    hip = _library((add_rocm_runtime() or _SYSTEM32) / "amdhip64_7.dll")
     properties = ctypes.create_string_buffer(4096)  # hipDeviceProp_tR0600: name[256] first, gcnArchName inside
     if hip is None or hip.hipGetDevicePropertiesR0600(properties, 0):
         return None

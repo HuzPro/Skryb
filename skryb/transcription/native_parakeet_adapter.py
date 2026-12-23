@@ -7,10 +7,8 @@ expanded to dense weights by Fermion's own reader and packed the same way.
 """
 
 import ctypes
-import importlib.util
 import json
 import logging
-import os
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -20,7 +18,7 @@ import numpy as np
 from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.native_engine_dll import native_parakeet_dll, native_tdt_dll
+from skryb.transcription.native_engine_dll import add_rocm_runtime, native_parakeet_dll, native_tdt_dll
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_loader import transformers_layout_weights
@@ -191,9 +189,7 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
             f"Part of Skryb is missing ({dll_path}). "
             "Reinstall Skryb, or in a source checkout run native/parakeet/build.sh (native/cuda/build.py for NVIDIA)."
         )
-    hip_bin = _rocm_runtime_dir()
-    if hip_bin is not None:
-        os.add_dll_directory(str(hip_bin))
+    add_rocm_runtime()
     lib = ctypes.CDLL(str(dll_path))
     lib.npk_load.restype = ctypes.c_void_p
     lib.npk_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
@@ -207,11 +203,3 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
     lib.npk_free.restype = None
     lib.npk_free.argtypes = [ctypes.c_void_p]
     return lib
-
-
-def _rocm_runtime_dir() -> Path | None:
-    """The HIP runtime the DLL links against, from the ROCm SDK wheel, found without importing it."""
-    spec = importlib.util.find_spec("_rocm_sdk_core")
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    return Path(next(iter(spec.submodule_search_locations))) / "bin"

@@ -1,4 +1,7 @@
+import ctypes
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -109,3 +112,15 @@ def test_each_build_has_its_own_override(tmp_path, places):
     assert finder.native_engine_dll({"QASR_CUDA_DLL": str(chosen)}) == shipped
     assert finder.native_engine_dll({"QASR_DLL": str(chosen)}, cuda=True) == shipped.with_name("qasr_cuda.dll")
 
+
+def test_amds_runtime_finds_a_card_below_a_user_folder_that_windows_8_bit_letters_cant_spell(tmp_path, monkeypatch):
+    wheel = tmp_path / "Zoë Łukasz" / "site-packages" / "_rocm_sdk_core"
+    compiler = _make(wheel / "bin" / "amd_comgr0702.dll")
+    _make(wheel / "bin" / "amdhip64_7.dll")
+    loaded, folders = [], []
+    monkeypatch.setattr(finder.importlib.util, "find_spec", lambda _name: SimpleNamespace(submodule_search_locations=[str(wheel)]))
+    monkeypatch.setattr(os, "add_dll_directory", folders.append, raising=False)
+    monkeypatch.setattr(ctypes, "WinDLL", loaded.append, raising=False)
+
+    assert finder.add_rocm_runtime() == wheel / "bin"
+    assert (folders, loaded) == ([str(wheel / "bin")], [str(compiler)])

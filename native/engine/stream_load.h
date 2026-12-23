@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <stdexcept>
@@ -17,6 +18,13 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+// *utf8* is what Python sends. CreateFileA would read it in the code page of the system and miss any accented letter.
+inline HANDLE open_to_read(const char* utf8, DWORD flags) {
+    std::wstring path(std::strlen(utf8) + 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, path.data(), (int)path.size());
+    return CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr);
+}
 
 // Reader threads fill a ring of ordinary (pageable) buffers starting immediately on construction,
 // overlapping disk / page-cache reads with HIP init and VRAM allocation. The calling thread then
@@ -40,8 +48,7 @@ class WeightPrefetcher {
         pool_.reserve(n_readers);
         for (int r = 0; r < n_readers; r++) {
             pool_.emplace_back([this, path_str, start, unbuffered, flags, r, n_readers]() {
-                HANDLE h = CreateFileA(path_str.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags,
-                                       nullptr);
+                HANDLE h = open_to_read(path_str.c_str(), flags);
                 if (h == INVALID_HANDLE_VALUE) {
                     fail(std::string("cannot open ") + path_str);
                     return;

@@ -7,6 +7,8 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include "../engine/stream_load.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -36,7 +38,7 @@ int cdiv(int a, int b) { return (a + b - 1) / b; }
 
 // The whole file from the first tensor on, read in 64 MiB pieces through one host buffer.
 void read_to_device(const char* path, uint64_t start, uint64_t bytes, char* dev) {
-    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    HANDLE f = open_to_read(path, FILE_FLAG_SEQUENTIAL_SCAN);
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
     constexpr uint64_t kStep = 64ull << 20;
     std::vector<char> host((size_t)std::min(bytes, kStep));
@@ -107,7 +109,7 @@ void NdEngine::load(const char* path, const char* const* names, const uint64_t* 
     for (int i = 0; i < count; i++) start = std::min(start, offsets[i]);
     for (int i = 0; i < count; i++)
         if ((offsets[i] - start) % 16) throw std::runtime_error(std::string("misaligned tensor ") + names[i]);
-    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE f = open_to_read(path, FILE_ATTRIBUTE_NORMAL);
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
     LARGE_INTEGER size;
     GetFileSizeEx(f, &size);

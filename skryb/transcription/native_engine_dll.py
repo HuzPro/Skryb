@@ -7,6 +7,7 @@ The processor engines (``native/cpu``) come in one build per instruction set: ``
 Kept free of heavy imports: the engine registry asks at startup.
 """
 
+import contextlib
 import ctypes
 import importlib.util
 import os
@@ -108,6 +109,21 @@ def rocm_runtime_dir() -> Path | None:
     if spec is None or not spec.submodule_search_locations:
         return None
     return Path(next(iter(spec.submodule_search_locations))) / "bin"
+
+
+def add_rocm_runtime() -> Path | None:
+    """Let Windows find that runtime, in the folder this returns.
+
+    It finds no card without its compiler, which it asks for by a path in Windows' old 8-bit letters. Those can't spell
+    every user's folder, but one that is loaded already is found by its name.
+    """
+    folder = rocm_runtime_dir()
+    if folder is not None:
+        os.add_dll_directory(str(folder))
+        for compiler in folder.glob("amd_comgr*.dll"):
+            with contextlib.suppress(OSError):
+                ctypes.WinDLL(str(compiler))
+    return folder
 
 
 def _find_dll(
