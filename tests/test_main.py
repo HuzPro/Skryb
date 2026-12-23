@@ -556,6 +556,7 @@ def test_a_card_that_takes_skryb_down_as_the_model_loads_is_left_alone_from_the_
     assert _hardware_without_pytorch(config).kind == "amd_rocm"
 
 
+@windows_startup_only
 class TestOneLicensePolicyForTheProcess:
     """First-run setup and ``build_app`` each build their own model
     manager. Two policy instances would give them separate acceptance

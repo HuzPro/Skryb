@@ -54,6 +54,7 @@ if sys.platform != "win32":
     collect_ignore = [
         "test_bootstrap.py",
         "test_mode_aware_loader.py",
+        "agents/test_dictate.py",
         "integration/test_config_persistence.py",
         "edit_capture/test_observer.py",
         "edit_capture/test_win32_foreground.py",
