@@ -492,7 +492,7 @@ describe("a number rolling to a new value", () => {
 });
 
 describe("first-run setup", () => {
-  const row = (id: string, status: SystemCheck["status"], detail = ""): SystemCheck => ({ id, title: id, value: "", status, detail });
+  const row = (id: string, status: SystemCheck["status"], detail = ""): SystemCheck => ({ id, title: id, value: "", status, detail, settings: "" });
   const fine = ["graphics", "npu", "memory", "disk", "microphone", "shortcut"].map((id) => row(id, id === "npu" ? "absent" : "ok"));
   const take = (extra: Partial<TrialResult> = {}): TrialResult => ({
     text: "Zürich first, then São Paulo and 東京.", audio_seconds: 4.2, transcribe_seconds: 0.4, peak_level: 0.71, problem: null, ...extra,
