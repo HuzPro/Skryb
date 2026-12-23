@@ -73,14 +73,15 @@ def gloss_grammar(words: list[str]) -> str:
 
 
 def read_glosses(answer: str, words: list[str]) -> list[str]:
-    """The glosses in *answer*; ``ValueError`` unless it holds exactly *words*, in order."""
+    """The glosses in *answer*; ``ValueError`` unless it holds exactly *words*, in order. The error goes to the log, so
+    it says nothing of what the words are."""
     items = json.loads(answer)
     if not isinstance(items, list) or len(items) != len(words):
-        raise ValueError(f"expected {len(words)} glossed words, got {answer[:200]!r}")
+        raise ValueError(f"expected a list of {len(words)} glossed words")
     glosses = []
-    for item, word in zip(items, words, strict=True):
+    for number, (item, word) in enumerate(zip(items, words, strict=True), start=1):
         if not isinstance(item, dict) or item.get("w") != word or not isinstance(item.get("g"), str):
-            raise ValueError(f"the gloss of {word!r} came back as {item!r}")
+            raise ValueError(f"no gloss for word {number} of {len(words)}")
         glosses.append(" ".join(item["g"].split()))
     return glosses
 

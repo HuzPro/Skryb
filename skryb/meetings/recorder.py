@@ -255,7 +255,7 @@ class MeetingRecorder:
         try:
             renamed = rename_meeting(session.folder, name)
         except OSError:
-            _logger.exception("Could not give %s the name %r", session.folder, name)
+            _logger.exception("Could not give %s the name it got while recording", session.folder)
             return event
         with self._handover:
             if self._last is session:

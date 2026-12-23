@@ -89,8 +89,9 @@ def test_the_prompt_asks_for_prefixes_and_suffixes_folded_into_each_gloss() -> N
     ],
 )
 def test_an_answer_that_does_not_hold_exactly_the_words_is_refused(answer: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as told:
         read_glosses(answer, ["وين", "حطيت"])
+    assert not any(map(is_arabic, str(told.value))), "what was said must not reach the log"
 
 
 def test_whitespace_inside_a_gloss_is_tidied() -> None:
