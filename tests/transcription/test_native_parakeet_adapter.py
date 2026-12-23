@@ -179,6 +179,8 @@ def test_a_listed_name_that_was_said_changes_the_text_and_nothing_else_does(
     assert texts == ["no goatee", with_names, "no goatee", with_names, "no goatee"]
 
 
+# sentencepiece warns while it is imported, and on Python 3.12 that warning as an error ends the process.
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_the_decoder_read_back_from_a_packed_file_is_the_one_that_went_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from skryb.transcription import parakeet_pack
 
