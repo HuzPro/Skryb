@@ -27,7 +27,9 @@ from transformers.models.qwen3_asr.modeling_qwen3_asr import _get_feat_extract_o
 from skryb.recording.audio_segment import AudioSegment  # noqa: E402
 from skryb.transcription import openvino_qwen3_asr_adapter as adapter_module  # noqa: E402
 from skryb.transcription.engine import TranscriptionEngine  # noqa: E402
-from skryb.transcription.openvino_qwen3_asr_adapter import PASS_WIDTH, OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
+from skryb.transcription.openvino_qwen3_asr_adapter import (  # noqa: E402
+    PASS_WIDTH, PREFILL_CHUNK, OpenVinoQwen3AsrAdapter, _Decoder,
+)
 from skryb.transcription.openvino_graph import Safetensors, opset, widen_bf16  # noqa: E402
 from skryb.transcription.qwen3_asr_adapter import new_token_budget  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
@@ -291,11 +293,16 @@ def _on_cpu(monkeypatch) -> None:
 class _WithAnNpu:
     """OpenVINO on a computer whose NPU, or other *device*, is really its CPU.
 
-    *refuses* and *flips* name the graphs that device won't take or gets wrong.
+    *refuses*, *breaks_on* and *flips* name the graphs that device won't take, fails to run or gets wrong; *npuw* runs
+    the decoder on an NPU.
     """
 
-    def __init__(self, refuses: tuple[str, ...] = (), flips: tuple[str, ...] = (), device: str = "NPU") -> None:
-        self._core, self._refuses, self._flips = openvino.Core(), refuses, flips
+    def __init__(
+        self, refuses: tuple[str, ...] = (), flips: tuple[str, ...] = (), breaks_on: tuple[str, ...] = (),
+        device: str = "NPU", npuw: type | None = None,
+    ) -> None:
+        self._core, self._refuses, self._flips, self._breaks_on = openvino.Core(), refuses, flips, breaks_on
+        self._npuw = npuw or _LikeNpuw
         self.available_devices = ["CPU", device]
         self.compiled: list[tuple[str, str]] = []
         self.options: dict[tuple[str, str], dict] = {}
@@ -320,11 +327,13 @@ class _WithAnNpu:
         self.options[name, device] = options or {}
         if device != "CPU" and name in self._refuses:
             raise RuntimeError("ZE_RESULT_ERROR_UNSUPPORTED")
+        if device != "CPU" and name in self._breaks_on:
+            return _Lost()
         if device != "CPU" and name in self._flips:
             _flip_the_sign_of_the_output(model)
         own_names = {name: value for name, value in (options or {}).items() if name.startswith("CACHE_")}
         compiled = self._core.compile_model(model, "CPU", own_names)
-        return _LikeNpuw(compiled) if (name, device) == (DECODER_FILENAME, "NPU") else compiled
+        return self._npuw(compiled) if (name, device) == (DECODER_FILENAME, "NPU") else compiled
 
 
 class _LikeNpuw:
@@ -353,6 +362,16 @@ class _LikeNpuw:
         self._kept, self._end = np.append(self._kept, np.ones(fed, np.int64)), start + fed
         self.passes += 1
         return self._request.infer({**inputs, "attention_mask": self._kept[None]})
+
+
+class _BlankAfterALongPrompt(_LikeNpuw):
+    """NPUW with a fault it once had: past three chunks of prompt its scores for the first word are no use."""
+
+    def infer(self, inputs: dict) -> object:
+        result = super().infer(inputs)
+        if inputs["position_ids"].shape[1] <= 3 * PREFILL_CHUNK:
+            return result
+        return {self.output("logits"): np.zeros_like(result[self.output("logits")])}
 
 
 def _flip_the_sign_of_the_output(model: object) -> None:
@@ -678,20 +697,29 @@ _CALLED = {"NPU": "NPU", "GPU.1": "Intel graphics"}
 
 
 @pytest.mark.parametrize("device", _CALLED)
-@pytest.mark.parametrize("wrong", [{"flips": (DECODER_FILENAME,)}, {"refuses": (DECODER_FILENAME,)}])
-def test_a_device_that_refuses_the_decoder_or_gets_it_wrong_leaves_it_to_the_cpu_which_says_why(
-    engine, engine_with_npu, wrong, device,
+@pytest.mark.parametrize(("trouble", "reason"), [
+    ("refuses", "ZE_RESULT_ERROR_UNSUPPORTED"), ("breaks_on", "ZE_RESULT_ERROR_DEVICE_LOST"), ("flips", "Its results were wrong."),
+])
+def test_a_device_that_refuses_the_decoder_or_fails_or_errs_on_it_leaves_it_to_the_cpu_which_says_why(
+    engine, engine_with_npu, trouble, reason, device,
 ) -> None:
     clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
     expected = engine.transcribe(clip).text
-    other, _ = engine_with_npu(**wrong, device=device)
+    other, _ = engine_with_npu(**{trouble: (DECODER_FILENAME,)}, device=device)
 
     other.load_model()
 
     assert other.encoder_device == "CPU"
-    reason = "Its results were wrong." if "flips" in wrong else "ZE_RESULT_ERROR_UNSUPPORTED"
     assert other.device_note == f"Qwen3-ASR runs on your processor, because your {_CALLED[device]} couldn't run it. {reason}"
     assert other.transcribe(clip).text == expected != ""
+
+
+def test_an_npu_that_only_goes_wrong_after_a_long_prompt_is_found_out_before_the_first_dictation(engine_with_npu) -> None:
+    engine, _ = engine_with_npu(npuw=_BlankAfterALongPrompt)
+
+    engine.load_model()
+
+    assert engine.encoder_device == "CPU" and "Its results were wrong." in engine.device_note
 
 
 def test_an_npu_that_gets_only_the_audio_encoder_wrong_keeps_the_decoder(engine_with_npu) -> None:
@@ -705,6 +733,9 @@ def test_an_npu_that_gets_only_the_audio_encoder_wrong_keeps_the_decoder(engine_
 
 class _Lost:
     """A compiled graph whose device has gone."""
+
+    def create_infer_request(self) -> "_Lost":
+        return self
 
     def reset_state(self) -> None:
         pass

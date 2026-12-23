@@ -40,7 +40,7 @@ from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import delete_folder, loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_tdt_dll
 from skryb.transcription.openvino_devices import (
-    CPU, NPU, NPU_CONFIG, called, compared_before, intel_graphics, same_output, saved_as, shown, surviving, trusted,
+    CPU, NPU, NPU_CONFIG, called, compared_before, intel_graphics, saved_as, shown, surviving, trusted,
 )
 from skryb.transcription.openvino_graph import Safetensors, opset
 from skryb.transcription.openvino_parakeet_graph import at_length, write_decoder, write_encoder
@@ -632,18 +632,18 @@ def _check(
     if not np.isfinite(warm).all():
         raise RuntimeError(f"the encoder gave non-finite values on {device}")
     _, saved = _options(ir_path, device, frames, way, folder)
-    if device != CPU and not trusted(saved, lambda: _agrees_with_cpu(core, model, compiled, probe)):
+    on_cpu = lambda: _encoded_noise(core.compile_model(model, CPU, {"PERFORMANCE_HINT": "LATENCY"}), probe)
+    if device != CPU and not trusted(saved, lambda: _encoded_noise(compiled, probe), on_cpu):
         raise RuntimeError("Its results were wrong.")
 
 
-def _agrees_with_cpu(core: object, model: object, compiled: object, frames: int) -> bool:
-    """Whether both encode noise the same; it fills three quarters of the length, so the padding's mask counts too."""
+def _encoded_noise(encoder: object, frames: int) -> np.ndarray:
+    """What *encoder* makes of noise that fills three quarters of *frames*, so the padding's mask counts too."""
     real = frames * 3 // 4
     noise = np.zeros((1, _N_MELS, frames), np.float32)
     noise[..., :real] = np.random.default_rng(0).standard_normal((_N_MELS, real))
-    on_cpu = core.compile_model(model, CPU, {"PERFORMANCE_HINT": "LATENCY"})
-    device, cpu = (run([noise, np.array([real], np.int64)]) for run in (compiled, on_cpu))
-    return same_output(device[0][0, :int(device[1][0])], cpu[0][0, :int(cpu[1][0])])
+    encoded = encoder([noise, np.array([real], np.int64)])
+    return encoded[0][0, :int(encoded[1][0])]
 
 
 def _wake_npu(openvino: object, core: object, cache_dir: Path) -> str | None:

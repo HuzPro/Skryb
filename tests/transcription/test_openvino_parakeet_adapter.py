@@ -171,6 +171,15 @@ class _WrongCompiled(_FakeCompiled):
         return [np.random.default_rng(1).standard_normal(encoded.shape).astype(np.float32), real]
 
 
+class _FailsOnPadding(_HonestCompiled):
+    """A device that runs a full length and breaks down on a shorter clip padded up to it."""
+
+    def __call__(self, inputs: list[np.ndarray]) -> list[np.ndarray]:
+        if inputs[1][0] < inputs[0].shape[-1]:
+            raise RuntimeError("ZE_RESULT_ERROR_DEVICE_LOST")
+        return super().__call__(inputs)
+
+
 class _FakeModel:
     def __init__(self, frames: int = 0) -> None:
         self.frames = frames
@@ -233,9 +242,9 @@ class _FakeCore:
         saved.parent.mkdir(parents=True, exist_ok=True)
         if not saved.exists():
             saved.write_bytes(b"compiled")
-        if behaviour in ("nan", "wrong"):
-            return _FakeCompiled(device, value=np.nan) if behaviour == "nan" else _WrongCompiled(device)
-        return _HonestCompiled(device)
+        if behaviour == "nan":
+            return _FakeCompiled(device, value=np.nan)
+        return {"wrong": _WrongCompiled, "fails on padding": _FailsOnPadding}.get(behaviour, _HonestCompiled)(device)
 
 
 class _FakeOpenVino:
@@ -287,9 +296,14 @@ class TestCompilingOneLength:
         with pytest.raises(RuntimeError, match="non-finite"):
             compile_length(core, _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
 
-    def test_a_device_that_computes_something_else_than_the_cpu_is_refused(self, tmp_path) -> None:
-        with pytest.raises(RuntimeError, match="Its results were wrong"):
-            compile_length(_FakeCore({"NPU": "wrong"}), _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
+    @pytest.mark.parametrize(("trouble", "why"), [
+        ("wrong", "Its results were wrong"), ("fails on padding", "DEVICE_LOST"),
+    ])
+    def test_a_device_that_fails_on_a_padded_clip_or_computes_something_else_than_the_cpu_is_refused(
+        self, tmp_path, trouble: str, why: str,
+    ) -> None:
+        with pytest.raises(RuntimeError, match=why):
+            compile_length(_FakeCore({"NPU": trouble}), _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
 
     def test_a_length_is_compared_with_the_cpu_on_the_start_that_compiles_it_and_not_on_later_ones(self, tmp_path) -> None:
         core, ir_path = _FakeCore({"NPU": "ok"}), _graph_file(tmp_path)

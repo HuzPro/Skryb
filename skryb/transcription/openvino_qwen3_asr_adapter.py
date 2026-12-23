@@ -33,7 +33,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.openvino_devices import (
-    CPU, NPU, NPU_CONFIG, called, intel_graphics, same_output, saved_as, shown, surviving, trusted,
+    CPU, NPU, NPU_CONFIG, called, intel_graphics, saved_as, shown, surviving, trusted,
 )
 from skryb.transcription.openvino_parakeet_adapter import (
     delete_cache_directory, delete_graph, import_openvino, split_at_pauses,
@@ -236,8 +236,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         options, saved = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config, changed)
         with surviving(device, saved):
             compiled = self._core.compile_model(graph, device, options)
-            agrees = lambda: same_output(answer(compiled, device), self._on_cpu(path, answer))
-            if device != CPU and not trusted(saved, agrees):
+            on_cpu = lambda: self._on_cpu(path, answer)
+            if device != CPU and not trusted(saved, lambda: answer(compiled, device), on_cpu):
                 raise RuntimeError("Its results were wrong.")
         return compiled
 
@@ -255,11 +255,16 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         return decoder
 
     def _word_scores(self, decoder: object, device: str) -> np.ndarray:
-        """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used."""
+        """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used.
+
+        The prompt goes past three chunks, where NPUW's scores have been wrong. The one row it gives counts as much as
+        the pass's sixteen.
+        """
         run = _Decoder(decoder, on_npu=device == NPU)
         run.start_over()
-        prompt, drafted = (self._embeds(ids) for ids in (list(range(100, 160)), list(range(200, 200 + PASS_WIDTH))))
-        return np.concatenate([run.scores(prompt, 0)[-1:], run.scores(drafted, len(prompt))[-PASS_WIDTH:]])
+        prompt, drafted = (self._embeds(list(range(100, 100 + n))) for n in (3 * PREFILL_CHUNK + 16, PASS_WIDTH))
+        after_prompt = np.repeat(run.scores(prompt, 0)[-1:], PASS_WIDTH, axis=0)
+        return np.concatenate([after_prompt, run.scores(drafted, len(prompt))[-PASS_WIDTH:]])
 
     def _why_here(self) -> str | None:
         """Why the engine isn't on the first choice of device, for the user to see."""

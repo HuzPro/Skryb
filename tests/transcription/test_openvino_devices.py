@@ -158,6 +158,10 @@ def test_openvino_keeps_the_model_in_the_file_we_say_and_opens_it_again_after_a_
     np.testing.assert_array_equal(again([np.ones((1, 64), np.float32)])[0], expected)
 
 
+_RIGHT = np.random.default_rng(3).normal(0, 3, (4, 256)).astype(np.float32)
+_WRONG = -_RIGHT
+
+
 class TestComparingWithTheCpu:
     @pytest.fixture
     def saved(self, tmp_path: Path) -> Path:
@@ -168,39 +172,49 @@ class TestComparingWithTheCpu:
     def test_a_compiled_model_that_agreed_is_not_compared_again(self, saved: Path) -> None:
         asked = []
 
-        answers = [trusted(saved, lambda: asked.append(1) or True) for _ in range(3)]
+        answers = [trusted(saved, lambda: _RIGHT, lambda: asked.append(1) or _RIGHT) for _ in range(3)]
 
         assert answers == [True] * 3 and len(asked) == 1
         assert compared_before(saved)
 
     def test_one_that_disagreed_is_compared_again_on_the_next_start_rather_than_believed(self, saved: Path) -> None:
-        assert [trusted(saved, lambda: False) for _ in range(2)] == [False, False]
+        assert [trusted(saved, lambda: _WRONG, lambda: _RIGHT) for _ in range(2)] == [False, False]
         assert not compared_before(saved)
 
     def test_a_model_openvino_compiled_anew_is_compared_again(self, saved: Path) -> None:
-        trusted(saved, lambda: True)
+        trusted(saved, lambda: _RIGHT, lambda: _RIGHT)
         saved.write_bytes(b"compiled by another version")
         os.utime(saved, ns=(1, 1))
 
         assert not compared_before(saved)
-        assert trusted(saved, lambda: False) is False
+        assert trusted(saved, lambda: _WRONG, lambda: _RIGHT) is False
 
     def test_a_model_openvino_could_not_save_is_compared_on_every_start(self, tmp_path: Path) -> None:
         asked = []
 
         for _ in range(2):
-            trusted(tmp_path / "never-saved.blob", lambda: asked.append(1) or True)
+            trusted(tmp_path / "never-saved.blob", lambda: _RIGHT, lambda: asked.append(1) or _RIGHT)
 
         assert len(asked) == 2
 
-    def test_a_computer_without_the_memory_to_compare_uses_the_model_and_asks_again_next_time(self, saved: Path) -> None:
-        def out_of_memory() -> bool:
-            raise RuntimeError("bad allocation")
+    @pytest.mark.parametrize("error", [RuntimeError("bad allocation"), MemoryError()])
+    def test_a_computer_without_the_memory_to_compare_uses_the_model_and_asks_again_next_time(self, saved, error) -> None:
+        def out_of_memory() -> np.ndarray:
+            raise error
 
-        assert trusted(saved, out_of_memory) is True
+        assert trusted(saved, lambda: _RIGHT, out_of_memory) is True
+        assert not compared_before(saved)
+        assert trusted(saved, lambda: np.full_like(_RIGHT, np.nan), out_of_memory) is False, "nobody can dictate on NaN"
+
+    def test_a_device_that_breaks_down_while_it_is_compared_is_not_taken_for_a_good_one(self, saved: Path) -> None:
+        def broken() -> np.ndarray:
+            raise RuntimeError("ZE_RESULT_ERROR_DEVICE_LOST")
+
+        with pytest.raises(RuntimeError, match="DEVICE_LOST"):
+            trusted(saved, broken, lambda: _RIGHT)
         assert not compared_before(saved)
 
-    def test_rounding_to_16_bits_is_the_same_output_but_noise_a_constant_or_nan_is_not(self) -> None:
+    def test_rounding_to_16_bits_is_the_same_output_but_noise_a_constant_nan_or_another_size_is_not(self) -> None:
         cpu = np.random.default_rng(0).normal(0, 3, (128, 1024)).astype(np.float32)
         noise = np.random.default_rng(1).normal(0, 3, cpu.shape).astype(np.float32)
         half_broken = np.where(np.arange(1024) < 512, cpu, noise)
@@ -209,5 +223,5 @@ class TestComparingWithTheCpu:
 
         assert same_output(cpu.astype(np.float16).astype(np.float32), cpu)
         assert same_output(cpu + 0.05 * noise, cpu)
-        for wrong in (noise, half_broken, with_nan, np.ones_like(cpu), cpu[:100], -cpu):
+        for wrong in (noise, half_broken, with_nan, np.ones_like(cpu), cpu[:100], -cpu, 2 * cpu, cpu / 2, cpu + 3):
             assert not same_output(wrong, cpu)

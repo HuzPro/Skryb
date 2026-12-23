@@ -27,8 +27,10 @@ _INTEL_VENDOR = "0x8086"
 # Built-in graphics with fewer and without matrix units, such as UHD's 16 to 32, take over a second for Qwen's prompt
 # alone, going by Intel's measurements of a model of that size: not worth leaving the CPU for.
 _FEWEST_EXECUTION_UNITS = 48
-# Rounding to 16 or 8 bits leaves two outputs over 0.99 alike; a broken kernel's is noise or one number repeated.
-_ALIKE = 0.9
+# How far apart two devices' outputs may be, in parts of the CPU's own spread. Rounding to bf16, rougher than an NPU or
+# graphics round, puts Skryb's models 0.03 to 0.07 apart. Noise, one number repeated and doubled or halved numbers are
+# 0.5 or more apart.
+_FURTHEST_APART = 0.4
 
 
 def intel_graphics(core: object) -> tuple[list[str], list[str]]:
@@ -93,18 +95,21 @@ def compared_before(saved: Path) -> bool:
     return saved.is_file() and note.is_file() and note.read_text() == str(saved.stat().st_mtime_ns)
 
 
-def trusted(saved: Path, agrees_with_cpu: Callable[[], bool]) -> bool:
-    """Whether to use the compiled model in *saved*, asking *agrees_with_cpu* once per compiled file.
+def trusted(saved: Path, answer: Callable[[], np.ndarray], on_cpu: Callable[[], np.ndarray]) -> bool:
+    """Whether the compiled model in *saved* gives the *answer* that the same model gives *on_cpu*.
 
-    The comparison takes seconds and the memory of a second copy, so a yes is noted beside the file.
+    The comparison takes seconds and the memory of a second copy, so a yes is noted beside the file and it isn't made
+    again. Without the memory for that copy any finite answer will do. The device's own errors are passed on.
     """
     if compared_before(saved):
         return True
+    answered = answer()
     try:
-        agrees = agrees_with_cpu()
-    except RuntimeError:
+        expected = on_cpu()
+    except (RuntimeError, MemoryError):
         _logger.warning("Could not compare %s with the CPU, using it as it is", saved.name, exc_info=True)
-        return True
+        return bool(np.isfinite(answered).all())
+    agrees = same_output(answered, expected)
     if agrees and saved.is_file():
         _note_beside(saved).write_text(str(saved.stat().st_mtime_ns))
     return agrees
@@ -120,8 +125,8 @@ def called(device: str) -> str:
 
 
 def same_output(device: np.ndarray, cpu: np.ndarray) -> bool:
-    """Whether two devices' outputs agree up to rounding. Garbage, NaN and one number repeated don't."""
+    """Whether two devices' outputs agree up to rounding. Garbage, NaN and the right pattern at a wrong size don't."""
     if device.shape != cpu.shape:
         return False
     with np.errstate(all="ignore"):
-        return bool(np.corrcoef(device.ravel(), cpu.ravel())[0, 1] > _ALIKE)
+        return bool(np.linalg.norm(device - cpu) < _FURTHEST_APART * np.linalg.norm(cpu - cpu.mean()))
