@@ -20,7 +20,7 @@ const DUCK_CHOICES = [
 ];
 const METER_BARS = 12;
 const NO_SIGNAL_AFTER_MS = 2000;
-const OVER_BLUETOOTH = "Skryb gets more words wrong over Bluetooth. The microphone in your PC, or one on a cable, works better.";
+const OVER_BLUETOOTH = "Skryb gets more words wrong over Bluetooth. Your PC's microphone, or one on a cable, works better.";
 
 export function useMicrophones(): { microphones: Microphone[]; rescan: () => Promise<void> } {
   const client = useQueryClient();
@@ -130,7 +130,7 @@ interface MicChoice {
   note: string;
 }
 
-function microphoneChoices(microphones: Microphone[], chosen: string): MicChoice[] {
+function microphoneChoices(microphones: Microphone[], chosen: string, model: string): MicChoice[] {
   const windowsDefault = microphones.find((microphone) => microphone.is_default);
   const choices: MicChoice[] = [
     {
@@ -141,7 +141,7 @@ function microphoneChoices(microphones: Microphone[], chosen: string): MicChoice
     ...microphones.map((microphone) => ({
       name: microphone.name,
       label: microphone.label,
-      note: !microphone.connected ? "Not connected." : microphone.bluetooth ? OVER_BLUETOOTH : "",
+      note: microphone.connected ? microphoneNote(microphones, microphone.name, model) : "Not connected.",
     })),
   ];
   if (chosen && !microphones.some((microphone) => microphone.name === chosen)) {
@@ -161,20 +161,21 @@ export function microphoneOptions(microphones: Microphone[], chosen: string): Op
   ];
 }
 
-/** What to know about the microphone in use: nothing, unless it is on Bluetooth. */
-export function microphoneNote(microphones: Microphone[], chosen: string): string {
+/** What to know about the *chosen* microphone: that it is on Bluetooth, which Qwen3-ASR copes with and these models don't. */
+export function microphoneNote(microphones: Microphone[], chosen: string, model: string): string {
   const used = microphones.find((microphone) => (chosen ? microphone.name === chosen : microphone.is_default));
-  return used?.bluetooth ? OVER_BLUETOOTH : "";
+  return used?.bluetooth && /^(parakeet|phonon)/.test(model) ? OVER_BLUETOOTH : "";
 }
 
 /** One card per microphone, for first-run setup; the Microphone page has them in a dropdown. */
 export function MicrophonePicker({ settings, onChoose }: { settings: Settings; onChoose: (name: string) => void }) {
   const { microphones, rescan } = useMicrophones();
   const [error, setError] = useState("");
+  const chosenNote = microphoneNote(microphones, settings.input_device, settings.model_size);
   return (
     <>
       <div role="radiogroup" aria-label="Microphone" className="flex flex-col gap-3">
-        {microphoneChoices(microphones, settings.input_device).map((choice) => {
+        {microphoneChoices(microphones, settings.input_device, settings.model_size).map((choice) => {
           const selected = choice.name === settings.input_device;
           return (
             <div
@@ -192,6 +193,7 @@ export function MicrophonePicker({ settings, onChoose }: { settings: Settings; o
               {selected ? (
                 <div className="mt-0.5">
                   <LevelMeter device={choice.name} />
+                  {chosenNote ? <p className="mt-1 text-[12.5px] text-muted-foreground">{chosenNote}</p> : null}
                 </div>
               ) : null}
             </div>
@@ -269,7 +271,7 @@ export function MicrophonePage() {
       <TwoColumnGrid>
       <Section title="Microphone">
         <Rows>
-          <Row title="Microphone" note={microphoneNote(microphones, chosen)} error={scanError}>
+          <Row title="Microphone" note={microphoneNote(microphones, chosen, draft.model_size)} error={scanError}>
             {/* The dropdown keeps the right edge every other control on the page ends at; the button sits before it. */}
             <Button
               variant="ghost"

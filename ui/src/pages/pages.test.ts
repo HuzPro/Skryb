@@ -52,9 +52,11 @@ describe("the microphone dropdown", () => {
 
   it("warns about Bluetooth only while the microphone in use, or Windows' default, is on it", () => {
     const microphones = [mic("Desk mic"), mic("Headset (WH-1000XM5)", { is_default: true, bluetooth: true }), mic("Mikrofon – Büro 🎙", { connected: false })];
-    expect(["", "Headset (WH-1000XM5)"].map((chosen) => microphoneNote(microphones, chosen))).toEqual(Array(2).fill(expect.stringContaining("Bluetooth")));
-    expect(["Desk mic", "Mikrofon – Büro 🎙", "Old webcam"].map((chosen) => microphoneNote(microphones, chosen))).toEqual(["", "", ""]);
-    expect(microphoneNote([], "")).toBe("");
+    const notes = (model: string, chosen: string[]) => chosen.map((name) => microphoneNote(microphones, name, model));
+    expect(notes("parakeet-ultra", ["", "Headset (WH-1000XM5)"])).toEqual(Array(2).fill(expect.stringContaining("Bluetooth")));
+    expect(notes("phonon-2.5-english", ["Desk mic", "Mikrofon – Büro 🎙", "Old webcam"])).toEqual(["", "", ""]);
+    expect(notes("qwen3-asr-1.7b", ["", "Headset (WH-1000XM5)"])).toEqual(["", ""]);
+    expect(microphoneNote([], "", "parakeet-ultra")).toBe("");
   });
 
   it("shows a long name by its label and picks it by its name, and lists the chosen one once", () => {
