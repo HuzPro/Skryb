@@ -5,7 +5,7 @@ import type { DownloadEvent } from "../lib/events";
 import { useServerEvent } from "../lib/sse";
 import type { DownloadState, EnglishLine, TranslationStatus } from "../lib/types";
 import { cn, partName } from "../lib/utils";
-import { formatGigabytes, timeLeft } from "./models";
+import { sizeSoFar, timeLeft } from "./models";
 import { InlineError, ProgressBar } from "./parts";
 import { Button } from "./ui/button";
 
@@ -54,7 +54,7 @@ export function englishStatusLine(status: TranslationStatus, on: boolean): strin
   if (status.error) return `${status.label} didn't start. ${status.error}`;
   if (download?.state === "failed") return `${status.label} didn't download. ${download.error}`;
   if (download && IN_FLIGHT.has(download.state)) {
-    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}, ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}${timeLeft(download)}.`;
+    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}, ${sizeSoFar(download)}${timeLeft(download)}.`;
   }
   if (!status.installed) return on ? `This needs ${status.label}, which is a ${status.display_size} download.` : `Turning this on downloads ${status.label}, ${status.display_size}.`;
   if (!status.device) return `${status.label} is ready, and loads when there's Arabic to translate.`;
