@@ -5,10 +5,13 @@ force the language. Without a forced language the model writes
 ``language <Name><asr_text>`` itself, and the text after the marker is kept.
 """
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.result import TranscriptionResult
+
+if TYPE_CHECKING:
+    from skryb.transcription.work_ahead import TextSoFar
 
 # Qwen3-ASR has no Urdu: spoken Urdu is asked for as Hindi, then romanized.
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "ar": "Arabic"}
@@ -29,8 +32,11 @@ def prompt_text(context: str | None, language: str | None) -> tuple[str, str]:
 
 @runtime_checkable
 class PromptedTranscriber(Protocol):
-    """A Qwen3-ASR engine that takes names to spell and a language (a key of LANGUAGE_NAMES) with each clip."""
+    """A Qwen3-ASR engine that takes names to spell and a language (a key of LANGUAGE_NAMES) with each clip.
+
+    *so_far* goes only to one that ``works_ahead``.
+    """
 
     def transcribe_prompted(
-        self, audio: AudioSegment, context: str | None, language: str | None,
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: "TextSoFar | None" = None,
     ) -> TranscriptionResult: ...

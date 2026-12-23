@@ -273,11 +273,13 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
 
     def _passes_check(self, npu: "_NpuParakeet", encoder: "CompiledEncoder") -> bool:
         """Whether the first length computes what the CPU does; when it doesn't, the CPU takes over."""
+        parts = self._cpu_parts
+        if parts is None:
+            return False
         try:
             with self._turn:
                 if self._disposed:
                     return False
-                parts = self._cpu_parts
                 encoder.check(*parts)
         except RuntimeError as problem:
             cpu = npu.with_encoder(self._cpu_after_refusal(*parts, encoder.asked, problem))

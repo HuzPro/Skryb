@@ -175,6 +175,23 @@ jobs:
           SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
         run: python -m pytest -q -n auto --dist worksteal
 
+  # Whether every call and hook fits what it calls, also where the tests have a stand-in for
+  # one of the two: pyright reads the code as if on Windows. Its version is pinned because
+  # scripts/check_calls.py goes by its wording.
+  calls:
+    name: Calls that fit what they call
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # So that calls into them are checked too.
+      - run: pip install -q numpy requests pillow pytest huggingface_hub
+      # Pyright exits with 1 whatever it finds; the next step decides what counts.
+      - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release > pyright.json || true
+      - run: python scripts/check_calls.py pyright.json
+
   # The settings window (Tauri), rebuilt only when its sources or the Rust compiler
   # changed; otherwise the DLL from the last build of the same sources. (An installed
   # Skryb.exe loads the window as skryb_ui.dll; skryb-ui.exe is for a source checkout.)
@@ -485,7 +502,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [gate, test, test-windows, engine-tests, installer]
+    needs: [gate, test, test-windows, calls, engine-tests, installer]
     if: needs.gate.outputs.should_release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

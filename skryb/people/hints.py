@@ -9,7 +9,7 @@ nothing of it.
 import functools
 import logging
 from collections.abc import Iterable, Sequence
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
@@ -37,6 +37,12 @@ class HotwordTranscriber(Protocol):
     """An engine whose decoder can favour a short list of words (Parakeet, Phonon)."""
 
     def set_hotwords(self, words: Sequence[str]) -> None: ...
+
+
+class _ReadsOn(Protocol):
+    """An engine that takes no hint and ``works_ahead``: it goes on from what it made of the recording so far."""
+
+    def transcribe(self, audio: AudioSegment, so_far: TextSoFar) -> TranscriptionResult: ...
 
 
 def hint_text(terms: Sequence[Term], names: Iterable[str] = ()) -> str | None:
@@ -83,4 +89,4 @@ def transcribe_with_terms(
     if isinstance(engine, HotwordTranscriber):
         # The newest: a name just added because it came out wrong has to work the next time it is said.
         engine.set_hotwords([term.written for term in terms[-HOTWORD_LIMIT:]])
-    return engine.transcribe(audio) if so_far is None else engine.transcribe(audio, so_far)
+    return engine.transcribe(audio) if so_far is None else cast(_ReadsOn, engine).transcribe(audio, so_far)

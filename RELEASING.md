@@ -42,9 +42,9 @@ the same update forever.
 
 The [`CI` workflow](.github/workflows/ci.yml) runs the tests and builds the
 installer on every push and pull request. For that commit it also tags
-`v0.2.0` and publishes a GitHub Release with the `setup.exe`, once the tests
-and the installer build have passed. Any other commit stops before publishing,
-so ordinary merges never release. The settings window and the native engines
+`v0.2.0` and publishes a GitHub Release with the `setup.exe`, once the tests,
+the type check and the installer build have passed. Any other commit stops before
+publishing, so ordinary merges never release. The settings window and the native engines
 are rebuilt only when their sources changed; otherwise the run reuses the last
 build of the same sources.
 
