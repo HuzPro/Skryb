@@ -82,11 +82,26 @@ _SENTENCE_ENDINGS = (".", "?", "!", "؟")
 _SPOKEN_MARKS = ".,;:!?"
 _STRAY_MARKS = _SPOKEN_MARKS + " \t"
 _TOKEN_PATTERN = re.compile(r"\w+|\s+|[^\w\s]+", re.UNICODE)
-_FILLER_PATTERN = re.compile(r"(?<!\w)(?:um+|uh+|erm+)(?!\w)", re.IGNORECASE)
+_FILLER = r"(?<!\w)(?<!\w-)(?:um+|uh+|erm+)(?!\w|-\w)"  # not the one in "uh-huh"
+_FILLER_PATTERN = re.compile(rf"{_FILLER}(?:,?[ \t]+{_FILLER})*", re.IGNORECASE)
 # "ah" is a filler only set off by a comma or a sentence edge: in 1,378 of Huz's dictations 54 of its 62
 # appearances were, and the rest sat inside a sentence.
 _AH_PATTERN = re.compile(r"(?<![\w'’-])ah+(?![\w'’-])", re.IGNORECASE)
 _COMMA_BEFORE_FILLER = re.compile(r",[ \t]*$")
+_WORD_BEFORE = re.compile(r"[\w'’]+$")
+_CONTRACTIONS = frozenset({
+    "i'm", "i've", "i'd", "i'll", "you're", "you've", "you'd", "you'll", "we're", "we've", "we'd", "we'll",
+    "they're", "they've", "they'd", "they'll", "he's", "he'll", "she's", "she'll", "it's", "it'll",
+    "that's", "there's", "here's", "what's", "who's", "let's",
+})
+# No clause ends on these, so the commas around a filler go with it: "the, uh, engine" is "the engine". After any other word one
+# comma stays, as it is right about as often as not.
+_ENDS_NO_CLAUSE = _CONTRACTIONS | frozenset({
+    "a", "an", "the", "my", "your", "our", "their", "his", "its", "whose", "some", "any", "every", "another", "other", "very", "just",
+    "of", "for", "with", "from", "to", "into", "onto", "at", "by", "per", "between", "among", "during", "without", "against",
+    "toward", "towards", "than", "as", "and", "or", "but", "if", "because", "unless", "although", "while", "whether", "since",
+    "that", "which", "who", "what", "how", "when", "where", "why", "like", "i", "we", "they", "he", "she",
+})
 # Short words said twice by accident ("the the", "I I"). Doubles that can be meant are left out:
 # "had had", "that that", "is is" ("what it is is"), "her her" ("gave her her keys"), "so so", "very very".
 _STUTTER_WORDS = frozenset({
@@ -1359,9 +1374,12 @@ def _filler_replacement(text: str, match: re.Match[str]) -> _Replacement:
     end = match.end()
     if _starts_sentence(text, start):
         return _sentence_start_filler(text, start, end)
-    if text[end:end + 1] == ",":
-        return _Replacement(start, _past_comma_spacing(text, end + 1), "", 0)
+    comma_follows = text[end:end + 1] == ","
     preceding_comma = _COMMA_BEFORE_FILLER.search(text, 0, start)
+    if preceding_comma is not None and _ends_no_clause(text, preceding_comma.start()):
+        return _Replacement(preceding_comma.start(), end + comma_follows, "", 0)
+    if comma_follows:
+        return _Replacement(start, _past_comma_spacing(text, end + 1), "", 0)
     if preceding_comma is not None and _filler_ends_clause(text, end):
         return _Replacement(preceding_comma.start(), end, "", 0)
     if end < len(text) and text[end] in " \t":
@@ -1395,6 +1413,12 @@ def _past_comma_spacing(text: str, index: int) -> int:
     if text[index:index + 1] in (" ", "\t"):
         return index + 1
     return index
+
+
+def _ends_no_clause(text: str, end: int) -> bool:
+    """Whether the word that ends at *end* is one that no clause ends on."""
+    word = _WORD_BEFORE.search(text, max(0, end - 12), end)
+    return word is not None and word.group(0).replace("’", "'").casefold() in _ENDS_NO_CLAUSE
 
 
 def _filler_ends_clause(text: str, end: int) -> bool:

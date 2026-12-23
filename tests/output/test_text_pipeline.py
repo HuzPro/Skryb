@@ -79,6 +79,36 @@ class TestFillerRemoval:
 
         assert result == "I was, thinking"
 
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("Start the, uh, engine.", "Start the engine. "),
+        ("The, um, uh, engine is warm.", "The engine is warm. "),
+        ("We, um, uh engine room people, agree.", "We engine room people, agree. "),
+        ("Send it to, um, Ana and, uh, Bo.", "Send it to Ana and Bo. "),
+        ("I’m, uh, late because, uh, the bus broke down.", "I’m late because the bus broke down. "),
+        ("The parcel that, uh, Ana sent is here.", "The parcel that Ana sent is here. "),
+    ])
+    def test_no_comma_stays_where_a_filler_was_after_a_word_no_clause_ends_on(self, spoken: str, expected: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
+
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("The shed is dry, uh, and the paint is not.", "The shed is dry, and the paint is not. "),
+        ("Whatever it may be, um, we ship on Friday.", "Whatever it may be, we ship on Friday. "),
+        ("Bring the ladder, um, uh, Ana.", "Bring the ladder, Ana. "),
+    ])
+    def test_one_comma_stays_where_a_clause_can_end_before_a_filler(self, spoken: str, expected: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
+
+    @pytest.mark.parametrize("spoken", ["Uh-huh, that works.", "Uh-oh, it leaks.", "Well, uh-huh.", "She said uh-uh."])
+    def test_a_word_with_a_filler_and_a_hyphen_stays_whole(self, spoken: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == spoken + " "
+
+    def test_two_fillers_at_the_end_both_go(self) -> None:
+        assert _batch("Water the plants, uh, um", options=DictionaryOptions(remove_fillers=True)) == "Water the plants"
+
+    def test_thousands_of_fillers_go_with_their_commas(self) -> None:
+        spoken = " ".join(["Open the, uh, gate, um, please."] * 2000)
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)).strip() == " ".join(["Open the gate, please."] * 2000)
+
     def test_should_drop_the_trailing_comma_of_a_leading_filler(self) -> None:
         options = DictionaryOptions(remove_fillers=True)
 
