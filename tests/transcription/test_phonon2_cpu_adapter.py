@@ -18,6 +18,7 @@ from skryb.core.exceptions import (
 )
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import phonon2_cpu_adapter
+from skryb.transcription.openvino_int8_weights import int8_rows
 from skryb.transcription.phonon2_cpu_adapter import (
     Phonon2CpuAdapter,
     unpacked_model_dir,
@@ -336,6 +337,76 @@ class TestDenseWeights:
         dense = phonon2_cpu_adapter.dense_weights(tmp_path / "model.fermion")
 
         assert not [name for name in dense if name.endswith("num_batches_tracked")]
+
+
+class _FakePackedReader:
+    """Reads a packed matrix the way Fermion's reader does, from a plainer packing: signs, which size, two sizes a row."""
+
+    def _five_value_raw(self, packed: bytes, shape: tuple[int, int]) -> dict:
+        rows, cells = shape[0], shape[0] * shape[1]
+        sizes = np.frombuffer(packed, np.float16, offset=2 * cells).reshape(2, rows)
+        return {
+            "sign": np.frombuffer(packed, np.int8, cells).reshape(shape),
+            "is_hi": np.frombuffer(packed, bool, cells, offset=cells).reshape(shape),
+            "lo": sizes[0], "hi": sizes[1],
+        }
+
+    def _five_value(self, packed: bytes, shape: tuple[int, int]) -> np.ndarray:
+        raw = self._five_value_raw(packed, shape)
+        return raw["sign"] * np.where(raw["is_hi"], raw["hi"][:, None], raw["lo"][:, None]).astype(np.float32)
+
+    def _intn(self, packed: bytes, shape: tuple[int, ...], bits: int) -> np.ndarray:
+        assert bits == 8
+        return np.frombuffer(packed, np.int8).reshape(shape).astype(np.float32) * 0.25
+
+
+class TestPhononWeights:
+    """One tensor at a time out of Phonon's container, for the graph the NPU engine writes."""
+
+    MATRIX, POINTWISE = "encoder.layers.0.feed_forward1.linear1", "encoder.layers.0.conv.pointwise_conv1"
+
+    @pytest.fixture
+    def weights(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> phonon2_cpu_adapter.PhononWeights:
+        rng = np.random.default_rng(11)
+
+        def packed(rows: int, columns: int) -> bytes:
+            low, high = (rng.uniform(*span, rows).astype(np.float16) for span in ((0.001, 0.05), (0.05, 0.4)))
+            low[3] = high[3] = 0
+            return b"".join(part.tobytes() for part in (
+                rng.integers(-1, 2, (rows, columns)).astype(np.int8), rng.random((rows, columns)) < 0.3, low, high))
+
+        tensors = [
+            (self.MATRIX, "five_value", [4096, 1024], packed(4096, 1024)),
+            (self.POINTWISE, "five_value", [2048, 1024], packed(2048, 1024)),
+            ("decoder.embedding.weight", "int8", [50, 640], rng.integers(-127, 128, (50, 640)).astype(np.int8).tobytes()),
+            ("encoder.layers.0.norm_out.bias", "fp16", [1024], rng.standard_normal(1024).astype(np.float16).tobytes()),
+        ]
+        index = json.dumps({"index": [{"n": n, "k": k, "shape": s, "b": len(b)} for n, k, s, b in tensors]}).encode()
+        container = tmp_path / "model.fermion"
+        container.write_bytes(len(index).to_bytes(8, "little") + index + b"".join(b for *_, b in tensors))
+        package, speech = ModuleType("fermion"), ModuleType("fermion._speech")
+        speech._engine_phonon2 = SimpleNamespace(load=lambda name: _FakePackedReader())
+        package._speech = speech
+        monkeypatch.setitem(sys.modules, "fermion", package)
+        monkeypatch.setitem(sys.modules, "fermion._speech", speech)
+        return phonon2_cpu_adapter.PhononWeights(container)
+
+    def test_every_tensor_is_found_under_its_own_name_and_read_in_fp32(self, weights) -> None:
+        shapes = {name: weights[name].shape for name in weights.header}
+
+        assert shapes == {
+            self.MATRIX + ".weight": (4096, 1024), self.POINTWISE + ".weight": (2048, 1024, 1),
+            "decoder.embedding.weight": (50, 640), "encoder.layers.0.norm_out.bias": (1024,),
+        }
+        assert {weights[name].dtype for name in weights.header} == {np.dtype(np.float32)}
+
+    def test_packed_matrices_come_out_in_8_bits_exactly_as_from_their_full_numbers(self, weights) -> None:
+        for name in weights.header:
+            rows, scale = weights.int8_rows(name)
+            expected_rows, expected_scale = int8_rows(weights[name])
+
+            assert rows.dtype == np.int8 and np.array_equal(rows, expected_rows)
+            np.testing.assert_array_equal(scale, expected_scale)
 
 
 def test_the_decoder_is_told_the_names_to_favour_only_when_they_change(fermion: _FakeFermion, tmp_path: Path) -> None:

@@ -15,7 +15,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
 from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
@@ -28,7 +27,6 @@ from skryb.transcription.openvino_parakeet_adapter import (
     split_at_pauses,
 )
 from skryb.transcription.result import TranscriptionResult
-from skryb.transcription.openvino_parakeet_export import MaskedEncoder
 
 
 _RATE = 16_000
@@ -42,45 +40,6 @@ def no_load_outlives_its_test(monkeypatch) -> Iterator[None]:
     for thread in threading.enumerate():
         if thread.name in ("npu-bring-up", "cpu-stand-in"):
             thread.join(10)
-
-
-def _small_encoder() -> torch.nn.Module:
-    from nano_parakeet.model import FastConformerEncoder
-
-    torch.manual_seed(7)
-    encoder = FastConformerEncoder(d_model=64, n_layers=2, n_heads=4, d_ff=128)
-    for layer in encoder.layers:
-        layer.conv.batch_norm.running_mean.uniform_(-0.5, 0.5)
-        layer.conv.batch_norm.running_var.uniform_(0.5, 2.0)
-    return encoder.eval()
-
-
-class TestPaddedClipsEncodeLikeUnpaddedOnes:
-    @pytest.mark.parametrize("length", [9, 200, 201, 203, 208, 401])
-    def test_the_real_frames_match_the_unpadded_clip_whatever_the_padding(self, length: int) -> None:
-        encoder = _small_encoder()
-        features = torch.randn(1, 128, length)
-        padded = torch.zeros(1, 128, 401)
-        padded[..., :length] = features
-
-        with torch.inference_mode():
-            expected, expected_length = encoder(features, torch.tensor([length]))
-            encoded, encoded_length = MaskedEncoder(encoder)(padded, torch.tensor([length]))
-
-        assert int(encoded_length) == int(expected_length) == expected.shape[1]
-        torch.testing.assert_close(encoded[:, :expected.shape[1]], expected, atol=1e-5, rtol=1e-4)
-
-    def test_without_the_masking_the_padding_leaks_into_the_last_frames(self) -> None:
-        encoder = _small_encoder()
-        features = torch.randn(1, 128, 203)
-        padded = torch.zeros(1, 128, 401)
-        padded[..., :203] = features
-
-        with torch.inference_mode():
-            expected, length = encoder(features, torch.tensor([203]))
-            leaked, _ = encoder(padded, torch.tensor([401]))
-
-        assert not torch.allclose(leaked[:, int(length) - 1], expected[:, -1], atol=1e-3)
 
 
 class TestSplittingLongAudio:
@@ -283,7 +242,7 @@ class _FakeOpenVino:
 
 def _graph_file(folder: Path) -> Path:
     """The encoder's two files, as far as an engine on a fake OpenVINO looks at them."""
-    path = folder / "encoder-int8.xml"
+    path = folder / "parakeet-encoder.xml"
     path.write_text("ir")
     path.with_suffix(".bin").write_bytes(b"weights")
     return path
@@ -348,7 +307,7 @@ def test_openvinos_usage_reporting_is_replaced_by_its_no_op_stub() -> None:
     assert completed.stdout.strip().endswith("telemetry_stub")
 
 
-class TestUpgradingFrom090:
+class TestDeletingACacheFolder:
     def test_a_read_only_cache_folder_is_deleted_whole(self, tmp_path) -> None:
         import os
         import stat
@@ -369,30 +328,6 @@ class TestUpgradingFrom090:
         from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory
 
         delete_cache_directory(tmp_path / "compiled")
-
-    @pytest.mark.skipif(importlib.util.find_spec("openvino") is None, reason="openvino is not installed")
-    def test_the_fp16_encoder_and_its_old_blobs_give_way_to_the_int8_encoder(self, tmp_path) -> None:
-        import os
-        import stat
-
-        from skryb.transcription.openvino_parakeet_adapter import _write_int8_encoder, import_openvino
-        from skryb.transcription.openvino_int8_weights import opset
-
-        openvino = import_openvino()
-        ops = opset(openvino)
-        features = ops.parameter([1, 128, -1], np.float32, name="features")
-        weight = np.random.default_rng(0).standard_normal((64, 128)).astype(np.float32)
-        out = ops.matmul(ops.transpose(features, ops.constant(np.array([0, 2, 1]))), ops.constant(weight), False, True)
-        exported, int8 = tmp_path / "encoder.xml", tmp_path / "encoder-int8.xml"
-        openvino.save_model(openvino.Model([out], [features], "tiny"), str(exported))
-        (tmp_path / "compiled").mkdir()
-        old_blob = tmp_path / "compiled" / "999.blob"
-        old_blob.write_bytes(b"0.9.0")
-        os.chmod(old_blob, stat.S_IREAD)
-
-        _write_int8_encoder(openvino, exported, int8)
-
-        assert sorted(p.name for p in tmp_path.iterdir()) == ["encoder-int8.bin", "encoder-int8.xml"]
 
 
 def test_numpys_blas_threads_can_be_lowered_and_put_back() -> None:
@@ -628,29 +563,30 @@ class TestStartingUp:
 
 
 class TestTidyingUp:
-    def test_once_every_length_is_up_old_compiled_lengths_and_a_cut_short_conversion_are_deleted(
-        self, engine_on, tmp_path,
+    @pytest.mark.parametrize("devices", [{"NPU": "ok", "CPU": "ok"}, {"CPU": "ok"}])
+    def test_what_older_versions_and_a_cut_short_conversion_left_is_deleted_once_the_model_is_up(
+        self, engine_on, tmp_path, devices,
     ) -> None:
         import os
         import stat
 
+        engine, _, _ = engine_on(_FakeCore(devices))
         export_dir = tmp_path / ".openvino"
-        export_dir.mkdir(exist_ok=True)
-        old = [export_dir / name for name in ("compiled-int8", "compiled-npu")]
+        old = [export_dir / name for name in ("compiled", "compiled-int8", "compiled-npu")]
         for folder in old:
             folder.mkdir()
             blob = folder / "1676111272740885876.blob"
             blob.write_bytes(b"0.10 blob")
             os.chmod(blob, stat.S_IREAD)
-        for name in ("encoder-int8.partial.bin", "encoder-int8.partial.xml"):
-            (export_dir / name).write_bytes(b"staged")
-        core = _FakeCore({"NPU": "ok", "CPU": "ok"})
-        engine, _, _ = engine_on(core)
+        for name in ("encoder.xml", "encoder.bin", "encoder-int8.xml", "encoder-int8.bin",
+                     "parakeet-encoder.partial.bin", "parakeet-encoder.partial.xml", "decoder.npz.partial.npz"):
+            (export_dir / name).write_bytes(b"old or staged")
+        (export_dir / "decoder.npz").write_bytes(b"still read")
 
         engine.load_model()
-        _eventually(lambda: not any(folder.exists() for folder in old) and not list(export_dir.glob("*.partial.*")))
 
-        assert (export_dir / "encoder-int8.xml").exists()
+        _eventually(lambda: sorted(path.name for path in export_dir.iterdir() if path.name != "compiled-lengths")
+                    == ["decoder.npz", "parakeet-encoder.bin", "parakeet-encoder.xml"])
 
 
 class TestWhenTheNpuWillNotRunIt:
@@ -796,39 +732,59 @@ class TestDictatingWhileItComesUp:
         assert engine.encoder_device == "NPU" and made[0].disposed
 
 
-def test_a_second_load_during_the_first_conversion_waits_for_it_and_reuses_its_files(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def engine_converting(tmp_path, monkeypatch):
+    """Adapters on one snapshot folder whose conversion is faked: what it wrote, and an event set when it starts."""
     from skryb.transcription import openvino_parakeet_adapter as adapter
 
-    exports, int8_writes, exporting = [], [], threading.Event()
+    written: list[str] = []
+    started = threading.Event()
 
-    def slow_export(self, openvino, encoder_path, decoder_path) -> None:
-        exports.append(encoder_path)
-        exporting.set()
+    def write_decoder(weights: object, path: Path) -> None:
+        started.set()
         time.sleep(0.3)
-        encoder_path.parent.mkdir(parents=True, exist_ok=True)
-        encoder_path.write_text("fp16")
-        np.savez(decoder_path, weight=np.zeros(1))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"tensors")
+        written.append(path.name)
 
-    def write_int8(openvino, exported, ir_path) -> None:
-        int8_writes.append(ir_path)
-        _graph_file(ir_path.parent)
+    def write_encoder(openvino: object, weights: object, path: Path) -> None:
+        written.append(_graph_file(path.parent).name)
 
     monkeypatch.setattr(adapter, "import_openvino", lambda: _FakeOpenVino(_FakeCore({"NPU": "ok", "CPU": "ok"})))
-    monkeypatch.setattr(adapter, "_wake_npu", lambda openvino, core, cache_dir: None if "NPU" in core.available_devices else "no NPU device")
+    monkeypatch.setattr(adapter, "_wake_npu", lambda openvino, core, cache_dir: None)
     monkeypatch.setattr(adapter, "loadable_snapshot_dir", lambda model_dir, repo_id: tmp_path)
-    monkeypatch.setattr(adapter.OpenVinoParakeetAdapter, "_export", slow_export)
+    monkeypatch.setattr(adapter.OpenVinoParakeetAdapter, "_weights", lambda self: {})
     monkeypatch.setattr(adapter.OpenVinoParakeetAdapter, "_cpu_engine", lambda self: None)
-    monkeypatch.setattr(adapter, "_write_int8_encoder", write_int8)
+    monkeypatch.setattr(adapter, "write_decoder", write_decoder)
+    monkeypatch.setattr(adapter, "write_encoder", write_encoder)
     monkeypatch.setattr(adapter, "_load_decoder", lambda openvino, path: _Decoder())
     monkeypatch.setattr(adapter, "bundled_tokenizer", _Tokenizer)
     monkeypatch.setattr(adapter, "set_numpy_blas_threads", lambda count: None)
-    startup, swap = (adapter.OpenVinoParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English") for _ in range(2))
+    return lambda: adapter.OpenVinoParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English"), written, started
+
+
+def test_a_second_load_during_the_first_conversion_waits_for_it_and_reuses_its_files(engine_converting) -> None:
+    engine, written, started = engine_converting
+    startup, swap = engine(), engine()
 
     first = threading.Thread(target=startup.load_model)
     first.start()
-    exporting.wait(timeout=5)
+    started.wait(timeout=5)
     swap.load_model()
     first.join(timeout=5)
 
     assert startup.is_model_loaded() and swap.is_model_loaded()
-    assert len(exports) == 1 and len(int8_writes) == 1
+    assert written == ["decoder.npz", "parakeet-encoder.xml"]
+
+
+def test_an_update_from_the_old_encoder_writes_the_new_one_and_keeps_the_decoder(engine_converting, tmp_path) -> None:
+    engine, written, _ = engine_converting
+    export_dir = tmp_path / ".openvino"
+    export_dir.mkdir()
+    for name in ("decoder.npz", "encoder-int8.xml", "encoder-int8.bin"):
+        (export_dir / name).write_bytes(b"from 0.32")
+
+    engine().load_model()
+
+    assert written == ["parakeet-encoder.xml"]
+    assert (export_dir / "decoder.npz").read_bytes() == b"from 0.32"

@@ -142,7 +142,7 @@ def _race(openvino: object, models_dir: Path, repo_id: str, device: str, clips: 
     if device not in core.available_devices:
         print(f"\n{device}: not on this computer")
         return None
-    ir_path = loadable_snapshot_dir(models_dir, repo_id) / ".openvino" / "encoder-int8.xml"
+    ir_path = loadable_snapshot_dir(models_dir, repo_id) / ".openvino" / npu_engine._IR_FILENAME
     model = core.read_model(str(ir_path))
     started = time.monotonic()
     lengths = npu_engine.BUCKET_FRAMES if device != "CPU" else (0,)

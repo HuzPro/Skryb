@@ -49,13 +49,13 @@ _LOADED_MODELS: dict[tuple[str, str, object], object] = {}
 def remap_hf_parakeet_state_dict(state_dict: Mapping[str, object]) -> dict[str, object]:
     """Rename transformers ``ParakeetForTDT`` parameters to nano-parakeet's."""
     return {
-        _nano_parakeet_key(key): tensor
+        nano_parakeet_key(key): tensor
         for key, tensor in state_dict.items()
         if not key.startswith(_DROPPED_PREFIXES)
     }
 
 
-def _nano_parakeet_key(key: str) -> str:
+def nano_parakeet_key(key: str) -> str:
     for old_prefix, new_prefix in _PREFIX_RENAMES:
         if key.startswith(old_prefix):
             return new_prefix + key[len(old_prefix):]

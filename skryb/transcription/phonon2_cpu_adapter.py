@@ -32,6 +32,7 @@ from skryb.transcription.backend_imports import (
     make_engine_dependency_error,
 )
 from skryb.transcription.engine import TranscriptionEngine
+from skryb.transcription.openvino_int8_weights import int8_rows
 from skryb.transcription.result import TranscriptionResult
 
 
@@ -148,6 +149,54 @@ def dense_weights(container: Path) -> dict[str, np.ndarray]:
         values = np.ascontiguousarray(array, dtype=np.float32)
         dense[name] = values[:, :, None] if values.ndim == 2 and _POINTWISE_CONV.search(name) else values
     return dense
+
+
+class PhononWeights:
+    """The tensors of :func:`dense_weights`, each expanded only when asked for: all of them at once take about 3.6 GB."""
+
+    def __init__(self, container: Path) -> None:
+        from fermion._speech import _engine_phonon2
+
+        self._reader = _engine_phonon2.load("fermion_container")
+        with open(container, "rb") as file:
+            size = int.from_bytes(file.read(8), "little")
+            records = json.loads(file.read(size))["index"]
+        self._data = np.memmap(container, np.uint8, mode="r", offset=8 + size)
+        # Each tensor's record and where its bytes start, by transformers' name.
+        self.header: dict[str, tuple[dict, int]] = {}
+        start = 0
+        for record in records:
+            self.header[record["n"] + (".weight" if record["k"] == "five_value" else "")] = record, start
+            start += record["b"]
+
+    def int8_rows(self, name: str) -> tuple[np.ndarray, np.ndarray]:
+        """The same as ``int8_rows(self[name])`` in a third of the time: a packed row holds five values, so two are rounded."""
+        record, packed, shape = self._record(name)
+        if record["k"] != "five_value":
+            return int8_rows(self[name])
+        raw = self._reader._five_value_raw(packed, shape)
+        low, high = raw["lo"].astype(np.float32), raw["hi"].astype(np.float32)
+        scale = np.maximum(low, high) / 127
+        scale[scale == 0] = 1
+        low, high = (np.round(level / scale).astype(np.int8)[:, None] for level in (low, high))
+        rows, scale = raw["sign"] * np.where(raw["is_hi"], high, low), scale[:, None]
+        return (rows[:, :, None], scale[:, :, None]) if _POINTWISE_CONV.search(name) else (rows, scale)
+
+    def _record(self, name: str) -> tuple[dict, bytes, tuple[int, ...]]:
+        record, start = self.header[name]
+        return record, self._data[start:start + record["b"]].tobytes(), tuple(record["shape"])
+
+    def __getitem__(self, name: str) -> np.ndarray:
+        record, packed, shape = self._record(name)
+        kind = record["k"]
+        if kind == "five_value":
+            values = self._reader._five_value(packed, shape)
+        elif kind == "fp16":
+            values = np.frombuffer(packed, np.float16).reshape(shape)
+        else:
+            values = self._reader._intn(packed, shape, int(kind.removeprefix("int")))
+        values = np.ascontiguousarray(values, np.float32)
+        return values[:, :, None] if values.ndim == 2 and _POINTWISE_CONV.search(name) else values
 
 
 def read_artifact(snapshot: Path) -> dict:

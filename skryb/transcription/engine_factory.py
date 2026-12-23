@@ -100,10 +100,10 @@ _QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
 
 
 # The encoder on an Intel NPU through OpenVINO, the rest of Parakeet in
-# NumPy on the CPU; torch only for the one-time export. Only offered on
-# machines without a GPU; available once
-# the optional openvino package is installed (pip install skryb[npu]). With
-# no NPU it runs the encoder on OpenVINO's CPU device.
+# NumPy on the CPU, with no torch. Only offered on machines without a GPU;
+# available once the optional openvino package is installed
+# (pip install skryb[npu]). With no NPU it runs the encoder on OpenVINO's CPU
+# device.
 _OPENVINO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_parakeet",
     display_name="NPU or processor",

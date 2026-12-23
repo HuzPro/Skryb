@@ -1,14 +1,13 @@
 """Parakeet TDT (Parakeet Ultra, or Phonon expanded to dense) with its encoder on an Intel NPU, through OpenVINO.
 
-The encoder is nearly all of the work. It is exported once from the
-transformers-layout weights to OpenVINO IR beside the download
-(``snapshots/<sha>/.openvino``), rewritten with int8 weights
-(``openvino_int8_weights``) and compiled for the NPU, or for the CPU when
-there is no NPU or it refuses the graph. The mel features run in NumPy and
-the greedy TDT decode on OpenVINO's CPU device (``openvino_tdt_decoder``):
-they are small, and a decode is a few hundred tiny steps that would each
-pay the NPU's dispatch cost. Loading never imports torch once the export
-(``openvino_parakeet_export``, the one step that needs it) is done.
+The encoder is nearly all of the work. Its graph is written once from the
+weights (``openvino_parakeet_graph``, about 10 s and 0.8 GB of memory for
+Phonon) beside the download (``snapshots/<sha>/.openvino``) and compiled for
+the NPU, or for the CPU when there is no NPU or it refuses the graph. The
+mel features run in NumPy and the greedy TDT decode on OpenVINO's CPU device
+(``openvino_tdt_decoder``): they are small, and a decode is a few hundred
+tiny steps that would each pay the NPU's dispatch cost. Nothing here needs
+torch.
 
 The NPU compiles static shapes only, so features are padded up to one of
 four fixed lengths and the padding is masked out the way NeMo masks a
@@ -40,7 +39,8 @@ from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import delete_folder, loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_tdt_dll
 from skryb.transcription.openvino_devices import CPU, NPU, NPU_CONFIG, compared_before, same_output, saved_as, trusted
-from skryb.transcription.openvino_int8_weights import compress_encoder, opset
+from skryb.transcription.openvino_graph import Safetensors, opset
+from skryb.transcription.openvino_parakeet_graph import write_decoder, write_encoder
 from skryb.transcription.openvino_tdt_decoder import OpenVinoTdtDecoder
 from skryb.transcription.parakeet_loader import transformers_layout_weights
 from skryb.transcription.parakeet_numpy import bundled_tokenizer, log_mel_features
@@ -69,16 +69,16 @@ NPU_STARTUP_SECONDS = 1.0
 _PAUSE_SEARCH_SECONDS = 5
 _PAUSE_WINDOW_SAMPLES = _SAMPLE_RATE // 10
 _IR_DIRECTORY_NAME = ".openvino"
-_EXPORTED_IR_FILENAME = "encoder.xml"
-_IR_FILENAME = "encoder-int8.xml"
+_IR_FILENAME = "parakeet-encoder.xml"
+# The encoders up to 0.32, exported through torch: 0.6 GB nothing reads any more.
+_REPLACED_IR_FILENAMES = ("encoder.xml", "encoder-int8.xml")
 _DECODER_FILENAME = "decoder.npz"
 # The STFT reflects 256 samples at each edge, so a piece needs more than that (16 ms).
 _SHORTEST_SAMPLES = 256
 CACHE_DIRECTORY_NAME = "compiled-lengths"
-# Where 0.9.0 kept its fp16 blobs, gigabytes nothing reads any more.
-_OLD_CACHE_DIRECTORY_NAME = "compiled"
-# Likewise left behind: 0.10's round-second lengths, and the files up to 0.29 that OpenVINO named itself.
-_STALE_CACHE_DIRECTORY_NAMES = (_OLD_CACHE_DIRECTORY_NAME, "compiled-int8", "compiled-npu")
+# Left behind, gigabytes nothing reads any more: 0.9.0's fp16 blobs, 0.10's round-second lengths, and the files up
+# to 0.32 that OpenVINO named itself.
+_STALE_CACHE_DIRECTORY_NAMES = ("compiled", "compiled-int8", "compiled-npu")
 _INSTALL_HINT = "The NPU engine needs OpenVINO. Install it with: pip install openvino"
 # A settings change during the startup load starts a second load. Converting the same files from both at
 # once failed with "Access is denied": Windows can't replace a file OpenVINO already has open.
@@ -114,7 +114,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
     def load_model(self) -> None:
         started_at = time.monotonic()
         if not (self._export_dir() / _IR_FILENAME).is_file():
-            # The conversion takes minutes and unpacks the archive the stand-in reads too, so the stand-in goes first.
+            # The conversion takes a while and unpacks the archive the stand-in reads too, so the stand-in goes first.
             self._start_stand_in(wait=True)
         threading.Thread(target=self._bring_up_npu, daemon=True, name="npu-bring-up").start()
         self._wait_until(lambda: self.is_model_loaded() or self._npu_settled, NPU_STARTUP_SECONDS)
@@ -203,32 +203,38 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             npu = _NpuParakeet(encoder, decoder.result(), bundled_tokenizer())
         on_npu = encoder.device == NPU
         self._go_live(npu, every_length=not on_npu)
-        if not on_npu or not self._passes_check(npu, encoder):
-            return
-        # A first length that compiled rather than loaded means the rest compile too: one at a time leaves the
-        # cores and memory to the stand-in taking dictation meanwhile.
-        self._add_other_lengths(encoder, core, model, ir_path, cold=first_seconds > NPU_STARTUP_SECONDS)
-        self._go_live(npu, every_length=True)
-        _logger.info(
-            "[load_model openvino] %d lengths up on %s after %.2fs",
-            encoder.length_count, encoder.device, time.monotonic() - started_at,
-        )
-        for stale in _STALE_CACHE_DIRECTORY_NAMES:
-            delete_cache_directory(ir_path.parent / stale)
-        _delete_staged_leftovers(ir_path.parent)
+        if on_npu and self._passes_check(npu, encoder):
+            # A first length that compiled rather than loaded means the rest compile too: one at a time leaves the
+            # cores and memory to the stand-in taking dictation meanwhile.
+            self._add_other_lengths(encoder, core, model, ir_path, cold=first_seconds > NPU_STARTUP_SECONDS)
+            self._go_live(npu, every_length=True)
+            _logger.info(
+                "[load_model openvino] %d lengths up on %s after %.2fs",
+                encoder.length_count, encoder.device, time.monotonic() - started_at,
+            )
+        _delete_what_nothing_reads(ir_path.parent)
 
     def _converted_once(self, openvino: object) -> tuple[Path, Path]:
-        """The int8 encoder IR and the decoder tensors, exported the first time only."""
+        """The encoder's graph and the decoder's tensors, written the first time only."""
         export_dir = self._export_dir()
         ir_path, decoder_path = export_dir / _IR_FILENAME, export_dir / _DECODER_FILENAME
-        exported = export_dir / _EXPORTED_IR_FILENAME
-        # The export writes only what is missing, so an existing int8 encoder stands in for the fp16 one.
-        encoder_source = ir_path if ir_path.is_file() else exported
-        if not (decoder_path.is_file() and encoder_source.is_file()):
-            self._export(openvino, encoder_source, decoder_path)
-        if not ir_path.is_file():
-            _write_int8_encoder(openvino, exported, ir_path)
+        if not (decoder_path.is_file() and ir_path.is_file()):
+            started_at = time.monotonic()
+            weights = self._weights()
+            if not decoder_path.is_file():
+                write_decoder(weights, decoder_path)
+            if not ir_path.is_file():
+                write_encoder(openvino, weights, ir_path)
+            _logger.info("Wrote the encoder's graph in %.1fs", time.monotonic() - started_at)
         return ir_path, decoder_path
+
+    def _weights(self) -> "Safetensors | PhononWeights":
+        file = transformers_layout_weights(self._model_dir, self._repo_id)
+        if file is not None:
+            return Safetensors(file)
+        from skryb.transcription.phonon2_cpu_adapter import PhononWeights, phonon_container
+
+        return PhononWeights(phonon_container(loadable_snapshot_dir(self._model_dir, self._repo_id)))
 
     def _first_encoder(
         self, core: object, model: object, ir_path: Path, npu_problem: str | None,
@@ -296,24 +302,6 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         self._failure = failure
         if not self.is_model_loaded() or self._stand_in is not None:
             self._note = f"The model didn't load on your NPU, so your processor took over. {failure}"
-
-    def _export(self, openvino: object, ir_path: Path, decoder_path: Path) -> None:
-        from functools import partial
-
-        from skryb.transcription import openvino_parakeet_export as exporter
-
-        weights = transformers_layout_weights(self._model_dir, self._repo_id)
-        if weights is not None:
-            load_state = partial(exporter.transformers_layout_state, weights)
-        else:
-            load_state = partial(exporter.phonon_state, self._phonon_container())
-        exporter.export(openvino, load_state, ir_path, decoder_path)
-
-    def _phonon_container(self) -> Path:
-        """A Phonon snapshot's ``model.fermion``, unpacked from its archive by Fermion if need be."""
-        from skryb.transcription.phonon2_cpu_adapter import phonon_container
-
-        return phonon_container(loadable_snapshot_dir(self._model_dir, self._repo_id))
 
     def is_model_loaded(self) -> bool:
         return self._model is not None or self._stand_in is not None
@@ -541,14 +529,23 @@ def import_openvino() -> object:
     return openvino
 
 
-def _write_int8_encoder(openvino: object, exported: Path, ir_path: Path) -> None:
-    """The exported fp16 encoder rewritten with int8 weights; the fp16 copy and 0.9.0's blobs are then deleted."""
-    started_at = time.monotonic()
-    layers = compress_encoder(openvino, exported, ir_path)
-    exported.unlink()
-    exported.with_suffix(".bin").unlink(missing_ok=True)
-    delete_cache_directory(ir_path.parent / _OLD_CACHE_DIRECTORY_NAME)
-    _logger.info("Wrote the encoder with int8 weights on %d layers in %.1fs", layers, time.monotonic() - started_at)
+def _delete_what_nothing_reads(export_dir: Path) -> None:
+    """What older versions left in *export_dir*, and what a conversion cut short staged (up to 0.6 GB)."""
+    for stale in _STALE_CACHE_DIRECTORY_NAMES:
+        delete_cache_directory(export_dir / stale)
+    for replaced in _REPLACED_IR_FILENAMES:
+        delete_graph(export_dir / replaced)
+    for leftover in export_dir.glob("*.partial.*"):
+        delete_graph(leftover)
+
+
+def delete_graph(path: Path) -> None:
+    """Delete a graph and the weights beside it; a failure is logged, never raised."""
+    try:
+        path.unlink(missing_ok=True)
+        path.with_suffix(".bin").unlink(missing_ok=True)
+    except OSError:
+        _logger.warning("Could not delete %s", path, exc_info=True)
 
 
 def delete_cache_directory(directory: Path) -> None:
@@ -557,15 +554,6 @@ def delete_cache_directory(directory: Path) -> None:
         delete_folder(directory)
     except OSError:
         _logger.warning("Could not delete the old compiled encoder in %s", directory, exc_info=True)
-
-
-def _delete_staged_leftovers(export_dir: Path) -> None:
-    """Files a conversion cut short staged (``encoder-int8.partial.bin``, 0.6 GB); logged, never raised."""
-    for leftover in export_dir.glob("*.partial.*"):
-        try:
-            leftover.unlink()
-        except OSError:
-            _logger.warning("Could not delete %s", leftover, exc_info=True)
 
 
 def set_numpy_blas_threads(count: int) -> int | None:
