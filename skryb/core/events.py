@@ -134,6 +134,11 @@ class TranscriptionFailedEvent(DomainEvent):
 
 
 @dataclass(frozen=True)
+class OftenUnsureEvent(DomainEvent):
+    """The model was unsure of 2 of the last 10 dictations, as it is of a language it doesn't know, and there is no other to ask."""
+
+
+@dataclass(frozen=True)
 class DictationBroughtBackEvent(DomainEvent):
     """Skryb closed before a dictation had its text. As much of the sound as it saved is in history now, as *recording*."""
 

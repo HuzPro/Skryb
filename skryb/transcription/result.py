@@ -38,6 +38,7 @@ class TranscriptionResult:
     language_probability: float
     transcription_seconds: float
     question_probability: float | None = None
+    unsure: bool = False  # the model had so much doubt about the words that another may well read them better
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "text", in_known_letters(self.text))

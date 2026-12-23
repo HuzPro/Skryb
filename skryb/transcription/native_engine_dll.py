@@ -119,6 +119,12 @@ def open_native_engine(dll: Path) -> ctypes.CDLL:
     return ctypes.CDLL(str(dll))
 
 
+def card_has_room(dll: Path, size: int) -> bool:
+    """Whether Windows lets Skryb use so many bytes more of the card's memory now. A *dll* from before it could tell says yes."""
+    engine = open_native_engine(dll)
+    return not hasattr(engine, "qasr_has_room_for") or bool(engine.qasr_has_room_for(ctypes.c_longlong(size)))
+
+
 def hip_runtimes() -> dict[HipRuntime, Path]:
     """The copies of AMD's runtime on this PC, the newest first: nobody moves to one older than Skryb was tested with."""
     copies: dict[HipRuntime, Path] = {"driver": SYSTEM32 / HIP_DLL}

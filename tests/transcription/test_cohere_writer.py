@@ -385,6 +385,43 @@ def test_it_writes_in_the_language_it_is_sure_to_hear_and_else_in_the_one_it_is_
     assert len(engine.reads) == (2 if language == told else 3)
 
 
+_LINE = ["▁the", "▁Obi", "▁met", "▁Ada", "<|endoftext|>"]
+
+
+def _doubted(chance: float, words: int) -> Callable[[list[int]], np.ndarray]:
+    """A model that finds each of so many words, and the end behind them, only this likely."""
+    line = [*_LINE[:words], _LINE[-1]]
+    return lambda tokens: _chances({line[min(len(tokens) - 2, words)]: chance, "▁a": 1 - chance})
+
+
+@pytest.mark.parametrize(("chance", "words", "unsure"), [(0.77, 4, True), (0.79, 4, False), (0.6, 3, False)])
+@pytest.mark.parametrize("drafted", [False, True])
+def test_a_text_is_unsure_when_the_model_found_its_steps_too_unlikely_on_average(
+    writer, chance: float, words: int, unsure: bool, drafted: bool,
+) -> None:
+    draft = [_PIECES.index(word) for word in _LINE[:words]]
+
+    written = writer.write(_Engine(_doubted(chance, words)).read, [1, 2], 40, draft if drafted else ())
+
+    assert written.tokens == draft and written.unsure is unsure
+
+
+def test_a_name_from_the_list_does_not_make_a_text_unsure(writer) -> None:
+    """The model finds everything unlikely where the name is said."""
+    anything = {"▁the": 0.2, "▁Ng": 0.19, "▁a": 0.17, "▁is": 0.16, "▁Zo": 0.15, "▁O": 0.13}
+    after = {"": {"▁met": 1}, "▁met": anything, "▁met▁Ng": {"o": 1}, "▁met▁Ngo": {"zi": 1}}
+    text = "▁met▁Ngozi"
+    for word in ("▁is", "▁a", "nd"):
+        after[text], text = {word: 1}, text + word
+    listed, unlisted = CohereWriter(_PIECES), writer
+    listed.listen_for(["Ngozi"])
+    after |= {name.replace("▁Ngozi", "▁the"): next_one for name, next_one in after.items() if "▁Ngozi" in name}
+
+    texts = [one.write(_Engine(_written_after(after)).read, [1, 2], 40) for one in (listed, unlisted)]
+
+    assert [(writer.text(written.tokens), written.unsure) for written in texts] == [("met Ngozi is and", False), ("met the is and", True)]
+
+
 @pytest.mark.parametrize("name", ["", "   ", "Kübra", "a" * 200, "Ngozi " * 30])
 def test_a_name_that_is_none_or_too_long_or_nothing_like_what_was_said_changes_nothing(writer, name: str) -> None:
     prompt = [2, 7, 1]

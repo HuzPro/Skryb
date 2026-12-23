@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.cohere_adapter import CohereAdapter
@@ -19,7 +20,7 @@ _SAID = [("W" if at % 3 == 0 else "w") + str(at) + (",", "", ".")[at % 3] for at
 
 
 class _Listener(CohereAdapter):
-    """Hears one word in every second, and begins and ends whatever it hears like a finished text."""
+    """Hears one word in every second, and begins and ends whatever it hears like a finished text. It doubts the second part."""
 
     def __init__(self) -> None:
         super().__init__(Path("not read"), "en")
@@ -32,7 +33,7 @@ class _Listener(CohereAdapter):
     def _written(self, samples: np.ndarray, *_: object) -> Written:
         self.read.append(samples.size // _RATE)
         words = [round(float(loudness) * 1000) - 1 for loudness in samples[::_RATE]]
-        return Written(words, "de")
+        return Written(words, "de", unsure=31 in words)
 
     def _text(self, tokens: list[int]) -> str:
         text = " ".join(_SAID[at] for at in tokens)
@@ -57,3 +58,13 @@ def test_read_along_the_text_is_the_same_and_nothing_finished_is_read_twice() ->
 
     assert texts == [_Listener().transcribe(_spoken(seconds)).text for seconds in (20, 36, 68, _SECONDS, _SECONDS)]
     assert listener.read == [20, 31, 5, 10, 31, 6, 10, 31, 7, 10]
+
+
+@pytest.mark.parametrize(("since", "until", "unsure"), [(0, 20, False), (31, 60, True), (0, 60, False)])
+def test_only_a_recording_read_in_one_go_is_unsure(since: int, until: int, unsure: bool) -> None:
+    """Another model would have to read all of a longer one for the part in doubt, and does no better with it as a whole."""
+    whole = _spoken(until)
+
+    result = _Listener().transcribe(AudioSegment(whole.data[since * _RATE:], _RATE))
+
+    assert (result.unsure, result.language) == (unsure, "de")

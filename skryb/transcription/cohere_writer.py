@@ -22,6 +22,9 @@ LANGUAGES = frozenset({"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl
 # Told another language than the one that is spoken, it writes little that is right. So where it is this sure of the one it would name
 # itself, it writes in that: right for 336 of 338 public recordings in 13 other languages, never wrong for 495 English dictations.
 _SURE_OF_A_LANGUAGE = 0.99
+# How likely it found each step of a text, as the average of the logs. Below this it mostly doesn't know the language. So it was for
+# 341 of 394 public recordings in 15 languages it can't write, for none of 400 in those it can and for 40 of 3,675 dictations.
+_DOUBTED, _FEWEST_STEPS = -0.25, 5
 # The model reads 512 tokens at most: the prompt, then these, then the rest of a draft or of a name.
 MOST_WRITTEN = 442
 _IN_ONE_PASS = 32
@@ -55,6 +58,7 @@ Read = Callable[[list[int], int, int], np.ndarray]
 class Written(NamedTuple):
     tokens: list[int]
     language: str | None = None  # None where the model was left to find out
+    unsure: bool = False  # so much in doubt that another model may well do better
 
 
 class CohereWriter:
@@ -116,6 +120,7 @@ class CohereWriter:
     ) -> Written:
         ahead = Draft([*draft, self._end] if draft else [])
         written: list[int] = []
+        steps: list[float] = []  # the log of the likeliest token's chance at each, but for names from the list
         held = 0  # how much of the prompt and the text the engine still has as it is
 
         def read_behind(guess: list[int], wanted: int) -> np.ndarray:
@@ -127,7 +132,8 @@ class CohereWriter:
 
         def so_far() -> Written:
             language = self._languages.get(prompt[-1])
-            return Written(written, language if language in LANGUAGES else None)
+            unsure = len(steps) >= _FEWEST_STEPS and sum(steps) / len(steps) < _DOUBTED
+            return Written(written, language if language in LANGUAGES else None, unsure)
 
         while not dropped():
             guesses, began, opening = ahead.propose(_IN_ONE_PASS), len(written), not held
@@ -155,7 +161,10 @@ class CohereWriter:
                 likely = self._likely_names(scores) if not written or best in self._starts_word else []
                 if not written and best in self._no_words:  # nobody speaks, or a text whose first word has no piece with the mark
                     likely = [(name, limit) for name, limit in likely if name[0] == best]
-                for token in self._best_name(read_behind, scores, likely, written) or [best]:
+                name = self._best_name(read_behind, scores, likely, written)
+                if not name:
+                    steps.append(-math.log(np.exp(scores - scores.max()).sum()))
+                for token in name or [best]:
                     if token == self._end:
                         return so_far()
                     written.append(token)
