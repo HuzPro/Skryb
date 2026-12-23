@@ -29,7 +29,6 @@ _logger = logging.getLogger(__name__)
 _CACHED_LINES = 512
 # A start that fails can take the graphics card seconds, and a meeting brings a line every few.
 _SECONDS_BETWEEN_STARTS = 60.0
-_ROCM_PACKAGES = ("_rocm_sdk_libraries_custom", "_rocm_sdk_core")
 _GPU_MAKERS = {"rocm": "AMD", "cuda": "NVIDIA"}
 
 Done = Callable[[Translation], None]
@@ -53,14 +52,10 @@ def chunked_downloader() -> FileDownloader:
     return ChunkedFileDownloader(http=RequestsHttpClient(session=requests.Session()))
 
 
-def rocm_library_folders() -> list[Path]:
-    """The ``bin`` folders of the ROCm wheels Skryb's AMD install has: hipBLAS and rocBLAS for the HIP build."""
-    folders = []
-    for package in _ROCM_PACKAGES:
-        spec = importlib.util.find_spec(package)
-        if spec is not None and spec.origin is not None:
-            folders.append(Path(spec.origin).parent / "bin")
-    return folders
+def rocm_library_folder() -> Path | None:
+    """hipBLAS and rocBLAS for the HIP build, from the ROCm wheel in Skryb's AMD install. It brings AMD's runtime itself."""
+    spec = importlib.util.find_spec("_rocm_sdk_libraries_custom")
+    return None if spec is None or spec.origin is None else Path(spec.origin).parent / "bin"
 
 
 class TranslationService:
@@ -72,7 +67,7 @@ class TranslationService:
         hardware: Callable[[], HardwareProfile],
         downloads: Downloads,
         make_downloader: Callable[[], FileDownloader] = chunked_downloader,
-        rocm_libraries: Callable[[], list[Path]] = rocm_library_folders,
+        rocm_libraries: Callable[[], Path | None] = rocm_library_folder,
         devices: ListDevices = list_devices,
         make_server: Callable[[Callable[[], ServerLaunch], Path], LlamaServer] = LlamaServer,
     ) -> None:
@@ -178,10 +173,10 @@ class TranslationService:
             return {"GGML_OPENVINO_DEVICE": "NPU"}
         if path.name != "rocm":
             return {}
-        folders = [folder for folder in self._rocm_libraries() if folder.is_dir()]
-        if not folders:
+        folder = self._rocm_libraries()
+        if folder is None or not folder.is_dir():
             raise ServerError("Translating on an AMD graphics card needs files from Skryb's AMD install. Install Skryb again to get them.")
-        return {"PATH": os.pathsep.join([*map(str, folders), os.environ.get("PATH", "")])}
+        return {"PATH": os.pathsep.join([str(folder), os.environ.get("PATH", "")])}
 
     def _device_for(self, path: TranslationPath, runtime: Path, env: Mapping[str, str]) -> tuple[tuple[str, ...], Device]:
         if path.name == "cpu":

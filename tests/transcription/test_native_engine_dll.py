@@ -1,7 +1,5 @@
-import ctypes
-import os
+import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -113,14 +111,40 @@ def test_each_build_has_its_own_override(tmp_path, places):
     assert finder.native_engine_dll({"QASR_DLL": str(chosen)}, cuda=True) == shipped.with_name("qasr_cuda.dll")
 
 
-def test_amds_runtime_finds_a_card_below_a_user_folder_that_windows_8_bit_letters_cant_spell(tmp_path, monkeypatch):
-    wheel = tmp_path / "Zoë Łukasz" / "site-packages" / "_rocm_sdk_core"
-    compiler = _make(wheel / "bin" / "amd_comgr0702.dll")
-    _make(wheel / "bin" / "amdhip64_7.dll")
-    loaded, folders = [], []
-    monkeypatch.setattr(finder.importlib.util, "find_spec", lambda _name: SimpleNamespace(submodule_search_locations=[str(wheel)]))
-    monkeypatch.setattr(os, "add_dll_directory", folders.append, raising=False)
-    monkeypatch.setattr(ctypes, "WinDLL", loaded.append, raising=False)
+@pytest.fixture()
+def runtimes(tmp_path, monkeypatch):
+    """Where AMD's runtime comes from: the graphics driver's folder and the one installed with Skryb, each with its version."""
+    driver, installed = tmp_path / "System32" / "amdhip64_7.dll", tmp_path / "_rocm_sdk_core" / "bin" / "amdhip64_7.dll"
+    versions = {driver: (10, 0, 3683, 0), installed: (10, 0, 3581, 0)}
+    monkeypatch.setattr(finder, "SYSTEM32", driver.parent)
+    monkeypatch.setattr(finder, "_installed_hip_folder", lambda: installed.parent)
+    monkeypatch.setattr(finder, "_file_version", versions.__getitem__)
+    return driver, installed, versions
 
-    assert finder.add_rocm_runtime() == wheel / "bin"
-    assert (folders, loaded) == ([str(wheel / "bin")], [str(compiler)])
+
+def test_the_newer_of_amds_two_runtimes_comes_first_so_an_old_driver_changes_nothing(runtimes):
+    driver, installed, versions = runtimes
+    _make(driver)
+    _make(installed)
+    assert list(finder.hip_runtimes().items()) == [("driver", driver), ("installed", installed)]
+
+    versions[driver] = (10, 0, 3570, 12)
+    assert list(finder.hip_runtimes()) == ["installed", "driver"]
+
+
+def test_only_a_runtime_that_is_there_counts(runtimes, monkeypatch):
+    driver, installed, _versions = runtimes
+    assert finder.hip_runtimes() == {}
+
+    _make(installed)
+    assert list(finder.hip_runtimes()) == ["installed"]
+
+    _make(driver)
+    monkeypatch.setattr(finder, "_installed_hip_folder", lambda: None)
+    assert list(finder.hip_runtimes()) == ["driver"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads what Windows keeps in a program's file")
+def test_a_files_version_is_the_one_windows_shows_and_a_file_without_one_is_older_than_any(tmp_path):
+    assert finder._file_version(Path(sys.executable))[:2] == sys.version_info[:2]
+    assert finder._file_version(_make(tmp_path / "amdhip64_7.dll")) == () < (10, 0, 3581, 0)

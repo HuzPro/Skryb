@@ -752,7 +752,7 @@ typedef struct {
     char packed_utf8[4096];
 } QasrPreloadArgs;
 
-/* add_rocm_runtime in native_engine_dll.py, which says why the compiler goes first. */
+/* _amds_runtime in driver_hardware_detector.py, which says why the compiler goes first. */
 static void add_rocm_runtime(const wchar_t *folder)
 {
     wchar_t compiler[MAX_PATH];
@@ -814,11 +814,21 @@ static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
     return 0;
 }
 
+/* use_card in driver_hardware_detector.py: show the whole process one card, unless the user has made a list. */
+static void show_only_card(const char *device)
+{
+    char list[64] = {0};
+    BOOL users_own = GetEnvironmentVariableA("HIP_VISIBLE_DEVICES", list, sizeof(list)) && strstr(list, ",skryb") == NULL;
+
+    if (device[0] && !users_own && snprintf(list, sizeof(list), "%s,skryb", device) > 0)
+        SetEnvironmentVariableA("HIP_VISIBLE_DEVICES", list);
+}
+
 static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_json)
 {
     const char *tr_s = NULL, *tr_e = NULL, *hw_s = NULL, *hw_e = NULL;
     char model[64] = {0}, engine[64] = "auto", mode[32] = "batch", lang[32] = "en";
-    char hw_kind[32] = {0}, gfx[32] = {0}, checked_by[32] = {0};
+    char hw_kind[32] = {0}, gfx[32] = {0}, checked_by[32] = {0}, hip_runtime[16] = {0}, hip_device[8] = {0};
     wchar_t models_root[MAX_PATH] = {0};
     wchar_t packed_w[MAX_PATH] = {0};
     wchar_t dll_w[MAX_PATH] = {0};
@@ -877,7 +887,11 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     if (_snwprintf(g_load_mark, MAX_PATH, L"%s\\Skryb\\model-loading", appdata) < 0 || file_exists_w(g_load_mark))
         return; /* loading a model ended the last start: Python counts those and decides about the card */
 
-    if (!is_cuda && beside_exe_copy(ROCM_CORE_BIN, rocm_w, MAX_PATH)) {
+    /* AMD's runtime from the graphics driver is in System32, where Windows looks for it by itself. */
+    json_find_str_in_range(hw_s, hw_e, "hip_runtime", hip_runtime, sizeof(hip_runtime));
+    json_find_str_in_range(hw_s, hw_e, "hip_device", hip_device, sizeof(hip_device));
+    show_only_card(hip_device);
+    if (!is_cuda && strcmp(hip_runtime, "driver") != 0 && beside_exe_copy(ROCM_CORE_BIN, rocm_w, MAX_PATH)) {
         DWORD attr = GetFileAttributesW(rocm_w);
         if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
             rocm_w[0] = L'\0';

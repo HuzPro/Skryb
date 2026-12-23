@@ -1,4 +1,5 @@
 import importlib.metadata
+from dataclasses import replace
 from pathlib import Path
 
 from tests.fakes.config import FakeConfig
@@ -280,6 +281,31 @@ def test_a_card_that_keeps_taking_skryb_down_is_left_alone_but_gets_another_chan
     updated.leave_card()
     assert updated.detect().kind == "cpu"
     assert updated.detect().problem.startswith("Skryb isn't using your AMD Radeon RX 9060 XT, because its driver crashed")
+
+
+def test_a_card_that_takes_skryb_down_with_one_of_amds_runtimes_is_used_with_the_other_before_it_is_left_alone(tmp_path: Path) -> None:
+    with_the_drivers = replace(_RX_9060, hip_runtime="driver", hip_device="1")
+    with_the_installed = replace(_RX_9060, hip_runtime="installed", hip_device="0")
+    held: list[str | None] = []
+
+    def trials(after: str | None = None) -> HardwareProfile | None:
+        held.append(after)
+        return {None: with_the_drivers, "driver": with_the_installed}.get(after, _NO_CARD)
+
+    def next_start() -> CachedHardwareDetector:
+        saved = JsonConfigAdapter(tmp_path / "config.json")
+        saved.load()
+        return _start(saved, trials)
+
+    assert next_start().detect() == with_the_drivers
+    assert next_start().peek() == with_the_drivers
+
+    next_start().leave_card()
+    assert next_start().detect() == with_the_installed
+
+    next_start().leave_card()
+    assert next_start().detect().problem.startswith("Skryb isn't using your AMD Radeon RX 9060 XT, because its driver crashed")
+    assert held == [None, "driver", "installed"]
 
 
 def test_a_card_that_failed_stays_left_alone_with_its_reason_until_a_driver_update_fixes_it() -> None:

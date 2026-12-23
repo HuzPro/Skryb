@@ -443,7 +443,7 @@ def _nothing_to_await() -> None:
 def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | None:
     """The card a past launch saved or, on the first launch of each version, the one that passes its trial."""
     from skryb.transcription.cached_hardware_detector import CachedHardwareDetector
-    from skryb.transcription.driver_hardware_detector import checked_card, hide_cards
+    from skryb.transcription.driver_hardware_detector import checked_card, use_card
     from skryb.transcription.intel_npu import has_intel_npu, tuned_intel_npu
     from skryb.transcription.load_mark import starts_ended_by_loading
     from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
@@ -455,7 +455,7 @@ def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | N
     if starts_ended_by_loading() > 1:  # once can be a power cut, or someone ending Skryb
         detector.leave_card()
     hardware = detector.detect_without_pytorch()
-    hide_cards(hardware is not None and hardware.problem is not None)
+    use_card(hardware)
     return hardware
 
 

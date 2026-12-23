@@ -22,6 +22,8 @@ _GFX_ARCH_KEY = "hardware.probe.gfx_arch"
 _FINGERPRINT_KEY = "hardware.probe.fingerprint"
 _PYTORCH_KEY = "hardware.probe.pytorch"
 _PROBLEM_KEY = "hardware.probe.problem"
+_HIP_RUNTIME_KEY = "hardware.probe.hip_runtime"
+_HIP_DEVICE_KEY = "hardware.probe.hip_device"
 # The Skryb that last tried the card, None once an engine failed on it. Skryb.exe loads early only where this is its own version.
 _CHECKED_BY_KEY = "hardware.probe.checked_by"
 
@@ -42,7 +44,7 @@ class CachedHardwareDetector(HardwareDetector):
         config: ConfigurationStore,
         fingerprint: Callable[[], str],
         npu: Callable[[], str | None],
-        driver: Callable[[], HardwareProfile | None] = lambda: None,
+        driver: Callable[..., HardwareProfile | None] = lambda: None,
         has_npu: Callable[[], bool] = lambda: False,
     ) -> None:
         self._inner = inner
@@ -74,13 +76,16 @@ class CachedHardwareDetector(HardwareDetector):
         self._save()
 
     def leave_card(self) -> None:
-        """Count a card that passed its trial as failed: it keeps taking Skryb down once a model loads on it."""
+        """A card that passed its trial keeps taking Skryb down once a model loads on it. It counts as failed, unless it
+        also passes with AMD's other runtime."""
         fingerprint = self._fingerprint()
         card = self._remembered(fingerprint)
         crashed_an_older_skryb = self._config.get(_CHECKED_BY_KEY) not in (None, app_version())
         if card is not None and card.kind != "cpu" and not crashed_an_older_skryb:
-            _logger.warning("Loading a model on %s ended Skryb twice in a row, so it is left alone", card.device_name)
-            self._remember(failed_card(card.device_name, "crashed"), fingerprint)
+            _logger.warning("Loading a model on %s ended Skryb twice in a row (AMD's runtime: %s)", card.device_name, card.hip_runtime)
+            again = self._driver(card.hip_runtime) if card.hip_runtime else None
+            passed = again is not None and again.kind != "cpu"
+            self._remember(again if passed else failed_card(card.device_name, "crashed"), fingerprint)
 
     def peek(self) -> HardwareProfile | None:
         profile = self._remembered(self._fingerprint()) or self._inner.peek()
@@ -109,6 +114,8 @@ class CachedHardwareDetector(HardwareDetector):
             device_name=str(self._config.get(_DEVICE_NAME_KEY, "")),
             gfx_arch=None if gfx_arch is None else str(gfx_arch),
             problem=self._config.get(_PROBLEM_KEY),
+            hip_runtime=self._config.get(_HIP_RUNTIME_KEY),
+            hip_device=self._config.get(_HIP_DEVICE_KEY),
         )
 
     def _remember(self, profile: HardwareProfile | None, fingerprint: str) -> None:
@@ -119,6 +126,8 @@ class CachedHardwareDetector(HardwareDetector):
         self._config.set(_DEVICE_NAME_KEY, profile and profile.device_name)
         self._config.set(_GFX_ARCH_KEY, profile and profile.gfx_arch)
         self._config.set(_PROBLEM_KEY, profile and profile.problem)
+        self._config.set(_HIP_RUNTIME_KEY, profile and profile.hip_runtime)
+        self._config.set(_HIP_DEVICE_KEY, profile and profile.hip_device)
         self._config.set(_FINGERPRINT_KEY, fingerprint)
         self._config.set(_PYTORCH_KEY, _pytorch_version())
         self._config.set(_CHECKED_BY_KEY, app_version())

@@ -18,7 +18,11 @@ import numpy as np
 from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.native_engine_dll import add_rocm_runtime, native_parakeet_dll, native_tdt_dll
+from skryb.transcription.native_engine_dll import (
+    native_parakeet_dll,
+    native_tdt_dll,
+    open_native_engine,
+)
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_loader import transformers_layout_weights
@@ -198,8 +202,7 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
             f"Part of Skryb is missing ({dll_path}). "
             "Reinstall Skryb, or in a source checkout run native/parakeet/build.sh (native/cuda/build.py for NVIDIA)."
         )
-    add_rocm_runtime()
-    lib = ctypes.CDLL(str(dll_path))
+    lib = open_native_engine(dll_path)
     lib.npk_load.restype = ctypes.c_void_p
     lib.npk_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     lib.npk_transcribe.restype = ctypes.c_int

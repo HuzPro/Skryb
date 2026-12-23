@@ -8,6 +8,8 @@ EngineId = Literal[
 ]
 HardwareKind = Literal["nvidia_cuda", "amd_rocm", "cpu"]
 ALL_HARDWARE_KINDS: frozenset[HardwareKind] = frozenset(get_args(HardwareKind))
+# Whose copy of AMD's runtime: the one that came with the graphics driver, or the one installed with Skryb.
+HipRuntime = Literal["driver", "installed"]
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,9 @@ class HardwareProfile:
     has_npu: bool = False
     # Why this PC's graphics card isn't used, in a sentence, when trying it crashed or hung its driver.
     problem: str | None = None
+    # The copy of AMD's runtime an AMD card passed its trial with, and the card's number there: driver_hardware_detector.use_card.
+    hip_runtime: HipRuntime | None = None
+    hip_device: str | None = None
 
 
 @dataclass(frozen=True)

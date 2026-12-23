@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription.native_engine_dll import SHIPPED_DLL, add_rocm_runtime, cuda_dll_name, native_engine_dll
+from skryb.transcription.native_engine_dll import SHIPPED_DLL, cuda_dll_name, native_engine_dll, open_native_engine
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.qwen3_asr_prompt import prompt_text
 from skryb.transcription.result import TranscriptionResult
@@ -598,8 +598,7 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
             f"Part of Skryb is missing ({dll_path}). "
             "Reinstall Skryb, or in a source checkout run native/engine/build.sh (native/cuda/build.py for NVIDIA)."
         )
-    add_rocm_runtime()
-    return _configure_library(ctypes.CDLL(str(dll_path)))
+    return _configure_library(open_native_engine(dll_path))
 
 
 def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:

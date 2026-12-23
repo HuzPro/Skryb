@@ -83,7 +83,7 @@ def service(
     kind: HardwareKind = "amd_rocm",
     npu: str | None = None,
     devices: Devices | None = None,
-    rocm: list[Path] | None = None,
+    rocm: Path | None = None,
 ) -> tuple[TranslationService, Downloads, list[Server]]:
     downloads, servers = Downloads(), []
     rocm_folder = tmp_path / "rocm" / "bin"
@@ -100,7 +100,7 @@ def service(
         models_dir=tmp_path / "models", log_path=tmp_path / "translation-server.log",
         hardware=lambda: HardwareProfile(kind, "a test device", None, npu), downloads=downloads,
         make_downloader=lambda: None,  # type: ignore[arg-type,return-value]  # jobs are only recorded here
-        rocm_libraries=lambda: [rocm_folder] if rocm is None else rocm, devices=listed, make_server=make_server,
+        rocm_libraries=lambda: rocm or rocm_folder, devices=listed, make_server=make_server,
     ), downloads, servers
 
 
@@ -223,7 +223,7 @@ def test_a_minute_after_a_failed_start_the_next_line_tries_again_and_gets_its_en
 
 def test_amd_without_the_rocm_libraries_is_refused(tmp_path: Path) -> None:
     with FakeLlamaServer() as fake:
-        translation, _downloads, _servers = service(tmp_path, fake, rocm=[])
+        translation, _downloads, _servers = service(tmp_path, fake, rocm=tmp_path / "removed")
         installed(tmp_path / "models", AMD)
         with pytest.raises(ServerError, match="Install Skryb again"):
             translation.annotate(LINE)
