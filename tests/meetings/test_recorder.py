@@ -5,6 +5,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from skryb.coach.coordinator import CoachCoordinator
+from skryb.coach.models import CoachSettings
+from skryb.coach.secrets import PassthroughCipher, SecretStore
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import MeetingSettings
 from skryb.meetings.transcript import Event
@@ -14,7 +17,7 @@ _WAIT_SECONDS = 10.0
 
 
 class Rig:
-    def __init__(self, tmp_path: Path, *, missing: list[str] | None = None, capture_fails: Exception | None = None) -> None:
+    def __init__(self, tmp_path: Path, *, missing: list[str] | None = None, capture_fails: Exception | None = None, **hooks) -> None:
         self.root = tmp_path / "Meetings"
         self.events: list[Event] = []
         self.changes: list[bool] = []
@@ -34,6 +37,7 @@ class Rig:
             people=self.root / "people.json",
             on_change=self.changes.append,
             clock=lambda: datetime(2026, 10, 29, 14, 5, 33),
+            **hooks,
         )
 
     def _missing_models(self, language: str) -> list[str]:
@@ -272,3 +276,28 @@ def test_a_file_checks_the_models_the_files_language_needs_not_the_meeting_setti
         rig.recorder.transcribe_file(rig.video_ok, "ur")
 
     assert rig.models_checked_for == ["ur"]
+
+
+def test_with_the_real_coach_listening_a_meeting_and_then_a_file_are_written_down_and_saved(tmp_path: Path) -> None:
+    coach = CoachCoordinator(
+        secrets=SecretStore(tmp_path / "secrets.bin", cipher=PassthroughCipher()),
+        draft_path=tmp_path / "coach_draft.json",
+        settings=CoachSettings,
+        meetings_folder=lambda: tmp_path / "Meetings",
+        publish=lambda _event: None,
+    )
+    rig = FileRig(
+        tmp_path, on_session_started=coach.on_meeting_started, on_session_stopping=coach.on_meeting_stopping,
+        on_session_saved=coach.on_meeting_saved,
+    )
+
+    rig.recorder.start()
+    assert rig.changes == [True]
+    rig.recorder.stop()
+    assert [e["type"] for e in rig.events if e["type"] in ("started", "saved")] == ["started", "saved"]
+    rig.events.clear()
+
+    rig.recorder.transcribe_file(rig.video_ok, "en")
+    rig.wait_saved()
+
+    assert rig.recorder.live() is None

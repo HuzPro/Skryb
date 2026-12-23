@@ -124,7 +124,7 @@ class CoachCoordinator:
     # Meeting lifecycle hooks (called by MeetingRecorder / bootstrap)
     # ------------------------------------------------------------------
 
-    def on_meeting_started(self, meeting_id: str, folder: Path, *, is_file: bool) -> None:
+    def on_meeting_started(self, meeting_id: str, folder: Path, is_file: bool) -> None:
         if is_file:
             return
         brief = load_draft(self._draft_path)
@@ -175,7 +175,6 @@ class CoachCoordinator:
         old_id: str,
         final_id: str,
         final_folder: Path,
-        *,
         is_file: bool,
     ) -> None:
         with self._lock:
