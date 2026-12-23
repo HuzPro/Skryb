@@ -616,3 +616,18 @@ class TestNamesInParakeet:
 
         assert texts == ["from the card", "60", "from the card", "60", "from the card"]
         assert list(adapter._names_decoder.tensors) == ["decoder.embed.weight"]
+
+    def test_the_model_goes_on_working_for_live_text_once_the_engine_that_listened_for_names_is_gone(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from skryb.transcription import nano_parakeet_adapter as module
+
+        monkeypatch.setattr(module, "native_tdt_dll", lambda: Path("tdt_cpu.dll"))
+        monkeypatch.setattr("skryb.transcription.native_tdt_decoder.NativeTdtDecoder", _ListeningDecoder)
+        adapter = module.NanoParakeetAdapter("moondream/parakeet-ultra", "cpu", Path("/tmp/models"))
+        shared = adapter._model = _GraphedModel()
+        adapter.set_hotwords(["Ngozi"])
+
+        adapter.dispose()
+
+        assert shared.transcribe(np.zeros(16000, dtype=np.float32)) == "from the card"

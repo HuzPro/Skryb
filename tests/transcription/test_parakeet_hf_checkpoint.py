@@ -1,5 +1,7 @@
+import weakref
 from pathlib import Path
 
+import pytest
 import torch
 
 from skryb.transcription import parakeet_hf_checkpoint
@@ -95,18 +97,37 @@ class TestPreprocessorBuffers:
         assert bool((filterbank.sum(dim=1) > 0).all())
 
 
+class _Model:
+    pass
+
+
 class TestLoadHfParakeet:
-    def test_asking_twice_for_the_same_file_device_and_dtype_builds_the_model_once(
-        self, monkeypatch,
-    ) -> None:
+    @pytest.fixture
+    def builds(self, monkeypatch) -> list[tuple]:
         builds: list[tuple] = []
 
         def fake_build(nano_parakeet_module, torch_module, path, device, dtype):
             builds.append((path, device, dtype))
-            return object()
+            return _Model()
 
-        monkeypatch.setattr(parakeet_hf_checkpoint, "_LOADED_MODELS", {})
         monkeypatch.setattr(parakeet_hf_checkpoint, "_build_model", fake_build)
+        return builds
+
+    def test_a_model_no_engine_uses_any_more_gives_its_memory_back(self, builds) -> None:
+        weights = Path("X:/models/model.safetensors")
+        batch = load_hf_parakeet(None, torch, weights, "cuda", torch.bfloat16)
+        live = load_hf_parakeet(None, torch, weights, "cuda", torch.bfloat16)
+        gone = weakref.ref(batch)
+
+        del batch
+        assert gone() is live
+        del live
+
+        assert gone() is None
+        load_hf_parakeet(None, torch, weights, "cuda", torch.bfloat16)
+        assert len(builds) == 2
+
+    def test_asking_twice_for_the_same_file_device_and_dtype_builds_the_model_once(self, builds) -> None:
         weights = Path("X:/models/model.safetensors")
 
         first = load_hf_parakeet(None, torch, weights, "cuda", torch.bfloat16)

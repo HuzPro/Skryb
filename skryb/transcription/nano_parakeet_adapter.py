@@ -115,6 +115,7 @@ class NanoParakeetAdapter(TranscriptionEngine):
         if self._model is None:
             return
         self._log_phase("dispose", f"start device={self._device}")
+        vars(self._model).pop("_tdt_decode_graphed", None)  # live text may go on with the same model
         self._model = self._names_decoder = None
         self._log_phase("dispose", "refs nulled")
         if self._device != "cpu":

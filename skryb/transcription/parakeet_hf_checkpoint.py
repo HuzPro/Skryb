@@ -6,8 +6,9 @@ parameter names, so this renames the parameters back to nano-parakeet's and
 supplies the two fixed preprocessor buffers the file does not carry.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 
 # Moondream's checkpoint adds a voice-activity head that nano-parakeet has
@@ -43,7 +44,7 @@ _N_FFT = 512
 _WIN_LENGTH = 400
 _N_MELS = 128
 
-_LOADED_MODELS: dict[tuple[str, str, object], object] = {}
+_LOADED_MODELS: MutableMapping[tuple[str, str, object], object] = WeakValueDictionary()
 
 
 def remap_hf_parakeet_state_dict(state_dict: Mapping[str, object]) -> dict[str, object]:
@@ -102,15 +103,17 @@ def load_hf_parakeet(
 ) -> object:
     """Build a ready ``ParakeetTDT`` from a transformers-layout safetensors file.
 
-    Mirrors ``nano_parakeet.from_pretrained`` step for step, including its
-    cache, so the batch and streaming engines share one loaded model.
+    Mirrors ``nano_parakeet.from_pretrained`` step for step. The batch and
+    streaming engines share one loaded model, which goes with the last of them:
+    a cache that kept it would hold its graphics memory after a switch.
     """
     cache_key = (str(weights_path), device, dtype)
-    if cache_key not in _LOADED_MODELS:
-        _LOADED_MODELS[cache_key] = _build_model(
+    model = _LOADED_MODELS.get(cache_key)
+    if model is None:
+        model = _LOADED_MODELS[cache_key] = _build_model(
             nano_parakeet_module, torch_module, weights_path, device, dtype,
         )
-    return _LOADED_MODELS[cache_key]
+    return model
 
 
 def _build_model(
