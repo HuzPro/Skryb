@@ -19,6 +19,7 @@ import threading
 from pathlib import Path
 from typing import Protocol
 
+from skryb.downloads.failure import in_words
 from skryb.meetings.query import write_atomic
 
 _logger = logging.getLogger(__name__)
@@ -207,7 +208,7 @@ class SecretStore:
         try:
             self._encrypt_and_write(secrets)
         except OSError as exc:
-            raise SecretError(f"Couldn't save the API key. {exc}") from exc
+            raise SecretError(f"Couldn't save the API key. {in_words(exc)}") from exc
 
     def _encrypt_and_write(self, secrets: dict[str, str]) -> None:
         plaintext = json.dumps(secrets, ensure_ascii=False).encode("utf-8")

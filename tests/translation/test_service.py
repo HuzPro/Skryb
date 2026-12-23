@@ -370,6 +370,21 @@ def test_history_gets_english_for_each_arabic_line_of_a_dictation_and_null_for_t
     assert lines[0]["words"][-1] == ["المزرعة.", "gloss of المزرعة."]
 
 
+def test_an_answer_that_leaves_words_out_is_refused_without_repeating_what_was_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    with FakeLlamaServer() as fake:
+        translation, _downloads, _servers = service(tmp_path, fake)
+        installed(tmp_path / "models", AMD)
+        monkeypatch.setattr(fake, "answer", lambda _payload: '[{"w": "المزرعة", "g": "the farm"}]')
+        route = translate_route(TranslationApi(translation, EventHub(SimpleEventBus()), enabled=lambda: True))
+        with pytest.raises(ApiError) as refused:
+            route(ApiRequest({}, {}, {"text": LINE}))
+    assert refused.value.status == 503
+    assert refused.value.error == "Couldn't translate this. Skryb couldn't read the translation model's answer."
+    assert "المزرعة" not in caplog.text
+
+
 @pytest.mark.parametrize(
     ("enabled", "install", "text", "status"),
     [(False, True, LINE, 409), (True, False, LINE, 409), (True, True, "ز" * 60_001, 400), (True, True, None, 400)],

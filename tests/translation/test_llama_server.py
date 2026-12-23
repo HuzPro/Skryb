@@ -3,6 +3,7 @@ from typing import IO
 
 import pytest
 
+from skryb.downloads.failure import IN_THE_LOGS
 from skryb.translation.gloss import gloss_grammar
 from skryb.translation.llama_server import (
     BASE_FLAGS,
@@ -92,10 +93,14 @@ def test_the_child_gets_the_model_device_and_loopback_port_but_its_key_only_in_i
     assert env["PATH"] == "rocm" and bound == [41]
 
 
-def test_a_child_that_exits_while_loading_is_reported_with_the_end_of_its_log(tmp_path: Path) -> None:
+def test_a_child_that_exits_while_loading_is_reported_and_the_end_of_its_log_goes_to_skrybs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
     llama, _bound = server(tmp_path, Starts(Child(41, exits_with=1)), healthy=False)
-    with pytest.raises(ServerError, match="stopped while it was loading. model loading"):
+    with pytest.raises(ServerError) as failed:
         llama.endpoint()
+    assert str(failed.value) == f"The translation model stopped while it was loading. {IN_THE_LOGS}"
+    assert "Its last line: model loading" in caplog.text
 
 
 def test_a_child_windows_refuses_to_run_is_reported_like_any_other_failed_start(tmp_path: Path) -> None:
@@ -103,7 +108,7 @@ def test_a_child_windows_refuses_to_run_is_reported_like_any_other_failed_start(
         raise PermissionError(13, "Access is denied")
 
     llama = LlamaServer(lambda: ServerLaunch(tmp_path / "llama-server.exe", tmp_path / "model.gguf"), tmp_path / "log", start_child=refused)
-    with pytest.raises(ServerError, match="Windows couldn't run the translation model. .*Access is denied"):
+    with pytest.raises(ServerError, match="Windows couldn't run the translation model. Windows won't let Skryb use that file"):
         llama.endpoint()
 
 

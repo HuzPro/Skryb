@@ -27,6 +27,7 @@ from skryb.core.events import (
 from skryb.core.exceptions import AudioRecorderError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
+from skryb.downloads.failure import IN_THE_LOGS
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import current_trace
 from skryb.recording.audio_segment import AudioSegment, save_recording
@@ -343,7 +344,7 @@ class TestTranscriptionError:
         use_case.on_hotkey_activated()
 
         assert len(received) == 1
-        assert "model crashed" in received[0].error
+        assert received[0].error == IN_THE_LOGS
         outcome = use_case._diagnostics.transcription_finished.call_args.args[1]
         assert isinstance(outcome, RuntimeError)
 
@@ -877,7 +878,7 @@ class TestStartRecordingFailure:
         use_case.on_hotkey_activated()
 
         assert len(received) == 1
-        assert "mic unavailable" in received[0].error
+        assert received[0].error == f"The recording didn't start. {IN_THE_LOGS}"
 
 
 class TestStopRecordingFailure:
@@ -900,7 +901,7 @@ class TestStopRecordingFailure:
         use_case.on_hotkey_activated()
 
         assert len(received) == 1
-        assert "stream error" in received[0].error
+        assert received[0].error == f"Skryb couldn't stop the recording. {IN_THE_LOGS}"
 
 
 class TestShortRecording:
@@ -1165,7 +1166,7 @@ class TestCancel:
         use_case.on_cancel()
 
         assert state_machine.state == AppState.IDLE
-        assert errors and "device gone" in errors[0].error
+        assert [error.error for error in errors] == [f"Skryb couldn't stop the recording. {IN_THE_LOGS}"]
 
 
 class TestLockingThePcOrPuttingItToSleep:

@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from skryb.core.exceptions import TranscriptionError
+from skryb.downloads.failure import in_words
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.backend_imports import (
     make_engine_dependency_error,
@@ -79,7 +80,7 @@ class Phonon2CpuAdapter(TranscriptionEngine):
         except SystemExit as refusal:
             # Fermion refuses with SystemExit, which would otherwise end the
             # engine-load thread without a word.
-            raise TranscriptionError(f"Phonon didn't start. {refusal}") from refusal
+            raise TranscriptionError(f"Phonon didn't start. {in_words(refusal)}") from refusal
         _logger.info(
             "[load_model phonon] %s complete in %.2fs on %s threads", artifact["profile"],
             time.monotonic() - started_at, os.environ.get(_THREADS_ENV, "default"),
@@ -208,7 +209,7 @@ def read_artifact(snapshot: Path) -> dict:
         artifact = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))["artifact"]
         return {key: str(artifact[key]) for key in ("filename", "profile", "backend")}
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise TranscriptionError(f"{snapshot.name} has no usable Phonon config.json: {error}") from error
+        raise TranscriptionError("The model isn't completely downloaded. Download it again on the Model page.") from error
 
 
 def _ensure_unpacked(fetch: object, snapshot: Path, archive: str) -> Path:

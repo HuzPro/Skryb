@@ -141,7 +141,7 @@ class TestLoading:
         snapshot = _snapshot(tmp_path)
         (snapshot / "config.json").write_text(config, encoding="utf-8")
 
-        with pytest.raises(TranscriptionError, match="config.json"):
+        with pytest.raises(TranscriptionError, match="The model isn't completely downloaded."):
             Phonon2CpuAdapter(snapshot).load_model()
         assert fermion.unpacked == []
 
@@ -168,14 +168,15 @@ class TestLoading:
         assert len(fermion.unpacked) == 1
 
     def test_a_refusal_from_fermion_becomes_a_transcription_error_instead_of_ending_the_thread(
-        self, fermion: _FakeFermion, tmp_path: Path,
+        self, fermion: _FakeFermion, tmp_path: Path, caplog: pytest.LogCaptureFixture,
     ) -> None:
         fermion.refusal = "Phonon-2 CPU load: missing ['encoder.layers.0.weight']"
         adapter = Phonon2CpuAdapter(_snapshot(tmp_path))
 
-        with pytest.raises(TranscriptionError, match="missing"):
+        with pytest.raises(TranscriptionError, match="Phonon didn't start. What went wrong is in Skryb's logs."):
             adapter.load_model()
 
+        assert "missing ['encoder.layers.0.weight']" in caplog.text
         assert adapter.is_model_loaded() is False
 
     def test_a_missing_fermion_package_names_the_install_line(

@@ -25,6 +25,7 @@ from typing import IO, TYPE_CHECKING, Protocol, cast
 if TYPE_CHECKING:
     import urllib.request
 
+from skryb.downloads.failure import IN_THE_LOGS, in_words
 from skryb.translation.win32_job import bind_to_app_lifetime
 
 _logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ def list_devices(runtime: Path, env: Mapping[str, str]) -> list[tuple[str, str, 
     try:
         finished = _run_listing(runtime, env)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ServerError(f"Skryb couldn't check your graphics card. {exc}") from exc
+        raise ServerError(f"Skryb couldn't check your graphics card. {in_words(exc)}") from exc
     return [(key, name, int(mib)) for key, name, mib in _DEVICE_LINE.findall(finished.stdout + finished.stderr)]
 
 
@@ -209,7 +210,7 @@ class LlamaServer:
         try:
             return self._start_logged(launch, endpoint)
         except OSError as exc:
-            raise ServerError(f"Windows couldn't run the translation model. {exc}") from exc
+            raise ServerError(f"Windows couldn't run the translation model. {in_words(exc)}") from exc
 
     def _start_logged(self, launch: ServerLaunch, endpoint: Endpoint) -> ChildProcess:
         port = endpoint.base_url.rsplit(":", 1)[1]
@@ -235,7 +236,8 @@ class LlamaServer:
             if ended is not None and ended & _CRASHED == _CRASHED:
                 raise ServerError("The translation model crashed while it was loading. If it runs on your graphics card, a newer driver may help.")
             if ended is not None:
-                raise ServerError(f"The translation model stopped while it was loading. {_last_line(log_tail(self.log_path))}")
+                _logger.warning("The translation server ended with %s. Its last line: %s", ended, _last_line(log_tail(self.log_path)))
+                raise ServerError(f"The translation model stopped while it was loading. {IN_THE_LOGS}")
             if self._is_healthy(endpoint):
                 return
             time.sleep(self._poll_seconds)
@@ -272,7 +274,8 @@ def chat(
     try:
         body = _read_answer(request, timeout)
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise ServerError(f"The translation model didn't answer. {exc}") from exc
+        _logger.warning("The translation server didn't answer: %s", exc)
+        raise ServerError("The translation model didn't answer. Try again in a moment.") from exc
     return _content_of(body, locked=grammar is not None)
 
 
@@ -294,7 +297,8 @@ def _content_of(body: bytes, *, locked: bool) -> str:
     if locked and not content:
         content = reasoning
     if finish_reason != "stop" or not isinstance(content, str):
-        raise ServerError(f"The translation model's answer was cut short. ({finish_reason})")
+        _logger.warning("The translation model's answer ended because of: %s", finish_reason)
+        raise ServerError("The translation model's answer was cut short.")
     return content
 
 

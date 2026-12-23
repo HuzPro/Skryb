@@ -207,7 +207,10 @@ def test_a_download_that_fails_for_another_reason_still_gives_that_reason(make_r
     status, answer = rig.call("POST", f"/api/models/{SMALL}/download")
 
     assert status == 400
-    assert answer["error"].startswith(f"Couldn't start downloading '{SMALL}'. ") and "Access is denied" in answer["error"]
+    assert answer["error"] == (
+        f"Couldn't start downloading '{SMALL}'. Windows won't let Skryb use that file or folder. "
+        "Close any program that has it open, or pick another folder."
+    )
 
 
 def test_the_settings_window_lists_models_without_setups_extras(rig) -> None:

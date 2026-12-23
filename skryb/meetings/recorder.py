@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from skryb.downloads.failure import in_words
 from skryb.meetings.storage import MeetingSettings, new_meeting_folder, rename_meeting
 from skryb.meetings.transcript import English, Event
 
@@ -156,7 +157,7 @@ class MeetingRecorder:
                 session.start()
             except Exception as exc:
                 _logger.exception("Could not start a meeting recording")
-                raise MeetingError(f"Couldn't start recording. {exc}") from exc
+                raise MeetingError(f"Couldn't start recording. {in_words(exc)}") from exc
             self._current = session
             _logger.info("Meeting recording started in %s", session.folder)
         self._on_session_started(session.folder.name, session.folder, False)
@@ -201,7 +202,7 @@ class MeetingRecorder:
             try:
                 session.start()
             except OSError as exc:
-                raise MeetingError(f"Couldn't make a folder for this meeting. {exc}") from exc
+                raise MeetingError(f"Couldn't make a folder for this meeting. {in_words(exc)}") from exc
             self._current = session
             _logger.info("Transcribing %s into %s", path, session.folder)
         self._on_session_started(session.folder.name, session.folder, True)

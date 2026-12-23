@@ -105,7 +105,7 @@ class AnthropicApiProvider:
                 },
             },
         }
-        data = self._send(payload, timeout=_CHECK_TIMEOUT_SECONDS)
+        data = self._send(payload, timeout=_CHECK_TIMEOUT_SECONDS, again="Skryb will try again by itself.")
         usage = _extract_usage(data)
         if data.get("stop_reason") == "refusal":
             raise CoachProviderError(
@@ -174,7 +174,8 @@ class AnthropicApiProvider:
         if self._session is not None:
             self._session.close()
 
-    def _send(self, payload: dict[str, object], *, timeout: float) -> dict[str, object]:
+    def _send(self, payload: dict[str, object], *, timeout: float, again: str = "Try again in a moment.") -> dict[str, object]:
+        """Claude's answer; *again* is what to expect or do when it is too busy to give one."""
         headers = {
             "x-api-key": self._api_key,
             "anthropic-version": ANTHROPIC_VERSION,
@@ -194,7 +195,7 @@ class AnthropicApiProvider:
                 "Couldn't reach Claude. Check your internet connection.",
                 retryable=True,
             ) from exc
-        return _decode_response(response)
+        return _decode_response(response, again)
 
     def _post_request(
         self,
@@ -241,7 +242,7 @@ def _with_cache_breakpoint(messages: list[dict[str, str]]) -> list[dict[str, obj
     return formatted
 
 
-def _decode_response(response: Any) -> dict[str, object]:
+def _decode_response(response: Any, again: str) -> dict[str, object]:
     status = int(getattr(response, "status_code", 0))
     body = _safe_json(response)
     if status == 200 and isinstance(body, dict):
@@ -256,13 +257,13 @@ def _decode_response(response: Any) -> dict[str, object]:
         )
     if status == 429:
         raise CoachProviderError(
-            "Claude is asking Skryb to slow down. It will try again by itself.",
+            f"Claude is asking Skryb to slow down. {again}",
             retryable=True,
             status_code=status,
         )
     if status in (500, 502, 503, 529):
         raise CoachProviderError(
-            "Claude is busy. Skryb will try again by itself.",
+            f"Claude is busy. {again}",
             retryable=True,
             status_code=status,
         )
@@ -273,8 +274,8 @@ def _decode_response(response: Any) -> dict[str, object]:
             auth_failed=True,
             status_code=status,
         )
-    message = detail or f"Claude answered with error {status}. Try again in a moment."
-    raise CoachProviderError(message, retryable=False, status_code=status)
+    _logger.warning("Claude answered with error %d: %s", status, detail)
+    raise CoachProviderError(f"Claude answered with error {status}. Try again in a moment.", retryable=False, status_code=status)
 
 
 def _safe_json(response: Any) -> object:

@@ -53,7 +53,10 @@ def read_transcript(folder: Path) -> object:
     """What ``transcript.json`` says, with the lines that only the journal has yet."""
     # The journal is read first: lines that reach transcript.json in between are then found there.
     journal = _read(folder)
-    data: object = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
+    try:
+        data: object = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError("The file is damaged.") from exc
     if isinstance(data, dict) and isinstance(held := data.get("journal"), int):
         data["entries"] = _changed(data.get("entries"), _changes(journal[held:]))
     return data

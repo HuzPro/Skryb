@@ -42,6 +42,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => {
+    throw new Error("Skryb isn't running. Open it from the Start menu, then try again.");
   });
   if (response.ok) {
     const text = await response.text();

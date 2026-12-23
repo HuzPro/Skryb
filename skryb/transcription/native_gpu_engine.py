@@ -5,6 +5,7 @@ import math
 from abc import abstractmethod
 
 from skryb.core.exceptions import ModelReloadError
+from skryb.downloads.failure import in_words
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.load_mark import loading
 
@@ -47,7 +48,7 @@ class NativeGpuEngine(TranscriptionEngine):
         try:
             self._load_again()
         except Exception as exc:
-            raise ModelReloadError(str(exc)) from exc
+            raise ModelReloadError(in_words(exc)) from exc
         self._resting = False
         _logger.info("The model is back after a rest, in %.2fs.", self.load_seconds)
 

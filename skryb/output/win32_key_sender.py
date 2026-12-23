@@ -250,6 +250,6 @@ def _send(inputs: list[_Input], what: str) -> None:
         accepted = _user32.SendInput(len(events), events, ctypes.sizeof(_Input))
         if not accepted:
             raise OutputError(
-                f"SendInput injected {sent} of {len(inputs)} {what} key events."
+                f"SendInput injected {sent} of {len(inputs)} {what} key events"
             )
         sent += accepted

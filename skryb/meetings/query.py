@@ -193,7 +193,7 @@ def read_meeting(folder: Path) -> Meeting:
     """
     data = read_transcript(folder)
     if not isinstance(data, dict):
-        raise ValueError(f"{folder / TRANSCRIPT_JSON} isn't a transcript.")
+        raise ValueError("The file is damaged.")
     names = _names(data.get("names"))
     raw_entries = data.get("entries") or []
     entries = [line for raw in (raw_entries if isinstance(raw_entries, list) else []) if (line := _entry(raw, names))]

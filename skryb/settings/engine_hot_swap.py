@@ -13,6 +13,7 @@ from skryb.core.events import (
     EngineLoadStartedEvent,
 )
 from skryb.core.exceptions import EngineSwapError
+from skryb.downloads.failure import in_words
 from skryb.transcription.engine_diagnostics import (
     count_live_adapters,
     vram_snapshot,
@@ -185,7 +186,7 @@ class EngineHotSwapCoordinator(EngineHotSwap):
             )
             return
         self._event_bus.publish(
-            EngineLoadFailedEvent(model_name=model_name, error=str(failure))
+            EngineLoadFailedEvent(model_name=model_name, error=in_words(failure))
         )
 
     def _release_busy_flag(self) -> None:

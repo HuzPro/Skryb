@@ -8,6 +8,7 @@ from skryb.core.events import (
     TranscriptionFailedEvent,
 )
 from skryb.core.state_machine import AppState
+from skryb.downloads.failure import IN_THE_LOGS
 
 
 class TestSkrybHappyPath:
@@ -88,15 +89,14 @@ class TestRecordingFailures:
 
         assert voice_to_text_app.state == AppState.IDLE
         errors = voice_to_text_app.events_of(ErrorOccurredEvent)
-        assert len(errors) == 1
-        assert "mic unavailable" in errors[0].error
+        assert [error.error for error in errors] == [f"The recording didn't start. {IN_THE_LOGS}"]
 
 
 class TestTranscriptionFailures:
     def test_engine_failure_returns_app_to_idle_and_reports_error(
         self, voice_to_text_app: SkrybApp
     ):
-        voice_to_text_app.engine_fails_with(RuntimeError("cuda oom"))
+        voice_to_text_app.engine_fails_with(RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB."))
 
         voice_to_text_app.press_hotkey()
         voice_to_text_app.press_hotkey()
@@ -104,7 +104,7 @@ class TestTranscriptionFailures:
         assert voice_to_text_app.state == AppState.IDLE
         failed = voice_to_text_app.events_of(TranscriptionFailedEvent)
         assert len(failed) == 1
-        assert "cuda oom" in failed[0].error
+        assert failed[0].error.startswith("There isn't enough graphics memory. ")
 
     def test_engine_failure_does_not_type_anything(
         self, voice_to_text_app: SkrybApp

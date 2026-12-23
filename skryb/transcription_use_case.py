@@ -39,6 +39,7 @@ from skryb.core.events import (
 from skryb.core.exceptions import EngineSwapError, MicrophoneError, ModelReloadError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
+from skryb.downloads.failure import in_words
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import DictationTrace, begin_trace, end_trace
 from skryb.output.handler import TextOutputHandler
@@ -454,7 +455,7 @@ class RecordAndTranscribeUseCase:
                 self._report_error(
                     "Failed to stop recording",
                     exc,
-                    lambda message: ErrorOccurredEvent(error=message),
+                    lambda why: ErrorOccurredEvent(error=f"Skryb couldn't stop the recording. {why}"),
                 )
                 return
             self._settle()
@@ -673,7 +674,7 @@ class RecordAndTranscribeUseCase:
         if isinstance(error, MicrophoneError):
             self._event_bus.publish(MicrophoneFailedEvent(message=str(error), settings=error.settings))
         else:
-            self._event_bus.publish(ErrorOccurredEvent(error=str(error)))
+            self._event_bus.publish(ErrorOccurredEvent(error=f"The recording didn't start. {in_words(error)}"))
 
     def _open_microphone(self) -> None:
         self._stop_working_ahead()  # however the last recording ended, it is not read on beside this one
@@ -881,7 +882,7 @@ class RecordAndTranscribeUseCase:
             self._report_error(
                 "Failed to stop recording",
                 exc,
-                lambda message: ErrorOccurredEvent(error=message),
+                lambda why: ErrorOccurredEvent(error=f"Skryb couldn't stop the recording. {why}"),
             )
             return
         finally:
@@ -958,7 +959,7 @@ class RecordAndTranscribeUseCase:
                 audio, exc, requested_at, trace=self._untyped(),
             )
             self._end_text(written, lambda: TranscriptionFailedEvent(
-                error=str(exc), recoverable=self._keep_unfinished(audio),
+                error=in_words(exc), recoverable=self._keep_unfinished(audio),
             ))
         else:
             self._end_text(written)
@@ -1060,4 +1061,4 @@ class RecordAndTranscribeUseCase:
         make_event: Callable[[str], DomainEvent],
     ) -> None:
         _logger.error("%s: %s", operation, error)
-        self._settle(make_event(str(error)))
+        self._settle(make_event(in_words(error)))

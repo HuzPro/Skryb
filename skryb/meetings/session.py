@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from skryb.core.exceptions import ModelReloadError
+from skryb.downloads.failure import in_words
 from skryb.meetings import journal
 from skryb.meetings.capture import RATE
 from skryb.meetings.models import Labeller
@@ -210,7 +211,7 @@ class Session:
             self._record_until_stopped()
         except Exception as exc:
             _log.exception("Meeting recording failed")
-            self._set_status(warning=f"The recording stopped. {exc}")
+            self._set_status(warning=f"The recording stopped. {in_words(exc)}")
         finally:
             self._capture.stop()
             for file in self._files.values():
@@ -256,10 +257,11 @@ class Session:
             self._run_models()
         except Exception as exc:
             _log.exception("Meeting transcription failed")
-            self._set_status(warning=(
-                f"Skryb couldn't write down the end of this meeting. {exc}" if self._all_heard or self._stopping.is_set() else
-                f"Skryb stopped writing this meeting down, but it's still recording the sound. {exc}"
-            ))
+            stopped = (
+                "Skryb couldn't write down the end of this meeting." if self._all_heard or self._stopping.is_set() else
+                "Skryb stopped writing this meeting down, but it's still recording the sound."
+            )
+            self._set_status(warning=f"{stopped} {in_words(exc)}")
             self._models_loaded.set()
             self._drain_until_stop()
         finally:

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from skryb.downloads.failure import could_not_connect
+from skryb.downloads.failure import could_not_connect, in_words
 from skryb.ui.event_hub import EventHub
 
 _logger = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ def download_refusal(what: str, exc: Exception) -> "ApiError":
             "Check your connection and try again.",
             str(exc),
         )
-    return ApiError(400, f"Couldn't start downloading {what}. {exc}")
+    return ApiError(400, f"Couldn't start downloading {what}. {in_words(exc)}")
 
 
 class ApiError(Exception):
@@ -241,7 +241,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         except Exception as exc:  # the shell gets a sentence, the log the traceback
             _logger.exception("UI API %s %s failed", method, url.path)
-            self._send_json(500, {"error": "Something went wrong.", "detail": str(exc)})
+            self._send_json(500, {"error": f"Skryb couldn't do that. {in_words(exc)}", "detail": str(exc)})
             return
         if isinstance(response.body, Generator):
             self._stream(response, response.body)

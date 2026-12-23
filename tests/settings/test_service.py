@@ -683,7 +683,7 @@ class TestSettingsTransfer:
         path = tmp_path / "settings.json"
         path.write_text(json.dumps(value), encoding="utf-8")
 
-        with pytest.raises(ValueError, match="JSON object"):
+        with pytest.raises(ValueError, match="That isn't a file with Skryb's settings"):
             service.import_settings(path)
 
         assert config.save_count == 0

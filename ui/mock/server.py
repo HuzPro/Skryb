@@ -34,6 +34,7 @@ TICK_SECONDS = 0.2
 DOWNLOAD_SECONDS = 8.0
 ENGINE_LOAD_SECONDS = 1.5
 HISTORY_SIZE = 2500
+NO_GRAPHICS_MEMORY = "There isn't enough graphics memory. Close a game or another program that uses it, then try again."
 
 # No model in the lineup asks for a licence any more; this keeps the licence dialog's shape for the shell.
 LICENSE = {
@@ -250,7 +251,7 @@ def _history():
         elif roll < 0.03:
             status, text = "Cancelled", ""
         elif roll < 0.05:
-            status, error = "Failed", "The model ran out of memory (CUDA error 2)."
+            status, error = "Failed", NO_GRAPHICS_MEMORY
         elif roll < 0.07:
             status, has_audio = "Not saved", False
         heard, typed = text, ""
@@ -1552,8 +1553,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204)
         elif verb == "retry":
             def retried() -> None:
-                if "ran out of memory" in (entry["error"] or ""):
-                    core.emit("history", {"event": "retry_failed", "id": entry["id"], "error": "The model is still out of memory."})
+                if entry["error"] == NO_GRAPHICS_MEMORY:
+                    core.emit("history", {"event": "retry_failed", "id": entry["id"], "error": NO_GRAPHICS_MEMORY})
                 else:
                     core.emit("history", {"event": "retry_done", "id": entry["id"], "text": (entry["text"] or "Recovered text") + " (retried)"})
             core.later(1.2, retried)

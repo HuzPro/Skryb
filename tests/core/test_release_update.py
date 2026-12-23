@@ -278,7 +278,9 @@ class TestCheckingForAnUpdate:
          "Skryb couldn't reach the internet. Check your connection, then try again."),
         (ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host"),
          "Skryb couldn't reach the internet. Check your connection, then try again."),
-        (ValueError("GitHub's answer is no list of files"), "GitHub's answer is no list of files."),
+        (requests.ReadTimeout("HTTPSConnectionPool(host='api.github.com', port=443): Read timed out."),
+         "The server took too long to answer. Try again in a moment."),
+        (KeyError("assets"), "What went wrong is in Skryb's logs. You can open them in Settings."),
     ])
     def test_reports_a_failed_check_in_plain_words(self, tmp_path, failure, why):
         rig = _Rig(tmp_path, latest=failure)
@@ -290,12 +292,13 @@ class TestCheckingForAnUpdate:
     def test_keeps_a_ready_update_ready_when_a_later_check_fails_and_says_why(self, tmp_path):
         rig = _Rig(tmp_path)
         rig.updater.check_once()
-        rig.latest = OSError("offline")
+        rig.latest = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
 
         rig.updater.check_once()
 
         assert rig.updater.status() == UpdateStatus(
-            state="ready", version="0.2.0", error="Couldn't check for updates. Offline.",
+            state="ready", version="0.2.0",
+            error="Couldn't check for updates. Skryb couldn't reach the internet. Check your connection, then try again.",
         )
         assert rig.updater.offered_version() == "0.2.0"
 
@@ -564,7 +567,10 @@ class TestInstalling:
         assert rig.quits == 0
         assert not (rig.updates_dir / "pending.json").exists()
         assert not (rig.updates_dir / "install-progress.json").exists()
-        assert rig.updater.status().error == "Couldn't start the installer. Access is denied."
+        assert rig.updater.status().error == (
+            "Couldn't start the installer. Windows won't let Skryb use that file or folder. "
+            "Close any program that has it open, or pick another folder."
+        )
 
     def test_can_be_asked_again_after_the_installer_would_not_start(self, tmp_path):
         rig = _ready_on(tmp_path, "0.18.1")

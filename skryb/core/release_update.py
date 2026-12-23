@@ -386,7 +386,7 @@ class ReleaseUpdater:
         self._downloader.download(plan, advance, self._stopped, threading.Event())
         if sha256_of(target) != release.sha256:
             target.unlink(missing_ok=True)
-            raise ValueError("the download doesn't match the file GitHub published")
+            raise ValueError("The download doesn't match the file GitHub published. Try again later.")
 
     def _remove_other_installers(self, *keep: Path) -> None:
         """Deletes every installer but *keep* and their partial downloads."""
@@ -502,9 +502,4 @@ class ReleaseUpdater:
 def _failure(what: str, exc: Exception) -> str:
     """Logs *what* went wrong and returns it in plain words, with why."""
     _logger.warning("%s: %s", what, exc, exc_info=not isinstance(exc, OSError))
-    return f"{what}. {_plain_reason(exc)}"
-
-
-def _plain_reason(exc: Exception) -> str:
-    text = in_words(exc).strip() or type(exc).__name__
-    return text[0].upper() + text[1:] + ("" if text.endswith(".") else ".")
+    return f"{what}. {in_words(exc)}"

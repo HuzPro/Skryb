@@ -457,7 +457,10 @@ class SettingsService:
 
         Raises ``ValueError`` before anything is saved when a part of the file can't be used.
         """
-        imported = load_json_object(path)
+        try:
+            imported = load_json_object(path)
+        except ValueError as exc:
+            raise ValueError("That isn't a file with Skryb's settings, or it's damaged.") from exc
         raw_words, raw_people = imported.pop("dictionary", None), imported.pop("people", None)
         if not isinstance(raw_words, dict | None) or not isinstance(raw_people, list | None):
             raise ValueError("The words or names in it can't be read.")

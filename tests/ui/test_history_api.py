@@ -274,8 +274,9 @@ def test_a_damaged_recording_is_not_exported_and_the_window_is_told_so(seeded: R
 
     status, body = seeded.call("POST", f"/api/history/{entry['id']}/export", {"path": str(tmp_path / "copy.wav")})
 
-    assert status == 400
-    assert body["error"].startswith("Couldn't save the recording. ")
+    assert (status, body["error"]) == (
+        400, "Couldn't save the recording. What went wrong is in Skryb's logs. You can open them in Settings.",
+    )
     assert not (tmp_path / "copy.wav").exists()
 
 
@@ -354,5 +355,4 @@ def test_history_exports_to_a_spreadsheet_file_and_a_search_narrows_it(seeded: R
 def test_exporting_to_a_folder_that_does_not_exist_says_so(seeded: Rig, tmp_path: Path) -> None:
     status, body = seeded.call("POST", "/api/history/export", {"path": str(tmp_path / "missing" / "h.csv")})
 
-    assert status == 400
-    assert "Couldn't export your history. " in str(body)
+    assert (status, body["error"]) == (400, "Couldn't export your history. That file or folder isn't there. It may have been moved or deleted, or its drive is unplugged.")

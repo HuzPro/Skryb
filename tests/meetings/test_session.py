@@ -139,13 +139,16 @@ def test_every_clip_is_handed_the_people_and_terms_list(tmp_path: Path) -> None:
 
 
 def test_when_speech_to_text_fails_the_audio_is_still_saved_and_the_window_is_told(tmp_path: Path) -> None:
-    models = FakeModels(fails=RuntimeError("out of GPU memory"))
+    models = FakeModels(fails=RuntimeError("HIP out of memory. Tried to allocate 20.00 MiB."))
 
     session, events = _run(tmp_path, _call(), models)
 
     assert (session.folder / "them.flac").is_file()
     warnings = [e["warning"] for e in events if e["type"] == "status" and e["warning"]]
-    assert warnings and "out of GPU memory" in str(warnings[-1]) and "it's still recording the sound" in str(warnings[-1])
+    assert warnings[-1] == (
+        "Skryb stopped writing this meeting down, but it's still recording the sound. There isn't enough graphics memory. "
+        "Close a game or another program that uses it, then try again."
+    )
     assert models.released == 1
     assert session.transcript.entries == []
 

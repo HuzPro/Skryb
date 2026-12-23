@@ -479,10 +479,10 @@ class TestErrorNotification:
         app.run()
 
         app._event_bus.publish(
-            TranscriptionFailedEvent(error="model crashed")
+            TranscriptionFailedEvent(error="The disk is full.")
         )
 
-        icon.notify.assert_called_once_with("Skryb", "model crashed")
+        icon.notify.assert_called_once_with("Skryb", "Skryb couldn't turn that into text. The disk is full.")
 
     def test_should_notify_user_when_recording_is_auto_capped(self):
         icon = MagicMock()

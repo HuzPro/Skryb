@@ -32,6 +32,7 @@ import numpy as np
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.exceptions import TranscriptionError
+from skryb.downloads.failure import in_words
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
@@ -248,7 +249,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
                 if device == CPU:
                     raise
                 _logger.warning("The %s refused %s's %s", device, self.name, path.stem, exc_info=True)
-                self._refused[path.name, device] = f"couldn't run it. {refusal}"
+                self._refused[path.name, device] = f"couldn't run it. {in_words(refusal)}"
         raise AssertionError("the CPU is always tried")
 
     def _compiled_on(
@@ -283,7 +284,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         """Why the engine isn't on the first choice of device, for the user to see."""
         for (graph, device), problem in self._refused.items():
             if graph == DECODER_FILENAME:
-                return f"{self.name} runs on your {called(self._device)}, because your {called(device)} {problem}"[:300]
+                return f"{self.name} runs on your {called(self._device)}, because your {called(device)} {problem}"
         if self._audio_device != self._device:
             return f"Part of {self.name} runs on your {called(self._audio_device)}."
         return "Skryb couldn't use an NPU, so your processor is doing the work." if self._device == CPU else None
@@ -325,7 +326,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         if not in_use:
             raise failure
         _logger.warning("%s stopped working on the %s, moving to the CPU", self.name, " and ".join(in_use), exc_info=failure)
-        self._refused = {(DECODER_FILENAME, device): f"stopped working. {failure}" for device in in_use}
+        self._refused = {(DECODER_FILENAME, device): f"stopped working. {in_words(failure)}" for device in in_use}
         self._encoder = self._decoder = None
         self._bring_up([CPU])
         if self._drafter_asked_for:

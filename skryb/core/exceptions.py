@@ -36,9 +36,10 @@ class EngineDependencyMissingError(TranscriptionError):
     """The Python package backing an engine is not installed.
 
     Raised by adapter ``load_model()`` implementations when the lazy
-    backend import fails. The message must be actionable - it is
-    surfaced verbatim to the user via the tray (e.g. ``"nano-parakeet
-    not installed: pip install nano-parakeet"``).
+    backend import fails. The message is for the log and for whoever runs
+    a source checkout (e.g. ``"nano-parakeet not installed: pip install
+    nano-parakeet"``); the window and the tray say that a part of Skryb is
+    missing.
     """
     pass
 

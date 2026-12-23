@@ -57,6 +57,7 @@ from skryb.core.timestamps import utc_now
 from skryb.diagnostics.session import SessionDiagnostics, content_recording_enabled
 from skryb.diagnostics.jsonl import JsonlWriter
 from skryb.downloads.download_manager import DownloadManager
+from skryb.downloads.failure import in_words
 from skryb.downloads.requests_http_client import chunked_downloader
 from skryb.edit_capture.delivery_recording_decorator import (
     DeliveryRecordingDecorator,
@@ -898,8 +899,8 @@ def _load_next_engine_down(
 
 def _fallback_note(failed: Exception, engine: TranscriptionEngine, config: JsonConfigAdapter) -> str:
     if getattr(engine, "encoder_device", None) == "GPU":
-        return f"Skryb switched to a slower way of using your graphics card. {failed}"
-    return f"Your processor took over. {_best_on_the_processor(config)} {failed}"
+        return f"Skryb switched to a slower way of using your graphics card. {in_words(failed)}"
+    return f"Your processor took over. {_best_on_the_processor(config)} {in_words(failed)}"
 
 
 def _best_on_the_processor(config: JsonConfigAdapter) -> str:
@@ -1174,7 +1175,7 @@ def _recover_from_failed_load(
             model_name=str(
                 config.get("transcription.model_size", DEFAULT_MODEL)
             ),
-            error=str(exc),
+            error=in_words(exc),
         )
     )
     state_machine.end_loading(failed=True)
@@ -1235,7 +1236,7 @@ def _warmup_safely(engine: TranscriptionEngine) -> None:
         FileNotFoundError,
         OSError,
     ) as exc:
-        raise EngineWarmupError(str(exc)) from exc
+        raise EngineWarmupError(in_words(exc)) from exc
     except Exception as exc:
         _logger.warning("Engine warmup failed (non-fatal): %s", exc)
         return

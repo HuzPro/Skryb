@@ -46,8 +46,10 @@ class TranslationApi:
             raise ApiError(409, "The translation model is still downloading.")
         try:
             lines = self._annotated_lines(text)
-        except (ServerError, ValueError) as exc:
+        except ServerError as exc:
             raise ApiError(503, f"Couldn't translate this. {exc}") from exc
+        except ValueError as exc:  # its text holds the person's own words
+            raise ApiError(503, "Couldn't translate this. Skryb couldn't read the translation model's answer.") from exc
         return ApiResponse(200, {"lines": lines})
 
     def _annotated_lines(self, text: str) -> list[dict[str, object] | None]:

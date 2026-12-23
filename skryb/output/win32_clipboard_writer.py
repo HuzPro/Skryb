@@ -111,15 +111,15 @@ def _put_marker(name: str, value: int) -> None:
 def _put(fmt: int, encoded: bytes) -> None:
     handle = _kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(encoded))
     if not handle:
-        raise ClipboardWriteError("GlobalAlloc returned NULL.")
+        raise ClipboardWriteError("GlobalAlloc returned NULL")
     ptr = _kernel32.GlobalLock(handle)
     if not ptr:
         raise ClipboardWriteError(
-            "GlobalLock returned NULL; cannot write to clipboard."
+            "GlobalLock returned NULL; cannot write to clipboard"
         )
     try:
         _memmove(ptr, encoded, len(encoded))
     finally:
         _kernel32.GlobalUnlock(handle)
     if not _user32.SetClipboardData(fmt, handle):
-        raise ClipboardWriteError("SetClipboardData returned NULL.")
+        raise ClipboardWriteError("SetClipboardData returned NULL")

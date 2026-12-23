@@ -7,10 +7,14 @@ import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 from skryb.coach.coordinator import CoachCoordinator
-from skryb.coach.models import CoachReply, SummaryReply, TokenUsage, coach_settings_from
+from skryb.coach.models import CoachPoint, CoachReply, CoachState, SummaryReply, TokenUsage, coach_settings_from
 from skryb.coach.secrets import PassthroughCipher, SecretStore
+from skryb.coach.storage import save_coach_state
 from skryb.meetings.query import SUMMARY_MD
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.transcript import Transcript
@@ -126,6 +130,28 @@ def test_api_key_routes_work_and_the_raw_key_never_leaks_into_settings_or_export
         if "coordinator" in holder:
             holder["coordinator"].dispose()
         rig.close()
+
+
+def test_what_cannot_be_saved_is_told_in_sentences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    meetings_root, _recording_ids, _live_folders, holder, build_coach = _make_coach_rig(tmp_path)
+    folder = meetings_root / "2026-12-19 16-00 Übergabe"
+    folder.mkdir()
+    Transcript(folder, datetime(2026, 12, 19, 16, 0), lambda _e: None).add("me", Segment(1.0, 3.0, 0), "The keys are with the caretaker.")
+    save_coach_state(folder, CoachState(folder.name, points=[CoachPoint(id="p1", text="Agree dates")]))
+    open_elsewhere = PermissionError(13, "Permission denied", str(folder / "coach.json"))
+    monkeypatch.setattr("skryb.coach.storage.write_atomic", MagicMock(side_effect=open_elsewhere))
+    rig = Rig(tmp_path / "rig", coach=build_coach)
+    try:
+        meeting = f"/api/meetings/{urllib.parse.quote(folder.name)}/coach"
+        point = rig.call("POST", f"{meeting}/points/p1/status", {"status": "covered"})
+        draft = rig.call("PUT", "/api/coach/draft", {"context": "Partner review", "points": []})
+    finally:
+        holder["coordinator"].dispose()
+        rig.close()
+
+    why = "Windows won't let Skryb use that file or folder. Close any program that has it open, or pick another folder."
+    assert (point[0], point[1]["error"]) == (400, f"Couldn't save that change. {why}")
+    assert (draft[0], draft[1]["error"]) == (400, f"Couldn't save what you wrote. {why}")
 
 
 def test_brief_draft_live_controls_and_on_demand_summary_work_over_http(tmp_path: Path) -> None:

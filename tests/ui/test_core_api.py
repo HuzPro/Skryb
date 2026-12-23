@@ -622,7 +622,9 @@ def test_settings_export_and_import_round_trip_through_a_file_and_apply_at_once(
     for content in ("{", "[]"):
         broken.write_text(content, encoding="utf-8")
         status, body = rig.call("POST", "/api/settings/import", {"path": str(broken)})
-        assert status == 400 and body["error"].startswith("Couldn't import those settings. ")
+        assert (status, body["error"]) == (
+            400, "Couldn't import those settings. That isn't a file with Skryb's settings, or it's damaged.",
+        )
     assert rig.call("POST", "/api/settings/export", {"path": "  "})[0] == 400
 
 

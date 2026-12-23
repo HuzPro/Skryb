@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import queue
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from skryb.coach.models import (
 from skryb.coach.provider import CoachProviderError
 from skryb.coach.secrets import PassthroughCipher, SecretStore
 from skryb.coach.session import LiveCoachSession
+from skryb.downloads.failure import IN_THE_LOGS
 from skryb.meetings.query import PREVIOUS_SUMMARY_MD, SUMMARY_MD
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.transcript import Transcript
@@ -412,6 +415,34 @@ def test_an_answer_the_coach_cannot_read_still_counts_towards_the_spending_limit
     assert session.run_once() is False
     assert session.snapshot()["status"] == "cap_reached"
     assert len(provider.check_calls) == 2
+
+
+@pytest.mark.parametrize(("failure", "why"), [
+    (CoachProviderError("Claude is busy. Try again in a moment.", retryable=True), "Claude is busy. Try again in a moment."),
+    (OSError(errno.ENOSPC, "No space left on device"), "The disk is full. Free up some space, then try again."),
+    (KeyError("content"), IN_THE_LOGS),
+])
+def test_a_summary_that_fails_is_told_in_sentences(tmp_path: Path, failure: Exception, why: str) -> None:
+    folder = tmp_path / "2026-12-19 15-00 Übergabe"
+    folder.mkdir()
+    Transcript(folder, datetime(2026, 12, 19, 15, 0), lambda _e: None).add("me", Segment(0.5, 4.0, 0), "The keys are with the caretaker.")
+    secrets = SecretStore(tmp_path / "secrets.bin", cipher=PassthroughCipher())
+    secrets.set_api_key("sk-ant-api03-coord-test-1234")
+    provider = _FakeProvider()
+    provider.next_summary = failure
+    told: queue.Queue[dict[str, object]] = queue.Queue()
+    coord = CoachCoordinator(
+        secrets=secrets, draft_path=tmp_path / "coach_draft.json", settings=lambda: CoachSettings(enabled=True),
+        meetings_folder=lambda: tmp_path, publish=told.put, provider_builder=lambda _key: provider,
+    )
+
+    coord.start_summary_in_background(folder.name, folder)
+
+    assert told.get(timeout=5)["status"] == "generating"
+    assert told.get(timeout=5) == {
+        "type": "summary", "id": folder.name, "status": "error", "error": f"Couldn't write the summary. {why}",
+    }
+    coord.dispose()
 
 
 def test_coordinator_attaches_draft_renames_cleanly_and_only_auto_summarizes_when_toggled_on(tmp_path: Path) -> None:

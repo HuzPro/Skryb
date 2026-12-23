@@ -337,7 +337,8 @@ class SystemTrayApp:
     ) -> None:
         if self._icon is None:
             return
-        self._icon.notify("Skryb", event.error)
+        failed = "Skryb couldn't turn that into text. " if isinstance(event, TranscriptionFailedEvent) else ""
+        self._icon.notify("Skryb", failed + event.error)
         self._mark_error()
 
     def _mark_error(self) -> None:

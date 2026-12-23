@@ -165,6 +165,31 @@ def test_anthropic_provider_maps_http_errors_to_clear_retry_and_auth_flags(
     assert exc_info.value.retryable is expect_retry
 
 
+@pytest.mark.parametrize(("status_code", "why"), [(429, "Claude is asking Skryb to slow down."), (529, "Claude is busy.")])
+def test_only_the_checks_during_a_meeting_promise_that_skryb_asks_a_busy_claude_again(status_code: int, why: str) -> None:
+    busy = _FakeResponse(status_code, {"error": {"message": "overloaded"}})
+    provider = AnthropicApiProvider("sk-ant-test-key", post=lambda *_a, **_kw: busy)
+
+    with pytest.raises(CoachProviderError) as check:
+        provider.check(system_prompt="", messages=[{"role": "user", "content": "check"}], schema=COACH_RESPONSE_SCHEMA, model="claude-sonnet-5-5")
+    with pytest.raises(CoachProviderError) as summary:
+        provider.summarize(system_prompt="", user_prompt="summarise", model="claude-sonnet-5-5")
+
+    assert str(check.value) == f"{why} Skryb will try again by itself."
+    assert str(summary.value) == f"{why} Try again in a moment."
+
+
+def test_what_claude_says_about_a_request_it_refuses_goes_to_the_log_only(caplog: pytest.LogCaptureFixture) -> None:
+    refusal = _FakeResponse(400, {"error": {"message": "max_tokens: 64000 > 32000, which is the maximum allowed"}})
+    provider = AnthropicApiProvider("sk-ant-test-key", post=lambda *_a, **_kw: refusal)
+
+    with pytest.raises(CoachProviderError) as refused:
+        provider.test_connection(model="claude-opus-5-5")
+
+    assert str(refused.value) == "Claude answered with error 400. Try again in a moment."
+    assert "max_tokens: 64000 > 32000" in caplog.text
+
+
 def test_anthropic_provider_treats_timeouts_and_network_errors_as_retryable() -> None:
     def raise_timeout(*_a: object, **_kw: object) -> object:
         raise requests.Timeout("timed out")

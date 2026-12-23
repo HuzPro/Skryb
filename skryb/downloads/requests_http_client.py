@@ -54,6 +54,7 @@ class RequestsHttpClient:
         )
         if response.status_code != 206:
             response.close()
+            response.raise_for_status()
             raise RuntimeError(
                 f"Expected 206 Partial Content for {url}, got {response.status_code}"
             )

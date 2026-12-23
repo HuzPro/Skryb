@@ -372,13 +372,13 @@ def test_transcribing_an_old_recording_again_brings_it_back(tmp_path: Path) -> N
 class TestAModelThatCannotComeBack:
     """Another program can hold the graphics memory by then."""
 
-    REASON = "Qwen3-ASR didn't start on your graphics card. Out of memory."
+    REASON = "There isn't enough graphics memory. Close a game or another program that uses it, then try again."
 
     @pytest.fixture
     def desk(self) -> Desk:
         desk = Desk()
         desk.wait(TEN_MINUTES)
-        desk.model.trouble = RuntimeError(self.REASON)
+        desk.model.trouble = RuntimeError("Qwen3-ASR didn't start on your graphics card. hipMalloc(&p, bytes): out of memory")
         return desk
 
     def test_skryb_says_so_once_and_keeps_what_was_said(self, desk: Desk) -> None:

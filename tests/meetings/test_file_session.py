@@ -196,7 +196,10 @@ def test_a_model_that_fails_to_load_is_reported_and_the_sound_is_still_saved(tmp
 
     rig.run()
 
-    assert rig.session.warning == "Skryb stopped partway through the file. hipMalloc: out of memory"
+    assert rig.session.warning == (
+        "Skryb stopped partway through the file. There isn't enough graphics memory. "
+        "Close a game or another program that uses it, then try again."
+    )
     assert (rig.session.folder / "them.flac").exists()
 
 

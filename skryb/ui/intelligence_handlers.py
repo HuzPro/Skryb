@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from skryb.downloads.failure import in_words
 from skryb.meetings.query import NOTES_MD, MeetingLibrary, read_notes, read_summary, write_atomic
 from skryb.meetings.storage import meeting_folder
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route
@@ -83,7 +84,7 @@ class IntelligenceApi:
         try:
             write_atomic(folder / NOTES_MD, text)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save your notes. {exc.strerror or exc}") from exc
+            raise ApiError(400, f"Couldn't save your notes. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _summary(self, request: ApiRequest) -> ApiResponse:

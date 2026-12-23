@@ -15,6 +15,7 @@ from datetime import datetime
 from email.message import Message
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -293,7 +294,7 @@ def test_a_meetings_text_is_saved_as_the_kind_of_file_its_name_ends_in(
 @pytest.mark.parametrize(("path", "message"), [
     ("notes.docx", "Save it as a .txt, .md, .srt or .vtt file."),
     ("notes", "Save it as a .txt, .md, .srt or .vtt file."),
-    ("no such folder/notes.txt", "Couldn't save notes.txt."),
+    ("no such folder/notes.txt", "Couldn't save notes.txt. That file or folder isn't there. It may have been moved or deleted, or its drive is unplugged."),
 ])
 def test_a_file_the_text_cant_go_into_is_refused_with_a_sentence(
     rig: MeetingRig, tmp_path: Path, path: str, message: str,
@@ -302,8 +303,23 @@ def test_a_file_the_text_cant_go_into_is_refused_with_a_sentence(
 
     status, answer = rig.call("POST", f"/api/meetings/{_SPOKEN}/export", {"path": str(tmp_path / path)})
 
-    assert status == 400
-    assert answer["error"].startswith(message)
+    assert (status, answer["error"]) == (400, message)
+
+
+def test_a_text_that_cannot_be_written_because_the_file_is_open_elsewhere_says_what_to_do(
+    rig: MeetingRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    rig.saved_meeting(_SPOKEN, _SAID)
+    open_elsewhere = PermissionError(13, "Permission denied", str(tmp_path / "Übersicht.txt"))
+    monkeypatch.setattr(Path, "write_text", MagicMock(side_effect=open_elsewhere))
+
+    answer = rig.call("POST", f"/api/meetings/{_SPOKEN}/export", {"path": str(tmp_path / "Übersicht.txt")})
+
+    assert answer == (400, {
+        "error": "Couldn't save Übersicht.txt. Windows won't let Skryb use that file or folder. "
+                 "Close any program that has it open, or pick another folder.",
+    })
+    assert "Permission denied" in caplog.text
 
 
 @pytest.mark.parametrize("meeting_id", ["..", "missing", "vocabulary.txt"])
@@ -338,7 +354,8 @@ def test_a_saved_transcript_that_cannot_be_read_is_explained(rig: MeetingRig) ->
 
     status, body = rig.call("GET", "/api/meetings/Dana call")
 
-    assert status == 400 and body["error"].startswith("Couldn't read this meeting's text. ")
+    assert (status, body["error"]) == (400, "Couldn't read this meeting's text. The file is damaged.")
+    assert rig.call("GET", "/api/meetings/Dana call/text")[1]["error"] == body["error"]
 
 
 def test_open_folder_opens_a_saved_meetings_folder(rig: MeetingRig) -> None:

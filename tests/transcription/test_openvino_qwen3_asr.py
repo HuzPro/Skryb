@@ -26,6 +26,7 @@ from tokenizers import AddedToken  # noqa: E402
 from transformers import Qwen3ASRConfig, Qwen3ASRFeatureExtractor, Qwen3ASRForConditionalGeneration  # noqa: E402
 from transformers.models.qwen3_asr.modeling_qwen3_asr import _get_feat_extract_output_lengths  # noqa: E402
 
+from skryb.downloads.failure import IN_THE_LOGS  # noqa: E402
 from skryb.people.hints import hint_text  # noqa: E402
 from skryb.people.terms import Term  # noqa: E402
 from skryb.recording.audio_segment import AudioSegment  # noqa: E402
@@ -800,7 +801,7 @@ _CALLED = {"NPU": "NPU", "GPU.1": "Intel graphics"}
 
 @pytest.mark.parametrize("device", _CALLED)
 @pytest.mark.parametrize(("trouble", "reason"), [
-    ("refuses", "ZE_RESULT_ERROR_UNSUPPORTED"), ("breaks_on", "ZE_RESULT_ERROR_DEVICE_LOST"), ("flips", "Its results were wrong."),
+    ("refuses", IN_THE_LOGS), ("breaks_on", IN_THE_LOGS), ("flips", "Its results were wrong."),
 ])
 def test_a_device_that_refuses_the_decoder_or_fails_or_errs_on_it_leaves_it_to_the_cpu_which_says_why(
     engine, engine_with_npu, trouble, reason, device,
@@ -864,7 +865,7 @@ def test_when_the_device_stops_working_mid_session_the_dictation_is_redone_on_th
 
     assert other.transcribe(clip).text == expected != ""
     assert other.encoder_device == "CPU"
-    assert other.device_note == f"Qwen3-ASR runs on your processor, because your {_CALLED[device]} stopped working. ZE_RESULT_ERROR_DEVICE_LOST"
+    assert other.device_note == f"Qwen3-ASR runs on your processor, because your {_CALLED[device]} stopped working. {IN_THE_LOGS}"
 
 
 def _fed_before_the_audio(engine: OpenVinoQwen3AsrAdapter, monkeypatch) -> list[list[int]]:

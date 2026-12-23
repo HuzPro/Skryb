@@ -334,7 +334,7 @@ class TestTheWayDownFromAFailedEngine:
         assert (tried, device) == ([None, "cuda"], "cuda")
         assert loaded.fell_back == (
             "Skryb switched to a slower way of using your graphics card. "
-            "Parakeet didn't start on your graphics card. GPU self-check failed: gemm 600x64x64 off by 0.31"
+            "What went wrong is in Skryb's logs. You can open them in Settings."
         )
 
     def test_the_processor_is_next_when_pytorch_cannot_use_the_card_either(self, monkeypatch):
@@ -349,7 +349,7 @@ class TestTheWayDownFromAFailedEngine:
         assert loaded is engines[2]
         assert (tried, device) == ([None, "cuda", "cpu"], "cpu")
         assert loaded.fell_back.startswith(
-            "Your processor took over. Phonon 2.5 English is the fastest model for it. Parakeet didn't start",
+            "Your processor took over. Phonon 2.5 English is the fastest model for it. What went wrong is in Skryb's logs.",
         )
 
     @pytest.mark.parametrize("settings", [
@@ -361,7 +361,7 @@ class TestTheWayDownFromAFailedEngine:
 
         loaded, _tried, _device = self._load(monkeypatch, engines, pytorch_for_the_card=False, settings=settings)
 
-        assert loaded.fell_back.startswith("Your processor took over. Dictation is slower there. Parakeet didn't start")
+        assert loaded.fell_back.startswith("Your processor took over. Dictation is slower there. What went wrong is")
 
     @pytest.mark.parametrize(("failure", "pytorch"), [
         (_SELF_CHECK, False),
@@ -378,13 +378,16 @@ class TestTheWayDownFromAFailedEngine:
 
     def test_an_engine_that_loads_but_cannot_dictate_on_the_card_makes_room_for_the_next_one(self, monkeypatch):
         native, pytorch, card = FakeTranscriptionEngine(), self._engine("GPU"), MagicMock()
-        native.will_fail(GpuEngineError("Parakeet stopped with an error. hipErrorLaunchFailure"))
+        native.will_fail(GpuEngineError("Parakeet stopped with an error. hipMalloc(&p, bytes): out of memory"))
         card.peek.return_value = _ROCM_DETECTOR.peek()
 
         loaded, tried, _device = self._load(monkeypatch, [native, pytorch], pytorch_for_the_card=True, hardware=card)
 
         assert (loaded, tried) == (pytorch, [None, "cuda"])
-        assert loaded.fell_back.endswith("graphics card. Parakeet stopped with an error. hipErrorLaunchFailure")
+        assert loaded.fell_back == (
+            "Skryb switched to a slower way of using your graphics card. There isn't enough graphics memory. "
+            "Close a game or another program that uses it, then try again."
+        )
         assert native.dispose_called
         card.forget_trial.assert_called_once_with()
 
@@ -526,14 +529,14 @@ class TestAStartupLoadThatEndsDuringARecording:
 
     def test_a_failure_is_reported_at_once(self):
         engine = MagicMock()
-        engine.load_model.side_effect = OSError(5, "Access is denied")
+        engine.load_model.side_effect = PermissionError(13, "Permission denied")
 
         state_machine, use_case, failures = self._load(engine)
 
         use_case.set_engine.assert_not_called()
         assert (state_machine.state, state_machine.is_loading()) == (AppState.RECORDING, False)
         [reason] = failures
-        assert "Access is denied" in reason
+        assert reason.startswith("Windows won't let Skryb use that file or folder. ")
 
 
 class TestASettingsSwapDuringTheStartupLoad:
@@ -643,7 +646,7 @@ class TestLoadEngineAndAttachFailureSurface:
         )
 
         assert len(received) == 1
-        assert "nano-parakeet not installed" in received[0].error
+        assert received[0].error == "Part of Skryb is missing. Install Skryb again to get it back."
         assert received[0].model_name == "parakeet-ultra"
 
     @patch("skryb.bootstrap.create_engine_for_active_model")
@@ -805,28 +808,28 @@ class TestWarmupSafelyErrorClassification:
             "nano-parakeet not installed: pip install nano-parakeet"
         )
 
-        with pytest.raises(EngineWarmupError, match="nano-parakeet"):
+        with pytest.raises(EngineWarmupError, match="Part of Skryb is missing"):
             _warmup_safely(engine)
 
     def test_should_reraise_import_error_during_warmup(self):
         engine = MagicMock()
         engine.warmup.side_effect = ImportError("CUDA runtime missing")
 
-        with pytest.raises(EngineWarmupError, match="CUDA runtime missing"):
+        with pytest.raises(EngineWarmupError, match="Part of Skryb is missing"):
             _warmup_safely(engine)
 
     def test_should_reraise_file_not_found_during_warmup(self):
         engine = MagicMock()
         engine.warmup.side_effect = FileNotFoundError("model.bin")
 
-        with pytest.raises(EngineWarmupError, match="model.bin"):
+        with pytest.raises(EngineWarmupError, match="That file or folder isn't there"):
             _warmup_safely(engine)
 
     def test_should_reraise_os_error_during_warmup(self):
         engine = MagicMock()
         engine.warmup.side_effect = OSError("device went away")
 
-        with pytest.raises(EngineWarmupError, match="device went away"):
+        with pytest.raises(EngineWarmupError, match="What went wrong is in Skryb's logs"):
             _warmup_safely(engine)
 
     def test_should_chain_original_exception_via_from(self):

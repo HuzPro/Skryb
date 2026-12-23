@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from skryb.downloads.failure import in_words
 from skryb.meetings.capture import RATE
 from skryb.meetings.media_file import MediaFileError, decode_pieces
 from skryb.meetings.segmenter import Segment, Segmenter
@@ -120,7 +121,7 @@ class FileSession:
             self.warning = str(exc)
         except Exception as exc:
             _log.exception("Transcribing %s failed", self.source)
-            self.warning = f"Skryb stopped partway through the file. {exc}"
+            self.warning = f"Skryb stopped partway through the file. {in_words(exc)}"
         finally:
             self.transcript.finish()
             self._models.release()

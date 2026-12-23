@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from skryb.core.exceptions import TranscriptionError
+from skryb.downloads.failure import IN_THE_LOGS
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import openvino_parakeet_adapter
 from skryb.transcription.engine import TranscriptionEngine
@@ -614,7 +615,7 @@ class TestWhenTheNpuWillNotRunIt:
         engine.load_model()
 
         assert engine.encoder_device == "CPU"
-        assert "Your NPU couldn't run the model" in engine.device_note
+        assert engine.device_note == f"Your NPU couldn't run the model, so your processor took over. {IN_THE_LOGS}"
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
     @pytest.mark.parametrize("trouble", ["refuse folded", "wrong folded", "nan folded"])
@@ -661,7 +662,7 @@ class TestWhenTheNpuWillNotRunIt:
         engine.load_model()
         _eventually(lambda: engine.encoder_device == "CPU")
 
-        assert "non-finite" in engine.device_note
+        assert engine.device_note == f"Your NPU couldn't run the model, so your processor took over. {IN_THE_LOGS}"
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
     def test_an_npu_that_gives_wrong_numbers_hands_the_model_to_the_cpu_and_says_why(self, engine_on) -> None:
@@ -708,7 +709,7 @@ class TestWhenTheNpuWillNotRunIt:
 
         assert result.text == "from openvino"
         assert engine.encoder_device == "CPU"
-        assert "Your NPU stopped working, so your processor took over. ZE_RESULT_ERROR_DEVICE_LOST" in engine.device_note
+        assert engine.device_note == f"Your NPU stopped working, so your processor took over. {IN_THE_LOGS}"
 
     def test_a_name_taken_off_the_list_is_forgotten_after_the_move_to_the_cpu_too(self, engine_on, monkeypatch) -> None:
         engine, _, _ = engine_on(_FakeCore({"NPU": "ok", "CPU": "ok"}))
@@ -775,7 +776,7 @@ class TestIntelGraphics:
         assert engine.encoder_device == "GPU"
 
     @pytest.mark.parametrize(("trouble", "why"), [
-        ("refuse", "GPU cannot compile this graph"), ("nan", "non-finite"), ("wrong", "Its results were wrong."),
+        ("refuse", IN_THE_LOGS), ("nan", IN_THE_LOGS), ("wrong", "Its results were wrong."),
     ])
     def test_when_they_will_not_run_it_or_get_it_wrong_the_cpu_does_and_says_why(self, engine_on, trouble, why) -> None:
         engine, _, _ = engine_on(_FakeCore({"GPU": trouble, "CPU": "ok"}))
@@ -783,8 +784,7 @@ class TestIntelGraphics:
         engine.load_model()
 
         assert engine.encoder_device == "CPU"
-        assert engine.device_note.startswith("Your Intel graphics couldn't run the model, so your processor took over. ")
-        assert why in engine.device_note
+        assert engine.device_note == f"Your Intel graphics couldn't run the model, so your processor took over. {why}"
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
     def test_when_they_stop_working_mid_session_the_dictation_is_redone_on_the_cpu(self, engine_on) -> None:
@@ -796,7 +796,7 @@ class TestIntelGraphics:
 
         assert engine.transcribe(_speech(3)).text == "from openvino"
         assert engine.encoder_device == "CPU"
-        assert engine.device_note == "Your Intel graphics stopped working, so your processor took over. CL_OUT_OF_RESOURCES"
+        assert engine.device_note == f"Your Intel graphics stopped working, so your processor took over. {IN_THE_LOGS}"
 
 
 class TestDictatingWhileItComesUp:

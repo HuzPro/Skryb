@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
+from skryb.downloads.failure import in_words
 from skryb.telemetry.events import TelemetryStore
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route
 from skryb.ui.shapes import Fields
@@ -37,14 +38,14 @@ class TelemetryApi:
         try:
             events = self._store.export(path, self._context())
         except OSError as exc:
-            raise ApiError(400, f"Couldn't export your usage data. {exc}") from exc
+            raise ApiError(400, f"Couldn't export your usage data. {in_words(exc)}") from exc
         return ApiResponse(200, {"events": events})
 
     def _clear(self, _request: ApiRequest) -> ApiResponse:
         try:
             self._store.clear()
         except OSError as exc:
-            raise ApiError(400, f"Couldn't delete your usage data. {exc}") from exc
+            raise ApiError(400, f"Couldn't delete your usage data. {in_words(exc)}") from exc
         return ApiResponse(204)
 
 

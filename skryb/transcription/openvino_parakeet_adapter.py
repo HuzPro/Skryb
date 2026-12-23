@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 from skryb.core.exceptions import TranscriptionError
+from skryb.downloads.failure import in_words
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.backend_imports import make_engine_dependency_error
 from skryb.transcription.engine import TranscriptionEngine
@@ -264,7 +265,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         self, core: object, model: object, ir_path: Path, device: str, refusal: Exception,
     ) -> "CompiledEncoder":
         _logger.warning("OpenVINO could not run the encoder on the %s: %s", device, refusal)
-        self._note = f"Your {called(device)} couldn't run the model, so your processor took over. {refusal}"
+        self._note = f"Your {called(device)} couldn't run the model, so your processor took over. {in_words(refusal)}"
         return self._cpu_encoder(core, model, ir_path)
 
     def _cpu_encoder(self, core: object, model: object, ir_path: Path) -> "CompiledEncoder":
@@ -313,7 +314,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         _logger.warning("The NPU engine could not load: %s", failure, exc_info=True)
         self._failure = failure
         if not self.is_model_loaded() or self._stand_in is not None:
-            self._note = f"The model didn't load on your NPU, so your processor took over. {failure}"
+            self._note = f"The model didn't load on your NPU, so your processor took over. {in_words(failure)}"
 
     def is_model_loaded(self) -> bool:
         return self._model is not None or self._stand_in is not None
@@ -371,7 +372,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             raise failure
         _logger.warning("The %s stopped working, moving to the CPU: %s", device, failure)
         self._device_failed = True
-        self._note = f"Your {called(device)} stopped working, so your processor took over. {failure}"
+        self._note = f"Your {called(device)} stopped working, so your processor took over. {in_words(failure)}"
         self._model = self._model.with_encoder(self._cpu_encoder(*self._cpu_parts))
         return _text_of(self._model, audio)
 

@@ -1,5 +1,7 @@
 
 
+import pytest
+
 from skryb.downloads.requests_http_client import RequestsHttpClient
 
 
@@ -92,3 +94,16 @@ class TestRequestsHttpClientGetFull:
 
         assert data == b"FULL-BODY"
         assert "Range" not in session.get_calls[0][1]
+
+
+class TestRequestsHttpClientStreamRange:
+    @pytest.mark.parametrize(("status", "said"), [
+        (503, "HTTP 503"),  # what the server said about it, for whoever has to put it in words
+        (200, "Expected 206 Partial Content"),
+    ])
+    def test_a_piece_that_does_not_come_says_what_the_server_answered(self, status: int, said: str) -> None:
+        session = _FakeSession()
+        session.get_response = _FakeResponse(status_code=status)
+
+        with pytest.raises(RuntimeError, match=said):
+            RequestsHttpClient(session=session).stream_range("https://example.com/file", 0, 1023)

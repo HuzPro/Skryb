@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -75,6 +77,17 @@ def test_blank_whitespace_multiline_unicode_and_oversized_keys_are_refused(tmp_p
         store.set_api_key(bad_key)
 
     assert store.api_key() is None
+
+
+def test_a_key_that_cannot_be_written_is_refused_with_a_sentence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    full = OSError(errno.ENOSPC, "No space left on device", str(tmp_path / "secrets.bin"))
+    monkeypatch.setattr("skryb.coach.secrets.write_atomic", MagicMock(side_effect=full))
+    store = SecretStore(tmp_path / "secrets.bin", cipher=PassthroughCipher())
+
+    with pytest.raises(SecretError) as refused:
+        store.set_api_key("sk-ant-api03-no-room-for-it-2468")
+
+    assert str(refused.value) == "Couldn't save the API key. The disk is full. Free up some space, then try again."
 
 
 def test_a_corrupt_or_truncated_secrets_file_recovers_as_unconfigured(tmp_path: Path) -> None:

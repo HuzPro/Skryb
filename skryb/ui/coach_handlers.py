@@ -9,6 +9,7 @@ from skryb.coach.coordinator import CoachCoordinator
 from skryb.coach.models import POINT_STATUSES, CoachBrief
 from skryb.coach.provider import CoachProviderError
 from skryb.coach.secrets import SecretError
+from skryb.downloads.failure import in_words
 from skryb.meetings.storage import meeting_folder
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, Route
 from skryb.ui.shapes import Fields
@@ -87,7 +88,7 @@ class CoachApi:
         try:
             saved = self._save_draft_brief(brief)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save what you wrote. {exc}") from exc
+            raise ApiError(400, f"Couldn't save what you wrote. {in_words(exc)}") from exc
         return ApiResponse(200, saved)
 
     def _save_draft_brief(self, brief: CoachBrief) -> dict[str, object]:
@@ -107,7 +108,7 @@ class CoachApi:
         except FileNotFoundError as exc:
             raise ApiError(404, "That meeting isn't in your meetings folder any more.") from exc
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save what you wrote. {exc}") from exc
+            raise ApiError(400, f"Couldn't save what you wrote. {in_words(exc)}") from exc
         return ApiResponse(200, state)
 
     def _apply_brief_update(
@@ -127,8 +128,8 @@ class CoachApi:
             state = self._apply_point_status(meeting_id, folder, point_id, status)
         except KeyError as exc:
             raise ApiError(404, "That isn't on this meeting's list any more.") from exc
-        except (ValueError, FileNotFoundError) as exc:
-            raise ApiError(400, str(exc)) from exc
+        except (ValueError, OSError) as exc:
+            raise ApiError(400, f"Couldn't save that change. {in_words(exc)}") from exc
         return ApiResponse(200, state)
 
     def _apply_point_status(

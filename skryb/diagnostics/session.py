@@ -21,6 +21,7 @@ from skryb.core.startup_log import (
     process_uptime_seconds,
 )
 from skryb.diagnostics.jsonl import JsonlWriter
+from skryb.downloads.failure import in_words
 from skryb.output.dictation_trace import TYPED_FIELD, DictationTrace
 from skryb.diagnostics.timing_estimate import (
     TranscriptionTimeEstimate,
@@ -261,7 +262,7 @@ class SessionDiagnostics:
             text = ""
             engine_seconds: float | None = None
             language_probability = 0.0
-            error: str | None = str(outcome)
+            error: str | None = in_words(outcome)
         else:
             text = outcome.text
             engine_seconds = outcome.transcription_seconds

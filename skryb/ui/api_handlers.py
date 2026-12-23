@@ -36,6 +36,7 @@ from skryb.diagnostics.system_check import (
     npu_check,
     shortcut_check,
 )
+from skryb.downloads.failure import in_words
 from skryb.history.entries import HistoryEntry
 from skryb.history.service import HistoryService, RetryOutcome
 from skryb.hotkeys.bindings import Binding, BindingAction, BindingError, validate_bindings
@@ -580,7 +581,7 @@ class CoreApi:
         try:
             self._service.export_settings(path)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't export your settings. {exc}") from exc
+            raise ApiError(400, f"Couldn't export your settings. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _import_settings(self, request: ApiRequest) -> ApiResponse:
@@ -590,7 +591,7 @@ class CoreApi:
         try:
             self._service.import_settings(path)
         except (OSError, ValueError) as exc:
-            raise ApiError(400, f"Couldn't import those settings. {exc}") from exc
+            raise ApiError(400, f"Couldn't import those settings. {in_words(exc)}") from exc
         changes = ChangeSet.between(before, self._service.current_draft())
         # The file's words and names are not part of the draft, and they work from the next dictation on.
         self._put_into_effect(replace(changes, output_changed=True))
@@ -612,7 +613,7 @@ class CoreApi:
         try:
             self._service.set_diagnostics_directory(str(folder))
         except OSError as exc:
-            raise ApiError(400, f"Couldn't change the folder. {exc}") from exc
+            raise ApiError(400, f"Couldn't change the folder. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _dictate(self, request: ApiRequest) -> ApiResponse:
@@ -1009,7 +1010,7 @@ class CoreApi:
         try:
             self._require_history().export(entry, destination)
         except (OSError, RuntimeError, ValueError) as exc:  # soundfile's errors are RuntimeErrors
-            raise ApiError(400, f"Couldn't save the recording. {exc}") from exc
+            raise ApiError(400, f"Couldn't save the recording. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _export_history_csv(self, request: ApiRequest) -> ApiResponse:
@@ -1017,13 +1018,13 @@ class CoreApi:
         try:
             rows = self._require_history().export_csv(request.query.get("query", ""), destination)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't export your history. {exc}") from exc
+            raise ApiError(400, f"Couldn't export your history. {in_words(exc)}") from exc
         return ApiResponse(200, {"rows": rows})
 
     def _report_retry(self, entry: str, outcome: RetryOutcome) -> None:
         if isinstance(outcome, Exception):
             self._hub.publish(
-                "history", {"event": "retry_failed", "id": entry, "error": str(outcome)},
+                "history", {"event": "retry_failed", "id": entry, "error": in_words(outcome)},
             )
         else:
             self._hub.publish("history", {"event": "retry_done", "id": entry, "text": outcome})

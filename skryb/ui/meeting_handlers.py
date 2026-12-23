@@ -17,6 +17,7 @@ from pathlib import Path
 from skryb.agents.formats import FORMATS, render
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.recycle_bin import move_to_recycle_bin
+from skryb.downloads.failure import in_words
 from skryb.meetings.model_files import MeetingModelFiles
 from skryb.meetings.query import Meeting, read_meeting
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
@@ -164,7 +165,7 @@ class MeetingApi:
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't create {folder}. {exc}") from exc
+            raise ApiError(400, f"Couldn't create {folder}. {in_words(exc)}") from exc
         self._open_path(folder)
         return _NO_CONTENT
 
@@ -196,14 +197,14 @@ class MeetingApi:
         try:
             path.write_text(render(meeting, meeting.lines, kind), encoding="utf-8")
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save {path.name}. {exc.strerror or exc}") from exc
+            raise ApiError(400, f"Couldn't save {path.name}. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _written(self, request: ApiRequest) -> Meeting:
         try:
             return read_meeting(self._meeting_folder(request))
         except (OSError, ValueError) as exc:
-            raise ApiError(400, f"Couldn't read this meeting's text. {exc}") from exc
+            raise ApiError(400, f"Couldn't read this meeting's text. {in_words(exc)}") from exc
 
     def _audio(self, request: ApiRequest) -> ApiResponse:
         """The whole saved meeting, every track mixed, as a WAV read as it is sent; a ``Range`` header gets
@@ -244,7 +245,7 @@ class MeetingApi:
         try:
             transcript.rename(key, name)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save the new name. {exc}") from exc
+            raise ApiError(400, f"Couldn't save the new name. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _request_english(self, request: ApiRequest) -> ApiResponse:
@@ -296,7 +297,7 @@ class MeetingApi:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save that change. {exc}") from exc
+            raise ApiError(400, f"Couldn't save that change. {in_words(exc)}") from exc
         return ApiResponse(200, {**transcript.view(), **(extra or {})})
 
     def _editable(self, request: ApiRequest) -> Transcript:
@@ -322,7 +323,7 @@ class MeetingApi:
             try:
                 transcript = self._up_to_date(folder, self._kept.get(os.path.normcase(folder)))
             except (OSError, ValueError) as exc:
-                raise ApiError(400, f"Couldn't read this meeting's text. {exc}") from exc
+                raise ApiError(400, f"Couldn't read this meeting's text. {in_words(exc)}") from exc
             self._kept[os.path.normcase(folder)] = transcript
         return transcript
 
@@ -344,7 +345,7 @@ class MeetingApi:
         try:
             renamed = rename_meeting(folder, name)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't rename this meeting. {exc.strerror or exc}. Close anything that's using its files and try again.") from exc
+            raise ApiError(400, f"Couldn't rename this meeting. {in_words(exc)}") from exc
         return ApiResponse(200, {"id": renamed.name})
 
     def _delete_meeting(self, request: ApiRequest) -> ApiResponse:
@@ -352,7 +353,7 @@ class MeetingApi:
         try:
             self._recycle(folder)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't delete this meeting. {exc}") from exc
+            raise ApiError(400, f"Couldn't delete this meeting. {in_words(exc)}") from exc
         return _NO_CONTENT
 
     def _released_folder(self, request: ApiRequest) -> Path:

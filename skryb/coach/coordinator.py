@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -20,6 +19,7 @@ from skryb.coach.provider import AnthropicApiProvider, CoachProvider, CoachProvi
 from skryb.coach.secrets import SecretStore
 from skryb.coach.session import LiveCoachSession, Publish
 from skryb.coach.storage import clear_draft, load_coach_state, load_draft, save_coach_state, save_draft
+from skryb.downloads.failure import in_words
 from skryb.meetings.query import (
     PREVIOUS_SUMMARY_MD,
     SUMMARY_MD,
@@ -29,7 +29,6 @@ from skryb.meetings.query import (
 from skryb.meetings.storage import meeting_folder
 from skryb.meetings.transcript import Transcript, default_label
 
-_logger = logging.getLogger(__name__)
 ProviderBuilder = Callable[[str], CoachProvider]
 
 
@@ -336,11 +335,8 @@ class CoachCoordinator:
     def _run_summary_job(self, meeting_id: str, folder: Path) -> None:
         try:
             self._execute_summary_job(meeting_id, folder)
-        except (CoachProviderError, ValueError, OSError) as exc:
-            self._handle_summary_failure(meeting_id, str(exc))
         except Exception as exc:
-            _logger.exception("Unexpected error generating summary for %s", meeting_id)
-            self._handle_summary_failure(meeting_id, f"Couldn't write the summary. {exc}")
+            self._handle_summary_failure(meeting_id, f"Couldn't write the summary. {in_words(exc)}")
         finally:
             self._finish_summary_job(meeting_id)
 

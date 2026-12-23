@@ -228,15 +228,14 @@ class TestDownloadManagerFailure:
         bus.subscribe(DownloadFailedEvent, failed.append)
 
         broken = MagicMock()
-        broken.download.side_effect = RuntimeError("nope")
+        broken.download.side_effect = OSError(28, "No space left on device")
         manager = DownloadManager(event_bus=bus, max_concurrent_downloads=1)
         job = _make_job(tmp_path, downloader=broken)
 
         handle = manager.enqueue(job)
         _wait_for(lambda: handle.state() == DownloadState.FAILED)
 
-        assert len(failed) == 1
-        assert "nope" in failed[0].error
+        assert [event.error for event in failed] == ["The disk is full. Free up some space, then try again."]
         manager.shutdown()
 
 

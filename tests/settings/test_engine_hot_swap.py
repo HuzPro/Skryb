@@ -130,9 +130,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
         bus = SimpleEventBus()
         failed = _collect(bus, EngineLoadFailedEvent)
         use_case = MagicMock()
-        use_case.set_engine.side_effect = EngineSwapError(
-            "Can only swap engine when idle"
-        )
+        use_case.set_engine.side_effect = EngineSwapError("Skryb is still loading a model. Try again in a moment.")
 
         coord = EngineHotSwapCoordinator(
             use_case=use_case,
@@ -142,8 +140,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
         )
         coord.start_swap("nemotron-speech-streaming-en-0.6b")
 
-        assert len(failed) == 1
-        assert "idle" in failed[0].error.lower()
+        assert [event.error for event in failed] == ["Skryb is still loading a model. Try again in a moment."]
 
     def test_should_not_touch_use_case_engine_when_loader_fails(self):
         use_case = MagicMock()
@@ -167,7 +164,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
         failed = _collect(bus, EngineLoadFailedEvent)
 
         def broken_loader():
-            raise RuntimeError("cuda oom")
+            raise RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB.")
 
         coord = EngineHotSwapCoordinator(
             use_case=MagicMock(),
@@ -179,7 +176,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
 
         assert len(failed) == 1
         assert failed[0].model_name == "nemotron-speech-streaming-en-0.6b"
-        assert "cuda oom" in failed[0].error
+        assert failed[0].error.startswith("There isn't enough graphics memory. ")
 
     def test_should_raise_when_swap_already_in_progress(self):
         dispatcher = DeferredActionDispatcher()

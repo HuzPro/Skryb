@@ -333,7 +333,7 @@ class TestAnOlderTextThatFails:
         [lost] = desk.events.events_of(TranscriptionFailedEvent)
 
         assert (lost.error, lost.recoverable) == (TROUBLE, True)
-        desk.icon.notify.assert_called_once_with("Skryb", TROUBLE)
+        desk.icon.notify.assert_called_once_with("Skryb", f"Skryb couldn't turn that into text. {TROUBLE}")
         assert desk.states_after(self.so_far) == []
         assert desk.microphone.is_recording()
         assert desk.icon_says() == "Recording…"

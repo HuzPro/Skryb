@@ -13,6 +13,7 @@ from tests.fakes.hardware import FakeHardwareDetector
 from skryb.core.paths import AppPaths
 from skryb.core.startup_log import SESSION_MARKER
 from skryb.diagnostics.session import SessionDiagnostics
+from skryb.downloads.failure import IN_THE_LOGS
 from skryb.output.dictation_trace import DictationTrace
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine_factory import build_engine_registry
@@ -219,7 +220,7 @@ class TestSessionEvents:
         assert event["char_count"] == 0
         assert event["word_count"] == 0
         assert event["is_empty"] is True
-        assert event["error"] == "decoder failed"
+        assert event["error"] == IN_THE_LOGS
         assert (paths.session_dir / "transcripts" / "0001.txt").read_text(
             encoding="utf-8",
         ) == ""

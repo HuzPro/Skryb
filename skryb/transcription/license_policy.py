@@ -76,7 +76,7 @@ class LicensePolicy:
             return
         raise LicenseNotAcceptedError(
             f"You need to accept the licence for {model_info.label} before you can use it. "
-            f"Pick it on the Model page to read it, or see {model_info.license_url}"
+            f"You can read it at {model_info.license_url} and accept it on the Model page."
         )
 
     def terms(self, model_info: ModelInfo) -> LicenseTerms:

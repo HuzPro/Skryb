@@ -33,6 +33,7 @@ from skryb.coach.prompt import (
 )
 from skryb.coach.provider import CoachProvider, CoachProviderError
 from skryb.coach.storage import save_coach_state
+from skryb.downloads.failure import in_words
 
 _logger = logging.getLogger(__name__)
 _MIN_NEW_WORDS = 20
@@ -303,7 +304,7 @@ class LiveCoachSession:
             return False
         except Exception as exc:
             _logger.exception("Unexpected error during meeting coach check")
-            self._record_provider_error(CoachProviderError(f"The coach had a problem. {exc}", retryable=True), model)
+            self._record_provider_error(CoachProviderError(f"The coach had a problem. {in_words(exc)}", retryable=True), model)
             return False
         self._apply_reply(reply, highest_id=highest_id, is_first=is_first, user_turn=delta_turn, manual=manual)
         return True

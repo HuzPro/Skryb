@@ -1,19 +1,60 @@
-"""Which failures a download can explain, and what it says for each."""
+"""What people read when something fails, and that the error's own text stays in the log."""
 
 import errno
+import logging
 import socket
 
 import pytest
 import requests
 
-from skryb.downloads.failure import could_not_connect, disk_is_full, in_words
+from skryb.core.exceptions import ConfigurationError, EngineDependencyMissingError, GpuEngineError
+from skryb.downloads.chunked_file_downloader import FileDownloadError
+from skryb.downloads.failure import IN_THE_LOGS, could_not_connect, disk_is_full, in_words
+from skryb.downloads.model_download_job import ModelDownloadError
 
 OFFLINE = "Skryb couldn't reach the internet. Check your connection, then try again."
 FULL = "The disk is full. Free up some space, then try again."
+IN_USE = "Another program is using the file. Close that program, then try again."
+NOT_THERE = "That file or folder isn't there. It may have been moved or deleted, or its drive is unplugged."
+NOT_ALLOWED = "Windows won't let Skryb use that file or folder. Close any program that has it open, or pick another folder."
+NO_MEMORY = "There isn't enough memory. Close a few programs, then try again."
+NO_GRAPHICS_MEMORY = "There isn't enough graphics memory. Close a game or another program that uses it, then try again."
+PART_MISSING = "Part of Skryb is missing. Install Skryb again to get it back."
+TOO_SLOW = "The server took too long to answer. Try again in a moment."
+NOT_SECURE = "Skryb couldn't make a secure connection. Check your PC's clock and antivirus, or try another network."
+BUSY = "The server is too busy or has a problem. Try again in a few minutes."
+REFUSED = "The server refused. Try again later."
 
 
 class ConnectError(Exception):
     """Named as the HTTP client behind the model hub names its own failure to connect."""
+
+
+class SSLCertVerificationError(OSError):
+    """Named as Python names a certificate it doesn't trust."""
+
+
+class LibsndfileError(RuntimeError):
+    """Named as the reader of sound files names its own; its texts are whole sentences too."""
+
+
+def windows_error(number: int, text: str, kind: type[OSError] = OSError) -> OSError:
+    error = kind(errno.EACCES if kind is PermissionError else errno.EINVAL, text)
+    error.winerror = number  # Python on other systems leaves it out
+    return error
+
+
+def answered(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code, response.url, response.reason = status, "https://huggingface.co/api/models/example", "for some reason"
+    with pytest.raises(requests.HTTPError) as refused:
+        response.raise_for_status()
+    return refused.value
+
+
+def caused_by(error: Exception, cause: BaseException) -> Exception:
+    error.__cause__ = cause
+    return error
 
 
 @pytest.mark.parametrize(
@@ -21,6 +62,8 @@ class ConnectError(Exception):
     [
         (ConnectError("All connection attempts failed"), True),
         (requests.ConnectionError("Failed to establish a new connection: [WinError 10051]"), True),
+        (requests.exceptions.ProxyError("Unable to connect to proxy: Tunnel connection failed: 407 Proxy Authentication Required"), True),
+        (requests.exceptions.ChunkedEncodingError("('Connection broken: IncompleteRead(4096 bytes read, 8192 more expected)')"), True),
         (TimeoutError("timed out"), True),
         (ConnectionResetError(10054, "An existing connection was forcibly closed"), True),
         (socket.gaierror(11001, "getaddrinfo failed"), True),
@@ -49,10 +92,92 @@ def test_a_connection_failure_is_found_under_the_errors_that_wrap_it() -> None:
     [
         (OSError(errno.ENOSPC, "No space left on device"), FULL),
         (requests.ConnectionError("HTTPSConnectionPool(host='example.com', port=443): Max retries exceeded"), OFFLINE),
-        (PermissionError(13, "Access is denied"), "[Errno 13] Access is denied"),
-        (RuntimeError("The download was damaged. Try again."), "The download was damaged. Try again."),
+        (caused_by(FileDownloadError("Chunk download failed: The connection was closed."), ConnectionResetError("The connection was closed.")), OFFLINE),
+        (requests.ReadTimeout("HTTPSConnectionPool(host='example.com', port=443): Read timed out. (read timeout=15)"), TOO_SLOW),
+        (requests.exceptions.SSLError("certificate verify failed: unable to get local issuer certificate"), NOT_SECURE),
+        (caused_by(ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]"), SSLCertVerificationError(1, "certificate has expired")), NOT_SECURE),
+        (answered(403), REFUSED), (answered(404), REFUSED), (answered(451), REFUSED),
+        (answered(408), BUSY), (answered(429), BUSY), (answered(500), BUSY), (answered(503), BUSY),
+        (windows_error(32, "The process cannot access the file because it is being used by another process", PermissionError), IN_USE),
+        (windows_error(1224, "The requested operation cannot be performed on a file with a user-mapped section open"), IN_USE),
+        (PermissionError(13, "Permission denied", "D:\\Übersicht\\history.csv"), NOT_ALLOWED),
+        (windows_error(5, "Access is denied", PermissionError), NOT_ALLOWED),
+        (FileNotFoundError(2, "No such file or directory", "E:\\Meetings\\notes.md"), NOT_THERE),
+        (windows_error(21, "The device is not ready", PermissionError), NOT_THERE),
+        (windows_error(64, "The specified network name is no longer available"), NOT_THERE),
+        (MemoryError(), NO_MEMORY),
+        (windows_error(1455, "The paging file is too small for this operation to complete"), NO_MEMORY),
+        (OSError("The paging file is too small for this operation to complete. (os error 1455)"), NO_MEMORY),
+        (RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate 25165824 bytes."), NO_MEMORY),
+        (GpuEngineError("Qwen3-ASR stopped with an error. bad allocation"), NO_MEMORY),
+        (RuntimeError("HIP out of memory. Tried to allocate 20.00 MiB. GPU 0 has a total capacity of 15.92 GiB"), NO_GRAPHICS_MEMORY),
+        (GpuEngineError("Qwen3-ASR stopped with an error. hipMalloc(&p, bytes): out of memory"), NO_GRAPHICS_MEMORY),
+        (ImportError("DLL load failed while importing _C: The specified module could not be found."), PART_MISSING),
+        (EngineDependencyMissingError("openvino is installed but failed to load. Pin both to the versions in INSTALL.md."), PART_MISSING),
+        (FileNotFoundError("Could not find module 'D:\\Skryb\\qasr.dll' (or one of its dependencies). Try using the full path with constructor syntax."), PART_MISSING),
+        (GpuEngineError("Part of Skryb is missing (D:\\Skryb\\qasr.dll). Reinstall Skryb, or in a source checkout run native/engine/build.sh."), PART_MISSING),
     ],
 )
-def test_a_failure_with_a_known_remedy_is_said_in_plain_words_and_any_other_as_it_came(error: Exception, said: str) -> None:
+def test_a_failure_with_a_remedy_is_told_in_a_sentence_and_its_own_text_goes_to_the_log(
+    error: Exception, said: str, caplog: pytest.LogCaptureFixture,
+) -> None:
     assert in_words(error) == said
+    assert str(error) in caplog.text and type(error).__name__ in caplog.text
     assert disk_is_full(error) is (said == FULL)
+
+
+@pytest.mark.parametrize("error", [
+    OSError(22, "Invalid argument", "D:\\Meetings\\a:b.txt"),
+    KeyError("assets"),
+    RuntimeError("Exception from src\\plugins\\npu.cpp:53:\n[ NOT_FOUND ] ZE_RESULT_ERROR_UNSUPPORTED."),
+    LibsndfileError("Error opening 'D:\\Meetings\\them.flac': System error."),
+    windows_error(1400, "Invalid window handle."),
+    FileDownloadError("Downloaded size 1048576 != expected 2097152"),
+    ModelDownloadError("Failed to download model.safetensors: The file changed on the server."),
+    ValueError(""),
+])
+def test_any_other_failure_points_to_the_logs_where_its_text_and_where_it_happened_are(
+    error: Exception, caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert in_words(error) == IN_THE_LOGS
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING and record.exc_info is not None and record.exc_info[1] is error
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("The download was damaged. Try again."),
+    OSError("Windows couldn't move Übersicht Q3 to the Recycle Bin, error 0x20. Close anything that's using it and try again."),
+    TimeoutError("It took longer than 120 seconds, so Skryb stopped waiting."),
+    FileNotFoundError("That meeting isn't in your meetings folder any more."),
+    ConfigurationError("The Urdu model isn't downloaded yet. You can download it on the Model page."),
+])
+def test_an_error_that_skryb_wrote_for_people_is_told_as_it_is(error: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    assert in_words(error) == str(error)
+    assert not caplog.records
+
+
+def test_the_nearest_error_that_has_words_wins_over_what_wraps_it_and_what_is_under_it(caplog: pytest.LogCaptureFixture) -> None:
+    reset = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+    held = caused_by(windows_error(32, "The process cannot access the file", PermissionError), reset)
+    told = caused_by(FileDownloadError("Chunk download failed: [WinError 32] The process cannot access the file"), held)
+    outer = caused_by(ModelDownloadError("Failed to download model.safetensors: Chunk download failed"), told)
+
+    assert in_words(outer) == IN_USE
+    assert all(str(error) in caplog.text for error in (outer, told, held, reset))
+
+
+def test_a_file_that_was_missing_before_something_else_failed_is_not_the_reason() -> None:
+    try:
+        try:
+            raise FileNotFoundError(2, "No such file or directory", "D:\\Skryb\\models\\encoder.pack")
+        except FileNotFoundError:
+            raise RuntimeError("the packed weights are 12 bytes short")
+    except RuntimeError as later:
+        assert in_words(later) == IN_THE_LOGS
+
+
+def test_an_error_that_names_itself_as_its_cause_still_gets_an_answer() -> None:
+    error = RuntimeError("the driver was reset")
+    error.__cause__ = error
+
+    assert in_words(error) == IN_THE_LOGS
