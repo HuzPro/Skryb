@@ -1,12 +1,13 @@
 """What Cohere Transcribe 2.0 writes, decided from the scores an engine gives every token.
 
 The likeliest token each time, with two things on top. A draft, which is what the same sound came out as before, is checked many tokens
-in one pass and changes nothing but the time it takes. And names to listen for, by the rule of Parakeet's decoder (``native/tdt``):
+in one pass and changes nothing but the time it takes. And names to listen for, much as Parakeet's decoder does (``native/tdt``):
 where a word starts, each name with a likely enough beginning is spelled out, in the pieces the tokenizer cuts it into. What the model
-would rather have written at each of them adds up to the name's cost, and the cheapest name below the limit is written.
+would rather have written at each of them adds up to the name's cost, and the cheapest name below its limit is written.
 """
 
 import logging
+import math
 import re
 from collections.abc import Callable, Sequence
 from itertools import pairwise
@@ -21,7 +22,11 @@ LANGUAGES = frozenset({"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl
 MOST_WRITTEN = 442
 _IN_ONE_PASS = 32
 _LONGEST_NAME = 60
-_NAME_START, _NAME_LIMIT = 5.0, 8.0
+# A name may cost one point a letter, at least 8 and at most 20: a long one is hardly ever near by chance.
+_NAME_START, _LOWEST_LIMIT, _HIGHEST_LIMIT = 5.0, 8, 20
+# So many tokens behind itself a name isn't taken from the list again, nor is another one in its place. The model still wants to write
+# what it heard there, so the names that sound like it ("EUR", "Euro", "European Union") would take turns until the text is full.
+_NOT_AGAIN_WITHIN = 8
 # Where the model lost what was said, it was 0.52 to 0.996 sure of there being no words. Of silence it is over 0.999 sure.
 _SURE_OF_SILENCE = 0.998
 _WORD_MARK = "\u2581"
@@ -48,7 +53,7 @@ class CohereWriter:
         self._spoken = {piece: token for piece, token in self._tokens.items() if written_out(piece)}
         self._starts_word = {token for piece, token in self._spoken.items() if piece.startswith(_WORD_MARK)}
         self._goes_on = {token for piece, token in self._spoken.items() if piece[:1].isalpha() and piece not in _ENDINGS}
-        self._cuts: list[list[int]] = []
+        self._listed: list[tuple[list[int], int]] = []  # the tokens of each name, and its limit
 
     def prompt(self, language: str | None, clean: bool) -> list[int]:
         """*clean* leaves out ums, false starts and "you know". Without a language the model works it out."""
@@ -65,7 +70,7 @@ class CohereWriter:
         spelled = ("".join(_WORD_MARK + word for word in name.split()) for name in names)
         cuts = {text: cut for text in spelled if 0 < len(text) <= _LONGEST_NAME and len(cut := self._cut(text)) <= _LONGEST_NAME}
         firsts = [[self._spoken[text[:end]] for end in range(1, len(text) + 1) if text[:end] in self._spoken] for text in cuts]
-        self._cuts = list(cuts.values())
+        self._listed = [(cut, min(max(len(text), _LOWEST_LIMIT), _HIGHEST_LIMIT)) for text, cut in cuts.items()]
         self._firsts = np.array([token for tokens in firsts for token in tokens], np.intp)
         self._first_at = np.cumsum([0, *map(len, firsts)])[:-1]
 
@@ -130,30 +135,29 @@ class CohereWriter:
             ahead.advance(written[began:])
         return written
 
-    def _likely_names(self, scores: np.ndarray) -> list[list[int]]:
-        """The tokens of each name whose beginning is likely here, whichever piece the model would begin it with."""
-        if not self._cuts:
+    def _likely_names(self, scores: np.ndarray) -> list[tuple[list[int], int]]:
+        """Each name whose beginning is likely here, whichever piece the model would begin it with."""
+        if not self._listed:
             return []
         beginnings = np.maximum.reduceat(scores[self._firsts], self._first_at)
-        return [self._cuts[i] for i in np.flatnonzero(beginnings >= scores.max() - _NAME_START)]
+        return [self._listed[i] for i in np.flatnonzero(beginnings >= scores.max() - _NAME_START)]
 
     def _best_name(
-        self, read_behind: Callable[[list[int], int], np.ndarray], scores: np.ndarray, likely: list[list[int]], written: list[int],
-    ) -> list[int] | None:
-        """One pass reads a name to its end.
-
-        A name isn't taken from the list twice in a row: behind it the model still wants to write what it heard, and the name fits again.
-        """
-        best, limit = None, _NAME_LIMIT
-        for name in likely:
-            cost = float(scores.max() - scores[name[0]])
-            if cost >= limit or name == written[-len(name):]:
+        self, read_behind: Callable[[list[int], int], np.ndarray], scores: np.ndarray, likely: list[tuple[list[int], int]],
+        written: list[int],
+    ) -> list[int]:
+        """The tokens of the cheapest name, none if no name is near enough. One pass reads a name to its end."""
+        best, cheapest = [], math.inf
+        for name, limit in likely:
+            cost, most = float(scores.max() - scores[name[0]]), min(limit, cheapest)
+            if cost >= most:
                 continue
             behind = read_behind(name, len(name))
             cost += sum(float(row.max() - row[token]) for row, token in zip(behind, name[1:], strict=False))
-            if cost < limit and int(behind[-1].argmax()) not in self._goes_on:
-                best, limit = name, cost
-        return best
+            if cost < most and int(behind[-1].argmax()) not in self._goes_on:
+                best, cheapest = name, cost
+        lately = written[-len(best) - _NOT_AGAIN_WITHIN:]
+        return [] if any(lately[at:at + len(best)] == best for at in range(len(lately))) else best
 
     def _cut(self, text: str) -> list[int]:
         """The tokenizer's own pieces, the ones the model learned to write a name in: the two neighbours that make the piece with the

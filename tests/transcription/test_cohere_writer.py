@@ -61,9 +61,9 @@ class _Engine:
         return np.stack([self._scores(self._cache[:end]) for end in ends])
 
 
-def _name_by_the_rule(names: tuple[str, ...], before: list[int]) -> list[int] | None:
+def _name_by_the_rule(names: tuple[str, ...], before: list[int]) -> list[int]:
     """The cheapest name to write after *before*, the way the rule says it, one piece after the other and nothing kept."""
-    best, limit = None, 8.0
+    best, cheapest = [], 100.0
     for name in names:
         first, text = _scores(before), "".join("▁" + word for word in name.split())
         if max(first[_FIRST_WORD + at] for at, piece in enumerate(_WORDS) if text.startswith(piece)) < first.max() - 5:
@@ -75,9 +75,10 @@ def _name_by_the_rule(names: tuple[str, ...], before: list[int]) -> list[int] | 
             cost += float(now.max() - now[written[-1]])
         after = _PIECES[int(_scores(before + written).argmax())]
         goes_on = after[0].isalpha() and after not in ("s", "es", "ed", "er", "ing")
-        if cost < limit and not goes_on and before[-len(written):] != written:
-            best, limit = written, cost
-    return best
+        if cost < min(cheapest, max(8, min(20, len(text)))) and not goes_on:
+            best, cheapest = written, cost
+    just_written = any(before[at:at + len(best)] == best for at in range(len(before) - len(best) - 8, len(before)))
+    return [] if just_written else best
 
 
 def _one_by_one(prompt: list[int], budget: int, names: tuple[str, ...] = ()) -> list[int]:
@@ -86,7 +87,7 @@ def _one_by_one(prompt: list[int], budget: int, names: tuple[str, ...] = ()) -> 
         token = int(_scores(prompt + written).argmax())
         if not written or _PIECES[token].startswith("▁"):
             name = _name_by_the_rule(names, prompt + written)
-            if name is not None:
+            if name:
                 written += name
                 continue
         if token == _END:
@@ -133,7 +134,7 @@ def test_a_right_draft_is_read_in_one_pass_and_looking_at_names_adds_none_but_th
     writer.listen_for(names)
     text = _one_by_one(prompt, 25, names)
 
-    def looked_at(*about, look=writer._best_name) -> list[int] | None:
+    def looked_at(*about, look=writer._best_name) -> list[int]:
         before = len(engine.reads)
         name = look(*about)
         of_names.extend(engine.reads[before:])
@@ -200,6 +201,38 @@ def test_the_model_never_gets_more_than_the_512_tokens_it_can_read_however_long_
 
     assert len(text) == MOST_WRITTEN
     assert 480 < max(start + count for start, count, _ in engine.reads) <= 512
+
+
+def test_two_names_that_fit_the_same_sound_do_not_take_turns_until_the_text_is_full(writer) -> None:
+    """The model hears three words. As long as it hasn't written them, both names are near wherever a word starts."""
+    def heard_three_words(tokens: list[int]) -> np.ndarray:
+        written = [_PIECES[token] for token in tokens[2:]]
+        if written[-1:] == ["▁Zo"]:
+            return _chances({"ë": 1})
+        heard = ["▁the", "▁is", "▁met", _PIECES[_END]][sum(piece in ("▁the", "▁is", "▁met") for piece in written)]
+        return _chances({heard: 0.7, "▁Ada": 0.2, "▁Zo": 0.1} if heard != _PIECES[_END] else {heard: 1})
+
+    writer.listen_for(["Ada", "Zoë"])
+
+    assert writer.text(writer.write(_Engine(heard_three_words).read, [1, 2], 40)) == "Ada the is met"
+
+
+@pytest.mark.parametrize(("name", "each", "text"), [
+    ("Zoë", 3.9, "Zoë"), ("Zoë", 4.1, "the"), ("Adaeze Obi", 2.7, "Adaeze Obi"), ("Adaeze Obi", 2.8, "the"),
+])
+def test_a_name_may_cost_eight_points_and_a_long_one_as_many_as_it_has_letters(writer, name: str, each: float, text: str) -> None:
+    """*each* of its pieces is that far behind what the model would rather write there."""
+    pieces = _CUTS[name]
+
+    def nearly(tokens: list[int]) -> np.ndarray:
+        written = [_PIECES[token] for token in tokens[2:]]
+        if len(written) == len(pieces) or written != pieces[:len(written)]:
+            return _chances({_PIECES[_END]: 1})
+        return _chances({"." if written else "▁the": 1, pieces[len(written)]: np.exp(-each)})
+
+    writer.listen_for([name])
+
+    assert writer.text(writer.write(_Engine(nearly).read, [1, 2], 40)) == text
 
 
 def test_a_model_stuck_on_two_words_is_stopped_halfway_to_its_limit(writer) -> None:

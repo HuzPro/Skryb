@@ -107,4 +107,4 @@ Qwen3-ASR checks a whole draft in the pass that reads the prompt. For English th
 downloaded; it only decides how many passes a clip takes, never a word of it.
 
 Cohere's engine takes sound and gives every token's score, and `skryb/transcription/cohere_writer.py` picks the tokens: it
-checks a draft the same way and listens for listed names by the rule of `tdt_cpu.c`. An engine for a card or an NPU can use it too.
+checks a draft the same way and listens for listed names much as `tdt_cpu.c` does. An engine for a card or an NPU can use it too.
