@@ -1,5 +1,6 @@
 """PyTorch, which comes along with the first model that runs on it."""
 
+import importlib.util
 import json
 import re
 import sys
@@ -31,6 +32,8 @@ _REPO = Path(__file__).resolve().parents[2]
 def _on_windows_with_setups_python(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pytorch_files, "_FOR_THIS_PYTHON", True)
     monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setitem(sys.modules, "torchvision", None)  # both lines: whatever a test leaves there is undone
+    monkeypatch.delitem(sys.modules, "torchvision")
 
 
 @pytest.fixture
@@ -108,7 +111,7 @@ def test_an_import_finds_the_downloaded_pytorch_and_a_library_a_newer_skryb_was_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, installed_for_another_card: bool,
 ) -> None:
     libraries, models = tmp_path / "site-packages", tmp_path / "models"
-    for name in ("pydantic", *(["torch"] if installed_for_another_card else [])):
+    for name in ("pydantic", *(["torch", "torchvision"] if installed_for_another_card else [])):
         _package(libraries, name)
     monkeypatch.setattr(sys, "path", [str(libraries)])
     use_downloaded_pytorch(models, _RX_9070)
@@ -123,6 +126,7 @@ def test_an_import_finds_the_downloaded_pytorch_and_a_library_a_newer_skryb_was_
     brought = models / "pytorch" / "amd_rocm"
     assert _imported_from("torch") == _imported_from("transformers") == brought
     assert _imported_from("pydantic") == (brought if installed_for_another_card else libraries)
+    assert importlib.util.find_spec("torchvision") is None
     assert sorted(sys.path) == sorted([str(libraries), str(brought)])
 
 

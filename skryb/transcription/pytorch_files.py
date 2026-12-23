@@ -59,8 +59,12 @@ def use_downloaded_pytorch(models_dir: Path, hardware: HardwareProfile | None) -
         return
     folder = _folder(models_dir, hardware)
     if (folder / _LANDMARK).is_file() and str(folder) not in sys.path:
-        sys.path.insert(0 if PathFinder.find_spec("torch") else len(sys.path), str(folder))
+        installed_for_another_card = PathFinder.find_spec("torch") is not None
+        sys.path.insert(0 if installed_for_another_card else len(sys.path), str(folder))
         importlib.invalidate_caches()
+        if installed_for_another_card:
+            # An installed torchvision loads with that PyTorch only, and transformers would try to use it.
+            sys.modules.setdefault("torchvision", None)  # type: ignore[arg-type]
 
 
 def delete_unneeded_pytorch(models_dir: Path, hardware: HardwareProfile | None, needed: bool) -> None:
