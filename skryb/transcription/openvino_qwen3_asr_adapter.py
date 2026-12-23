@@ -21,6 +21,7 @@ CPU at once, because somebody is waiting for the text. The engine says so in ``d
 import logging
 import threading
 import time
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -332,11 +333,23 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         # The draft is written while the encoder and the prompt run, so it costs next to no wait.
         with ThreadPoolExecutor(1) as beside:
             drafting = beside.submit(self._draft, samples, language)
-            prefix, suffix = (self._ids(text) for text in self._prompt(context, language))
-            prompt = np.concatenate([self._embeds(prefix), self._audio(samples), self._embeds(suffix)])
+            audio = self._audio(samples)
+            prefix, suffix = self._words_around(len(audio), context, language)
+            prompt = np.concatenate([self._embeds(prefix), audio, self._embeds(suffix)])
             budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
             tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos)
         return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
+
+    def _words_around(self, audio_tokens: int, context: str | None, language: str | None) -> list[list[int]]:
+        """The prompt before and after the audio. The oldest names stay out of one longer than the NPU takes.
+
+        The CPU takes any length, but would work on such a prompt for longer than on the audio.
+        """
+        words = lambda hint: [self._ids(text) for text in self._prompt(hint, language)]
+        fits = lambda hint: audio_tokens + sum(map(len, words(hint))) <= MAX_PROMPT_TOKENS
+        if context and not fits(context):
+            context = _with_the_newest_names(context, fits)
+        return words(context)
 
     def _prompt(self, context: str | None, language: str | None) -> tuple[str, str]:
         return prompt_text(context, language)
@@ -459,6 +472,15 @@ class _Decoder:
         })
         self._cache_len = end
         return result[self._compiled.output("logits")][0]
+
+
+def _with_the_newest_names(hint: str, fits: Callable[[str], bool]) -> str | None:
+    """*hint* with as many of the names at the end of its list as fit; None when not even the last one does."""
+    opening, _, listed = hint.partition(": ")
+    names = listed.split(", ")
+    without_the_first = lambda count: f"{opening}: {', '.join(names[count:])}"
+    left_out = bisect_left(range(len(names)), True, key=lambda count: fits(without_the_first(count)))
+    return without_the_first(left_out) if left_out < len(names) else None
 
 
 def _load_embedding(snapshot: Path) -> np.ndarray:

@@ -26,11 +26,13 @@ from tokenizers import AddedToken  # noqa: E402
 from transformers import Qwen3ASRConfig, Qwen3ASRFeatureExtractor, Qwen3ASRForConditionalGeneration  # noqa: E402
 from transformers.models.qwen3_asr.modeling_qwen3_asr import _get_feat_extract_output_lengths  # noqa: E402
 
+from skryb.people.hints import hint_text  # noqa: E402
+from skryb.people.terms import Term  # noqa: E402
 from skryb.recording.audio_segment import AudioSegment  # noqa: E402
 from skryb.transcription import openvino_qwen3_asr_adapter as adapter_module  # noqa: E402
 from skryb.transcription.engine import TranscriptionEngine  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_adapter import (  # noqa: E402
-    PASS_WIDTH, PREFILL_CHUNK, OpenVinoQwen3AsrAdapter, _Decoder,
+    MAX_PROMPT_TOKENS, PASS_WIDTH, PREFILL_CHUNK, OpenVinoQwen3AsrAdapter, _Decoder,
 )
 from skryb.transcription.openvino_graph import Safetensors, opset, widen_bf16  # noqa: E402
 from skryb.transcription.qwen3_asr_adapter import new_token_budget  # noqa: E402
@@ -359,6 +361,8 @@ class _LikeNpuw:
     def infer(self, inputs: dict) -> object:
         start, fed = int(inputs["position_ids"][0, 0]), inputs["position_ids"].shape[1]
         assert inputs["attention_mask"].tolist() == [[1] * (start + fed)]
+        if start == 0 and fed > MAX_PROMPT_TOKENS:
+            raise RuntimeError('Input prompt is longer than configured "NPUW_LLM_MAX_PROMPT_LEN"')
         if start < self._end:
             self._kept[start - self._end:] = 0
         self._kept, self._end = np.append(self._kept, np.ones(fed, np.int64)), start + fed
@@ -861,6 +865,56 @@ def test_when_the_device_stops_working_mid_session_the_dictation_is_redone_on_th
     assert other.transcribe(clip).text == expected != ""
     assert other.encoder_device == "CPU"
     assert other.device_note == f"Qwen3-ASR runs on your processor, because your {_CALLED[device]} stopped working. ZE_RESULT_ERROR_DEVICE_LOST"
+
+
+def _fed_before_the_audio(engine: OpenVinoQwen3AsrAdapter, monkeypatch) -> list[list[int]]:
+    """The words of every prompt from here on, as it goes to the decoder."""
+    fed, words_around = [], engine._words_around
+
+    def remembered(*about: object) -> list[list[int]]:
+        fed.append(words_around(*about))
+        return fed[-1]
+
+    monkeypatch.setattr(engine, "_words_around", remembered)
+    return fed
+
+
+@pytest.mark.parametrize("seconds", [3.0, 44.0])
+def test_a_list_of_thousands_of_names_goes_in_without_the_oldest_and_qwen_stays_on_the_npu(
+    engine_with_npu, monkeypatch, seconds,
+) -> None:
+    engine, _ = engine_with_npu()
+    engine.load_model()
+    clip = AudioSegment(_speechlike(seconds, seed=4), 16000)
+    # Two words each, some with a note that has a comma of its own, and some in the list twice.
+    names = [f"w{i % 490} w{i // 490}" for i in range(2990)] + ["w7 w7"] * 10
+    hint = hint_text([Term(name, "w1, w2" if i % 7 == 0 else "") for i, name in enumerate(names)])
+    fed = _fed_before_the_audio(engine, monkeypatch)
+
+    engine.transcribe_prompted(clip, hint, "en")
+
+    assert engine.encoder_device == "NPU" and engine.device_note is None
+    (before, after), audio = fed[-1], round(seconds * 13)
+    assert MAX_PROMPT_TOKENS - 10 < len(before) + audio + len(after) <= MAX_PROMPT_TOKENS, "there is no room for one more"
+    everything = engine._ids(engine._prompt(hint, "en")[0])
+    first_name = everything.index(engine._ids("w0")[0])
+    assert before == everything[:first_name] + everything[first_name - len(before):], "only the oldest names are missing"
+
+
+def test_a_list_that_fits_goes_in_whole_and_one_endless_name_is_left_out(engine_with_npu, monkeypatch) -> None:
+    engine, _ = engine_with_npu()
+    engine.load_model()
+    clip = AudioSegment(_speechlike(3.0, seed=4), 16000)
+    fed = _fed_before_the_audio(engine, monkeypatch)
+    few = hint_text([Term(f"w{i}", "w1") for i in range(100)])
+
+    engine.transcribe_prompted(clip, few, "en")
+    engine.transcribe_prompted(clip, None, "en")
+    engine.transcribe_prompted(clip, hint_text([Term("w5 " * 2000)]), "en")
+
+    whole, none, endless = fed
+    assert whole[0] == engine._ids(engine._prompt(few, "en")[0])
+    assert endless == none and engine.encoder_device == "NPU"
 
 
 @pytest.mark.parametrize("audio_device", ["CPU", None])  # None: an engine built on this one that doesn't split the work
