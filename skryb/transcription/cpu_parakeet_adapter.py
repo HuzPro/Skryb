@@ -52,10 +52,11 @@ class CpuParakeetAdapter(TranscriptionEngine):
 
     def load_model(self) -> None:
         started_at = time.monotonic()
+        dll = processor_engine("npk")
         packed = packed_once(self._snapshot / PACK_DIRECTORY_NAME / "parakeet.bin", self._pack)
         tensors, self._pieces = decoding_half(read_pack(packed))
         self._decoder = NativeTdtDecoder(native_tdt_dll(), tensors)
-        self._encoder = _Encoder(native_cpu_dll("npk"), packed)
+        self._encoder = _Encoder(dll, packed)
         _logger.info("[load_model parakeet cpu] %s in %.2fs", self._encoder.build, time.monotonic() - started_at)
 
     def _pack(self, out: PackWriter) -> None:
@@ -131,6 +132,14 @@ class _Encoder:
 
     def close(self) -> None:
         self._lib.pk_close(self._handle)
+
+
+def processor_engine(name: str) -> Path:
+    """OSError when this PC has none: Skryb then starts the model's next engine."""
+    dll = native_cpu_dll(name)
+    if dll is None:
+        raise OSError("Skryb's fast engine needs a newer processor, or part of Skryb is missing.")
+    return dll
 
 
 def engine_threads() -> int:

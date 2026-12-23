@@ -170,7 +170,7 @@ def engine(request, tiny_snapshot, monkeypatch):
     monkeypatch.delenv("TDT_CPU_DLL", raising=False)
     level = native_engine_dll._ask_cpu_level(dll) if (dll := native_engine_dll.native_tdt_dll()) else 0
     build = native_engine_dll._CPU_BUILD_FOLDER / f"qasr_cpu_{request.param}.dll"
-    if not build.is_file() or not (native_engine_dll._CPU_BUILDS.get(level) == request.param or level and request.param == "avx2"):
+    if not build.is_file() or request.param not in native_engine_dll._CPU_BUILDS.get(level, ()):
         pytest.skip(f"native/cpu isn't built, or this processor doesn't run {request.param}")
     packed = packed_once(tiny_snapshot / "pack.bin", lambda out: pack(tiny_snapshot, out))
     running = _NativeQwen(build, packed)

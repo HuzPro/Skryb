@@ -66,19 +66,21 @@ def native_tdt_dll(environ: Mapping[str, str] = os.environ) -> Path | None:
 
 
 _CPU_BUILD_FOLDER = Path(__file__).resolve().parents[2] / "native" / "cpu" / "build"
-_CPU_BUILDS = {1: "avx2", 2: "avxvnni", 3: "avx512"}
+# Best first. A processor with AVX-512 can lack AVX-VNNI: Ice Lake and Zen 4 do.
+_CPU_BUILDS = {1: ("avx2",), 2: ("avxvnni", "avx2"), 3: ("avx512", "avx2")}
 
 
 def native_cpu_dll(engine: str, environ: Mapping[str, str] = os.environ) -> Path | None:
-    """The same for a processor engine, "npk" (Parakeet) or "qasr" (Qwen3-ASR), in the build this processor runs best.
-    None on one without AVX2: Intel Core before 2013, Celeron and Pentium before late 2020, AMD before 2015.
+    """The same for a processor engine, "npk" (Parakeet) or "qasr" (Qwen3-ASR), in the best build there is for this
+    processor. None on one without AVX2: Intel Core before 2013, Celeron and Pentium before late 2020, AMD before 2015.
     ``NPK_CPU_DLL`` wins and never falls back."""
-    build = _CPU_BUILDS.get(cpu_level())
-    if build is None:
-        return None
-    name = f"{engine}_cpu_{build}.dll"
-    return _find_dll(
-        environ, f"{engine.upper()}_CPU_DLL", Path(__file__).with_name(name), _CPU_BUILD_FOLDER / name, cuda=False)
+    for build in _CPU_BUILDS.get(cpu_level(), ()):
+        name = f"{engine}_cpu_{build}.dll"
+        found = _find_dll(
+            environ, f"{engine.upper()}_CPU_DLL", Path(__file__).with_name(name), _CPU_BUILD_FOLDER / name, cuda=False)
+        if found is not None:
+            return found
+    return None
 
 
 @cache

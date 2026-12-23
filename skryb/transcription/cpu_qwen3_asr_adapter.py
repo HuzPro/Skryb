@@ -14,11 +14,10 @@ from pathlib import Path
 import numpy as np
 
 from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, packed_once
-from skryb.transcription.cpu_parakeet_adapter import engine_threads
+from skryb.transcription.cpu_parakeet_adapter import engine_threads, processor_engine
 from skryb.transcription.cpu_qwen3_asr_pack import pack
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.native_engine_dll import native_cpu_dll
 from skryb.transcription.openvino_qwen3_asr_adapter import (
     _SAMPLE_RATE,
     _SHORTEST_SAMPLES,
@@ -50,13 +49,14 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
         self.draft_engine = draft_engine
 
     def load_model(self) -> None:
+        dll = processor_engine("qasr")
         started_at = time.monotonic()
         snapshot = loadable_snapshot_dir(self._model_dir, self._repo_id, self._revision)
         packed = packed_once(snapshot / PACK_DIRECTORY_NAME / "qwen3-asr.bin", partial(pack, snapshot))
         self._embedding = _load_embedding(snapshot)
         self._tokenizer, self._eos = _tokenizer(snapshot)
         self._bring_up_drafter()
-        self._decoder = _NativeQwen(native_cpu_dll("qasr"), packed)
+        self._decoder = _NativeQwen(dll, packed)
         self._device = "CPU"
         _logger.info("[load_model %s cpu] %s in %.2fs", self.name, self._decoder.build, time.monotonic() - started_at)
 

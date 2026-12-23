@@ -320,6 +320,13 @@ static void cpuid(int leaf, int sub, int r[4]) {
 #endif
 }
 
+/* Leaf 7, sub-leaf 1: zeros on a processor without it, where the answer isn't defined. */
+static void cpuid_7_1(int r[4]) {
+    cpuid(7, 0, r);
+    if (r[0] < 1) memset(r, 0, 4 * sizeof *r);
+    else cpuid(7, 1, r);
+}
+
 /* XCR0: the operating system must save the AVX registers (bits 1 and 2), and for AVX-512 its own (5 to 7). */
 static unsigned saved_registers(void) {
     int r[4];
@@ -344,7 +351,7 @@ static int best_kernel(Dot8* dot8) {
     if (!((r[2] >> 12) & 1) || !((r[2] >> 29) & 1)) return KERNEL_SCALAR; /* FMA, F16C */
     cpuid(7, 0, r);
     if (!((r[1] >> 5) & 1)) return KERNEL_SCALAR;
-    cpuid(7, 1, more);
+    cpuid_7_1(more);
     if ((more[3] >> 4) & 1) return *dot8 = dot8_vnni_int8, KERNEL_VNNI_INT8;
     if ((more[0] >> 4) & 1) return *dot8 = dot8_vnni_vex, KERNEL_VNNI;
     /* AVX512F and AVX512VL (EBX bits 16 and 31), AVX512_VNNI (ECX bit 11) */
@@ -353,16 +360,17 @@ static int best_kernel(Dot8* dot8) {
     return *dot8 = dot8_avx2, KERNEL_AVX2;
 }
 
-/* The build of native/cpu's engines this CPU can run: 0 none, 1 "avx2", 2 "avxvnni", 3 "avx512" (that one needs what
-   Ice Lake and Zen 4 have: VBMI, ECX bit 1, tells them from older AVX-512 chips). */
+/* The build of native/cpu's engines this CPU can run: 0 none, 1 "avx2", 2 "avxvnni", 3 "avx512". That one is compiled
+   for AVX512F, DQ, BW and VL (EBX bits 16, 17, 30 and 31) and VNNI (ECX bit 11). VBMI (ECX bit 1) tells Ice Lake and
+   Zen 4 from older chips, which slow down for it. A virtual machine can hide any of them. */
 EXPORT int cpu_level(void) {
+    const unsigned ebx = 1u << 16 | 1u << 17 | 1u << 30 | 1u << 31, ecx = 1u << 11 | 1u << 1;
     Dot8 unused;
-    const int kernel = best_kernel(&unused);
     int r[4];
-    if (kernel < KERNEL_AVX2) return 0;
+    if (best_kernel(&unused) < KERNEL_AVX2) return 0;
     cpuid(7, 0, r);
-    if ((saved_registers() & 0xe6) == 0xe6 && ((r[1] >> 16) & 1) && ((r[2] >> 11) & 1) && ((r[2] >> 1) & 1)) return 3;
-    cpuid(7, 1, r);
+    if ((saved_registers() & 0xe6) == 0xe6 && ((unsigned)r[1] & ebx) == ebx && ((unsigned)r[2] & ecx) == ecx) return 3;
+    cpuid_7_1(r);
     return (r[0] >> 4) & 1 ? 2 : 1;
 }
 

@@ -79,7 +79,8 @@ another, so an efficiency core simply takes fewer. Plain C: no GPU, ROCm, OpenVI
 python native/cpu/build.py   # with the ROCm wheel's clang and the Windows SDK; into native/cpu/build
 ```
 
-There is one DLL of each per instruction set, and `cpu_level()` in `tdt_cpu.dll` says which one this processor gets:
+There is one DLL of each per instruction set, and `cpu_level()` in `tdt_cpu.dll` says which one this processor gets
+(`avx2` when that file is missing):
 
 | Build | Needs | Processors |
 |---|---|---|

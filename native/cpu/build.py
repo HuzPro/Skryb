@@ -17,7 +17,9 @@ from build import _msvc  # noqa: E402
 CLANG = Path(sys.prefix) / "Lib/site-packages/_rocm_sdk_core/lib/llvm/bin/clang.exe"
 SOURCES = [source.stem for source in sorted(HERE.glob("*.c"))]
 _AVX2 = ["-mavx2", "-mfma", "-mf16c"]
-VARIANTS = {"avx2": _AVX2, "avxvnni": [*_AVX2, "-mavxvnni"], "avx512": ["-march=icelake-client"]}
+# Nothing in them that cpu_level() in native/tdt/tdt_cpu.c doesn't look for before it picks one.
+_AVX512 = [*_AVX2, "-mavx512f", "-mavx512dq", "-mavx512bw", "-mavx512vl", "-mavx512vnni", "-mtune=icelake-client"]
+VARIANTS = {"avx2": _AVX2, "avxvnni": [*_AVX2, "-mavxvnni"], "avx512": _AVX512}
 # The AVX-VNNI kernels in the encoding Zen 4 has, to measure them on a processor without AVX-VNNI. Not shipped.
 _MEASURING = {"ymmvnni": [*_AVX2, "-mavx512f", "-mavx512vl", "-mavx512vnni", "-DYMM"]}
 

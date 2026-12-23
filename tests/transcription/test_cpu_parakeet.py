@@ -14,6 +14,7 @@ from skryb.transcription import cpu_pack_file, cpu_qwen3_asr_pack, native_engine
 from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_pack
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 from skryb.transcription.cpu_parakeet_pack import linear
+from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
 from skryb.transcription.work_ahead import TextSoFar
 
 
@@ -153,6 +154,23 @@ def test_each_processor_gets_the_build_it_runs_best(tmp_path, monkeypatch, level
     found = native_engine_dll.native_cpu_dll("npk", environ={})
 
     assert found is not None and found.name == name
+
+
+@pytest.mark.parametrize("level", [2, 3])
+def test_a_processor_whose_best_build_is_missing_gets_the_one_every_processor_runs(tmp_path, monkeypatch, level: int) -> None:
+    (tmp_path / "npk_cpu_avx2.dll").touch()
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: level)
+    monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
+
+    assert native_engine_dll.native_cpu_dll("npk", environ={}) == tmp_path / "npk_cpu_avx2.dll"
+
+
+@pytest.mark.parametrize("engine", [CpuParakeetAdapter(Path("not read")), CpuQwen3AsrAdapter(Path("not read"), "a/model")])
+def test_an_engine_this_pc_has_no_build_of_says_so_and_skryb_starts_the_next_one(monkeypatch, engine) -> None:
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 0)
+
+    with pytest.raises(OSError, match="part of Skryb is missing"):
+        engine.load_model()
 
 
 def test_a_processor_without_avx2_gets_no_processor_engine(tmp_path, monkeypatch) -> None:
