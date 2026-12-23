@@ -1,5 +1,6 @@
 """Opening the UI shell: which exe, what it is told, and what the user hears when there is none."""
 
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from skryb.ui.launcher import (
 )
 
 _PACKAGE = Path(__file__).resolve().parents[2] / "skryb"
+_THIS_PROCESS = str(os.getpid())
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,7 @@ def test_the_first_shell_found_opens_on_the_page_with_the_servers_port_and_token
     assert launcher.open("history") is True
 
     assert spawn.commands == [
-        [str(found), "--port", "51234", "--token", "tok-_3n", "--page", "history"],
+        [str(found), "--port", "51234", "--token", "tok-_3n", "--core-pid", _THIS_PROCESS, "--page", "history"],
     ]
     assert launcher.is_running() is True
     spawn.shells[0].exit_code = 0
@@ -131,7 +133,7 @@ def test_the_installed_window_opens_through_skryb_exe_with_the_same_page_and_han
 
     assert spawn.commands == [[
         str(interpreter.with_name("Skryb.exe")), "--settings-window",
-        "--port", "51234", "--token", "tok-_3n", "--page", "updates", "--updates-dir", str(updates), "--restore",
+        "--port", "51234", "--token", "tok-_3n", "--core-pid", _THIS_PROCESS, "--page", "updates", "--updates-dir", str(updates), "--restore",
     ]]
 
 
@@ -156,8 +158,8 @@ def test_an_installed_copy_tells_the_shell_where_updates_report_and_hands_over(t
     launcher.open("settings", restore=True)
 
     assert spawn.commands == [
-        [str(exe), "--port", "51234", "--token", "tok-_3n", "--page", "updates", "--updates-dir", str(updates)],
-        [str(exe), "--port", "51234", "--token", "tok-_3n", "--page", "settings", "--updates-dir", str(updates), "--restore"],
+        [str(exe), "--port", "51234", "--token", "tok-_3n", "--core-pid", _THIS_PROCESS, "--page", "updates", "--updates-dir", str(updates)],
+        [str(exe), "--port", "51234", "--token", "tok-_3n", "--core-pid", _THIS_PROCESS, "--page", "settings", "--updates-dir", str(updates), "--restore"],
     ]
 
 
@@ -168,7 +170,7 @@ def test_a_source_checkout_has_no_window_to_restore(tmp_path: Path) -> None:
 
     launcher.open("settings", restore=True)
 
-    assert spawn.commands == [[str(exe), "--port", "51234", "--token", "tok-_3n", "--page", "settings"]]
+    assert spawn.commands == [[str(exe), "--port", "51234", "--token", "tok-_3n", "--core-pid", _THIS_PROCESS, "--page", "settings"]]
 
 
 def test_with_no_shell_built_the_tray_says_how_to_build_it_and_nothing_starts(tmp_path: Path) -> None:

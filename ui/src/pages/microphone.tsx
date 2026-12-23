@@ -6,7 +6,7 @@ import { Button } from "../components/ui/button";
 import { Select, type Option } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText, windowsSettingsFor } from "../lib/api";
-import { onBeforeClose } from "../lib/platform";
+import { letCoreComeToTheFront, onBeforeClose } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { onServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
@@ -40,10 +40,15 @@ function sendMeter(device: string, on: boolean): Promise<unknown> {
   return meterRequests;
 }
 
+async function openWindowsSettings(page: string): Promise<void> {
+  await letCoreComeToTheFront();
+  await api.post("/api/windows-settings", { page });
+}
+
 /** The button beside a microphone problem that `page` of Windows' settings fixes. */
 export function OpenWindowsSettings({ page, ...button }: { page: string } & ComponentProps<typeof Button>) {
   return (
-    <Button variant="link" {...button} onClick={() => void api.post("/api/windows-settings", { page }).catch(() => undefined)}>
+    <Button variant="link" {...button} onClick={() => void openWindowsSettings(page).catch(() => undefined)}>
       Open Windows settings
     </Button>
   );

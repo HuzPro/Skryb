@@ -33,6 +33,8 @@ struct LaunchArgs {
     /// The page and scroll the last version's window showed when it handed over.
     restored: Option<Restored>,
     #[serde(skip)]
+    core_pid: Option<u32>,
+    #[serde(skip)]
     updates_dir: Option<PathBuf>,
     #[serde(skip)]
     restore: bool,
@@ -56,7 +58,7 @@ struct SavedWindow {
     maximized: bool,
 }
 
-/// `skryb-ui.exe --port 12345 --token <token> --page settings [--updates-dir <dir> [--restore]]`, as the core spawns it.
+/// `skryb-ui.exe --port 12345 --token <token> --core-pid 6789 --page settings [--updates-dir <dir> [--restore]]`, as the core spawns it.
 /// Flags are found by name, so Skryb.exe's own `--settings-window` ahead of them changes nothing.
 fn parse_args(args: &[String]) -> LaunchArgs {
     let value = |flag: &str| {
@@ -73,6 +75,7 @@ fn parse_args(args: &[String]) -> LaunchArgs {
             .unwrap_or_else(|| "settings".into()),
         native_titlebar: cfg!(feature = "native-titlebar"),
         restored: None,
+        core_pid: value("--core-pid").and_then(|pid| pid.parse().ok()),
         updates_dir: value("--updates-dir")
             .filter(|dir| !dir.is_empty() && !dir.starts_with("--"))
             .map(PathBuf::from),
@@ -178,6 +181,30 @@ fn present_window(window: tauri::WebviewWindow, hidden: tauri::State<'_, Hidden>
     let _ = window.show();
     let _ = window.set_focus();
 }
+
+/// Lets the core bring what it opens next to the front, until the next click or key. Windows gives
+/// that right to the program just clicked, which is this one, and leaves the core's window behind it.
+#[tauri::command]
+fn let_core_come_to_the_front(launch: tauri::State<'_, Launch>) {
+    if let Some(core) = launch.0.lock().expect("launch arguments lock").core_pid {
+        allow_foreground(core);
+    }
+}
+
+#[cfg(windows)]
+fn allow_foreground(process: u32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(process: u32) -> i32;
+    }
+    // SAFETY: takes a process id by value; for one that has ended it does nothing.
+    unsafe {
+        let _ = AllowSetForegroundWindow(process);
+    }
+}
+
+#[cfg(not(windows))]
+fn allow_foreground(_process: u32) {}
 
 #[cfg(windows)]
 fn set_memory_level(window: &tauri::WebviewWindow, low: bool) {
@@ -322,7 +349,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Launch(Mutex::new(args)))
         .manage(Hidden(AtomicBool::new(false)))
-        .invoke_handler(tauri::generate_handler![launch_args, update_progress, hand_over, hide_window, present_window])
+        .invoke_handler(tauri::generate_handler![launch_args, update_progress, hand_over, hide_window, present_window, let_core_come_to_the_front])
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 if cfg!(feature = "native-titlebar") {
@@ -417,6 +444,15 @@ mod tests {
     fn falls_back_to_the_mock_defaults_and_the_settings_page() {
         let args = parse_args(&argv(&["ui.exe", "--port", "not-a-port", "--page", "nowhere", "--token"]));
         assert_eq!((args.port, args.token.as_str(), args.page.as_str()), (8765, "dev", "settings"));
+    }
+
+    #[test]
+    fn the_window_knows_which_process_the_core_is_and_ignores_anything_but_a_number() {
+        let told = parse_args(&argv(&["ui.exe", "--port", "1", "--token", "t", "--core-pid", "48213", "--page", "setup"]));
+        assert_eq!((told.core_pid, told.page.as_str()), (Some(48213), "setup"));
+        for odd in ["", "-1", "4294967296", "--page"] {
+            assert_eq!(parse_args(&argv(&["ui.exe", "--core-pid", odd, "history"])).core_pid, None, "{odd}");
+        }
     }
 
     #[test]

@@ -148,6 +148,8 @@ class ShellLauncher:
             *shell_command(exe),
             "--port", str(self._address.port),
             "--token", self._address.token,
+            # So the window can let what we open for it come to the front.
+            "--core-pid", str(os.getpid()),
             "--page", page,
         ]
         # Where the installer reports its progress and the window is handed over.

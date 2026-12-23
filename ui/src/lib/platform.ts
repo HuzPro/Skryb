@@ -42,6 +42,11 @@ export async function handOver(route: string, scroll: number): Promise<void> {
   if (inTauri) await invoke("hand_over", { route, scroll });
 }
 
+/** For just before a request that makes the core open another window, which would otherwise land behind this one. */
+export async function letCoreComeToTheFront(): Promise<void> {
+  if (inTauri) await invoke("let_core_come_to_the_front");
+}
+
 /** A second launch focuses this window and forwards its arguments. */
 export function onRelaunch(handler: (args: LaunchArgs) => void): void {
   if (inTauri) void listen<LaunchArgs>("launch", (event) => handler(event.payload));
