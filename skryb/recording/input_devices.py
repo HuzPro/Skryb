@@ -7,8 +7,10 @@ API repeats the same hardware under its own name and not all of them can
 open at the 16 kHz the recorder asks for.
 """
 
+import ctypes
 import logging
 import math
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -28,6 +30,9 @@ _DEFAULT_ALIASES = frozenset({
     "Microsoft Sound Mapper - Input",
     "Primary Sound Capture Driver",
 })
+
+_WAVE_MAPPER = ctypes.c_void_p(0xFFFFFFFF)
+_DRVM_MAPPER_PREFERRED_GET = 0x2015
 
 # Returns ``sd.query_devices()`` and the default host API's index.
 DeviceQuery = Callable[[], tuple[Sequence[dict[str, Any]], int]]
@@ -54,6 +59,63 @@ def refresh_portaudio() -> None:
             sd._initialize()
         except Exception:  # a failed re-scan keeps the old list
             _logger.warning("Could not re-scan audio devices.", exc_info=True)
+
+
+class _WaveInCaps(ctypes.Structure):
+    _fields_ = [
+        ("manufacturer", ctypes.c_uint16),
+        ("product", ctypes.c_uint16),
+        ("version", ctypes.c_uint32),
+        ("name", ctypes.c_wchar * 32),
+        ("formats", ctypes.c_uint32),
+        ("channels", ctypes.c_uint16),
+        ("reserved", ctypes.c_uint16),
+    ]
+
+
+def _windows_inputs() -> tuple[int, list[str]] | None:
+    """Which microphone is Windows' default right now, and all their names."""
+    if sys.platform != "win32":
+        return None
+    winmm = ctypes.windll.winmm
+    default, flags = ctypes.c_int(-1), ctypes.c_int()
+    winmm.waveInMessage(
+        _WAVE_MAPPER, _DRVM_MAPPER_PREFERRED_GET, ctypes.byref(default), ctypes.byref(flags),
+    )
+    names: list[str] = []
+    caps = _WaveInCaps()
+    for number in range(winmm.waveInGetNumDevs()):
+        if winmm.waveInGetDevCapsW(number, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+            names.append(caps.name)
+    return default.value, names
+
+
+def _portaudio_inputs() -> tuple[int, list[str]]:
+    """The same, as it was when PortAudio last looked."""
+    import sounddevice as sd
+
+    with _PORTAUDIO_LOCK:
+        devices, host_api, default = sd.query_devices(), sd.default.hostapi, sd.default.device[0]
+    # The first entry is the Sound Mapper, which Windows doesn't count as a microphone.
+    names = [
+        device["name"] for device in devices
+        if device["hostapi"] == host_api and device["max_input_channels"] > 0
+    ][1:]
+    return max(default - 1, -1), names
+
+
+def microphones_changed() -> bool:
+    """Whether Windows' microphones, or its default one, changed since PortAudio looked.
+
+    PortAudio keeps the default it found, and opens a microphone by the
+    number it had then.
+    """
+    try:
+        now = _windows_inputs()
+        return now is not None and now != _portaudio_inputs()
+    except Exception:  # not knowing must never stop a recording
+        _logger.warning("Asking Windows for its microphones failed.", exc_info=True)
+        return False
 
 
 def _input_names_from(devices: Sequence[dict[str, Any]], host_api: int) -> list[str]:
@@ -213,6 +275,8 @@ class Microphones:
     def start_meter(self, name: str, on_level: Callable[[float], None]) -> bool:
         """Report the loudness of ``name`` (0..1) until ``stop_meter``."""
         self.stop_meter()
+        if not self._is_busy() and microphones_changed():
+            self._refresh()
         import sounddevice as sd
 
         def callback(indata, _frames, _time, _status) -> None:

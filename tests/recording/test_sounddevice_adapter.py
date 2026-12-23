@@ -263,6 +263,7 @@ class ChosenMicrophone:
         self.connected = dict(connected)
         self.missing: list[str] = []
         self.rescans = 0
+        self.changed = False
         self.plug_in_on_rescan: dict[str, int] = {}
 
     def adapter(self) -> SoundDeviceAdapter:
@@ -270,11 +271,13 @@ class ChosenMicrophone:
             device_name=lambda: self.name,
             on_device_missing=self.missing.append,
             device_index=self.connected.get,
+            devices_changed=lambda: self.changed,
             refresh_devices=self._rescan,
         )
 
     def _rescan(self) -> None:
         self.rescans += 1
+        self.changed = False
         self.connected.update(self.plug_in_on_rescan)
 
 
@@ -303,11 +306,29 @@ class TestChoosingTheMicrophone:
     def test_looks_for_a_newly_plugged_microphone_before_giving_up(self, mock_sd):
         mic = ChosenMicrophone("USB Mic", {})
         mic.plug_in_on_rescan = {"USB Mic": 3}
+        mic.changed = True
 
         mic.adapter().start_recording()
 
         assert _opened_device(mock_sd) == 3
         assert mic.missing == []
+
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_looks_again_before_a_recording_when_windows_switched_its_default(self, mock_sd):
+        mic = ChosenMicrophone("", {})
+        mic.changed = True
+        adapter = mic.adapter()
+        opened_after: list[int] = []
+        mock_sd.InputStream.side_effect = lambda **_kwargs: (
+            opened_after.append(mic.rescans) or mock_sd.stream
+        )
+
+        for _ in range(3):
+            adapter.start_recording()
+            adapter.stop_recording()
+
+        assert opened_after == [1, 1, 1]
+        assert _opened_device(mock_sd) is None
 
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_falls_back_to_the_default_and_says_so_when_it_is_unplugged(self, mock_sd):
@@ -317,7 +338,7 @@ class TestChoosingTheMicrophone:
 
         assert _opened_device(mock_sd) is None
         assert mic.missing == ["USB Mic"]
-        assert mic.rescans == 1
+        assert mic.rescans == 0
 
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_says_so_once_per_absence_not_once_per_recording(self, mock_sd):
@@ -437,6 +458,7 @@ class PreferredMicrophones(ChosenMicrophone):
             device_name=lambda: self.name,
             on_device_missing=self.missing.append,
             device_index=self.connected.get,
+            devices_changed=lambda: self.changed,
             refresh_devices=self._rescan,
             preferred_names=lambda: self.preferred,
             find_preferred=self._find,
@@ -449,6 +471,20 @@ class PreferredMicrophones(ChosenMicrophone):
 
 
 class TestPreferredMicrophonesAtRecordingStart:
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_one_plugged_in_during_the_last_dictation_is_used_for_the_next(self, mock_sd):
+        mics = PreferredMicrophones("", {}, ["Blue Yeti"])
+        adapter = mics.adapter()
+        adapter.start_recording()
+        mics.changed = True
+        mics.plug_in_on_rescan = {"Blue Yeti": 9}
+        adapter.stop_recording()
+
+        adapter.start_recording()
+
+        assert _opened_device(mock_sd) == 9
+        assert adapter.device_name == "Blue Yeti"
+
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_the_first_connected_preferred_microphone_beats_the_chosen_one(self, mock_sd):
         mics = PreferredMicrophones(

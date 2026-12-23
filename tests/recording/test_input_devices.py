@@ -1,7 +1,11 @@
+import ctypes
 import math
+import sys
+from types import SimpleNamespace
 
 import pytest
 
+from skryb.recording import input_devices
 from skryb.recording.input_devices import (
     DEFAULT_LABEL,
     SYSTEM_DEFAULT,
@@ -11,9 +15,12 @@ from skryb.recording.input_devices import (
     input_device_index,
     input_device_names,
     loudness,
+    microphones_changed,
     preferred_microphone,
     short_microphone_name,
 )
+
+_windows_inputs = input_devices._windows_inputs
 
 _MME = 0
 _WASAPI = 2
@@ -100,6 +107,127 @@ class TestFindingTheDevice:
     )
     def test_reports_none_for_a_microphone_it_cannot_record_from(self, name):
         assert input_device_index(name, _query) is None
+
+
+class FakeWinmm:
+    """Windows' own list of microphones, and which of them is the default."""
+
+    def __init__(self, default: int, names: list[str | None]) -> None:
+        self.default = default
+        self.names = names
+
+    def waveInMessage(self, _device, _message, default, _flags) -> int:
+        default._obj.value = self.default
+        return 0
+
+    def waveInGetNumDevs(self) -> int:
+        return len(self.names)
+
+    def waveInGetDevCapsW(self, number, caps, _size) -> int:
+        if self.names[number] is None:
+            return 2
+        caps._obj.name = self.names[number]
+        return 0
+
+
+def _as_portaudio_lists(names: list[str], default: int) -> SimpleNamespace:
+    """sounddevice with these microphones, after the entry PortAudio puts first, and other devices after."""
+    devices = [_device("Microsoft Soundmapper - Input")] if names else []
+    devices += [_device(name) for name in names]
+    devices += [
+        _device("Speakers (Realtek(R) Audio)", inputs=0, outputs=2),
+        _device("Microphone (Another host API)", hostapi=_WASAPI),
+    ]
+    return SimpleNamespace(
+        query_devices=lambda: devices,
+        default=SimpleNamespace(hostapi=_MME, device=(default + 1 if names else -1, 0)),
+    )
+
+
+class TestNoticingThatWindowsChanged:
+    _HEADSET, _YETI, _BUILT_IN = "Headset (Gerät für Café ✓)", "Blue Yeti", "Microphone Array"
+
+    @pytest.mark.parametrize(
+        ("before", "now", "changed"),
+        [
+            ((1, [_HEADSET, _YETI]), (1, [_HEADSET, _YETI]), False),
+            ((0, [_HEADSET, _YETI]), (1, [_HEADSET, _YETI]), True),
+            ((0, [_HEADSET, _YETI]), (0, [_YETI, _HEADSET]), True),
+            ((0, [_YETI]), (0, [_YETI, _HEADSET]), True),
+            ((0, [_YETI, _HEADSET]), (0, [_YETI]), True),
+            ((0, [_YETI, _YETI]), (1, [_YETI, _YETI]), True),
+            ((-1, []), (0, [_BUILT_IN]), True),
+            ((0, [_BUILT_IN]), (-1, []), True),
+            ((-1, []), (-1, []), False),
+            ((-1, [_BUILT_IN]), (-1, [_BUILT_IN]), False),
+        ],
+        ids=[
+            "nothing changed", "another default", "another default, listed first", "plugged in", "unplugged",
+            "the other of two the same", "the first microphone", "the last one gone", "none at all", "no default",
+        ],
+    )
+    def test_it_compares_windows_now_with_what_portaudio_saw(self, monkeypatch, before, now, changed):
+        default, names = before
+        monkeypatch.setitem(sys.modules, "sounddevice", _as_portaudio_lists(names, default))
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: now)
+
+        assert microphones_changed() is changed
+
+    def test_a_thousand_microphones_in_the_same_order_are_no_change(self, monkeypatch):
+        names = [f"Microphone {index % 400} (Generic USB Audio Device)"[:31] for index in range(1000)]
+        monkeypatch.setitem(sys.modules, "sounddevice", _as_portaudio_lists(names, 999))
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: (999, list(names)))
+
+        assert microphones_changed() is False
+
+    def test_where_windows_cannot_be_asked_nothing_changed(self, monkeypatch):
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: None)
+
+        assert microphones_changed() is False
+
+    def test_an_audio_stack_that_fails_to_answer_never_stops_a_recording(self, monkeypatch):
+        def broken():
+            raise OSError("PortAudio not initialized")
+
+        monkeypatch.setattr(input_devices, "_windows_inputs", broken)
+
+        assert microphones_changed() is False
+
+    def test_windows_answers_with_its_default_and_every_name(self, monkeypatch):
+        winmm = FakeWinmm(0, ["Mikrofon (Gerät für Café ✓)", "Blue Yeti", None, "Blue Yeti"])
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=winmm), raising=False)
+
+        assert _windows_inputs() == (0, ["Mikrofon (Gerät für Café ✓)", "Blue Yeti", "Blue Yeti"])
+
+    def test_there_is_no_windows_to_ask_on_another_system(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        assert _windows_inputs() is None
+
+
+class TestTheLevelMeter:
+    def _meter(self, monkeypatch, busy: bool, changed: bool) -> list[str]:
+        happened: list[str] = []
+        monkeypatch.setattr(input_devices, "microphones_changed", lambda: changed)
+        monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
+            InputStream=lambda **_kwargs: SimpleNamespace(start=lambda: happened.append("listening")),
+        ))
+        microphones = Microphones(
+            is_busy=lambda: busy, query=_query, refresh=lambda: happened.append("rescan"),
+        )
+
+        assert microphones.start_meter(SYSTEM_DEFAULT, on_level=lambda _level: None)
+        return happened
+
+    def test_it_listens_to_the_windows_default_of_the_moment(self, monkeypatch):
+        assert self._meter(monkeypatch, busy=False, changed=True) == ["rescan", "listening"]
+
+    def test_it_looks_again_only_when_something_changed(self, monkeypatch):
+        assert self._meter(monkeypatch, busy=False, changed=False) == ["listening"]
+
+    def test_it_never_looks_again_mid_recording(self, monkeypatch):
+        assert self._meter(monkeypatch, busy=True, changed=True) == ["listening"]
 
 
 class TestLoudness:

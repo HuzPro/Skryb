@@ -12,6 +12,7 @@ from skryb.recording.input_devices import (
     SYSTEM_DEFAULT,
     connected_preferred_microphone,
     input_device_index,
+    microphones_changed,
     refresh_portaudio,
 )
 from skryb.recording.recorder import AudioRecorder
@@ -48,9 +49,9 @@ def _no_preferences() -> Sequence[str]:
 class SoundDeviceAdapter(AudioRecorder):
     """Records from the chosen microphone, or the Windows default without it.
 
-    The choice is read at every start, so picking another microphone takes
-    effect on the next recording, and one that was unplugged is used again
-    as soon as it is back. The first connected microphone in
+    The choice is read at every start, so picking another microphone, or
+    another default in Windows, takes effect on the next recording, and one
+    that was unplugged is used again as soon as it is back. The first connected microphone in
     ``preferred_names`` beats the chosen one. ``on_device_missing`` hears
     about a missing microphone once per absence, not once per recording.
     """
@@ -61,6 +62,7 @@ class SoundDeviceAdapter(AudioRecorder):
         device_name: Callable[[], str] = _system_default,
         on_device_missing: Callable[[str], None] = _ignore_missing,
         device_index: Callable[[str], int | None] = input_device_index,
+        devices_changed: Callable[[], bool] = microphones_changed,
         refresh_devices: Callable[[], None] = refresh_portaudio,
         preferred_names: Callable[[], Sequence[str]] = _no_preferences,
         find_preferred: Callable[
@@ -75,6 +77,7 @@ class SoundDeviceAdapter(AudioRecorder):
         self._find_preferred = find_preferred
         self._on_device_missing = on_device_missing
         self._device_index = device_index
+        self._devices_changed = devices_changed
         self._refresh_devices = refresh_devices
         self._tail_seconds = max(0.0, tail_seconds)
         self._sleeper = sleeper
@@ -104,6 +107,8 @@ class SoundDeviceAdapter(AudioRecorder):
             self._paused = False
             self._on_frame = on_frame
             self._heard = threading.Event()
+            if self._devices_changed():
+                self._refresh_devices()
             name = self._microphone_to_use()
             device: int | None = None
             import numpy as np
@@ -147,11 +152,6 @@ class SoundDeviceAdapter(AudioRecorder):
         if name == SYSTEM_DEFAULT:
             return None
         index = self._device_index(name)
-        if index is None:
-            # PortAudio only scans at start-up, so a microphone plugged in
-            # since is invisible until it looks again.
-            self._refresh_devices()
-            index = self._device_index(name)
         if index is None:
             self._report_missing(name)
             return None
