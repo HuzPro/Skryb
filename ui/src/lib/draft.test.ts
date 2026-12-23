@@ -40,6 +40,33 @@ describe("settings draft", () => {
     expect(isDirty(state)).toBe(true);
   });
 
+  it("keeps a microphone picked in the tray menu while something else is being edited", () => {
+    const edit = (state: Draft<Doc> | null, update: (d: Doc) => Doc) => draftReducer(state, { type: "edit", update });
+    let state = edit(loaded(doc()), (d) => ({ ...d, nested: { ...d.nested, notes: "British spelling" } }));
+    const fromTheTray = { ...doc(), nested: { notes: "", devices: ["Mikrofon – Büro 🎙"] } };
+    state = draftReducer(state, { type: "loaded", value: fromTheTray });
+    expect(state?.draft.nested).toEqual({ notes: "British spelling", devices: ["Mikrofon – Büro 🎙"] });
+    state = edit(state, (d) => ({ ...d, nested: { ...d.nested, notes: "" } }));
+    expect(isDirty(state)).toBe(false);
+  });
+
+  it("lets the edit stand when the same thing was changed elsewhere", () => {
+    let state = loaded(doc());
+    state = draftReducer(state, { type: "edit", update: (d) => ({ ...d, overrides: d.overrides.slice(1) }) });
+    state = draftReducer(state, { type: "loaded", value: doc(5) });
+    expect(state?.draft.overrides).toEqual(doc().overrides.slice(1));
+  });
+
+  it("follows entries added, changed and removed on either side", () => {
+    type Rules = Record<string, string | undefined>;
+    const reduce = (state: Draft<Rules> | null, value: Rules, type: "loaded" | "edit") =>
+      draftReducer<Rules>(state, type === "loaded" ? { type, value } : { type, update: () => value });
+    let state = reduce(null, { kept: "a", dropped_here: "b", dropped_there: "c" }, "loaded");
+    state = reduce(state, { kept: "a", dropped_there: "c", new_here: "d" }, "edit");
+    state = reduce(state, { kept: "z", dropped_here: "b", new_there: "e" }, "loaded");
+    expect(state?.draft).toEqual({ kept: "z", new_here: "d", new_there: "e" });
+  });
+
   it("takes a fresh copy from the core when nothing is being edited", () => {
     const fresh = { ...doc(), name: "renamed elsewhere" };
     const state = draftReducer(loaded(doc()), { type: "loaded", value: fresh });

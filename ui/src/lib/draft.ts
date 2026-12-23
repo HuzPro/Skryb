@@ -28,17 +28,30 @@ export function isDirty<T>(state: Draft<T> | null): boolean {
   return state !== null && !sameValue(state.saved, state.draft);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** *draft* with everything the user left as it was in *saved* taken from *fresh*. A list counts as one value. */
+function rebased(saved: unknown, draft: unknown, fresh: unknown): unknown {
+  if (sameValue(saved, draft)) return fresh;
+  if (!isRecord(saved) || !isRecord(draft) || !isRecord(fresh)) return draft;
+  const keys = [...new Set([...Object.keys(fresh), ...Object.keys(draft)])];
+  return Object.fromEntries(
+    keys.map((key) => [key, rebased(saved[key], draft[key], fresh[key])] as const).filter(([, value]) => value !== undefined),
+  );
+}
+
 /**
- * A fresh copy from the core replaces the draft only while nothing is being
- * edited, so a sync from another page or window never throws away edits.
+ * A fresh copy from the core brings what was changed elsewhere, say the
+ * microphone picked in the tray menu, and never throws away edits.
  * `saved` is a save that landed while editing went on: the core has that
  * value, and the edits made since stay.
  */
 export function draftReducer<T>(state: Draft<T> | null, action: DraftAction<T>): Draft<T> | null {
   switch (action.type) {
     case "loaded":
-      if (state === null || !isDirty(state)) return { saved: action.value, draft: action.value };
-      return { saved: action.value, draft: state.draft };
+      return { saved: action.value, draft: state === null ? action.value : (rebased(state.saved, state.draft, action.value) as T) };
     case "committed":
       return { saved: action.value, draft: action.value };
     case "saved":
