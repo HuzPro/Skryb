@@ -1,7 +1,9 @@
 """PyTorch, which comes along with the first model that runs on it."""
 
+import hashlib
 import importlib.util
 import json
+import os
 import re
 import sys
 from importlib.machinery import PathFinder
@@ -10,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from skryb.transcription import pytorch_files
+from skryb.transcription import openvino_files, pytorch_files
 from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.pytorch_files import (
@@ -35,8 +37,11 @@ _REPO = Path(__file__).resolve().parents[2]
 def _on_windows_with_setups_python(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pytorch_files, "FOR_THIS_PYTHON", True)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setitem(sys.modules, "torchvision", None)  # both lines: whatever a test leaves there is undone
-    monkeypatch.delitem(sys.modules, "torchvision")
+    for name in ("torchvision", "rocm_sdk", "rocm_sdk._dist_info"):
+        monkeypatch.setitem(sys.modules, name, None)  # both lines: whatever a test leaves there is undone
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setenv("ROCM_SDK_TARGET_FAMILY", "")
+    monkeypatch.delenv("ROCM_SDK_TARGET_FAMILY")
 
 
 @pytest.fixture
@@ -107,6 +112,27 @@ def test_another_python_than_setups_never_downloads_it(monkeypatch: pytest.Monke
 
     assert pytorch_job(tmp_path, _RX_9070, MagicMock()) is None
     assert can_run_pytorch(_RX_9070) is False
+
+
+def test_another_python_than_setups_never_uses_it_either(monkeypatch: pytest.MonkeyPatch, installed: set[str], tmp_path: Path) -> None:
+    """A source checkout beside an installed Skryb has the same models folder."""
+    monkeypatch.setattr(pytorch_files, "FOR_THIS_PYTHON", False)
+    _downloaded(tmp_path, "amd_rocm")
+    before = list(sys.path)
+
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+
+    assert sys.path == before
+
+
+def test_amds_pytorch_is_told_the_family_of_the_card_or_it_opens_a_terminal_window_to_find_out(installed: set[str], tmp_path: Path) -> None:
+    _downloaded(tmp_path, "amd_rocm")
+    _package(tmp_path / "pytorch" / "amd_rocm", "rocm_sdk")
+    (tmp_path / "pytorch" / "amd_rocm" / "rocm_sdk" / "_dist_info.py").write_text("AVAILABLE_TARGET_FAMILIES = ['custom']\n", encoding="utf-8")
+
+    use_downloaded_pytorch(tmp_path, _RX_9070)
+
+    assert os.environ["ROCM_SDK_TARGET_FAMILY"] == "custom"
 
 
 @pytest.mark.parametrize("installed_for_another_card", [False, True])
@@ -225,6 +251,15 @@ def test_the_transformers_that_comes_along_starts_with_the_libraries_of_an_old_i
     """From 5.25 on it asks for a newer huggingface_hub than pip leaves in place at an update, and refuses to start."""
     for files in json.loads(FILES.read_text(encoding="utf-8")).values():
         assert [file["url"].rsplit("/", 1)[1] for file in files if "/transformers-" in file["url"]] == ["transformers-5.24.1-py3-none-any.whl"]
+
+
+@pytest.mark.parametrize(("files", "looked_at"), [(FILES, "3478db840956"), (openvino_files.FILES, "e8667b40c0d3")])
+def test_a_new_list_of_files_is_looked_at_with_those_in_mind_who_have_the_old_ones(files: Path, looked_at: str) -> None:
+    """They keep what they have: nothing but its folder is looked at. Where the new Skryb can't use that, because a library
+    or the Python is another one, the folder needs a new name and the old one has to go. Then put the new number here."""
+    now = hashlib.sha256(json.dumps(json.loads(files.read_text(encoding="utf-8")), sort_keys=True).encode()).hexdigest()
+
+    assert now.startswith(looked_at)
 
 
 def test_every_file_can_be_fetched_and_checked() -> None:

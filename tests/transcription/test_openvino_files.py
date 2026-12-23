@@ -153,11 +153,14 @@ def test_the_finished_download_is_used_without_a_restart_and_stays_part_of_the_m
     assert sys.path[-1] == str(packages)
 
 
-def test_one_that_is_half_here_is_never_used(tmp_path: Path) -> None:
-    (tmp_path / "openvino" / "packages").mkdir(parents=True)
+def test_one_that_is_half_here_or_for_another_python_is_never_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "half" / "openvino" / "packages").mkdir(parents=True)
+    _downloaded(tmp_path / "whole")
     before = list(sys.path)
 
-    use_downloaded_openvino(tmp_path)
+    use_downloaded_openvino(tmp_path / "half")
+    monkeypatch.setattr(openvino_files, "FOR_THIS_PYTHON", False)
+    use_downloaded_openvino(tmp_path / "whole")
 
     assert sys.path == before
 

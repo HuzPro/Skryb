@@ -647,6 +647,7 @@ def test_a_start_finds_the_pytorch_that_a_model_brought_along_unless_that_model_
 ) -> None:
     card = HardwareProfile("amd_rocm", "AMD Radeon RX 7800 XT", "gfx1101")
     monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: card)
+    monkeypatch.setattr("skryb.transcription.pytorch_files.FOR_THIS_PYTHON", True)
     monkeypatch.setattr("skryb.transcription.pytorch_files.pytorch_runs_on", lambda _hardware: False)  # the installed one
     monkeypatch.setattr(sys, "path", list(sys.path))
     brought = tmp_path / "models" / "pytorch" / "amd_rocm"

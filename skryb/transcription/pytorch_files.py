@@ -16,6 +16,7 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
+from skryb.core.rocm_env import prepare_rocm_environment
 from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader, unpack
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.hf_model_manager import delete_whole
@@ -82,13 +83,14 @@ def use_downloaded_pytorch(
     What Skryb was installed with goes before it, as a later version can bring a newer copy of a library in there. Only a
     PyTorch that was installed for another card has to give way.
     """
-    if hardware is None:
+    if hardware is None or not FOR_THIS_PYTHON:
         return
     folder = _folder(models_dir, hardware)
     if (folder / _LANDMARK).is_file() and str(folder) not in sys.path and not pytorch_runs_on(hardware) and needed():
         installed_for_another_card = PathFinder.find_spec("torch") is not None
         sys.path.insert(0 if installed_for_another_card else len(sys.path), str(folder))
         importlib.invalidate_caches()
+        prepare_rocm_environment()  # the start asked before there was a PyTorch
         if installed_for_another_card:
             # An installed torchvision loads with that PyTorch only, and transformers would try to use it.
             sys.modules.setdefault("torchvision", None)  # type: ignore[arg-type]

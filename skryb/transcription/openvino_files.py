@@ -73,7 +73,7 @@ def openvino_is_needed(config: ConfigurationStore, models_dir: Path, hardware: H
 def use_downloaded_openvino(models_dir: Path) -> None:
     """Have this process import the downloaded OpenVINO, unless Skryb was installed with one."""
     folder = _folder(models_dir)
-    if (folder / _LANDMARK).is_file() and importlib.util.find_spec("openvino") is None:
+    if FOR_THIS_PYTHON and (folder / _LANDMARK).is_file() and importlib.util.find_spec("openvino") is None:
         sys.path.append(str(folder))
         importlib.invalidate_caches()
 
