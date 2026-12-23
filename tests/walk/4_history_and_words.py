@@ -41,8 +41,7 @@ with step("Play plays it, and Copy copies it"):
     page.get_by_text("Copied.").wait_for()
     assert_same_words(clipboard(), BOAT)
 
-# The window asks for it once more when it is already gone.
-with step("Delete takes it away for good", expects=("GET /api/history/",)):
+with step("Delete takes it away for good"):
     page.get_by_role("button", name="Delete", exact=True).click()
     page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True).click()
     page.get_by_role("textbox", name="Search history").fill("")
