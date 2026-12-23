@@ -52,7 +52,7 @@ class _Card:
 
     def _read(self, _handle: int, tokens: np.ndarray, count: int, start: int, wanted: int, scores: np.ndarray) -> int:
         self.reads.append(count)
-        scores[:] = 0
+        scores[:] = -20  # it has no doubt about its words, so nobody asks whether there is a voice
         for row in range(wanted):
             written = start + count - wanted + row + 1 - _PROMPT
             scores[row, _FIRST_WORD + written if written < self._words else _END] = 9
