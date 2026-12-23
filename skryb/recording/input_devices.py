@@ -12,6 +12,7 @@ import logging
 import math
 import sys
 import threading
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -19,10 +20,12 @@ _logger = logging.getLogger(__name__)
 
 SYSTEM_DEFAULT = ""
 DEFAULT_LABEL = "Windows default"
-# Restarting PortAudio while another thread lists devices or restarts it
-# too can crash inside the driver; the tray menu and a plugged-in device
-# can both ask at once.
+# Restarting PortAudio while another thread lists devices, opens a stream or
+# restarts it too can crash inside the driver; the tray menu and a plugged-in
+# device can both ask at once.
 _PORTAUDIO_LOCK = threading.Lock()
+# Every stream ``start_stream`` opened, and whether it is a recording.
+_streams: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
 
 # Host APIs' own names for "whatever Windows' default is", which the
 # picker already offers as the default.
@@ -48,17 +51,56 @@ def query_portaudio() -> tuple[Sequence[dict[str, Any]], int]:
 def refresh_portaudio() -> None:
     """Re-scan the hardware; PortAudio only looks once, at start-up.
 
-    Restarting PortAudio closes every open stream, so call it only while
-    nothing is recording or playing.
+    That restarts PortAudio and so closes every open stream, which is why
+    nothing happens during a recording.
     """
     import sounddevice as sd
 
     with _PORTAUDIO_LOCK:
+        if any(recording and not stream.closed for stream, recording in list(_streams.items())):
+            return
         try:
-            sd._terminate()  # the only way to see hot-plugged devices
-            sd._initialize()
+            _restart(sd)
         except Exception:  # a failed re-scan keeps the old list
             _logger.warning("Could not re-scan audio devices.", exc_info=True)
+
+
+def _restart(sd: Any) -> None:
+    # PortAudio frees the streams it still has. Whoever closes one of those later can
+    # close a newer stream that got its address, so each is closed here, by its own object.
+    sd.stop()
+    for stream in list(_streams):
+        close_stream(stream)
+    if sd._initialized:  # not after a restart that failed halfway
+        sd._terminate()  # the only way to see hot-plugged devices
+    sd._initialize()
+
+
+def start_stream(
+    open_stream: Callable[[], Any], *, recording: bool = False, instead_of: Any = None,
+) -> Any:
+    """Open a stream and start it with no re-scan in between, closing ``instead_of`` first."""
+    with _PORTAUDIO_LOCK:
+        stream = open_stream()
+        _streams[stream] = recording
+        if instead_of is not None:
+            close_stream(instead_of)
+        try:
+            stream.start()
+        except Exception:
+            close_stream(stream)
+            raise
+        return stream
+
+
+def close_stream(stream: Any) -> None:
+    """Close ``stream`` at once; closing it twice does nothing."""
+    # stop() waits about 40 ms for the block being filled, and then never hands it over.
+    stream.abort()
+    if not stream.stopped:
+        # An unplugged device can refuse abort(), and close() then leaves it open for good.
+        stream.stop()
+    stream.close()
 
 
 class _WaveInCaps(ctypes.Structure):
@@ -284,14 +326,14 @@ class Microphones:
             on_level(loudness(rms))
 
         try:
-            self._meter = sd.InputStream(
-                device=input_device_index(name, self._query),
+            device = input_device_index(name, self._query)
+            self._meter = start_stream(lambda: sd.InputStream(
+                device=device,
                 channels=1,
                 dtype="float32",
                 blocksize=1024,
                 callback=callback,
-            )
-            self._meter.start()
+            ))
         except Exception:  # a microphone that will not open just shows no level
             _logger.warning("Opening the level meter on %r failed.", name, exc_info=True)
             self._meter = None
@@ -303,8 +345,8 @@ class Microphones:
         if meter is None:
             return
         try:
-            meter.stop()
-            meter.close()
+            with _PORTAUDIO_LOCK:
+                close_stream(meter)
         except Exception:
             _logger.debug("Closing the level meter failed.", exc_info=True)
 

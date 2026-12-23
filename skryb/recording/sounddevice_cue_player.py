@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from skryb.recording.input_devices import start_stream
 from skryb.recording.recording_cue_player import (
     SAMPLE_RATE,
     START_FREQUENCY_HZ,
@@ -177,17 +178,13 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
         # sd.play feeds the device from a Python callback as it plays, so a thread holding the GIL
         # stutters the cue; the first dictation after a load held it ~0.5 s reading the tokenizer.
         # Priming hands the whole cue to the device inside start(), before anything else runs.
-        stream = sd.OutputStream(
-            self._sample_rate, channels=1, dtype="float32",
-            callback=_feeder(samples, sd.CallbackStop),
-            latency=len(samples) / self._sample_rate + _HEADROOM_SECONDS,
-            prime_output_buffers_using_stream_callback=True,
-        )
         with self._lock:
-            if self._stream is not None:
-                self._stream.close()
-            self._stream = stream
-            stream.start()
+            self._stream = start_stream(lambda: sd.OutputStream(
+                self._sample_rate, channels=1, dtype="float32",
+                callback=_feeder(samples, sd.CallbackStop),
+                latency=len(samples) / self._sample_rate + _HEADROOM_SECONDS,
+                prime_output_buffers_using_stream_callback=True,
+            ), instead_of=self._stream)
 
 
 def _import_sounddevice() -> None:

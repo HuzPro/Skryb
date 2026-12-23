@@ -10,10 +10,12 @@ from skryb.core.exceptions import AudioRecorderError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.input_devices import (
     SYSTEM_DEFAULT,
+    close_stream,
     connected_preferred_microphone,
     input_device_index,
     microphones_changed,
     refresh_portaudio,
+    start_stream,
 )
 from skryb.recording.recorder import AudioRecorder
 
@@ -110,24 +112,15 @@ class SoundDeviceAdapter(AudioRecorder):
             if self._devices_changed():
                 self._refresh_devices()
             name = self._microphone_to_use()
-            device: int | None = None
             import numpy as np
 
             self._np = np
-            sd_mod = _sounddevice()
-            try:
-                device = self._resolve(name)
-                self._stream = self._open(device)
-            except sd_mod.PortAudioError:
-                if name == SYSTEM_DEFAULT:
-                    raise
-                _logger.warning("Opening microphone %r failed.", name, exc_info=True)
-                self._report_missing(name)
-                device = None
-                self._stream = self._open(None)
-            self._stream.start()
+            self._stream = self._open_by_name(name)
+            if self._stream is None:
+                name = SYSTEM_DEFAULT
+                self._stream = self._open_default()
             self._is_recording = True
-            self.device_name = name if device is not None else SYSTEM_DEFAULT
+            self.device_name = name
 
     def _microphone_to_use(self) -> str:
         try:
@@ -137,20 +130,38 @@ class SoundDeviceAdapter(AudioRecorder):
             preferred = None
         return preferred or self._device_name()
 
+    def _open_by_name(self, name: str) -> sd.InputStream | None:
+        """The microphone called ``name``, or None once it's reported as gone or refusing."""
+        if name == SYSTEM_DEFAULT:
+            return None
+        try:
+            device = self._resolve(name)
+            return None if device is None else self._open(device)
+        except _sounddevice().PortAudioError:
+            _logger.warning("Opening microphone %r failed.", name, exc_info=True)
+            self._report_missing(name)
+            return None
+
+    def _open_default(self) -> sd.InputStream:
+        try:
+            return self._open(None)
+        except _sounddevice().PortAudioError:
+            _logger.warning("Opening the default microphone failed, so trying once more.", exc_info=True)
+            self._refresh_devices()
+            return self._open(None)
+
     def _open(self, device: int | None) -> sd.InputStream:
         sd_mod = _sounddevice()
-        return sd_mod.InputStream(
+        return start_stream(lambda: sd_mod.InputStream(
             samplerate=self._sample_rate,
             device=device,
             channels=1,
             dtype="float32",
             blocksize=1024,
             callback=self._audio_callback,
-        )
+        ), recording=True)
 
     def _resolve(self, name: str) -> int | None:
-        if name == SYSTEM_DEFAULT:
-            return None
         index = self._device_index(name)
         if index is None:
             self._report_missing(name)
@@ -177,12 +188,7 @@ class SoundDeviceAdapter(AudioRecorder):
         with self._lock:
             if not self._is_recording:
                 return None
-            # stop() waits about 40 ms for the block being filled, and then never hands it over.
-            self._stream.abort()
-            if not self._stream.stopped:
-                # An unplugged microphone can refuse abort(), and close() then leaves it open for good.
-                self._stream.stop()
-            self._stream.close()
+            close_stream(self._stream)
             self._stream = None
             self._is_recording = False
             self._on_frame = None

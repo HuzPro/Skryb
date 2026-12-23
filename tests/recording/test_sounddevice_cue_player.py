@@ -42,6 +42,11 @@ class _PrimingStream:
             self.finished = True
         self.written.append(outdata[:, 0].copy())
 
+    stopped = True
+
+    def abort(self) -> None:
+        pass
+
     def close(self) -> None:
         self.closed = True
 

@@ -2,6 +2,7 @@ import ctypes
 import math
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -210,9 +211,11 @@ class TestTheLevelMeter:
     def _meter(self, monkeypatch, busy: bool, changed: bool) -> list[str]:
         happened: list[str] = []
         monkeypatch.setattr(input_devices, "microphones_changed", lambda: changed)
-        monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
-            InputStream=lambda **_kwargs: SimpleNamespace(start=lambda: happened.append("listening")),
-        ))
+        stream = Mock()
+        stream.start.side_effect = lambda: happened.append("listening")
+        monkeypatch.setitem(
+            sys.modules, "sounddevice", SimpleNamespace(InputStream=lambda **_kwargs: stream),
+        )
         microphones = Microphones(
             is_busy=lambda: busy, query=_query, refresh=lambda: happened.append("rescan"),
         )
