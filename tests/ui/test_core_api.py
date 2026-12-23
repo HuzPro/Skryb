@@ -614,7 +614,7 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
     # The rig's GPU is a gfx1200, so the native engine only needs its DLL.
     monkeypatch.setattr(engine_factory, "native_engine_dll", lambda: tmp_path / "qasr.dll")
     rig = make_rig()
-    rig.bus.publish(DownloadProgressEvent(job_id=NEMOTRON, bytes_done=512, bytes_total=2048))
+    rig.bus.publish(DownloadProgressEvent(job_id=NEMOTRON, bytes_done=512, bytes_total=2048, eta_seconds=190.0))
 
     status, models = rig.call("GET", "/api/models")
 
@@ -629,7 +629,7 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
     assert by_name[QWEN]["needs"] and by_name[NEMOTRON]["needs"] is None
     assert (by_name[NEMOTRON]["supports_streaming"], by_name[NEMOTRON]["supports_batch"]) == (True, False)
     assert by_name[NEMOTRON]["download"] == {
-        "state": "downloading", "bytes_done": 512, "bytes_total": 2048, "error": "",
+        "state": "downloading", "bytes_done": 512, "bytes_total": 2048, "minutes_left": 3, "error": "",
     }
     assert by_name[PARAKEET]["download"] is None
     assert set(by_name[PARAKEET]) == {
@@ -676,7 +676,7 @@ def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(m
 
     assert rig.call("POST", f"/api/models/{NEMOTRON}/delete")[0] == 202
     assert stream.until("download") == {
-        "name": NEMOTRON, "state": "deleted", "bytes_done": 0, "bytes_total": 0, "error": "",
+        "name": NEMOTRON, "state": "deleted", "bytes_done": 0, "bytes_total": 0, "minutes_left": None, "error": "",
     }
     stream.close()
     assert rig.manager.delete_calls == [NEMOTRON]

@@ -145,7 +145,7 @@ class EventHub:
         with self._lock:
             download = self._downloads.get(name)
             return None if download is None else {
-                key: download[key] for key in ("state", "bytes_done", "bytes_total", "error")
+                key: download[key] for key in ("state", "bytes_done", "bytes_total", "minutes_left", "error")
             }
 
     # -- bus handlers ----------------------------------------------------------
@@ -180,7 +180,7 @@ class EventHub:
         if isinstance(event, DownloadProgressEvent):
             self._record_download(
                 event.job_id, "downloading",
-                bytes_done=event.bytes_done, bytes_total=event.bytes_total,
+                bytes_done=event.bytes_done, bytes_total=event.bytes_total, seconds_left=event.eta_seconds,
                 quietly=self._too_soon(event.job_id, "downloading"),
             )
         elif isinstance(event, DownloadStateChangedEvent):
@@ -200,17 +200,22 @@ class EventHub:
         *,
         bytes_done: int | None = None,
         bytes_total: int | None = None,
+        seconds_left: float | None = None,
         error: str = "",
         quietly: bool = False,
     ) -> None:
         """Keep what the models list shows; tell the shell unless *quietly*."""
         with self._lock:
-            previous = self._downloads.get(name, {"bytes_done": 0, "bytes_total": 0})
+            previous = self._downloads.get(name, {"bytes_done": 0, "bytes_total": 0, "minutes_left": None})
+            shown = previous["minutes_left"]
             download: Json = {
                 "name": name,
                 "state": state,
                 "bytes_done": previous["bytes_done"] if bytes_done is None else bytes_done,
                 "bytes_total": previous["bytes_total"] if bytes_total is None else bytes_total,
+                "minutes_left": (
+                    None if state != "downloading" else shown if quietly else _minutes_left(seconds_left, shown)
+                ),
                 "error": error,
             }
             if state in ("queued", "downloading", "paused", "failed"):
@@ -245,6 +250,20 @@ class EventHub:
         api = self._api
         if api is not None:
             self.publish("app", api.app_info())
+
+
+def _minutes_left(seconds: float | None, shown: int | None) -> int | None:
+    """*seconds* in whole minutes, or *shown* again while that is still near enough.
+
+    No line is steady, so without this the number would jump back and forth several times a second. It may
+    fall by a minute, but only rises once the line has clearly slowed down.
+    """
+    if seconds is None:
+        return shown
+    minutes = seconds / 60
+    if shown is not None and shown - 0.75 < minutes < 1.3 * shown + 1:
+        return shown
+    return round(minutes)
 
 
 def _release_logging_failures(api: Snapshots) -> None:

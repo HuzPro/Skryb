@@ -1,4 +1,4 @@
-import type { AppInfo, EngineInfo, Model, Settings } from "./types";
+import type { AppInfo, Download, DownloadState, EngineInfo, Model, Settings } from "./types";
 
 /** The server data the event stream keeps current. */
 export interface Snapshot {
@@ -25,12 +25,9 @@ interface EngineEvent {
   model?: string;
 }
 
-interface DownloadEvent {
+export interface DownloadEvent extends Omit<Download, "state"> {
   name: string;
-  state: "queued" | "downloading" | "paused" | "completed" | "failed" | "cancelled" | "deleted";
-  bytes_done: number;
-  bytes_total: number;
-  error: string;
+  state: DownloadState | "completed" | "cancelled" | "deleted";
 }
 
 /** The core sends `{state, loading, ready, error, model}`; the flags alone are read when `state` is missing. */
@@ -60,7 +57,7 @@ function applyDownload(models: Model[], event: DownloadEvent): Model[] {
     if (event.state === "deleted") return { ...model, installed: false, download: null };
     return {
       ...model,
-      download: { state: event.state, bytes_done: event.bytes_done, bytes_total: event.bytes_total, error: event.error ?? "" },
+      download: { state: event.state, bytes_done: event.bytes_done, bytes_total: event.bytes_total, minutes_left: event.minutes_left, error: event.error ?? "" },
     };
   });
 }

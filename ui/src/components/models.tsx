@@ -4,7 +4,7 @@ import { useState, type MouseEvent } from "react";
 import { api, errorText } from "../lib/api";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
-import type { Model } from "../lib/types";
+import type { Download, Model } from "../lib/types";
 import { cn } from "../lib/utils";
 import { InlineError, ProgressBar } from "./parts";
 import { Badge } from "./ui/badge";
@@ -20,9 +20,19 @@ export function formatGigabytes(bytes: number): string {
   return `${(bytes / GB).toFixed(1)} GB`;
 }
 
-function downloadLine(done: number, total: number): string {
-  const share = total ? done / total : 0;
-  return `${Math.round(share * 100)}% (${formatGigabytes(done)} of ${formatGigabytes(total)})`;
+/** ", about 3 minutes left", to go on a sentence about a running download; nothing until the core can tell. */
+export function timeLeft({ state, minutes_left: minutes }: Download): string {
+  if (state !== "downloading" || minutes == null) return "";
+  if (minutes < 1) return ", less than a minute left";
+  const [count, unit] = minutes < 60 ? [minutes, "minute"] : [Math.round(minutes / 60), "hour"];
+  return `, about ${count} ${unit}${count === 1 ? "" : "s"} left`;
+}
+
+/** How far a running or paused download has got. */
+export function downloadLine(download: Download): string {
+  const share = download.bytes_total ? download.bytes_done / download.bytes_total : 0;
+  const got = `${Math.round(share * 100)}% (${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)})`;
+  return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 
 /** One speech model: select it when installed, or download, pause, resume, cancel or delete it. */
@@ -124,10 +134,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
       {active && download ? (
         <div className="mt-3">
           <ProgressBar value={download.bytes_total ? download.bytes_done / download.bytes_total : 0} />
-          <div className="mt-1.5 text-[12px] text-muted-foreground">
-            {download.state === "paused" ? "Paused at " : "Downloading, "}
-            {downloadLine(download.bytes_done, download.bytes_total)}
-          </div>
+          <div className="mt-1.5 text-[12px] text-muted-foreground">{downloadLine(download)}</div>
         </div>
       ) : null}
       {queued ? (

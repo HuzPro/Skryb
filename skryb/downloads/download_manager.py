@@ -15,7 +15,13 @@ from skryb.core.events import (
 from skryb.downloads.state import DownloadState, DownloadStats
 
 
-_SPEED_WINDOW_SECONDS = 3.0
+# Eight connections bring their pieces nearly together, ten seconds apart on a slow line. So the speed is taken over
+# several rounds of them, and not before a second round can have begun.
+_SPEED_WINDOW_SECONDS = 30.0
+_LEAST_SECONDS_FOR_A_SPEED = 3.0
+_SAMPLE_SECONDS = 0.5
+# More than this in one report is what an earlier try left on the disk, and says nothing about the line.
+_MOST_FROM_THE_LINE_AT_ONCE = 8 * 1024 * 1024
 
 
 class DownloadJob(Protocol):
@@ -80,7 +86,7 @@ def _current_speed(active: _ActiveJob) -> float:
         return 0.0
     t0, b0 = samples[0]
     t1, b1 = samples[-1]
-    if t1 <= t0:
+    if t1 - t0 < _LEAST_SECONDS_FOR_A_SPEED:
         return 0.0
     return (b1 - b0) / (t1 - t0)
 
@@ -160,6 +166,7 @@ class DownloadManager:
             if active is None or active.state != DownloadState.PAUSED:
                 return
             active.pause_event.clear()
+            active.speed_samples = []  # the pause would count as a slow line
             active.future = self._pool.submit(self._run_job, active)
 
     def cancel(self, job_id: str) -> None:
@@ -240,10 +247,13 @@ class DownloadManager:
 
     def _on_progress(self, active: _ActiveJob, done: int, total: int) -> None:
         with self._lock:
+            now = time.monotonic()
+            if done - active.bytes_done > _MOST_FROM_THE_LINE_AT_ONCE:
+                active.speed_samples = []
             active.bytes_done = done
             active.bytes_total = total
-            now = time.monotonic()
-            active.speed_samples.append((now, done))
+            if not active.speed_samples or now - active.speed_samples[-1][0] >= _SAMPLE_SECONDS:
+                active.speed_samples.append((now, done))
             cutoff = now - _SPEED_WINDOW_SECONDS
             active.speed_samples = [
                 s for s in active.speed_samples if s[0] >= cutoff

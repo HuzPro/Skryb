@@ -2,8 +2,10 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
@@ -12,6 +14,7 @@ from skryb.core.events import (
     DownloadProgressEvent,
     DownloadStateChangedEvent,
 )
+from skryb.downloads import download_manager
 from skryb.downloads.download_manager import DownloadManager
 from skryb.downloads.hf_repo_resolver import ResolvedFile
 from skryb.downloads.model_download_job import ModelDownloadJob
@@ -119,6 +122,103 @@ class TestDownloadManagerEnqueue:
         assert "downloading" in states
         assert "completed" in states
         manager.shutdown()
+
+
+_MODEL_BYTES = 1_260_000_000
+_PIECE_BYTES = 256 * 1024
+
+
+class _Line:
+    """A downloader on a line of ``speed`` bytes a second: eight connections, each with a piece at nearly the same time."""
+
+    def __init__(self, speed: float, kept_from_before: int = 0) -> None:
+        self.now = 1_000.0
+        self._speed = speed
+        self._kept = kept_from_before
+
+    def download(self, plan, on_progress, cancel_event, pause_event):
+        plan.target.parent.mkdir(parents=True, exist_ok=True)
+        self.now += 0.3
+        if self._kept:
+            on_progress(self._kept)
+        left = plan.expected_size - self._kept
+        round_seconds = 8 * _PIECE_BYTES / self._speed
+        while left > 0:
+            self.now += round_seconds * 0.8
+            for _ in range(8):
+                if pause_event.is_set():
+                    self._kept = plan.expected_size - left
+                    raise RuntimeError("Paused")
+                piece = min(_PIECE_BYTES, left)
+                left -= piece
+                self.now += round_seconds * 0.2 / 8
+                on_progress(piece)
+
+
+def _estimates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: _Line, speed: float) -> list[tuple[float, float | None, float]]:
+    """For each report of a whole download: seconds since it began, the time left it gave, and the true one."""
+    monkeypatch.setattr(download_manager, "time", SimpleNamespace(monotonic=lambda: line.now))
+    bus = SimpleEventBus()
+    began = line.now
+    seen: list[tuple[float, float | None, float]] = []
+    bus.subscribe(DownloadProgressEvent, lambda event: seen.append(
+        (line.now - began, event.eta_seconds, (event.bytes_total - event.bytes_done) / speed),
+    ))
+    manager = DownloadManager(event_bus=bus, max_concurrent_downloads=1)
+    files = [ResolvedFile(filename="model.safetensors", size=_MODEL_BYTES, url="u/model")]
+    handle = manager.enqueue(_make_job(tmp_path, downloader=line, files=files))
+    _wait_for(lambda: handle.state() == DownloadState.COMPLETED, timeout=30.0)
+    manager.shutdown()
+    return seen
+
+
+class TestTimeLeft:
+    @pytest.mark.parametrize("speed", [150_000, 2_000_000, 12_000_000, 90_000_000])
+    def test_it_is_near_the_truth_on_slow_and_fast_lines_from_the_first_time_it_is_given(self, tmp_path, monkeypatch, speed):
+        seen = _estimates(tmp_path, monkeypatch, _Line(speed), speed)
+
+        two_rounds = 2 * 8 * _PIECE_BYTES / speed
+        assert max(at for at, left, _true in seen if left is None) < 4 + two_rounds
+        assert all(left == pytest.approx(true, rel=0.35) for _at, left, true in seen if left is not None and true > 5)
+
+    def test_what_an_earlier_try_left_on_the_disk_does_not_count_as_speed(self, tmp_path, monkeypatch):
+        seen = _estimates(tmp_path, monkeypatch, _Line(2_000_000, kept_from_before=900_000_000), 2_000_000)
+
+        first = next((left, true) for _at, left, true in seen if left is not None)
+        assert first[0] == pytest.approx(first[1], rel=0.35)
+
+    def test_a_pause_does_not_count_as_a_slow_line(self, tmp_path, monkeypatch):
+        line = _Line(12_000_000)
+        monkeypatch.setattr(download_manager, "time", SimpleNamespace(monotonic=lambda: line.now))
+        bus = SimpleEventBus()
+        manager = DownloadManager(event_bus=bus, max_concurrent_downloads=1)
+        seen: list[tuple[float | None, float]] = []
+
+        def pause_halfway(event: DownloadProgressEvent) -> None:
+            if event.bytes_done > _MODEL_BYTES / 2:
+                manager.pause(event.job_id)
+
+        bus.subscribe(DownloadProgressEvent, pause_halfway)
+        files = [ResolvedFile(filename="model.safetensors", size=_MODEL_BYTES, url="u/model")]
+        handle = manager.enqueue(_make_job(tmp_path, downloader=line, files=files))
+        _wait_for(lambda: handle.state() == DownloadState.PAUSED, timeout=30.0)
+        bus.unsubscribe(DownloadProgressEvent, pause_halfway)
+        bus.subscribe(DownloadProgressEvent, lambda event: seen.append(
+            (event.eta_seconds, (event.bytes_total - event.bytes_done) / 12_000_000),
+        ))
+
+        line.now += 20
+        handle.resume()
+        _wait_for(lambda: handle.state() == DownloadState.COMPLETED, timeout=30.0)
+        manager.shutdown()
+
+        given = [(left, true) for left, true in seen if left is not None and true > 5]
+        assert given and all(left == pytest.approx(true, rel=0.35) for left, true in given)
+
+    def test_nothing_is_given_in_the_first_seconds_while_the_line_gets_up_to_speed(self, tmp_path, monkeypatch):
+        seen = _estimates(tmp_path, monkeypatch, _Line(12_000_000), 12_000_000)
+
+        assert all(left is None for at, left, _true in seen if at < 3)
 
 
 class TestDownloadManagerFailure:

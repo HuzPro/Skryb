@@ -42,6 +42,11 @@ describe("Show English in the shell", () => {
     expect(englishStatusLine(status({ installed: false, download: { state: "failed", bytes_done: 0, bytes_total: 1, error: "offline" } }), true)).toBe(
       "Jais-3 3.7B didn't download. offline",
     );
+    const running = { state: "downloading", bytes_done: 800_000_000, bytes_total: 3_400_000_000, error: "" } as const;
+    expect(englishStatusLine(status({ installed: false, download: running }), true)).toBe("Downloading Jais-3 3.7B, 0.8 GB of 3.4 GB.");
+    expect(englishStatusLine(status({ installed: false, download: { ...running, minutes_left: 6 } }), true)).toBe(
+      "Downloading Jais-3 3.7B, 0.8 GB of 3.4 GB, about 6 minutes left.",
+    );
     expect(englishStatusLine(status(), true)).toBe("Jais-3 3.7B is ready, and loads when there's Arabic to translate.");
     expect(englishStatusLine(status({ device: "GPU", device_name: "AMD Radeon RX 9060 XT" }), true)).toBe("Jais-3 3.7B runs on AMD Radeon RX 9060 XT.");
     expect(englishStatusLine(status({ device: "CPU" }), true)).toBe("Jais-3 3.7B runs on your processor.");

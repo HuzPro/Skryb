@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, errorText } from "../lib/api";
+import type { DownloadEvent } from "../lib/events";
 import { useServerEvent } from "../lib/sse";
 import type { DownloadState, EnglishLine, TranslationStatus } from "../lib/types";
 import { cn, partName } from "../lib/utils";
-import { formatGigabytes } from "./models";
+import { formatGigabytes, timeLeft } from "./models";
 import { InlineError, ProgressBar } from "./parts";
 import { Button } from "./ui/button";
 
@@ -35,14 +36,14 @@ export function Interlinear({ line, className }: { line: EnglishLine; className?
 export function useTranslationStatus(): TranslationStatus | undefined {
   const client = useQueryClient();
   useServerEvent((name, data) => {
-    const download = data as { name?: string; state: string; bytes_done: number; bytes_total: number; error: string };
+    const download = data as DownloadEvent;
     if (name !== "download" || download.name !== "translation") return;
     if (!IN_FLIGHT.has(download.state)) {
       void client.invalidateQueries({ queryKey: ["translation"] });
       return;
     }
     client.setQueryData<TranslationStatus>(["translation"], (status) =>
-      status ? { ...status, download: { state: download.state as DownloadState, bytes_done: download.bytes_done, bytes_total: download.bytes_total, error: download.error } } : status,
+      status ? { ...status, download: { ...download, state: download.state as DownloadState } } : status,
     );
   });
   return useQuery({ queryKey: ["translation"], queryFn: () => api.get<TranslationStatus>("/api/translation") }).data;
@@ -53,7 +54,7 @@ export function englishStatusLine(status: TranslationStatus, on: boolean): strin
   if (status.error) return `${status.label} didn't start. ${status.error}`;
   if (download?.state === "failed") return `${status.label} didn't download. ${download.error}`;
   if (download && IN_FLIGHT.has(download.state)) {
-    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}, ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}.`;
+    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}, ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}${timeLeft(download)}.`;
   }
   if (!status.installed) return on ? `This needs ${status.label}, which is a ${status.display_size} download.` : `Turning this on downloads ${status.label}, ${status.display_size}.`;
   if (!status.device) return `${status.label} is ready, and loads when there's Arabic to translate.`;

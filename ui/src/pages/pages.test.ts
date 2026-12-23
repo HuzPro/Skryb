@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
+import { downloadLine } from "../components/models";
 import { busiestHour, movedOnHeatmap, type WeekHour } from "../components/parts";
-import type { HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
+import type { Download, HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
 import { formatSaved, partName, rolled } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
 import { microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
-import { checkVerdict, microphoneName, stepOf, stepStates, trialVerdict } from "./setup";
+import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys } from "./shortcuts";
 import { byTier, fitLanguageToModel, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
@@ -202,6 +203,30 @@ describe("the model lineup", () => {
     const sorted = byTier([model("live"), model("qwen", "Large"), model("phonon", "Small"), model("other"), model("parakeet", "Medium")]);
     expect(sorted.map((m) => m.name)).toEqual(["phonon", "parakeet", "qwen", "live", "other"]);
     expect(byTier([])).toEqual([]);
+  });
+});
+
+describe("a model that's downloading", () => {
+  const download = (extra: Partial<Download> = {}): Download => ({ state: "downloading", bytes_done: 1_836_000_000, bytes_total: 4_080_000_000, error: "", ...extra });
+
+  it("says how far it has got, and about how long is left once the core can tell", () => {
+    expect(downloadLine(download())).toBe("Downloading, 45% (1.8 GB of 4.1 GB)");
+    expect(downloadLine(download({ minutes_left: null }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB)");
+    expect(downloadLine(download({ minutes_left: 3 }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB), about 3 minutes left");
+    expect(downloadLine(download({ bytes_done: 0, bytes_total: 0 }))).toBe("Downloading, 0% (0.0 GB of 0.0 GB)");
+  });
+
+  it("counts in minutes, then in hours", () => {
+    const left = (minutes_left: number) => downloadLine(download({ minutes_left })).split("), ")[1];
+
+    expect([0, 1, 2, 59, 60, 89, 90, 1500].map(left)).toEqual([
+      "less than a minute left", "about 1 minute left", "about 2 minutes left", "about 59 minutes left",
+      "about 1 hour left", "about 1 hour left", "about 2 hours left", "about 25 hours left",
+    ]);
+  });
+
+  it("gives no time for one that is paused", () => {
+    expect(downloadLine(download({ state: "paused", minutes_left: 3 }))).toBe("Paused at 45% (1.8 GB of 4.1 GB)");
   });
 });
 
@@ -607,6 +632,47 @@ describe("first-run setup", () => {
     const verdict = trialVerdict(take({ text: null, transcribe_seconds: null }));
     expect(verdict.headline).toBe("Your microphone works.");
     expect(verdict.detail).toBe("Download a model on step 2, then come back to see it write.");
+  });
+
+  describe("while there is no model yet", () => {
+    const model = (label: string, state?: Download["state"], minutes_left?: number) =>
+      ({ name: label, label, installed: false, download: state ? { state, bytes_done: 1, bytes_total: 9, minutes_left, error: "" } : null }) as Model;
+    const nothing = [model("Phonon 2.5 English"), model("Parakeet Ultra")];
+
+    it("asks for a download when nothing is downloading, and says where unless the step is the one", () => {
+      expect(missingModelNote(nothing, " on step 2")).toBe("Download a model on step 2 to finish setup.");
+      expect(missingModelNote(nothing, "")).toBe("Download a model to finish setup.");
+      expect(missingModelNote([], " on step 2")).toBe("Download a model on step 2 to finish setup.");
+    });
+
+    it("says what is downloading and how long is left, on every step", () => {
+      for (const where of ["", " on step 2"] as const) {
+        expect(missingModelNote([...nothing, model("Qwen3-ASR 1.7B", "downloading", 3)], where)).toBe(
+          "Qwen3-ASR 1.7B is downloading, about 3 minutes left. You can finish setup when it's done.",
+        );
+        expect(missingModelNote([model("Qwen3-ASR 1.7B", "downloading")], where)).toBe("Qwen3-ASR 1.7B is downloading. You can finish setup when it's done.");
+      }
+    });
+
+    it("names the one that is downloading, not the one waiting for it or one that stopped", () => {
+      const models = [model("Phonon 2.5 English", "failed"), model("Qwen3-ASR 1.7B", "queued"), model("Parakeet Ultra", "downloading", 0)];
+
+      expect(comingModel(models)?.label).toBe("Parakeet Ultra");
+      expect(missingModelNote(models, "")).toBe("Parakeet Ultra is downloading, less than a minute left. You can finish setup when it's done.");
+      expect(missingModelNote(models.slice(0, 2), "")).toBe("Qwen3-ASR 1.7B is waiting to download. You can finish setup when it's done.");
+    });
+
+    it("says when a download is paused or has stopped, and what to do about it", () => {
+      expect(missingModelNote([model("Parakeet Ultra", "paused")], " on step 2")).toBe("The download is paused. Resume it on step 2 to finish setup.");
+      expect(missingModelNote([model("Parakeet Ultra", "failed")], " on step 2")).toBe("The download stopped. Try again on step 2 to finish setup.");
+      expect(missingModelNote([model("Parakeet Ultra", "failed")], "")).toBe("The download stopped. Try again to finish setup.");
+    });
+
+    it("tells a good microphone test to wait for the model instead of asking for a download", () => {
+      const verdict = trialVerdict(take({ text: null, transcribe_seconds: null }), "Parakeet Ultra");
+
+      expect(verdict.detail).toBe("Parakeet Ultra is still downloading. Try again when it's done, and you'll see it write.");
+    });
   });
 
   it("marks each step on the rail done, in the way, or still to do", () => {

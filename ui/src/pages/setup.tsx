@@ -3,7 +3,7 @@ import { Check, CircleX, LoaderCircle, Minus, RefreshCw, TriangleAlert, type Luc
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Mark } from "../components/mark";
-import { ModelCard, useModels } from "../components/models";
+import { ModelCard, timeLeft, useModels } from "../components/models";
 import { Card, Detail, InlineError, KeyCaps, PAGE_EDGE, PageTitle, Row, Rows, Section, StatusDot, TEXT_INSET, type Tone } from "../components/parts";
 import { SIDEBAR } from "../components/shell";
 import { Button } from "../components/ui/button";
@@ -13,7 +13,7 @@ import { onBeforeClose, runBeforeClose, windowControls } from "../lib/platform";
 import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
 import { USAGE_DATA_PROMISE } from "../lib/telemetry";
-import type { CheckStatus, Microphone, Model, SystemCheck, TrialResult } from "../lib/types";
+import type { CheckStatus, DownloadState, Microphone, Model, SystemCheck, TrialResult } from "../lib/types";
 import { cn } from "../lib/utils";
 import { MicrophonePicker, OpenWindowsSettings, useMicrophones } from "./microphone";
 import { setBindingKeys, ShortcutField, useCapture } from "./shortcuts";
@@ -53,8 +53,26 @@ export function checkVerdict(checks: SystemCheck[]): { tone: Tone; headline: str
 
 const seconds = (value: number) => `${value.toFixed(1)} seconds`;
 
-/** What a try-it dictation showed, in plain words with its numbers, and what to do next. */
-export function trialVerdict(result: TrialResult): { tone: Tone; headline: string; detail: string } {
+/** The model on its way, while one downloads or waits to. */
+export function comingModel(models: Model[]): Model | undefined {
+  return models.find((model) => model.download?.state === "downloading") ?? models.find((model) => model.download?.state === "queued");
+}
+
+/** What setup says at the foot of a step while there is no model to finish with; `where` is empty on the model's own step. */
+export function missingModelNote(models: Model[], where: "" | " on step 2"): string {
+  const coming = comingModel(models);
+  if (coming) {
+    const news = coming.download?.state === "queued" ? "waiting to download" : `downloading${timeLeft(coming.download!)}`;
+    return `${coming.label} is ${news}. You can finish setup when it's done.`;
+  }
+  const stopped = (state: DownloadState) => models.some((model) => model.download?.state === state);
+  if (stopped("paused")) return `The download is paused. Resume it${where} to finish setup.`;
+  if (stopped("failed")) return `The download stopped. Try again${where} to finish setup.`;
+  return `Download a model${where} to finish setup.`;
+}
+
+/** What a try-it dictation showed, in plain words with its numbers, and what to do next; `coming` is a model still downloading. */
+export function trialVerdict(result: TrialResult, coming?: string): { tone: Tone; headline: string; detail: string } {
   const spoken = `${seconds(result.audio_seconds)} of talking`;
   if (result.problem === "silent") {
     return {
@@ -77,7 +95,7 @@ export function trialVerdict(result: TrialResult): { tone: Tone; headline: strin
     return {
       tone: "success",
       headline: "Your microphone works.",
-      detail: "Download a model on step 2, then come back to see it write.",
+      detail: coming ? `${coming} is still downloading. Try again when it's done, and you'll see it write.` : "Download a model on step 2, then come back to see it write.",
     };
   }
   return { tone: "success", headline: `It works. ${spoken} took ${seconds(result.transcribe_seconds)} to write.`, detail: "When you dictate, the text goes wherever your cursor is." };
@@ -270,7 +288,7 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
 }
 
 /** Say a sentence into the box: the core listens on `device`, then says what `model` wrote and how long it took. No model yet: the microphone alone is checked. */
-function TryCard({ device, model, onSmallerModel, onTake }: { device: string; model: string; onSmallerModel: () => void; onTake: () => void }) {
+function TryCard({ device, model, coming, onSmallerModel, onTake }: { device: string; model: string; coming: string | undefined; onSmallerModel: () => void; onTake: () => void }) {
   const client = useQueryClient();
   const result = useTried();
   const [state, setState] = useState<"idle" | "listening" | "working">("idle");
@@ -331,7 +349,7 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
     };
   }, []);
 
-  const verdict = result ? trialVerdict(result) : null;
+  const verdict = result ? trialVerdict(result, coming) : null;
   return (
     <Card className="px-4 py-3.5">
       <div
@@ -400,6 +418,7 @@ export function SetupPage() {
   const page = useRef<HTMLDivElement>(null);
   const draft = settings?.draft;
   const firstInstalled = models.find((model) => model.installed);
+  const coming = comingModel(models);
   const current = stepOf(search);
   const at = STEPS.findIndex((step) => step.id === current);
   const step = STEPS[at]!;
@@ -473,7 +492,7 @@ export function SetupPage() {
           </Section>
         </div>
         <Section title="Say a sentence">
-          <TryCard device={draft.input_device} model={chosen?.installed ? chosen.name : ""} onSmallerModel={() => go("model")} onTake={() => setTakes((count) => count + 1)} />
+          <TryCard device={draft.input_device} model={chosen?.installed ? chosen.name : ""} coming={coming?.label} onSmallerModel={() => go("model")} onTake={() => setTakes((count) => count + 1)} />
         </Section>
       </div>
     ),
@@ -489,7 +508,9 @@ export function SetupPage() {
         <Section title="Your choices">
           <Card className="px-4 py-3.5">
             <dl className={cn(FACTS, "items-center")}>
-              <Detail term="Model">{chosen?.installed ? `${chosen.label} (${chosen.display_size})` : "None downloaded yet"}</Detail>
+              <Detail term="Model">
+                {chosen?.installed ? `${chosen.label} (${chosen.display_size})` : coming ? `${coming.label} (${coming.display_size}), still downloading` : "None downloaded yet"}
+              </Detail>
               <Detail term="Microphone">{microphoneName(microphones, draft.input_device)}</Detail>
               <Detail term="Shortcut">
                 <KeyCaps combo={dictate?.keys ?? ""} />
@@ -521,7 +542,7 @@ export function SetupPage() {
         {error || saveError ? (
           <span className="mr-auto text-[12.5px] text-destructive">{error || saveError}</span>
         ) : !chosen?.installed && at > 0 ? (
-          <span className="mr-auto text-[12.5px] text-muted-foreground">{current === "model" ? "Download a model to finish setup." : "Download a model on step 2 to finish setup."}</span>
+          <span className="mr-auto text-[12.5px] text-muted-foreground tabular-nums">{missingModelNote(models, current === "model" ? "" : " on step 2")}</span>
         ) : null}
         {at > 0 ? (
           <Button variant="outline" onClick={() => go(STEPS[at - 1]!.id)}>

@@ -1,8 +1,10 @@
 """The shell's one event stream: the app's events, in order, to every window."""
 
+import math
 import threading
 
 from tests.ui.rig import NEMOTRON, QWEN, Rig
+from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DownloadCompletedEvent,
     DownloadFailedEvent,
@@ -15,6 +17,7 @@ from skryb.core.events import (
     TranscriptionCompletedEvent,
 )
 from skryb.core.state_machine import AppState
+from skryb.ui.event_hub import EventHub
 
 
 def _names_until(stream, last: str) -> list[str]:
@@ -74,9 +77,64 @@ def test_a_download_is_followed_from_progress_to_its_end(rig: Rig) -> None:
         (QWEN, "queued"), (QWEN, "downloading"), (QWEN, "paused"), (QWEN, "failed"), (NEMOTRON, "completed"),
     ]
     assert states[3] == {
-        "name": QWEN, "state": "failed", "bytes_done": 10, "bytes_total": 100,
+        "name": QWEN, "state": "failed", "bytes_done": 10, "bytes_total": 100, "minutes_left": None,
         "error": "HTTP 503 from huggingface.co",
     }
+
+
+def _progress(seconds_left: float | None) -> DownloadProgressEvent:
+    return DownloadProgressEvent(job_id=QWEN, bytes_done=1_000, bytes_total=4_080_000_000, eta_seconds=seconds_left)
+
+
+def test_the_minutes_left_only_count_down_however_unsteady_the_line_is() -> None:
+    now = 0.0
+    bus = SimpleEventBus()
+    hub = EventHub(bus, clock=lambda: now)
+    shown: list[int] = []
+
+    while now < 25 * 60:
+        now += 0.11
+        true_seconds = 25 * 60 - now
+        bus.publish(_progress(max(true_seconds, 0.0) * (1 + 0.06 * math.sin(now / 3) + 0.04 * math.sin(now * 5))))
+        minutes = hub.download_of(QWEN)["minutes_left"]
+        assert abs(minutes - true_seconds / 60) <= max(1.0, 0.3 * true_seconds / 60)
+        if not shown or shown[-1] != minutes:
+            shown.append(minutes)
+
+    assert shown == sorted(shown, reverse=True)
+    assert shown[0] in (25, 26) and shown[-1] == 0
+
+
+def test_the_minutes_left_rise_again_when_the_line_slows_down_for_good() -> None:
+    now = 0.0
+    bus = SimpleEventBus()
+    hub = EventHub(bus, clock=lambda: now)
+    shown: list[int] = []
+
+    for minutes in (4.0, 4.4, 5.9, 6.4, 12.0, 11.8):
+        now += 1.0
+        bus.publish(_progress(minutes * 60))
+        shown.append(hub.download_of(QWEN)["minutes_left"])
+
+    assert shown == [4, 4, 4, 6, 12, 12]
+
+
+def test_the_minutes_left_go_with_a_pause_and_start_afresh_after_it() -> None:
+    now = 0.0
+    bus = SimpleEventBus()
+    hub = EventHub(bus, clock=lambda: now)
+    seen: list[int | None] = []
+
+    for event in (
+        _progress(None), _progress(240.0), _progress(None),
+        DownloadStateChangedEvent(job_id=QWEN, state="paused"), DownloadStateChangedEvent(job_id=QWEN, state="queued"),
+        DownloadStateChangedEvent(job_id=QWEN, state="downloading"), _progress(None), _progress(200.0),
+    ):
+        now += 1.0
+        bus.publish(event)
+        seen.append(hub.download_of(QWEN)["minutes_left"])
+
+    assert seen == [None, 4, 4, None, None, None, None, 3]
 
 
 def test_thousands_of_progress_reports_reach_the_shell_as_a_few_updates(rig: Rig) -> None:

@@ -804,6 +804,8 @@ class Core:
                 continue
             step = model["size"] * TICK_SECONDS / DOWNLOAD_SECONDS
             download["bytes_done"] = min(download["bytes_total"], download["bytes_done"] + int(step))
+            # As on a line that takes three and a half minutes.
+            download["minutes_left"] = round(3.5 * (1 - download["bytes_done"] / download["bytes_total"]))
             if download["bytes_done"] >= download["bytes_total"]:
                 model["installed"], model["download"] = True, None
                 self.emit("download", {"name": model["name"], "state": "completed", "bytes_done": download["bytes_total"],

@@ -31,9 +31,9 @@ const models = [model("parakeet-tdt-0.6b-v3", true), model("qwen3-asr-1.7b"), mo
 describe("server events", () => {
   it("moves the progress of the downloading model and leaves the others alone", () => {
     const { snapshot, refetch } = reduceEvent({ models }, "download", {
-      name: "qwen3-asr-1.7b", state: "downloading", bytes_done: 500, bytes_total: 1630, error: "",
+      name: "qwen3-asr-1.7b", state: "downloading", bytes_done: 500, bytes_total: 1630, minutes_left: 3, error: "",
     });
-    expect(snapshot.models?.[1]?.download).toEqual({ state: "downloading", bytes_done: 500, bytes_total: 1630, error: "" });
+    expect(snapshot.models?.[1]?.download).toEqual({ state: "downloading", bytes_done: 500, bytes_total: 1630, minutes_left: 3, error: "" });
     expect(snapshot.models?.[0]).toBe(models[0]);
     expect(snapshot.models?.[2]).toBe(models[2]);
     expect(refetch).toEqual([]);

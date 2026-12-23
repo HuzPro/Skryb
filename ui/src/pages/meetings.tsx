@@ -7,7 +7,7 @@ import { EnglishStatus } from "../components/english";
 import { BriefEditorCard, LiveCoachCard, SavedCoachCard } from "../components/meeting-coach";
 import { NotesCard } from "../components/meeting-notes";
 import { MeetingSearchResults, useMeetingSearch } from "../components/meeting-search";
-import { formatGigabytes } from "../components/models";
+import { downloadLine } from "../components/models";
 import { Bars, Card, ContextMenu, Detail, InlineError, PAGE_EDGE, PAGE_TITLE, PageBody, PageTitle, ProgressBar, Row, Rows, Section, Stat, TEXT_INSET, type Bar } from "../components/parts";
 import { TranscriptTools } from "../components/transcript-tools";
 import { Badge } from "../components/ui/badge";
@@ -636,8 +636,7 @@ function modelLine(model: MeetingModel): string {
   if (!download) return "Not downloaded yet";
   if (download.state === "queued") return "Waiting for the other download to finish";
   if (download.state === "failed") return `The download stopped. ${download.error}`;
-  const share = download.bytes_total ? download.bytes_done / download.bytes_total : 0;
-  return `${download.state === "paused" ? "Paused at" : "Downloading,"} ${Math.round(share * 100)}% (${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)})`;
+  return downloadLine(download);
 }
 
 export function MeetingModels({ overview, compact = false }: { overview: MeetingOverview; compact?: boolean }) {

@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { withEntry } from "./english";
+import type { DownloadEvent } from "./events";
 import { applyMeetingEvent } from "./meetings";
 import { useServerEvent } from "./sse";
 import type { DownloadState, LiveMeeting, MeetingEvent, MeetingOverview, MeetingTranscript } from "./types";
@@ -12,7 +13,7 @@ export function useMeetingEvents(): void {
   const client = useQueryClient();
   useServerEvent((name, data) => {
     if (name === "download") {
-      const download = data as { name: string; state: string; bytes_done: number; bytes_total: number; error: string };
+      const download = data as DownloadEvent;
       const overview = client.getQueryData<MeetingOverview>(["meetings"]);
       if (!overview?.models.some((model) => model.name === download.name)) return;
       if (!IN_FLIGHT.has(download.state)) {

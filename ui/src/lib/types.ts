@@ -108,6 +108,15 @@ export interface ChangeSet {
 
 export type DownloadState = "queued" | "downloading" | "paused" | "failed";
 
+export interface Download {
+  state: DownloadState;
+  bytes_done: number;
+  bytes_total: number;
+  /** Whole minutes still to go, 0 for less than one; missing until the core can tell. */
+  minutes_left?: number | null;
+  error: string;
+}
+
 export interface Model {
   name: string;
   /** The name people read. */
@@ -126,7 +135,7 @@ export interface Model {
   recommended?: boolean;
   /** First-run setup only: why this PC cannot use the model, and what to do about it. */
   blocked?: { reason: string; fix: string } | null;
-  download: null | { state: DownloadState; bytes_done: number; bytes_total: number; error: string };
+  download: Download | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "blocker" | "absent" | "pending";
@@ -369,7 +378,7 @@ export interface TranslationStatus {
   device_name: string | null;
   /** Why the model could not start. */
   error: string | null;
-  download: null | { state: DownloadState; bytes_done: number; bytes_total: number; error: string };
+  download: Download | null;
 }
 
 export interface MeetingTranscript {
@@ -420,7 +429,7 @@ export interface MeetingModel {
   display_size: string;
   description: string;
   installed: boolean;
-  download: null | { state: DownloadState; bytes_done: number; bytes_total: number; error: string };
+  download: Download | null;
 }
 
 export interface MeetingOverview {
