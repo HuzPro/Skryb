@@ -5,7 +5,7 @@ import { Button } from "../components/ui/button";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
-import { clashOf, endsOnKey, validateBindings } from "../lib/keys";
+import { clashOf, endsOnKey, validateBindings, type BindingProblem } from "../lib/keys";
 import { onBeforeClose } from "../lib/platform";
 import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
@@ -35,6 +35,14 @@ export function setOptionalKeys(bindings: Binding[], action: BindingAction, keys
   if (!keys) return bindings.filter((binding) => binding.action !== action);
   if (index >= 0) return setBindingKeys(bindings, index, keys);
   return [...bindings, { keys, mode: "press", action }];
+}
+
+/** What is wrong with the shortcuts, and with which of them. Nothing while one is recorded: its keys are still going down. */
+export function shortcutProblem(bindings: Binding[], recording: boolean): BindingProblem | null {
+  if (recording) return null;
+  const filled = bindings.map((binding, index) => ({ binding, index })).filter(({ binding }) => binding.keys.trim());
+  const problem = validateBindings(filled.map(({ binding }) => binding));
+  return problem && { ...problem, index: filled[problem.index]?.index ?? -1 };
 }
 
 interface Capture {
@@ -159,12 +167,10 @@ export function ShortcutsPage() {
   const bindings = draft.hotkey_bindings;
   const editBindings = (update: (bindings: Binding[]) => Binding[]) =>
     editSettings((current: Settings) => ({ ...current, hotkey_bindings: update(current.hotkey_bindings) }));
-  const filled = bindings.map((binding, index) => ({ binding, index })).filter(({ binding }) => binding.keys.trim());
-  const problem = validateBindings(filled.map(({ binding }) => binding));
-  const problemAt = problem && problem.index >= 0 ? (filled[problem.index]?.index ?? -1) : -1;
+  const problem = shortcutProblem(bindings, capture.recordingRow !== null);
   const dictation = bindings.map((binding, index) => ({ binding, index })).filter(({ binding }) => binding.action === "dictate");
   const errorFor = (row: string, index: number) =>
-    (capture.error?.row === row ? capture.error.message : "") || (index === problemAt && problem ? problem.message : "");
+    (capture.error?.row === row ? capture.error.message : "") || (index >= 0 && problem?.index === index ? problem.message : "");
 
   const addDictation = () => {
     const index = bindings.length;
