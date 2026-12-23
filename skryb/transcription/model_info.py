@@ -212,6 +212,7 @@ NEMOTRON_STREAMING_MODELS: dict[str, ModelInfo] = {
         size_mb=2470,
         description="Writes while you talk. English only.",
         repo_id="nvidia/nemotron-speech-streaming-en-0.6b",
+        weights="nemotron-speech-streaming-en-0.6b.nemo",
         compatible_engines=("nemotron_streaming",),
         engine_priorities=_NEMOTRON_STREAMING_ENGINE_PRIORITIES,
         needs_pytorch=True,

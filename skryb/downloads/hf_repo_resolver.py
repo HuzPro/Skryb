@@ -25,8 +25,6 @@ _IGNORE_PATTERNS = (
     # image; the app reads the .bps.tar.zst.
     "*.fsq",
     "*.jpg",
-    # Nemotron Streaming's weights once more (2.5 GB); the app reads the .nemo.
-    "nvidia/nemotron-speech-streaming-en-0.6b/model.safetensors",
     # Whisper Hindi2Hinglish Apex's sample clips.
     "*.wav",
     "*.mp3",
@@ -116,7 +114,7 @@ class HfRepoResolver:
             size = sibling.size
             if size is None:
                 continue
-            if self._is_ignored(repo_id, filename, weights):
+            if self._is_ignored(filename, weights):
                 continue
             files.append(
                 ResolvedFile(
@@ -143,10 +141,7 @@ class HfRepoResolver:
         )
 
     @staticmethod
-    def _is_ignored(repo_id: str, filename: str, weights: str) -> bool:
+    def _is_ignored(filename: str, weights: str) -> bool:
         if weights:
             return filename != weights and not filename.endswith(".json")
-        return any(
-            fnmatch.fnmatch(name, pattern)
-            for name in (filename, f"{repo_id}/{filename}") for pattern in _IGNORE_PATTERNS
-        )
+        return any(fnmatch.fnmatch(filename, pattern) for pattern in _IGNORE_PATTERNS)

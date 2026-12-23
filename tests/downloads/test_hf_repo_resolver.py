@@ -7,6 +7,7 @@ from skryb.downloads.hf_repo_resolver import (
     ResolvedFile,
     RevisionMismatchError,
 )
+from skryb.transcription.model_info import get_model_info
 
 
 _PINNED_SHA = "de0369c8a68025b7f6e86387b6eb5a3b369787c8"
@@ -199,7 +200,8 @@ class TestHfRepoResolverIgnorePatterns:
             ],
         )
 
-        files = HfRepoResolver(api=api).resolve("nvidia/nemotron-speech-streaming-en-0.6b").files
+        info = get_model_info("nemotron-speech-streaming-en-0.6b")
+        files = HfRepoResolver(api=api).resolve(info.repo_id, info.revision, info.weights).files
 
         assert [f.filename for f in files] == [
             "config.json", "nemotron-speech-streaming-en-0.6b.nemo", "tokenizer.json",
