@@ -1,3 +1,4 @@
+import importlib.metadata
 from pathlib import Path
 
 from tests.fakes.config import FakeConfig
@@ -154,3 +155,50 @@ def test_the_npu_is_read_fresh_each_time_and_never_saved_in_the_config(tmp_path:
 
     assert later.detect().npu is None
     assert "FD3E" not in (tmp_path / "config.json").read_text(encoding="utf-8")
+
+
+_NO_CARD = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None)
+
+
+def _remembering_no_card(pytorch: str | None) -> FakeConfig:
+    return FakeConfig({
+        "hardware.probe.kind": "cpu",
+        "hardware.probe.device_name": "CPU",
+        "hardware.probe.gfx_arch": None,
+        "hardware.probe.fingerprint": _NVIDIA_DESKTOP,
+        "hardware.probe.pytorch": pytorch,
+    })
+
+
+def test_the_graphics_driver_is_believed_over_a_remembered_no_card_and_over_pytorch() -> None:
+    config = _remembering_no_card(importlib.metadata.version("torch"))
+    probe = FakeHardwareDetector(_NO_CARD, probed=False)
+    detector = CachedHardwareDetector(probe, config, lambda: _NVIDIA_DESKTOP, _no_npu, lambda: _RTX_4090)
+
+    assert detector.peek() == _RTX_4090
+    assert detector.detect() == _RTX_4090
+    assert probe.detect_calls == 0
+    assert (config.get("hardware.probe.kind"), config.get("hardware.probe.gfx_arch")) == ("nvidia_cuda", "sm_89")
+
+
+def test_a_remembered_no_card_is_asked_again_once_pytorch_has_changed() -> None:
+    for remembered_with in (None, "2.15.0"):  # None: remembered by a Skryb from before this was noted
+        config = _remembering_no_card(remembered_with)
+        probe = FakeHardwareDetector(_RTX_4090, probed=False)
+        detector = CachedHardwareDetector(probe, config, lambda: _NVIDIA_DESKTOP, _no_npu)
+
+        assert detector.peek() is None
+        assert detector.detect() == _RTX_4090
+        assert probe.detect_calls == 1
+        assert config.get("hardware.probe.pytorch") == importlib.metadata.version("torch")
+
+
+def test_a_remembered_no_card_still_saves_the_probe_while_pytorch_is_the_same() -> None:
+    config = _remembering_no_card(importlib.metadata.version("torch"))
+    probe = FakeHardwareDetector(_RTX_4090, probed=False)
+    detector = CachedHardwareDetector(probe, config, lambda: _NVIDIA_DESKTOP, _no_npu)
+
+    assert detector.peek() == _NO_CARD
+    assert detector.detect() == _NO_CARD
+    assert probe.detect_calls == 0
+    assert config.save_count == 0

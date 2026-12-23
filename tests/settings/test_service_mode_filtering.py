@@ -146,6 +146,10 @@ class TestServiceModeFiltering:
 class TestStreamingHardwareGate:
     """Streaming is GPU-only, so the service reports whether the box can run it."""
 
+    @pytest.fixture(autouse=True)
+    def _pytorch_built_for_the_card(self, monkeypatch):
+        monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: True)
+
     def test_should_support_streaming_on_an_nvidia_gpu(self):
         service, *_ = _build_service(hardware=_gpu("nvidia_cuda"))
 
@@ -155,6 +159,12 @@ class TestStreamingHardwareGate:
         service, *_ = _build_service(hardware=_gpu("amd_rocm"))
 
         assert service.supports_streaming_hardware() is True
+
+    def test_should_not_support_streaming_on_a_card_with_a_processor_only_pytorch(self, monkeypatch):
+        monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: False)
+        service, *_ = _build_service(hardware=_gpu("nvidia_cuda"))
+
+        assert service.supports_streaming_hardware() is False
 
     def test_should_not_support_streaming_on_a_cpu_only_box(self):
         service, *_ = _build_service(hardware=_gpu("cpu"))
@@ -168,7 +178,7 @@ class TestStreamingHardwareGate:
 
 
 class TestQwen3RunsOnEveryComputer:
-    """The native engine's kernels are compiled for gfx1200 and live in qasr.dll; other GPUs run Qwen3-ASR on
+    """The native engine's kernels are compiled for the RX 9060 and 9070 and live in qasr.dll; other GPUs run Qwen3-ASR on
     its transformers engine, and a computer without a GPU on OpenVINO first."""
 
     @staticmethod
@@ -188,11 +198,11 @@ class TestQwen3RunsOnEveryComputer:
         assert "qwen3-asr-1.7b" in {view.name for view in service.list_models()}
         return [candidate.engine_id for candidate in service.engine_candidates_for("qwen3-asr-1.7b")]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "GFX1200", "gfx1200:sramecc-:xnack-", " gfx1200 "])
-    def test_the_rx_9060_xt_runs_it_on_the_native_engine_first(self, monkeypatch, tmp_path, gfx_arch):
+    @pytest.mark.parametrize("gfx_arch", ["gfx1200", "GFX1200", "gfx1200:sramecc-:xnack-", " gfx1200 ", "gfx1201"])
+    def test_the_rx_9060_and_9070_run_it_on_the_native_engine_first(self, monkeypatch, tmp_path, gfx_arch):
         assert self._engines(monkeypatch, tmp_path, gfx_arch) == ["native_qwen3_asr", "qwen3_asr"]
 
-    @pytest.mark.parametrize("gfx_arch", ["gfx1201", "gfx1100", "gfx1101", "gfx90a", "", None, "gfx12000"])
+    @pytest.mark.parametrize("gfx_arch", ["gfx1100", "gfx1101", "gfx90a", "", None, "gfx12000"])
     def test_other_amd_gpus_run_it_on_transformers(self, monkeypatch, tmp_path, gfx_arch):
         assert self._engines(monkeypatch, tmp_path, gfx_arch) == ["qwen3_asr"]
 

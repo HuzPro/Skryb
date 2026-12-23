@@ -112,3 +112,17 @@ def test_requirements_include_every_non_torch_runtime_dependency() -> None:
     required = _packages_in_pyproject_dependencies() - {"torch"}
 
     assert required <= _packages_in_requirements_file("requirements.txt")
+
+
+# The first PyTorch each CUDA index does NOT have. pip takes anything newer from PyPI, whose Windows wheels are
+# processor-only: from 28 October to 23 December 2026 every NVIDIA install ran on the processor for that reason.
+_FIRST_MISSING_FROM_INDEX = {"cu130": "2.15"}
+
+
+def test_the_nvidia_file_never_asks_for_a_pytorch_its_cuda_index_does_not_have() -> None:
+    text = (_REPO_ROOT / "requirements-nvidia.txt").read_text(encoding="utf-8")
+    index = re.search(r"^--extra-index-url \S+/(cu\d+)$", text, re.MULTILINE)
+    cap = re.search(r"^torch>=[\d.]+,<([\d.]+)$", text, re.MULTILINE)
+
+    assert index and cap
+    assert cap.group(1) == _FIRST_MISSING_FROM_INDEX[index.group(1)], "look up the last build in that index first"

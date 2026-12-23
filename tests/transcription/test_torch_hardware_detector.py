@@ -1,7 +1,11 @@
+import importlib.metadata
+import sys
 import types
 
+import pytest
+
 from skryb.transcription.hardware_detector import HardwareDetector
-from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
+from skryb.transcription.torch_hardware_detector import TorchHardwareDetector, gpu_pytorch_installed
 
 
 def _fake_torch(
@@ -91,3 +95,43 @@ class TestTorchHardwareDetector:
         assert profile.kind == "amd_rocm"
         assert profile.device_name == "AMD Radeon RX 9060 XT"
         assert profile.gfx_arch == "gfx1200"
+
+    @pytest.mark.parametrize("card", ["gfx1103", "gfx1032", "gfx1010:xnack-"])
+    def test_an_amd_card_this_pytorch_has_no_code_for_counts_as_no_card(self, card):
+        fake = _fake_torch(hip_version="7.2.1", device_name="AMD Radeon 780M Graphics", gfx_arch=card)
+
+        assert TorchHardwareDetector(torch_loader=lambda: fake).detect().kind == "cpu"
+
+    @pytest.mark.parametrize(("capability", "kind"), [
+        ((6, 1), "cpu"),            # GTX 10: dropped from today's CUDA builds
+        ((7, 5), "cpu"),            # RTX 20 with a build that starts at 8.0
+        ((8, 0), "nvidia_cuda"),
+        ((8, 9), "nvidia_cuda"),    # 8.0 code runs on every later 8.x
+        ((12, 1), "nvidia_cuda"),
+        ((13, 0), "cpu"),
+    ])
+    def test_an_nvidia_card_counts_only_when_this_pytorch_has_code_for_it(self, capability, kind):
+        fake = _fake_torch(device_name="NVIDIA GeForce", compute_capability=capability)
+
+        assert TorchHardwareDetector(torch_loader=lambda: fake).detect().kind == kind
+
+
+@pytest.mark.parametrize(("version", "platform", "for_a_card"), [
+    ("2.14.1+cu130", "win32", True),
+    ("2.9.1+rocm7.2.1", "win32", True),
+    ("2.15.0", "win32", False),      # what pip takes from PyPI on Windows
+    ("2.14.1+cpu", "win32", False),
+    ("2.15.0", "linux", True),
+    ("2.15.0+cpu", "linux", False),
+    (None, "win32", False),
+])
+def test_a_pytorch_for_graphics_cards_is_told_from_its_version(monkeypatch, version, platform, for_a_card):
+    def installed(_name: str) -> str:
+        if version is None:
+            raise importlib.metadata.PackageNotFoundError
+        return version
+
+    monkeypatch.setattr(importlib.metadata, "version", installed)
+    monkeypatch.setattr(sys, "platform", platform)
+
+    assert gpu_pytorch_installed() is for_a_card

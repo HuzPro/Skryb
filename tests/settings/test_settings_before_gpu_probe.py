@@ -7,6 +7,8 @@ over a detector whose answer is not known yet.
 import threading
 from pathlib import Path
 
+import pytest
+
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.installs import gpu_install_registry
@@ -84,8 +86,9 @@ class _SlowDetector(FakeHardwareDetector):
 
 
 def test_requests_made_while_a_probe_runs_share_it_and_all_hear_back(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: True)
     release = threading.Event()
     detector = _SlowDetector(_ROCM, release)
     service = _service(detector, tmp_path)

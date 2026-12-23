@@ -3,7 +3,9 @@
 import ctypes
 import functools
 import os
+import sys
 from pathlib import Path
+from typing import Any
 
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, rocm_runtime_dir
@@ -40,7 +42,9 @@ def amd_card() -> HardwareProfile | None:
     return HardwareProfile("amd_rocm", properties.value.decode(errors="replace"), arch)
 
 
-def _library(path: Path) -> ctypes.WinDLL | None:
+def _library(path: Path) -> Any | None:
+    if sys.platform != "win32":
+        return None
     try:
         return ctypes.WinDLL(str(path))
     except OSError:

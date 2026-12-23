@@ -1,4 +1,6 @@
+import importlib.metadata
 import logging
+import sys
 from collections.abc import Callable
 
 from skryb.core.rocm_env import prepare_rocm_environment
@@ -82,6 +84,16 @@ class TorchHardwareDetector(HardwareDetector):
             # The compute capability as nvcc names it: an RTX 5060 is "sm_120".
             gfx_arch=f"sm_{props.major}{props.minor}",
         )
+
+
+def gpu_pytorch_installed() -> bool:
+    """Whether the installed PyTorch was built for a graphics card, told from its version without importing it."""
+    try:
+        version = importlib.metadata.version("torch")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    # PyPI's Windows wheels have no suffix and are processor-only; on Linux those are the CUDA build.
+    return "+cpu" not in version and ("+" in version or sys.platform != "win32")
 
 
 def _has_kernels(torch: object, arch: str) -> bool:
