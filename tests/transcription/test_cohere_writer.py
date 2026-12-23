@@ -357,16 +357,17 @@ def test_the_prompt_names_the_mode_and_the_language_or_leaves_it_to_the_model(
     assert pieces == ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", *last_two]
 
 
-@pytest.mark.parametrize(("told", "named", "language", "text"), [
-    ("en", {"<|de|>": 0.995, "<|en|>": 0.005}, "de", "met"),
-    ("en", {"<|de|>": 0.985, "<|en|>": 0.015}, "en", "the"),
-    ("de", {"<|en|>": 0.01, "▁a": 0.99}, "en", "the"),  # only the languages are compared
-    ("en", {"<|hi|>": 1}, "en", "the"),  # one it can't write
-    ("en", {"<|unklang|>": 1}, "en", "the"),
-    (None, {"<|de|>": 0.9, "<|en|>": 0.1}, None, "is"),
+@pytest.mark.parametrize(("told", "named", "windows", "language", "text"), [
+    ("en", {"<|de|>": 0.995, "<|en|>": 0.005}, 47, "de", "met"),
+    ("en", {"<|de|>": 0.995, "<|en|>": 0.005}, 46, "en", "the"),  # so little is a name or a greeting
+    ("en", {"<|de|>": 0.985, "<|en|>": 0.015}, 200, "en", "the"),
+    ("de", {"<|en|>": 0.01, "▁a": 0.99}, 47, "en", "the"),  # only the languages are compared
+    ("en", {"<|hi|>": 1}, 200, "en", "the"),  # one it can't write
+    ("en", {"<|unklang|>": 1}, 200, "en", "the"),
+    (None, {"<|de|>": 0.9, "<|en|>": 0.1}, 200, None, "is"),
 ])
-def test_it_writes_in_the_language_it_is_sure_to_hear_and_else_in_the_one_it_is_told(
-    told: str | None, named: dict[str, float], language: str | None, text: str,
+def test_it_writes_in_the_language_it_is_sure_to_hear_for_long_enough_and_else_in_the_one_it_is_told(
+    told: str | None, named: dict[str, float], windows: int, language: str | None, text: str,
 ) -> None:
     pieces, end = [*_PIECES, "<|hi|>"], {_PIECES[_END]: 1}
     behind = {"<|verbatim|>": named, "<|en|>": {"▁the": 1}, "<|de|>": {"▁met": 1}, "<|unklang|>": {"▁is": 1}}
@@ -379,7 +380,7 @@ def test_it_writes_in_the_language_it_is_sure_to_hear_and_else_in_the_one_it_is_
         return scores
 
     engine = _Engine(model)
-    written = writer.write(engine.read, writer.prompt(told, False), 40)
+    written = writer.write(engine.read, writer.prompt(told, False), 40, voice=_heard(0.9, windows))
 
     assert (writer.text(written.tokens), written.language) == (text, language)
     assert len(engine.reads) == (2 if language == told else 3)

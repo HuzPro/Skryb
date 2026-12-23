@@ -26,12 +26,14 @@ class _Listener(CohereAdapter):
         super().__init__(Path("not read"), "en")
         self._engine, self._writer = SimpleNamespace(), SimpleNamespace(names=(), text=self._text)
         self.read: list[int] = []  # the seconds of every sound it was given
+        self.told: list[str | None] = []  # and in which language that probably is
 
     def load_model(self) -> None:
         """It is there from the start."""
 
-    def _written(self, samples: np.ndarray, *_: object) -> Written:
+    def _written(self, samples: np.ndarray, language: str | None, *_: object) -> Written:
         self.read.append(samples.size // _RATE)
+        self.told.append(language)
         words = [round(float(loudness) * 1000) - 1 for loudness in samples[::_RATE]]
         return Written(words, "de", unsure=31 in words)
 
@@ -68,3 +70,12 @@ def test_only_a_recording_read_in_one_go_is_unsure(since: int, until: int, unsur
     result = _Listener().transcribe(AudioSegment(whole.data[since * _RATE:], _RATE))
 
     assert (result.unsure, result.language) == (unsure, "de")
+
+
+def test_a_later_part_is_probably_in_the_language_of_the_one_before_it() -> None:
+    """It can hold too little to tell. What is heard across the cut comes last."""
+    listener = _Listener()
+
+    listener.transcribe(_spoken(60))
+
+    assert listener.told == ["en", "de", "de"]

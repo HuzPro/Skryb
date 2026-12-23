@@ -122,8 +122,8 @@ class CohereAdapter(TranscriptionEngine):
         started_at = time.monotonic()
         so_far = so_far or TextSoFar()
         parts = split_at_pauses(audio.data, _LONGEST_SECONDS * _SAMPLE_RATE)
-        written = list(self._read_on(parts, clean, so_far))
-        across = lambda around, at: "".join(self._texts(self._read_on([around], clean, so_far, at)))
+        written = list(self._read_on(parts, self._language, clean, so_far))
+        across = lambda around, at: "".join(self._texts(self._read_on([around], written[~at].language, clean, so_far, at)))
         texts = mended(self._texts(written), parts, across)
         language = next((part.language for part in written if part.language), self._language or "en")
         between = "" if language in _WITHOUT_SPACES else " "
@@ -136,8 +136,11 @@ class CohereAdapter(TranscriptionEngine):
     def _texts(self, written: "Iterable[Written]") -> list[str]:
         return [self._writer.text(part.tokens) for part in written]
 
-    def _read_on(self, parts: list[np.ndarray], clean: bool, so_far: TextSoFar, first: int = 0) -> "Iterator[Written]":
-        """What each part holds. Only the last one still grows, and what it came out as is the draft of the next reading."""
+    def _read_on(
+        self, parts: list[np.ndarray], language: str | None, clean: bool, so_far: TextSoFar, first: int = 0,
+    ) -> "Iterator[Written]":
+        """What each part holds. Only the last one still grows, and what it came out as is the draft of the next reading. The first is
+        probably in *language*, and any other, which may be too short to tell, in that of the one before."""
         for at, part in enumerate(parts, first):
             if so_far.drop.value:
                 return
@@ -145,18 +148,19 @@ class CohereAdapter(TranscriptionEngine):
             known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
             if known not in so_far.finished:
                 drop = so_far.drop if part is parts[-1] else ctypes.c_int(0)
-                written = self._written(part, clean, so_far.guesses.get(at, []), drop)
+                written = self._written(part, language, clean, so_far.guesses.get(at, []), drop)
                 so_far.guesses[at] = list(written.draft) or so_far.guesses.get(at, [])
                 if drop.value:
                     yield written
                     return
                 so_far.finished[known] = written
             yield so_far.finished[known]
+            language = so_far.finished[known].language or language
 
-    def _written(self, samples: np.ndarray, clean: bool, draft: list[int], drop: ctypes.c_int) -> Written:
+    def _written(self, samples: np.ndarray, language: str | None, clean: bool, draft: list[int], drop: ctypes.c_int) -> Written:
         if not self._engine.listen(samples, drop):
             return Written([])
-        budget, prompt = min(new_token_budget(samples.size / _SAMPLE_RATE), MOST_WRITTEN), self._writer.prompt(self._language, clean)
+        budget, prompt = min(new_token_budget(samples.size / _SAMPLE_RATE), MOST_WRITTEN), self._writer.prompt(language, clean)
         voice = cache(partial(_chances_of_a_voice, samples))
         return self._writer.write(self._engine.read, prompt, budget, draft, lambda: bool(drop.value), voice)
 

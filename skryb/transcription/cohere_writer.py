@@ -20,8 +20,10 @@ from skryb.transcription.speculative_draft import Draft
 
 LANGUAGES = frozenset({"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"})
 # Told another language than the one that is spoken, it writes little that is right. So where it is this sure of the one it would name
-# itself, it writes in that: right for 336 of 338 public recordings in 13 other languages, never wrong for 495 English dictations.
-_SURE_OF_A_LANGUAGE = 0.99
+# itself, it writes in that: right for 336 of 338 public recordings in 13 other languages. A name or a greeting said alone passes for
+# another one, too: 9 times in 3,675 English dictations read by both sizes, with at most 1 s of a voice in them. So it takes 1.5 s of
+# one, in windows of 32 ms.
+_SURE_OF_A_LANGUAGE, _LONG_ENOUGH = 0.99, 47
 # How likely it found each step of a text, as the average of the logs. Below this it mostly doesn't know the language. So it was for
 # 341 of 394 public recordings in 15 languages it can't write, for none of 400 in those it can and for 40 of 3,675 dictations.
 _DOUBTED, _FEWEST_STEPS = -0.25, 5
@@ -106,9 +108,9 @@ class CohereWriter:
     ) -> Written:
         """The tokens after *prompt*, at most *budget* and until the model ends them, or *dropped*.
 
-        *voice* gives the chance of a voice in each 32 ms of the sound. It is only asked where the model isn't sure that there are words.
-        Those it finds without a voice are made up. And once in about 1,500 recordings it writes nothing for a whole sentence. Where
-        somebody speaks, it then has to begin with a word, and what was said comes out.
+        *voice* gives the chance of a voice in each 32 ms of the sound. It is only asked where the model hears another language than it is
+        told, or isn't sure that there are words. Those it finds without a voice are made up. And once in about 1,500 recordings it writes
+        nothing for a whole sentence. Where somebody speaks, it then has to begin with a word, and what was said comes out.
         """
         written = self._write(read, prompt, budget, draft, dropped, voice)
         if self.text(written.tokens) or dropped() or (voice() > _SURELY_A_VOICE).sum() < _FEWEST_WINDOWS:
@@ -148,7 +150,7 @@ class CohereWriter:
             rows = read_behind(guesses, opening + 1 + len(guesses))
             if opening:
                 named = self._surely_named(rows[0])
-                if named is not None and named != prompt[-1]:
+                if named is not None and named != prompt[-1] and (voice() > _SURELY_A_VOICE).sum() >= _LONG_ENOUGH:
                     prompt, held = [*prompt[:-1], named], len(prompt) - 1
                     continue
                 rows = rows[1:]
