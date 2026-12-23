@@ -7,14 +7,19 @@ The processor engines (``native/cpu``) come in one build per instruction set: ``
 Kept free of heavy imports: the engine registry asks at startup.
 """
 
-import contextlib
 import ctypes
 import importlib.util
 import os
+import struct
 import sys
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
+
+from skryb.transcription.engine_types import HipRuntime
+
+SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+HIP_DLL = "amdhip64_7.dll"
 
 DLL_ENV = "QASR_DLL"
 # The release ships it in the wheel next to this module; a source checkout
@@ -103,27 +108,44 @@ def cuda_dll_name(dll: Path) -> Path:
     return dll.with_name(f"{dll.stem}_cuda{dll.suffix}")
 
 
-def rocm_runtime_dir() -> Path | None:
-    """The HIP runtime the DLLs link against, from the ROCm SDK wheel, found without importing it."""
+def open_native_engine(dll: Path) -> ctypes.CDLL:
+    """The engine in *dll*. One for AMD cards links against AMD's runtime, and Windows gives it the copy this process
+    already has (``use_card``) or, in a script that never chose one, the copy installed with Skryb."""
+    folder = _installed_hip_folder()
+    if folder is not None:
+        os.add_dll_directory(str(folder))
+    return ctypes.CDLL(str(dll))
+
+
+def hip_runtimes() -> dict[HipRuntime, Path]:
+    """The copies of AMD's runtime on this PC, the newest first: nobody moves to one older than Skryb was tested with."""
+    copies: dict[HipRuntime, Path] = {"driver": SYSTEM32 / HIP_DLL}
+    folder = _installed_hip_folder()
+    if folder is not None:
+        copies["installed"] = folder / HIP_DLL
+    found = [copy for copy in copies.items() if copy[1].is_file()]
+    return dict(sorted(found, key=lambda copy: _file_version(copy[1]), reverse=True))
+
+
+def _installed_hip_folder() -> Path | None:
+    """Where the ROCm SDK wheel has it, found without importing the wheel."""
     spec = importlib.util.find_spec("_rocm_sdk_core")
     if spec is None or not spec.submodule_search_locations:
         return None
     return Path(next(iter(spec.submodule_search_locations))) / "bin"
 
 
-def add_rocm_runtime() -> Path | None:
-    """Let Windows find that runtime, in the folder this returns.
-
-    It finds no card without its compiler, which it asks for by a path in Windows' old 8-bit letters. Those can't spell
-    every user's folder, but one that is loaded already is found by its name.
-    """
-    folder = rocm_runtime_dir()
-    if folder is not None:
-        os.add_dll_directory(str(folder))
-        for compiler in folder.glob("amd_comgr*.dll"):
-            with contextlib.suppress(OSError):
-                ctypes.WinDLL(str(compiler))
-    return folder
+def _file_version(path: Path) -> tuple[int, ...]:
+    windows = ctypes.WinDLL("version")
+    length = windows.GetFileVersionInfoSizeW(str(path), None)
+    data, found, size = ctypes.create_string_buffer(length), ctypes.c_void_p(), ctypes.c_uint()
+    if not (
+        length and windows.GetFileVersionInfoW(str(path), 0, length, data)
+        and windows.VerQueryValueW(data, "\\", ctypes.byref(found), ctypes.byref(size))
+    ):
+        return ()
+    minor, major, revision, build = struct.unpack_from("<4H", ctypes.string_at(found, size.value), 8)  # VS_FIXEDFILEINFO
+    return major, minor, build, revision
 
 
 def _find_dll(

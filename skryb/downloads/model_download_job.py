@@ -61,7 +61,8 @@ class ModelDownloadJob:
 
     ``others_to_come`` is how many bytes the other downloads running have
     yet to bring. Their files take up room only as they fill, so what the
-    disk calls free is partly theirs.
+    disk calls free is partly theirs. ``room_after`` is what comes along
+    with this model and has yet to be fetched and unpacked.
     """
 
     job_id: str
@@ -72,6 +73,7 @@ class ModelDownloadJob:
     file_downloader: _FileDownloader
     post_install: PostInstallStep = _no_post_install
     others_to_come: Callable[[], int] = no_other_downloads
+    room_after: Callable[[], int] = no_other_downloads
     _bytes_done: int = field(default=0, init=False)
     _fetched: bool = field(default=False, init=False)
     _progress_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
@@ -157,7 +159,7 @@ class ModelDownloadJob:
         return bool(resolved.size) and target.is_file() and target.stat().st_size == resolved.size
 
     def _check_room(self) -> None:
-        missing = sum(
+        missing = self.room_after() + sum(
             max(0, resolved.size - bytes_brought(self.snapshot_dir / resolved.filename))
             for resolved in self.files if not self._is_here(resolved)
         )

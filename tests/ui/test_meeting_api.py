@@ -22,6 +22,7 @@ from PIL import Image
 
 from skryb.core.event_bus import SimpleEventBus
 from skryb.meetings.model_files import MeetingModelFiles
+from skryb.meetings.models import DIARIZER, ROMAN_URDU
 from skryb.meetings.recorder import MeetingRecorder
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.storage import MeetingSettings
@@ -52,6 +53,7 @@ class MeetingRig:
         self.server.start()
         files = MeetingModelFiles(
             language=lambda: "en",
+            meeting_only=lambda: (DIARIZER, ROMAN_URDU),
             meeting_only_installed=lambda name: self.installed.get(name, False),
             download_meeting_only=self.downloads.append,
             is_installed=lambda name: self.installed.get(name, False),

@@ -10,14 +10,18 @@ import { InlineError, ProgressBar } from "./parts";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
+const MB = 1_000_000;
 const GB = 1_000_000_000;
 
 export function useModels(): Model[] | undefined {
   return useQuery(queries.models).data;
 }
 
-export function formatGigabytes(bytes: number): string {
-  return `${(bytes / GB).toFixed(1)} GB`;
+/** "1.8 GB of 4.1 GB", or in MB for a download under a gigabyte. */
+export function sizeSoFar({ bytes_done: done, bytes_total: total }: Download): string {
+  const small = total > 0 && total < GB;
+  const size = (bytes: number) => (small ? `${Math.round(bytes / MB)} MB` : `${(bytes / GB).toFixed(1)} GB`);
+  return `${size(done)} of ${size(total)}`;
 }
 
 /** ", about 3 minutes left", to go on a sentence about a running download; nothing until the core can tell. */
@@ -31,7 +35,7 @@ export function timeLeft({ state, minutes_left: minutes }: Download): string {
 /** How far a running or paused download has got. */
 export function downloadLine(download: Download): string {
   const share = download.bytes_total ? download.bytes_done / download.bytes_total : 0;
-  const got = `${Math.round(share * 100)}% (${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)})`;
+  const got = `${Math.round(share * 100)}% (${sizeSoFar(download)})`;
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 

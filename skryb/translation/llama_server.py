@@ -40,6 +40,7 @@ _HEALTH_TIMEOUT_SECONDS = 1.0
 _KILL_WAIT_SECONDS = 5.0
 _LOG_TAIL_BYTES = 16_384
 _MAX_ANSWER_BYTES = 4_000_000
+_CRASHED = 0xC0000000  # the start of every exit code Windows gives a program that crashed
 _DEVICE_LINE = re.compile(r"^\s*(\w+?\d+):\s*(.+?)\s*\((\d+) MiB", re.MULTILINE)
 
 
@@ -230,7 +231,10 @@ class LlamaServer:
     def _wait_until_healthy(self, child: ChildProcess, endpoint: Endpoint) -> None:
         deadline = time.monotonic() + self._readiness_timeout
         while time.monotonic() < deadline:
-            if child.poll() is not None:
+            ended = child.poll()
+            if ended is not None and ended & _CRASHED == _CRASHED:
+                raise ServerError("The translation model crashed while it was loading. If it runs on your graphics card, a newer driver may help.")
+            if ended is not None:
                 raise ServerError(f"The translation model stopped while it was loading. {_last_line(log_tail(self.log_path))}")
             if self._is_healthy(endpoint):
                 return

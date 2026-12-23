@@ -7,9 +7,7 @@ reported as such instead of the model quietly running on the processor.
 """
 
 import functools
-import importlib.util
 import logging
-import os
 import queue
 import threading
 import time
@@ -17,10 +15,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
 
+from skryb.downloads.archives import FileDownloader
 from skryb.downloads.download_manager import DownloadJob
 from skryb.transcription.engine_types import HardwareProfile
+from skryb.transcription.model_info import format_size_mb
 from skryb.translation import install
-from skryb.translation.install import FileDownloader, InstallJob
 from skryb.translation.llama_server import Device, LlamaServer, ServerError, ServerLaunch, chat, list_devices
 from skryb.translation.models import TranslationPath, path_for
 from skryb.translation.translator import Translation, Translator, has_arabic
@@ -29,8 +28,13 @@ _logger = logging.getLogger(__name__)
 _CACHED_LINES = 512
 # A start that fails can take the graphics card seconds, and a meeting brings a line every few.
 _SECONDS_BETWEEN_STARTS = 60.0
-_ROCM_PACKAGES = ("_rocm_sdk_libraries_custom", "_rocm_sdk_core")
-_GPU_MAKERS = {"rocm": "AMD", "cuda": "NVIDIA"}
+_GPU_MAKERS = {"vulkan": "AMD", "cuda": "NVIDIA"}
+_ENVIRONMENTS: Mapping[str, Mapping[str, str]] = {
+    "openvino": {"GGML_OPENVINO_DEVICE": "NPU"},
+    # The driver of a processor's own Radeon can answer for the card too. When it is the older one, the products it makes
+    # with the card's matrix cores are garbage (ggml-org/llama.cpp issue 34131). Without them a line takes 6% longer.
+    "vulkan": {"GGML_VK_DISABLE_COOPMAT": "1"},
+}
 
 Done = Callable[[Translation], None]
 ListDevices = Callable[[Path, Mapping[str, str]], list[tuple[str, str, int]]]
@@ -53,16 +57,6 @@ def chunked_downloader() -> FileDownloader:
     return ChunkedFileDownloader(http=RequestsHttpClient(session=requests.Session()))
 
 
-def rocm_library_folders() -> list[Path]:
-    """The ``bin`` folders of the ROCm wheels Skryb's AMD install has: hipBLAS and rocBLAS for the HIP build."""
-    folders = []
-    for package in _ROCM_PACKAGES:
-        spec = importlib.util.find_spec(package)
-        if spec is not None and spec.origin is not None:
-            folders.append(Path(spec.origin).parent / "bin")
-    return folders
-
-
 class TranslationService:
     def __init__(
         self,
@@ -72,7 +66,6 @@ class TranslationService:
         hardware: Callable[[], HardwareProfile],
         downloads: Downloads,
         make_downloader: Callable[[], FileDownloader] = chunked_downloader,
-        rocm_libraries: Callable[[], list[Path]] = rocm_library_folders,
         devices: ListDevices = list_devices,
         make_server: Callable[[Callable[[], ServerLaunch], Path], LlamaServer] = LlamaServer,
     ) -> None:
@@ -80,7 +73,6 @@ class TranslationService:
         self._hardware = hardware
         self._downloads = downloads
         self._make_downloader = make_downloader
-        self._rocm_libraries = rocm_libraries
         self._devices = devices
         self._server = make_server(self._launch, log_path)
         self._translator = Translator(self._complete)
@@ -103,9 +95,16 @@ class TranslationService:
         """Download this computer's model and build, unless they are here; also clears a failure to start."""
         self._failure = ""
         if not self.installed():
-            self._downloads.enqueue(InstallJob(
+            self._downloads.enqueue(install.InstallJob(
                 self._models_dir, self.path, self._make_downloader(), lambda: self._downloads.others_to_come(install.INSTALL_JOB_ID),
             ))
+
+    def catch_up(self) -> None:
+        """After an update that brought another llama.cpp build: fetch that, and free the old one's space. The model, nearly
+        all of what Show English once downloaded, is here."""
+        if install.model_installed(self._models_dir, self.path.model):
+            self.install()
+        install.delete_other_builds(self._models_dir, self.path)
 
     def annotate(self, line: str) -> Translation:
         """*line* in English with a gloss under each word; ``ServerError`` when that can't be done."""
@@ -132,7 +131,7 @@ class TranslationService:
             "name": install.INSTALL_JOB_ID,
             "label": path.model.label,
             "description": path.model.description,
-            "display_size": path.display_size,
+            "display_size": format_size_mb(round(install.missing_bytes(self._models_dir, path) / 1e6)),
             "installed": self.installed(),
             "device": None if device is None else device.kind,
             "device_name": None if device is None else device.name or None,
@@ -168,20 +167,10 @@ class TranslationService:
     def _launch(self) -> ServerLaunch:
         path = self.path
         runtime = install.runtime_exe(self._models_dir, path)
-        env = self._environment(path)
+        env = _ENVIRONMENTS.get(path.name, {})
         flags, self._device = self._device_for(path, runtime, env)
         _logger.info("Translation runs %s on the %s%s.", path.model.label, self._device.kind, f" ({self._device.name})" if self._device.name else "")
         return ServerLaunch(runtime, install.model_file(self._models_dir, path.model), (*path.flags, *flags), env)
-
-    def _environment(self, path: TranslationPath) -> dict[str, str]:
-        if path.name == "openvino":
-            return {"GGML_OPENVINO_DEVICE": "NPU"}
-        if path.name != "rocm":
-            return {}
-        folders = [folder for folder in self._rocm_libraries() if folder.is_dir()]
-        if not folders:
-            raise ServerError("Translating on an AMD graphics card needs files from Skryb's AMD install. Install Skryb again to get them.")
-        return {"PATH": os.pathsep.join([*map(str, folders), os.environ.get("PATH", "")])}
 
     def _device_for(self, path: TranslationPath, runtime: Path, env: Mapping[str, str]) -> tuple[tuple[str, ...], Device]:
         if path.name == "cpu":
@@ -194,5 +183,6 @@ class TranslationService:
             return ("--device", npu[0]), Device("NPU", npu[1].split(" - ", 1)[-1].strip())
         if not listed:
             raise ServerError(f"Skryb couldn't find an {_GPU_MAKERS[path.name]} graphics card to translate on.")
-        key, name, _mib = max(listed, key=lambda device: device[2])
+        card = self._hardware().device_name  # one built into the processor can claim more memory than the card has
+        key, name, _mib = max(listed, key=lambda device: (device[1] == card, device[2]))
         return ("--device", key), Device("GPU", name)

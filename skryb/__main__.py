@@ -354,11 +354,12 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     """
     from skryb.core.json_config_adapter import JsonConfigAdapter
     from skryb.core.startup_log import milestone
-    from skryb.transcription.engine_factory import build_engine_registry
+    from skryb.transcription.engine_factory import build_engine_registry, forget_missing_engine
     from skryb.transcription.model_info import (
         migrate_engine_field,
         migrate_removed_models,
     )
+    from skryb.transcription.pytorch_files import use_downloaded_pytorch
 
     config = JsonConfigAdapter(paths.config_path)
     old_settings = _load_settings(config, paths)
@@ -366,13 +367,17 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     milestone("config-loaded")
     migrate_removed_models(config, lambda: _best_model_left(config, paths.models_dir))
     migrate_engine_field(config)
+    hardware = _hardware_without_pytorch(config)
+    # Before the registry, which leaves out what needs PyTorch where there is none.
+    use_downloaded_pytorch(paths.models_dir, hardware)
     registry = build_engine_registry()
+    forget_missing_engine(config, registry)
     return _Startup(
         config=config,
         model_was_configured=model_was_configured,
         registry=registry,
         await_torch_prewarm=_start_torch_prewarm_if_needed(
-            config, registry, paths.models_dir,
+            config, registry, paths.models_dir, hardware,
         ),
         old_settings=old_settings,
     )
@@ -413,6 +418,7 @@ def _start_torch_prewarm_if_needed(
     config: ConfigurationStore,
     registry: EngineRegistry,
     models_dir: Path,
+    hardware: HardwareProfile | None,
 ) -> Callable[[], None]:
     """Warm torch on a background thread, unless nothing will use it.
 
@@ -424,7 +430,7 @@ def _start_torch_prewarm_if_needed(
     """
     from skryb.transcription.engine_factory import startup_requires_torch
 
-    if not startup_requires_torch(config, registry, models_dir, _hardware_without_pytorch(config)):
+    if not startup_requires_torch(config, registry, models_dir, hardware):
         _logger.info(
             "Torch prewarm skipped: no engine this launch can select needs it",
         )
@@ -443,7 +449,7 @@ def _nothing_to_await() -> None:
 def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | None:
     """The card a past launch saved or, on the first launch of each version, the one that passes its trial."""
     from skryb.transcription.cached_hardware_detector import CachedHardwareDetector
-    from skryb.transcription.driver_hardware_detector import checked_card, hide_cards
+    from skryb.transcription.driver_hardware_detector import checked_card, use_card
     from skryb.transcription.intel_npu import has_intel_npu, tuned_intel_npu
     from skryb.transcription.load_mark import starts_ended_by_loading
     from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
@@ -455,7 +461,7 @@ def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | N
     if starts_ended_by_loading() > 1:  # once can be a power cut, or someone ending Skryb
         detector.leave_card()
     hardware = detector.detect_without_pytorch()
-    hide_cards(hardware is not None and hardware.problem is not None)
+    use_card(hardware)
     return hardware
 
 
@@ -480,9 +486,6 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     # thread until the shell connects.
     api_server = _start_api_server(event_bus)
     download_manager = DownloadManager(event_bus=event_bus)
-    model_manager = create_model_manager(
-        paths.models_dir, download_manager, license_policy,
-    )
 
     startup.await_torch_prewarm()
     from skryb.transcription.cached_hardware_detector import (
@@ -501,6 +504,9 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     # that actually needs an answer gets to pay for one.
     hardware_detector = CachedHardwareDetector(
         TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, checked_card, has_intel_npu,
+    )
+    model_manager = create_model_manager(
+        paths.models_dir, download_manager, license_policy, hardware_detector.peek,
     )
     from skryb.transcription.model_info import default_model_for
 

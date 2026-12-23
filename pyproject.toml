@@ -117,4 +117,4 @@ include = ["skryb*"]
 # show. ui-bin/ holds the settings window as the DLL Skryb.exe loads, which
 # only the installer build puts there.
 [tool.setuptools.package-data]
-skryb = ["licenses/*.md", "ui-bin/*.dll", "transcription/qasr.dll", "transcription/npk.dll", "transcription/nd.dll", "transcription/*_cuda.dll", "transcription/tdt_cpu.dll", "transcription/*_cpu_*.dll"]
+skryb = ["licenses/*.md", "ui-bin/*.dll", "transcription/qasr.dll", "transcription/npk.dll", "transcription/nd.dll", "transcription/*_cuda.dll", "transcription/tdt_cpu.dll", "transcription/*_cpu_*.dll", "transcription/*.json"]

@@ -188,14 +188,16 @@ _FALLBACK_BEAM_SIZE = 1
 
 def build_engine_registry() -> EngineRegistry:
     """Wire the engine adapters this build ships with."""
+    # Nemotron's isn't asked: its download brings PyTorch along.
+    pytorch = importlib.util.find_spec("torch") is not None
     return EngineRegistry(
         descriptors=[
-            _NANO_PARAKEET_DESCRIPTOR,
+            replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
             _NEMOTRON_STREAMING_DESCRIPTOR,
-            _PHONON2_CPU_DESCRIPTOR,
+            replace(_PHONON2_CPU_DESCRIPTOR, available=pytorch),
             replace(_NATIVE_QWEN3_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
             replace(_NATIVE_PARAKEET_DESCRIPTOR, available=_either_build(native_parakeet_dll)),
-            _QWEN3_ASR_DESCRIPTOR,
+            replace(_QWEN3_ASR_DESCRIPTOR, available=pytorch),
             replace(
                 _OPENVINO_PARAKEET_DESCRIPTOR,
                 available=importlib.util.find_spec("openvino") is not None,
@@ -227,6 +229,14 @@ def build_engine_registry() -> EngineRegistry:
             "cpu_qwen3_asr": _build_cpu_qwen3_asr_engine,
         },
     )
+
+
+def forget_missing_engine(config: ConfigurationStore, registry: EngineRegistry) -> None:
+    """Go back to automatic when the engine picked under "Runs on" isn't installed any more."""
+    picked = config.get("transcription.engine")
+    if any(d.engine_id == picked and not d.available for d in registry.all_descriptors()):
+        config.set("transcription.engine", "auto")
+        config.save()
 
 
 def _either_build(find: Callable[..., Path | None]) -> bool:
@@ -701,12 +711,14 @@ def create_model_manager(
     models_dir: Path,
     download_manager: DownloadManager,
     license_policy: LicensePolicy,
+    hardware: Callable[[], HardwareProfile | None],
 ) -> ModelManager:
     return build_composite_model_manager(
         models_dir,
         download_manager,
         active_engine_provider=lambda: "nano_parakeet",
         license_policy=license_policy,
+        hardware=hardware,
     )
 
 
@@ -715,6 +727,7 @@ def build_composite_model_manager(
     download_manager: DownloadManager,
     active_engine_provider: Callable[[], EngineId],
     license_policy: LicensePolicy,
+    hardware: Callable[[], HardwareProfile | None],
 ) -> ModelManager:
     """Build a Composite ModelManager covering every engine cache.
 
@@ -729,6 +742,7 @@ def build_composite_model_manager(
         CompositeModelManager,
     )
     from skryb.transcription.hf_model_manager import HuggingFaceModelManager
+    from skryb.transcription.pytorch_files import pytorch_job
 
     # Both clients are built on first download. Importing requests and
     # huggingface_hub here put about a hundred modules on every launch's
@@ -774,6 +788,7 @@ def build_composite_model_manager(
         file_downloader=file_downloader,
         models=nemotron_streaming_models,
         license_policy=license_policy,
+        pytorch=lambda: pytorch_job(models_dir, hardware(), file_downloader),
     )
     phonon2_manager = HuggingFaceModelManager(
         models_dir=models_dir,
@@ -816,22 +831,26 @@ def build_hf_model_manager(
     download_manager: DownloadManager,
     license_policy: LicensePolicy,
     models: dict[str, ModelInfo],
+    hardware: Callable[[], HardwareProfile | None],
 ) -> ModelManager:
     """A HuggingFace-cache manager for models outside the dictation catalogue."""
     from skryb.downloads.chunked_file_downloader import ChunkedFileDownloader
     from skryb.downloads.hf_repo_resolver import HfRepoResolver
     from skryb.downloads.requests_http_client import RequestsHttpClient
     from skryb.transcription.hf_model_manager import HuggingFaceModelManager
+    from skryb.transcription.pytorch_files import pytorch_job
 
+    file_downloader = ChunkedFileDownloader(
+        http=RequestsHttpClient(session=_BuiltOnFirstUse(_requests_session)),
+    )
     return HuggingFaceModelManager(
         models_dir=models_dir,
         download_manager=download_manager,
         resolver=HfRepoResolver(api=_BuiltOnFirstUse(_hf_api)),
-        file_downloader=ChunkedFileDownloader(
-            http=RequestsHttpClient(session=_BuiltOnFirstUse(_requests_session)),
-        ),
+        file_downloader=file_downloader,
         models=models,
         license_policy=license_policy,
+        pytorch=lambda: pytorch_job(models_dir, hardware(), file_downloader),
     )
 
 

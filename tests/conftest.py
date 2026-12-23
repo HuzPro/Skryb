@@ -20,6 +20,11 @@ os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 for _variable in ("NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL",
                   "NPK_CPU_DLL", "QASR_CPU_DLL"):
     os.environ[_variable] = os.path.join(os.path.dirname(__file__), "native engines are not used in tests", _variable)
+if sys.platform == "win32":
+    import ctypes
+
+    # A start-up that fails in a test would otherwise open this window on the desktop and wait for someone to close it.
+    ctypes.windll.user32.MessageBoxW = lambda *_arguments: 0
 
 import pytest
 
@@ -83,7 +88,7 @@ if sys.platform != "win32":
 def _no_native_engines(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Engine choice in tests can't depend on what this checkout has built (npk.dll, cw.dll), on this PC's PyTorch or on
     its graphics card, which no test may run anything on; a test that wants one says so."""
-    monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command: (["started", "passed"], 0))
+    monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command, _environment: (["started", "passed"], 0))
     monkeypatch.setattr(driver_hardware_detector, "gpu_pytorch_installed", lambda: True)
     driver_hardware_detector.checked_card.cache_clear()
     monkeypatch.setattr(load_mark, "_file", lambda: tmp_path_factory.getbasetemp() / "model-loading")

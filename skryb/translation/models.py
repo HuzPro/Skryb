@@ -1,6 +1,6 @@
 """The translation models and llama.cpp builds Skryb can download, and which pair each computer runs.
 
-Every computer runs llama.cpp's ``llama-server`` on one of four paths: the ROCm build on an AMD
+Every computer runs llama.cpp's ``llama-server`` on one of four paths: the Vulkan build on an AMD
 GPU, the CUDA build on an NVIDIA GPU, the OpenVINO build on an Intel NPU, and the CPU build
 everywhere else. GPUs get the larger model; the NPU and the CPU get the small one. Weights come
 from the maintainers' own Hugging Face repos, and builds from llama.cpp's own GitHub releases,
@@ -9,21 +9,11 @@ both pinned.
 
 from dataclasses import dataclass
 
+from skryb.downloads.archives import Archive
 from skryb.transcription.engine_types import HardwareProfile
 
 _LLAMA_BUILD = "b12144"
 _RELEASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{_LLAMA_BUILD}/"
-
-
-@dataclass(frozen=True)
-class Archive:
-    url: str
-    size: int
-    sha256: str
-
-    @property
-    def file_name(self) -> str:
-        return self.url.rsplit("/", 1)[1]
 
 
 @dataclass(frozen=True)
@@ -58,14 +48,6 @@ class TranslationPath:
     def runtime_name(self) -> str:
         return f"llama-{_LLAMA_BUILD}-{self.name}"
 
-    @property
-    def download_bytes(self) -> int:
-        return self.model.size + sum(archive.size for archive in self.runtime)
-
-    @property
-    def display_size(self) -> str:
-        return f"{self.download_bytes / 1e9:.1f} GB"
-
 
 # Jais-3's template thinks at length unless told not to, and these were picked with thinking off.
 _NO_THINKING = (("reasoning_effort", "low"),)
@@ -94,10 +76,11 @@ _CPU = Archive(
     _RELEASE + f"llama-{_LLAMA_BUILD}-bin-win-cpu-x64.zip", 24_731_650,
     "569990fcbacbe305aef41490f71df70088474a59d514ae3b1ee65c130ee74555",
 )
-# The HIP backend; hipBLAS and rocBLAS come from the ROCm libraries Skryb's AMD install already has.
-_ROCM = Archive(
-    _RELEASE + f"llama-{_LLAMA_BUILD}-bin-win-rocm-10.0-x64.zip", 267_077_158,
-    "349eaeab6e61279b4498fa02ee485298eb1a7dd204b92bc4e45ce9ef179a8486",
+# AMD's driver brings Vulkan. The HIP build is 7 times this size, needs 1.7 GB of ROCm libraries beside it, and took 1.5
+# times as long for a line on an RX 9060 XT.
+_VULKAN = Archive(
+    _RELEASE + f"llama-{_LLAMA_BUILD}-bin-win-vulkan-x64.zip", 37_683_311,
+    "4824892a8bf28726a2790c8c9041e146c4357c51f6fb22184f8ac58985ed6384",
 )
 # CUDA 13, like Skryb's own NVIDIA install: RTX 20 to RTX 50 series, driver 580 or newer.
 _CUDA = Archive(
@@ -119,7 +102,7 @@ _ALL_LAYERS = ("-ngl", "999", "--fit", "off")
 # After five quiet minutes the model leaves memory, and the next line loads it again. Not on an NPU, which would have
 # to prepare the model anew every time.
 _REST = ("--sleep-idle-seconds", "300")
-AMD = TranslationPath("rocm", "GPU", (_ROCM,), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on", *_REST))
+AMD = TranslationPath("vulkan", "GPU", (_VULKAN,), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on", *_REST))
 NVIDIA = TranslationPath("cuda", "GPU", (_CUDA, _CUDA_RUNTIME), GPU_MODEL, (*_ALL_LAYERS, "-fa", "on", *_REST))
 NPU = TranslationPath("openvino", "NPU", (_OPENVINO,), SMALL_MODEL, _ALL_LAYERS)
 CPU = TranslationPath("cpu", "CPU", (_CPU,), SMALL_MODEL, ("-ngl", "0", *_REST))

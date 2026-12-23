@@ -20,7 +20,10 @@ import numpy as np
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.meetings.segmenter import SILENCE
-from skryb.transcription.native_engine_dll import add_rocm_runtime, native_diarizer_dll
+from skryb.transcription.native_engine_dll import (
+    native_diarizer_dll,
+    open_native_engine,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -317,8 +320,7 @@ class _Engine:
     def __init__(self, dll_path: Path, weights: Path, header: dict, data_start: int, layers: int) -> None:
         if not dll_path.exists():
             raise GpuEngineError(f"The native diarizer isn't installed ({dll_path} is missing).")
-        add_rocm_runtime()
-        lib = ctypes.CDLL(str(dll_path))
+        lib = open_native_engine(dll_path)
         lib.nd_load.restype = ctypes.c_void_p
         lib.nd_load.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_uint64),
                                 ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]

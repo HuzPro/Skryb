@@ -34,6 +34,7 @@ ROMAN_URDU = ModelInfo(
     description="Writes spoken Urdu in Roman letters, and keeps English words in English.",
     repo_id="Oriserve/Whisper-Hindi2Hinglish-Apex",
     revision="f3214eed20b4e4d4144e739982d911f87b9cb223",
+    needs_pytorch=True,
 )
 _SPEECH = 0.5
 QWEN3_ASR = "qwen3-asr-1.7b"
@@ -64,12 +65,14 @@ def import_torch() -> Any:
 
 
 def gpu_available() -> bool:
-    from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, version
 
     # PyTorch's processor build finds no GPU, and its version says which build it is without loading it.
-    if not version("torch").partition("+")[2].startswith(("cu", "rocm")):
+    try:
+        build = version("torch").partition("+")[2]
+    except PackageNotFoundError:
         return False
-    return bool(import_torch().cuda.is_available())
+    return build.startswith(("cu", "rocm")) and bool(import_torch().cuda.is_available())
 
 
 def release_gpu() -> None:

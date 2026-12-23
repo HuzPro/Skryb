@@ -3,7 +3,12 @@
 import re
 from pathlib import Path
 
-from skryb.transcription.cached_hardware_detector import _CHECKED_BY_KEY
+from skryb.transcription.cached_hardware_detector import (
+    _CHECKED_BY_KEY,
+    _HIP_DEVICE_KEY,
+    _HIP_RUNTIME_KEY,
+)
+from skryb.transcription.driver_hardware_detector import _OURS
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
 
 _NATIVE = Path(__file__).resolve().parents[2] / "native"
@@ -38,6 +43,16 @@ def test_the_launcher_loads_the_model_early_only_on_a_card_that_its_own_version_
     assert f'"{_CHECKED_BY_KEY.rsplit(".", 1)[1]}", checked_by, sizeof(checked_by))' in launcher
     assert "if (strcmp(checked_by, SKRYB_VERSION) != 0)\n        return;" in launcher
     assert '/DSKRYB_VERSION="{version}"' in _read("../release/app_exe.py")
+
+
+def test_the_launcher_uses_the_card_and_the_copy_of_amds_runtime_that_passed_the_trial() -> None:
+    launcher = _read("host/skryb_host.c")
+
+    for key, variable in ((_HIP_RUNTIME_KEY, "hip_runtime"), (_HIP_DEVICE_KEY, "hip_device")):
+        assert f'"{key.rsplit(".", 1)[1]}", {variable}, sizeof({variable}))' in launcher
+    assert 'strcmp(hip_runtime, "driver") != 0 && beside_exe_copy(ROCM_CORE_BIN' in launcher
+    assert f'"%s{_OURS}", device)' in launcher
+    assert launcher.index("show_only_card(hip_device);") < launcher.index("CreateThread(NULL, 0, qasr_preload_thread_proc")
 
 
 def test_every_engine_checks_itself_on_the_card_before_it_misses_its_model() -> None:

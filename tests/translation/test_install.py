@@ -62,7 +62,8 @@ def _files(models_dir: Path) -> list[Path]:
 
 
 def test_the_program_and_the_model_arrive_as_one_download(tmp_path: Path) -> None:
-    assert _run(install.InstallJob(tmp_path, SMALL, Downloader()))[-1] == (SMALL.download_bytes, SMALL.download_bytes)
+    total = len(PROGRAM) + len(MODEL)
+    assert _run(install.InstallJob(tmp_path, SMALL, Downloader()))[-1] == (total, total)
 
     assert install.installed(tmp_path, SMALL)
     assert not list(tmp_path.rglob("*.zip"))

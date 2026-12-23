@@ -1,4 +1,5 @@
 import dataclasses
+import shutil
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -83,24 +84,21 @@ def service(
     kind: HardwareKind = "amd_rocm",
     npu: str | None = None,
     devices: Devices | None = None,
-    rocm: list[Path] | None = None,
 ) -> tuple[TranslationService, Downloads, list[Server]]:
     downloads, servers = Downloads(), []
-    rocm_folder = tmp_path / "rocm" / "bin"
-    rocm_folder.mkdir(parents=True, exist_ok=True)
 
     def make_server(launch: Callable[[], ServerLaunch], log_path: Path) -> LlamaServer:
         servers.append(Server(launch, log_path, fake))
         return servers[-1]
 
     def listed(_runtime: Path, _env: Mapping[str, str]) -> Devices:
-        return [("ROCm0", "AMD Radeon RX 9060 XT", 16304), ("ROCm1", "AMD Radeon(TM) Graphics", 12455)] if devices is None else devices
+        return [("Vulkan0", "AMD Radeon RX 9060 XT", 16304), ("Vulkan1", "AMD Radeon(TM) Graphics", 12455)] if devices is None else devices
 
     return TranslationService(
         models_dir=tmp_path / "models", log_path=tmp_path / "translation-server.log",
         hardware=lambda: HardwareProfile(kind, "a test device", None, npu), downloads=downloads,
         make_downloader=lambda: None,  # type: ignore[arg-type,return-value]  # jobs are only recorded here
-        rocm_libraries=lambda: [rocm_folder] if rocm is None else rocm, devices=listed, make_server=make_server,
+        devices=listed, make_server=make_server,
     ), downloads, servers
 
 
@@ -141,6 +139,30 @@ def test_the_model_is_not_fetched_into_room_that_another_download_still_needs(tm
             downloads.jobs[0].run(lambda done, total: None, threading.Event(), threading.Event())
 
 
+def test_after_an_update_with_another_build_only_that_is_fetched_and_then_the_old_one_goes(tmp_path: Path) -> None:
+    models_dir = tmp_path / "models"
+    installed(models_dir, AMD)
+    build = install.runtime_exe(models_dir, AMD).parent
+    old = build.rename(build.with_name("llama-b12144-rocm"))
+    with FakeLlamaServer() as fake:
+        translation, downloads, _servers = service(tmp_path, fake)
+        translation.catch_up()
+        assert [job.total_bytes for job in downloads.jobs] == [AMD.runtime[0].size]
+        assert translation.view()["display_size"] == "38 MB" and old.is_dir()
+
+        shutil.copytree(old, build)
+        translation.catch_up()
+        assert len(downloads.jobs) == 1 and translation.installed()
+        assert build.is_dir() and not old.exists()
+
+
+def test_a_start_fetches_nothing_when_the_model_was_never_downloaded(tmp_path: Path) -> None:
+    with FakeLlamaServer() as fake:
+        translation, downloads, _servers = service(tmp_path, fake)
+        translation.catch_up()
+        assert downloads.jobs == []
+
+
 def test_a_line_before_the_model_is_downloaded_is_refused_with_a_sentence(tmp_path: Path) -> None:
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake)
@@ -156,14 +178,31 @@ def test_the_model_loads_with_the_first_line_and_runs_on_the_largest_gpu(tmp_pat
         result = translation.annotate(LINE)
         launch = servers[0].launches[0]
     assert result.english == f"EN: {LINE}"
-    assert launch.flags == (*AMD.flags, "--device", "ROCm0")
+    assert launch.flags == (*AMD.flags, "--device", "Vulkan0")
     assert "--fit" in launch.flags and "off" in launch.flags
-    assert str(tmp_path / "rocm" / "bin") in launch.env["PATH"]
     assert translation.view()["device"] == "GPU" and translation.view()["device_name"] == "AMD Radeon RX 9060 XT"
 
 
 def test_the_model_leaves_memory_after_five_quiet_minutes_except_on_an_npu() -> None:
     assert [" ".join(path.flags).partition("--sleep-idle-seconds ")[2] for path in (AMD, NVIDIA, CPU, NPU)] == ["300", "300", "300", ""]
+
+
+def test_the_model_runs_on_the_card_skryb_uses_even_when_the_processors_own_graphics_claim_more_memory(tmp_path: Path) -> None:
+    listed = [("Vulkan0", "AMD Radeon(TM) Graphics", 24300), ("Vulkan1", "a test device", 8176)]
+    with FakeLlamaServer() as fake:
+        translation, _downloads, servers = service(tmp_path, fake, devices=listed)
+        installed(tmp_path / "models", AMD)
+        translation.annotate(LINE)
+        launch = servers[0].launches[0]
+    assert launch.flags[-2:] == ("--device", "Vulkan1")
+
+
+def test_an_amd_card_never_uses_the_matrix_cores_that_a_second_older_driver_gets_wrong(tmp_path: Path) -> None:
+    with FakeLlamaServer() as fake:
+        translation, _downloads, servers = service(tmp_path, fake)
+        installed(tmp_path / "models", AMD)
+        translation.annotate(LINE)
+    assert servers[0].launches[0].env == {"GGML_VK_DISABLE_COOPMAT": "1"}
 
 
 def test_a_gpu_build_that_finds_no_gpu_says_so_and_never_falls_back_to_the_processor(tmp_path: Path) -> None:
@@ -199,7 +238,7 @@ def test_a_minute_after_a_failed_start_the_next_line_tries_again_and_gets_its_en
         installed(tmp_path / "models", AMD)
         with pytest.raises(ServerError):
             translation.annotate(LINE)
-        graphics_cards.append(("ROCm0", "AMD Radeon RX 9060 XT", 16304))
+        graphics_cards.append(("Vulkan0", "AMD Radeon RX 9060 XT", 16304))
 
         now[0] += 59
         with pytest.raises(ServerError, match="couldn't find an AMD graphics card"):
@@ -209,14 +248,6 @@ def test_a_minute_after_a_failed_start_the_next_line_tries_again_and_gets_its_en
 
         assert translation.annotate(LINE).english == f"EN: {LINE}"
         assert translation.view()["error"] is None
-
-
-def test_amd_without_the_rocm_libraries_is_refused(tmp_path: Path) -> None:
-    with FakeLlamaServer() as fake:
-        translation, _downloads, _servers = service(tmp_path, fake, rocm=[])
-        installed(tmp_path / "models", AMD)
-        with pytest.raises(ServerError, match="Install Skryb again"):
-            translation.annotate(LINE)
 
 
 def test_the_npu_path_runs_only_on_an_npu_openvino_lists(tmp_path: Path) -> None:

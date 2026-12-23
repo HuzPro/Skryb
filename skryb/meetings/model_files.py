@@ -6,10 +6,10 @@ place, unless Qwen3-ASR is downloaded and Jais-ASR isn't: then Qwen3-ASR
 hears the Arabic, and no download is asked for.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from skryb.meetings.models import DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES
-from skryb.transcription.model_info import get_model_info
+from skryb.transcription.model_info import ModelInfo, get_model_info
 
 _DISPLAY_NAMES = {
     DIARIZER.name: "Speaker labels", QWEN3_ASR: "Qwen3-ASR speech-to-text", ROMAN_URDU.name: "Roman Urdu speech-to-text",
@@ -24,12 +24,14 @@ class MeetingModelFiles:
         self,
         *,
         language: Callable[[], str],
+        meeting_only: Callable[[], Sequence[ModelInfo]],
         meeting_only_installed: Callable[[str], bool],
         download_meeting_only: Callable[[str], None],
         is_installed: Callable[[str], bool],
         start_download: Callable[[str], None],
     ) -> None:
         self._language = language
+        self._meeting_only = meeting_only
         self._meeting_only_installed = meeting_only_installed
         self._download_meeting_only = download_meeting_only
         self._is_installed = is_installed
@@ -55,23 +57,18 @@ class MeetingModelFiles:
         else:
             needed = (DIARIZER.name, QWEN3_ASR)
         ready = all(status[name] for name in needed)
+        # Its size is the whole download's, which on some PCs brings more than the model along.
+        meeting_only = {info.name: info for info in self._meeting_only()}
         views = [
             {
                 "name": info.name, "label": _DISPLAY_NAMES[info.name], "display_size": info.display_size,
                 "description": info.description, "installed": status[info.name],
             }
-            for info in (DIARIZER, get_model_info(QWEN3_ASR), ROMAN_URDU, get_model_info(JAIS_ASR))
+            for info in (
+                meeting_only[DIARIZER.name], get_model_info(QWEN3_ASR), meeting_only[ROMAN_URDU.name], get_model_info(JAIS_ASR),
+            )
         ]
         return ready, views
-
-    def views(self) -> list[dict[str, object]]:
-        return [
-            {
-                "name": info.name, "label": _DISPLAY_NAMES[info.name], "display_size": info.display_size,
-                "description": info.description, "installed": self.installed(info.name),
-            }
-            for info in (DIARIZER, get_model_info(QWEN3_ASR), ROMAN_URDU, get_model_info(JAIS_ASR))
-        ]
 
     def asr_model(self, language: str) -> str:
         """The speech-to-text model a meeting in *language* runs."""

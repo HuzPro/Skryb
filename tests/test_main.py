@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.fakes.config import FakeConfig
+from tests.fakes.installs import without_openvino
 from skryb.core.paths import AppPaths
 from skryb.transcription import load_mark
 from skryb.transcription.engine_factory import build_engine_registry
@@ -225,6 +226,7 @@ class TestReadingTheSettingsAtTheStart:
         assert startup.config.get("transcription.engine") == "auto"
 
     def test_the_model_somebody_picked_is_the_one_that_starts(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
         startup = self._started_with(tmp_path, monkeypatch, {"model_size": "jais-asr", "engine": "native_jais_asr"})
 
         assert startup.model_was_configured is True
@@ -486,8 +488,8 @@ class TestBindingStartupOrder:
         assert timeline == [
             "api-server",
             "downloads",
-            "manager",
             "await-prewarm",
+            "manager",
             "preload",
             "loop",
             "build-app",
@@ -526,7 +528,7 @@ class TestTorchPrewarmGate:
             return_value=_resolved_prewarm(),
         ) as start:
             wait = _start_torch_prewarm_if_needed(
-                config, build_engine_registry(), _NO_MODELS_DIR,
+                config, build_engine_registry(), _NO_MODELS_DIR, None,
             )
             wait()
 
@@ -541,7 +543,7 @@ class TestTorchPrewarmGate:
             "skryb.core.torch_prewarm.start_torch_prewarm",
         ) as start:
             wait = _start_torch_prewarm_if_needed(
-                config, _torch_free_registry(), _NO_MODELS_DIR,
+                config, _torch_free_registry(), _NO_MODELS_DIR, None,
             )
             wait()
 
@@ -562,7 +564,7 @@ class TestTorchPrewarmGate:
             return_value=_resolved_prewarm(),
         ) as start:
             _start_torch_prewarm_if_needed(
-                config, build_engine_registry(), _NO_MODELS_DIR,
+                config, build_engine_registry(), _NO_MODELS_DIR, None,
             )
 
         start.assert_called_once_with()
@@ -577,7 +579,7 @@ class TestTorchPrewarmGate:
             return_value=_resolved_prewarm(),
         ) as start:
             _start_torch_prewarm_if_needed(
-                config, build_engine_registry(), _NO_MODELS_DIR,
+                config, build_engine_registry(), _NO_MODELS_DIR, None,
             )
 
         start.assert_called_once_with()
@@ -591,7 +593,7 @@ def test_what_the_start_says_reaches_the_session_log_although_the_app_runs_this_
 
     with caplog.at_level(logging.INFO, logger="skryb"):  # the logger the session log listens to
         as_the_app_runs_it["_start_torch_prewarm_if_needed"](
-            FakeConfig({"transcription.model_size": DEFAULT_MODEL}), _torch_free_registry(), _NO_MODELS_DIR,
+            FakeConfig({"transcription.model_size": DEFAULT_MODEL}), _torch_free_registry(), _NO_MODELS_DIR, None,
         )
 
     assert "Torch prewarm skipped" in caplog.text
@@ -608,6 +610,35 @@ def test_the_first_start_on_a_pc_without_a_graphics_card_doesnt_wait_for_pytorch
 
     assert not startup.model_was_configured
     assert _hardware_without_pytorch(startup.config).kind == "cpu"
+
+
+def test_a_start_finds_the_pytorch_that_a_model_brought_along(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    card = HardwareProfile("amd_rocm", "AMD Radeon RX 7800 XT", "gfx1101")
+    monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: card)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    brought = tmp_path / "models" / "pytorch" / "amd_rocm"
+    (brought / "torch").mkdir(parents=True)
+    (brought / "torch" / "__init__.py").touch()
+
+    with patch("skryb.core.torch_prewarm.start_torch_prewarm", return_value=_resolved_prewarm()):
+        _prepare_startup(SimpleNamespace(config_path=tmp_path / "config.json", models_dir=tmp_path / "models"))
+
+    assert sys.path[0] == str(brought)
+
+
+@pytest.mark.parametrize(("picked", "after"), [("openvino_parakeet", "auto"), ("nemotron_streaming", "nemotron_streaming"), ("auto", "auto")])
+def test_a_way_to_run_that_a_new_install_no_longer_has_goes_back_to_automatic_for_good(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, picked: str, after: str,
+) -> None:
+    monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: None)
+    paths = SimpleNamespace(config_path=tmp_path / "config.json", models_dir=tmp_path / "models")
+    paths.config_path.write_text(json.dumps({"transcription": {"engine": picked, "model_size": DEFAULT_MODEL}}), encoding="utf-8")
+
+    with without_openvino(), patch("skryb.core.torch_prewarm.start_torch_prewarm", return_value=_resolved_prewarm()):
+        startup = _prepare_startup(paths)
+
+    assert startup.config.get("transcription.engine") == after
+    assert json.loads(paths.config_path.read_text(encoding="utf-8"))["transcription"]["engine"] == after
 
 
 @windows_startup_only

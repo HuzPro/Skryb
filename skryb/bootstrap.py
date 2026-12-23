@@ -32,6 +32,7 @@ from skryb.core.events import (
     TextPastedEvent,
 )
 from skryb.core.exceptions import (
+    ConfigurationError,
     EngineDependencyMissingError,
     EngineWarmupError,
     GpuEngineError,
@@ -196,11 +197,12 @@ from skryb.transcription.engine_install import (
     make_engine_installer,
 )
 from skryb.transcription.engine_registry import EngineRegistry
-from skryb.transcription.engine_types import EngineId
+from skryb.transcription.engine_types import EngineId, HardwareProfile
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
+    ALL_MODELS,
     CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
     ModelInfo,
@@ -208,6 +210,7 @@ from skryb.transcription.model_info import (
 )
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.placeholder_engine import PlaceholderEngine
+from skryb.transcription.pytorch_files import can_run_pytorch, delete_unneeded_pytorch
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
@@ -242,6 +245,21 @@ _logger = logging.getLogger(__name__)
 
 def show_english(config: JsonConfigAdapter) -> bool:
     return config.get("translation.show_english", False) is True
+
+
+def catch_up_show_english(config: JsonConfigAdapter, translation: TranslationService) -> None:
+    if show_english(config):
+        translation.catch_up()
+
+
+def delete_pytorch_nothing_needs(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> None:
+    """Its last model can be deleted while it is loaded, so this waits for the next start."""
+    # Parakeet Ultra runs on it as well while it writes along.
+    needed = config.get("transcription.mode") == "streaming" or any(
+        info.needs_pytorch and (models_dir / f"models--{info.repo_id.replace('/', '--')}").exists()
+        for info in (*ALL_MODELS.values(), ROMAN_URDU)
+    )
+    delete_unneeded_pytorch(models_dir, hardware, needed)
 
 
 def english_for_meetings(config: JsonConfigAdapter, translation: TranslationService) -> English | None:
@@ -906,6 +924,10 @@ def _take_preloaded(preload: EnginePreload) -> TranscriptionEngine:
 
 
 _STREAMING_DEVICE = "cuda"
+_NO_CARD_FOR_STREAMING = (
+    "Text while you talk needs an NVIDIA RTX or GTX 16 card, or an AMD RX 7000 card or newer. "
+    "Choose \"When you stop\" on the Model page."
+)
 
 
 def _load_streaming_engine(
@@ -926,6 +948,9 @@ def _load_streaming_engine(
             config.get("transcription.model_size", DEFAULT_MODEL)
         )
         license_policy.assert_accepted(model_info)
+        hardware = hardware_detector.detect()
+        if not can_run_pytorch(hardware):
+            raise ConfigurationError(hardware.problem or _NO_CARD_FOR_STREAMING)
         engine = _build_streaming_engine_for(model_info, paths)
         engine.load_model()
         milestone("model-loaded")
@@ -1262,10 +1287,12 @@ def _build_meetings(
     """Meeting recording, sharing dictation's Qwen3-ASR when dictation has it loaded."""
     meeting_only = build_hf_model_manager(
         paths.models_dir, download_manager, license_policy, {DIARIZER.name: DIARIZER, ROMAN_URDU.name: ROMAN_URDU},
+        hardware_detector.peek,
     )
     meeting_only_downloads = DownloadCoordinator(meeting_only)
     files = MeetingModelFiles(
         language=lambda: meeting_settings_from(config).language,
+        meeting_only=meeting_only.list_models,
         meeting_only_installed=meeting_only.is_installed,
         download_meeting_only=meeting_only_downloads.start,
         is_installed=settings_service.is_installed,
@@ -1650,7 +1677,7 @@ def build_app(
     )
     model_manager = build_composite_model_manager(
         paths.models_dir, download_manager, active_engine_provider,
-        license_policy,
+        license_policy, hardware_detector.peek,
     )
 
     settings_service = _build_settings_service(
@@ -2000,6 +2027,10 @@ def build_app(
                 paths.people_path,
                 meeting_settings_from(config).folder / "vocabulary.txt",
             ),
+        ),
+        lambda: action_dispatcher.dispatch(functools.partial(catch_up_show_english, config, translation)),
+        lambda: action_dispatcher.dispatch(
+            functools.partial(delete_pytorch_nothing_needs, config, paths.models_dir, hardware_detector.peek()),
         ),
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),

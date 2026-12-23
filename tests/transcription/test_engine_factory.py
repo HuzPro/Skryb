@@ -7,6 +7,7 @@ import pytest
 
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
+from tests.fakes.installs import without
 from tests.fakes.licensing import AllowAllLicensePolicy
 from skryb.core.exceptions import ConfigurationError
 from skryb.transcription.engine_factory import (
@@ -21,6 +22,7 @@ from skryb.transcription.engine_factory import (
     startup_requires_torch,
 )
 from skryb.transcription.engine_registry import EngineRegistry
+from skryb.transcription.engine_selector import model_supports_streaming
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import (
     ALL_MODELS,
@@ -215,7 +217,7 @@ class TestTheNativeParakeetEngine:
             device="cuda", language="en", beam_size=1, model_dir=tmp_path,
         ))
         manager = build_composite_model_manager(
-            tmp_path, MagicMock(), lambda: "native_parakeet", AllowAllLicensePolicy(),
+            tmp_path, MagicMock(), lambda: "native_parakeet", AllowAllLicensePolicy(), lambda: None,
         )
 
         assert isinstance(engine, NativeParakeetAdapter)
@@ -451,10 +453,26 @@ class TestCreateEngineForActiveModel:
         assert isinstance(engine, NanoParakeetAdapter)
         assert engine._device == "cpu"
 
+class TestAnInstallWithoutPytorch:
+    @pytest.fixture
+    def registry(self) -> EngineRegistry:
+        with without("torch"):
+            return build_engine_registry()
+
+    def test_the_engines_that_run_on_it_are_left_out(self, registry: EngineRegistry) -> None:
+        for engine_id in ("nano_parakeet", "qwen3_asr", "phonon2_cpu"):
+            assert registry.descriptor(engine_id).available is False
+
+    def test_only_the_model_that_brings_it_along_can_write_while_you_talk(self, registry: EngineRegistry) -> None:
+        can = [name for name, info in ALL_MODELS.items() if model_supports_streaming(info, registry.all_descriptors())]
+
+        assert can == ["nemotron-speech-streaming-en-0.6b"]
+
+
 class TestModelManagers:
     def test_default_manager_should_list_all_models(self, tmp_path: Path) -> None:
         manager = create_model_manager(
-            tmp_path, MagicMock(), AllowAllLicensePolicy(),
+            tmp_path, MagicMock(), AllowAllLicensePolicy(), lambda: None,
         )
 
         assert {m.name for m in manager.list_models()} == set(ALL_MODELS)
@@ -466,6 +484,7 @@ class TestModelManagers:
             tmp_path, MagicMock(),
             active_engine_provider=lambda: "nano_parakeet",
             license_policy=AllowAllLicensePolicy(),
+            hardware=lambda: None,
         )
 
         assert {m.name for m in manager.list_models()} == set(ALL_MODELS)
@@ -792,7 +811,7 @@ class TestPhonon2OnTheCpuEngine:
         self, tmp_path: Path,
     ) -> None:
         manager = build_composite_model_manager(
-            tmp_path, MagicMock(), lambda: "nano_parakeet", AllowAllLicensePolicy(),
+            tmp_path, MagicMock(), lambda: "nano_parakeet", AllowAllLicensePolicy(), lambda: None,
         )
         self._installed(tmp_path)
 

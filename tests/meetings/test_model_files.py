@@ -1,8 +1,11 @@
 """Which models a meeting needs on disk, by meeting language, and what the download button fetches."""
 
+from dataclasses import replace
+
 import pytest
 
 from skryb.meetings.model_files import MeetingModelFiles
+from skryb.meetings.models import DIARIZER, ROMAN_URDU
 
 _ALL = ("nemotron-3-diarization", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex", "jais-asr")
 _DICTATION_MODELS = ("qwen3-asr-1.7b", "jais-asr")
@@ -14,8 +17,10 @@ class Rig:
         self.installed = {name: name not in missing for name in _ALL}
         self.meeting_only_downloads: list[str] = []
         self.dictation_downloads: list[str] = []
+        self.meeting_only = [DIARIZER, ROMAN_URDU]
         self.files = MeetingModelFiles(
             language=lambda: self.language,
+            meeting_only=lambda: self.meeting_only,
             meeting_only_installed=self._meeting_only_installed,
             download_meeting_only=self.meeting_only_downloads.append,
             is_installed=self._dictation_installed,
@@ -53,13 +58,23 @@ def test_a_language_passed_in_wins_over_the_meeting_setting() -> None:
 def test_the_models_card_lists_all_four_models_whatever_the_language() -> None:
     rig = Rig("en", missing=("whisper-hindi2hinglish-apex", "jais-asr"))
 
-    views = rig.files.views()
+    _ready, views = rig.files.overview()
 
     assert [view["label"] for view in views] == [
         "Speaker labels", "Qwen3-ASR speech-to-text", "Roman Urdu speech-to-text", "Jais-ASR Arabic speech-to-text",
     ]
     assert [view["installed"] for view in views] == [True, True, False, False]
     assert views[2]["display_size"] == "1.6 GB"
+
+
+def test_a_model_that_brings_pytorch_along_is_listed_with_the_size_of_both() -> None:
+    rig = Rig("ur", missing=("whisper-hindi2hinglish-apex",))
+    rig.meeting_only[1] = replace(ROMAN_URDU, size_mb=3612)
+
+    ready, views = rig.files.overview()
+
+    assert ready is False
+    assert [view["display_size"] for view in views] == ["397 MB", "4.1 GB", "3.6 GB", "11.5 GB"]
 
 
 def test_a_fresh_english_install_downloads_only_what_english_meetings_need() -> None:

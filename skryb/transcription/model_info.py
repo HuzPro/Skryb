@@ -49,6 +49,8 @@ class ModelInfo:
     needs: str = ""
     # The name people read; ``name`` is the one config.json and the API use.
     label: str = ""
+    # On a graphics card it runs on PyTorch, which its download brings along where it isn't installed.
+    needs_pytorch: bool = False
 
     def __post_init__(self) -> None:
         if not self.label:
@@ -210,6 +212,7 @@ NEMOTRON_STREAMING_MODELS: dict[str, ModelInfo] = {
         repo_id="nvidia/nemotron-speech-streaming-en-0.6b",
         compatible_engines=("nemotron_streaming",),
         engine_priorities=_NEMOTRON_STREAMING_ENGINE_PRIORITIES,
+        needs_pytorch=True,
     ),
 }
 
