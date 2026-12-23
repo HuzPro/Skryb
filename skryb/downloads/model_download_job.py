@@ -148,8 +148,9 @@ class ModelDownloadJob:
         if self.snapshot_dir.exists():
             _logger.warning("Another program holds a file in %s, so it wasn't all deleted", self.snapshot_dir)
         for folder in (self.snapshot_dir.parent, self.refs_main.parent, self.repo_dir):
-            with contextlib.suppress(OSError):  # an older version of the model is in it
-                folder.rmdir()
+            with contextlib.suppress(OSError):
+                if not any(folder.iterdir()):  # Windows takes a link away however much is in the folder behind it
+                    folder.rmdir()
 
     def _is_here(self, resolved: ResolvedFile) -> bool:
         target = self.snapshot_dir / resolved.filename

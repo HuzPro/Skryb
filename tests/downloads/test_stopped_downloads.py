@@ -21,6 +21,7 @@ from skryb.downloads.download_manager import DownloadHandle, DownloadManager
 from skryb.downloads.hf_repo_resolver import ResolvedFile
 from skryb.downloads.model_download_job import ModelDownloadJob
 from skryb.downloads.state import DownloadState
+from tests.fakes.links import move_behind_a_link
 
 FILES = {
     "config.json": b'{"model_type": "example"}',
@@ -193,12 +194,15 @@ def test_a_download_cancelled_while_the_model_is_being_prepared_leaves_nothing_e
     assert desk.on_disk() == 0
 
 
-def test_cancelling_a_newer_version_keeps_the_one_already_here(desk: Desk) -> None:
+@pytest.mark.parametrize("on_another_drive", [False, True])
+def test_cancelling_a_newer_version_keeps_the_one_already_here(desk: Desk, tmp_path: Path, on_another_drive: bool) -> None:
     repo = desk.models_dir / "models--example--asr"
     (repo / "refs").mkdir(parents=True)
     (repo / "refs" / "main").write_text("0lder")
     (repo / "snapshots" / "0lder").mkdir(parents=True)
     (repo / "snapshots" / "0lder" / "model.safetensors").write_bytes(b"older")
+    if on_another_drive:
+        move_behind_a_link(repo, tmp_path / "other drive")
 
     handle = desk.halfway()
     handle.cancel()

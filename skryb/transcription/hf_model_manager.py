@@ -26,15 +26,19 @@ _DELETED_PREFIX = ".deleting-"
 
 
 def delete_folder(folder: Path) -> None:
-    """Delete *folder*, if it is there, with the read-only files OpenVINO leaves in it: Windows deletes no such file."""
-    if not folder.is_dir():
-        return
-    for path in folder.rglob("*"):
-        # A link needs no write bit, and what it points to can be missing after an interrupted download.
-        if not path.is_symlink():
-            # Adds the write bit only: a folder that lost its execute bit could no longer be emptied.
-            path.chmod(path.stat().st_mode | stat.S_IWRITE)
-    shutil.rmtree(folder)
+    """Delete *folder*, if it is there, with the read-only files OpenVINO leaves in it: Windows deletes no such file.
+
+    A link to a folder on another drive goes together with that folder, which ``rmtree`` wouldn't do.
+    """
+    behind = folder.resolve()
+    if behind.is_dir():
+        for path in behind.rglob("*"):
+            # A link needs no write bit, and what it points to can be missing after an interrupted download.
+            if not path.is_symlink():
+                # Adds the write bit only: a folder that lost its execute bit could no longer be emptied.
+                path.chmod(path.stat().st_mode | stat.S_IWRITE)
+        shutil.rmtree(behind)
+    folder.unlink(missing_ok=True)
 
 
 def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "") -> bool:
@@ -250,8 +254,13 @@ class HuggingFaceModelManager(ModelManager):
         """Delete a download, or raise PermissionError and leave it whole while an engine has its files open."""
         model_dir = self._model_cache_dir(name)
         if model_dir.exists():
-            # Windows won't move a folder with an open file in it, where deleting one stops halfway.
-            model_dir.rename(self._models_dir / f"{_DELETED_PREFIX}{secrets.token_hex(4)}")
+            aside = f"{_DELETED_PREFIX}{secrets.token_hex(4)}"
+            # Windows won't move a folder with an open file in it, where deleting one stops halfway. A link it moves
+            # whatever is open behind it, so there the folder behind the link has to move first, and back.
+            behind = model_dir.resolve()
+            if behind != model_dir:
+                behind.rename(behind.with_name(aside)).rename(behind)
+            model_dir.rename(self._models_dir / aside)
         self._clear_deleted()
 
     def _clear_deleted(self) -> None:

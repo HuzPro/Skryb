@@ -1,4 +1,5 @@
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 
 from tests.fakes.config import FakeConfig
 from tests.fakes.licensing import AllowAllLicensePolicy
+from tests.fakes.links import move_behind_a_link
 from skryb.core.exceptions import LicenseNotAcceptedError
 from skryb.downloads.hf_repo_resolver import ResolvedFile, ResolvedRepo
 from skryb.transcription.hf_model_manager import HuggingFaceModelManager
@@ -468,14 +470,43 @@ class TestHuggingFaceModelManagerOperations:
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.skipif(sys.platform != "win32", reason="only Windows holds on to a folder with an open file in it")
-    def test_a_model_whose_files_an_engine_has_open_is_refused_and_left_whole(self, tmp_path: Path) -> None:
-        model_dir = _write_nemo_snapshot(tmp_path)
+    @pytest.mark.parametrize("on_another_drive", [False, True])
+    def test_a_model_whose_files_an_engine_has_open_is_refused_and_left_whole(
+        self, tmp_path: Path, on_another_drive: bool,
+    ) -> None:
+        model_dir = _write_nemo_snapshot(tmp_path / "models")
+        if on_another_drive:
+            move_behind_a_link(model_dir, tmp_path / "other drive")
         before = sorted(model_dir.rglob("*"))
 
         with open(next(model_dir.rglob("*.nemo")), "rb"), pytest.raises(PermissionError):
-            _make_manager(tmp_path).delete(_NEMO_MODEL.name)
+            _make_manager(tmp_path / "models").delete(_NEMO_MODEL.name)
 
-        assert sorted(model_dir.rglob("*")) == before
+        assert len(before) == 5 and sorted(model_dir.rglob("*")) == before
+
+    def test_a_model_kept_on_another_drive_through_a_link_is_deleted_there_too(self, tmp_path: Path) -> None:
+        models_dir, other_drive = tmp_path / "models", tmp_path / "other drive"
+        real = move_behind_a_link(_write_nemo_snapshot(models_dir), other_drive)
+        neighbour = other_drive / "holiday.jpg"
+        neighbour.write_bytes(b"jpg")
+        manager = _make_manager(models_dir)
+        assert manager.is_installed(_NEMO_MODEL.name)
+
+        manager.delete(_NEMO_MODEL.name)
+
+        assert not real.exists() and list(other_drive.iterdir()) == [neighbour]
+        assert list(models_dir.iterdir()) == []
+
+    def test_a_link_to_a_drive_that_is_gone_is_cleared_away(self, tmp_path: Path) -> None:
+        models_dir = tmp_path / "models"
+        model_dir = _write_nemo_snapshot(models_dir)
+        real = move_behind_a_link(model_dir, tmp_path / "other drive")
+        model_dir.rename(models_dir / ".deleting-0a1b2c3d")
+        real.rename(tmp_path / "elsewhere")
+
+        _make_manager(models_dir).delete(_NEMO_MODEL.name)
+
+        assert os.listdir(models_dir) == []
 
     def test_a_model_with_a_link_to_a_file_that_never_arrived_can_be_deleted(self, tmp_path: Path) -> None:
         model_dir = _write_nemo_snapshot(tmp_path)
