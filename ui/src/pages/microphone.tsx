@@ -104,7 +104,7 @@ export function LevelMeter({ device }: { device: string }) {
 
   const page = state === "failed" ? windowsSettingsFor(failure) : "";
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex flex-wrap items-center gap-x-3">
       <span className={cn("text-[12.5px]", state === "failed" ? "text-destructive" : "text-primary")}>
         {state === "failed" ? errorText(failure) : "Say something."}
       </span>
@@ -115,7 +115,7 @@ export function LevelMeter({ device }: { device: string }) {
           ))}
         </div>
       ) : page ? (
-        <OpenWindowsSettings page={page} className="ml-auto text-[12.5px]" />
+        <OpenWindowsSettings page={page} className="text-[12.5px]" />
       ) : state === "silent" ? (
         <span className="ml-auto text-[12.5px] text-muted-foreground">No sound</span>
       ) : null}
