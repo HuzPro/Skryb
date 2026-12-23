@@ -22,7 +22,7 @@ class InlineGui(GuiThreadDispatcher):
 class Harness:
     """An app-aware delivery wired to fakes, running every step inline."""
 
-    def __init__(self, *, text_field: bool = True) -> None:
+    def __init__(self, *, text_field: bool = True, keys_refused: bool = False) -> None:
         self.pasted = FakeTextOutputHandler()
         self.copied = FakeTextOutputHandler()
         self.failures: list[tuple[DeliveryFailure, str]] = []
@@ -32,6 +32,7 @@ class Harness:
             self.copied,
             InlineGui(),
             lambda failure, text: self.failures.append((failure, text)),
+            keys_refused=lambda: keys_refused,
             text_field_focused=lambda: text_field,
             forget_paste=self._forget,
         )
@@ -50,6 +51,16 @@ def test_a_target_without_a_text_field_gets_the_clipboard_and_no_paste() -> None
     assert harness.failures == [
         (DeliveryFailure.NO_TEXT_FIELD, "Meeting moved to Thursday."),
     ]
+
+
+def test_a_window_windows_keeps_keys_from_gets_no_paste_and_the_text_waits_on_the_clipboard() -> None:
+    harness = Harness(keys_refused=True)
+
+    harness.delivery.output("Meeting moved to Thursday.")
+
+    assert harness.pasted.outputs == []
+    assert harness.copied.outputs == ["Meeting moved to Thursday."]
+    assert harness.failures == [(DeliveryFailure.ADMIN_WINDOW, "Meeting moved to Thursday.")]
 
 
 def test_a_paste_into_a_text_field_is_pasted_once_and_never_reported_as_lost() -> None:

@@ -6,10 +6,17 @@ from skryb.hotkeys.keys import MODIFIER_VKS, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_
 from skryb.output.paste_method import TYPE_CHUNK_UNITS, PasteMethod, utf16_chunks
 
 
-_user32 = ctypes.windll.user32
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_last_error = ctypes.get_last_error
 
 _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 _user32.GetAsyncKeyState.restype = ctypes.c_short
+_user32.GetForegroundWindow.argtypes = []
+_user32.GetForegroundWindow.restype = _wt.HWND
+_user32.RegisterWindowMessageW.argtypes = [_wt.LPCWSTR]
+_user32.RegisterWindowMessageW.restype = _wt.UINT
+_user32.PostMessageW.argtypes = [_wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM]
+_user32.PostMessageW.restype = _wt.BOOL
 
 _INPUT_KEYBOARD = 1
 _KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -31,6 +38,8 @@ _EXTENDED_KEYS = frozenset({_VK_INSERT, VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN}
 
 # The high bit of the key state: down right now.
 _KEY_DOWN_FLAG = 0x8000
+
+_ERROR_ACCESS_DENIED = 5
 
 _COMBINATIONS = {
     PasteMethod.CTRL_V: (_VK_CONTROL, _VK_V),
@@ -112,6 +121,21 @@ class Win32KeySender:
     def send_backspaces(self, count: int) -> None:
         if count > 0:
             _send_backspaces(count)
+
+
+def window_in_front_refuses_keys() -> bool:
+    """Whether Windows drops every key Skryb sends to the window in front.
+
+    It does when that program runs above Skryb, as one started with "Run as
+    administrator" does, and ``SendInput`` reports success all the same. The
+    same rule covers messages, and for those Windows does say so. The message
+    used to ask is registered under Skryb's own name, so no program acts on it.
+    """
+    window = _user32.GetForegroundWindow()
+    if not window:
+        return False
+    question = _user32.RegisterWindowMessageW("SkrybAsksIfKeysArrive")
+    return not _user32.PostMessageW(window, question, 0, 0) and _last_error() == _ERROR_ACCESS_DENIED
 
 
 def send_menu_mask() -> None:

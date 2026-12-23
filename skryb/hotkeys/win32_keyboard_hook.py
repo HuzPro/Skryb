@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
-from skryb.output.win32_key_sender import SKRYB_INPUT_TAG
+from skryb.output.win32_key_sender import SKRYB_INPUT_TAG, window_in_front_refuses_keys
 
 
 _logger = logging.getLogger(__name__)
@@ -88,10 +88,6 @@ _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 _user32.GetAsyncKeyState.restype = ctypes.c_short
 _user32.GetForegroundWindow.argtypes = []
 _user32.GetForegroundWindow.restype = _wt.HWND
-_user32.RegisterWindowMessageW.argtypes = [_wt.LPCWSTR]
-_user32.RegisterWindowMessageW.restype = _wt.UINT
-_user32.PostMessageW.argtypes = [_wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM]
-_user32.PostMessageW.restype = _wt.BOOL
 _kernel32.GetModuleHandleW.argtypes = [_wt.LPCWSTR]
 _kernel32.GetModuleHandleW.restype = _wt.HMODULE
 _kernel32.GetCurrentThreadId.restype = _wt.DWORD
@@ -116,16 +112,6 @@ def ignore_key_event(is_key_down: bool, vk: int, flags: int, extra: int) -> None
 
 # Over the whole run of the app: every saved shortcut change builds new hooks.
 _times_put_back = itertools.count(1)
-
-
-def _administrator_in_front() -> bool:
-    """Whether Windows keeps messages, and so keys too, between Skryb and the window in front.
-
-    The message is registered under Skryb's own name, so no program acts on it.
-    """
-    window = _user32.GetForegroundWindow()
-    question = _user32.RegisterWindowMessageW("SkrybAsksIfKeysArrive")
-    return bool(window) and not _user32.PostMessageW(window, question, 0, 0)
 
 
 class Win32LowLevelHook(ABC):
@@ -269,7 +255,7 @@ class Win32LowLevelHook(ABC):
         _logger.info(
             "Put the %s hook back %s (%d so far). Dropped by Windows: %s. Administrator window in front: %s.",
             self._device, reason, next(_times_put_back),
-            "yes" if dropped else "no", "yes" if _administrator_in_front() else "no",
+            "yes" if dropped else "no", "yes" if window_in_front_refuses_keys() else "no",
         )
         self._let_go_of_keys_that_came_up_unheard()
 

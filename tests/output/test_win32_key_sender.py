@@ -140,6 +140,27 @@ class TestKeysStillHeldDown:
         assert set(wks._held_modifiers()) == {keys.VK_RMENU, keys.VK_LSHIFT}
 
 
+class TestAWindowThatRunsAboveSkryb:
+    @pytest.mark.parametrize(("window", "posted", "error", "refused"), [
+        (0x20A4C, 0, 5, True),  # access denied: a program run as administrator
+        (0x20A4C, 1, 0, False),
+        (0x20A4C, 0, 1816, False),  # its message queue is full
+        (0x20A4C, 0, 1400, False),  # it closed in the meantime
+        (None, 0, 5, False),  # nothing in front, such as on the lock screen
+    ])
+    def test_only_a_refusal_by_windows_counts(
+        self, monkeypatch: pytest.MonkeyPatch, window: int | None, posted: int, error: int, refused: bool,
+    ) -> None:
+        monkeypatch.setattr(wks, "_last_error", lambda: error)
+        monkeypatch.setattr(wks, "_user32", SimpleNamespace(
+            GetForegroundWindow=lambda: window,
+            RegisterWindowMessageW=lambda _name: 0xC123,
+            PostMessageW=lambda hwnd, message, wparam, lparam: posted,
+        ))
+
+        assert wks.window_in_front_refuses_keys() is refused
+
+
 class TestMenuMask:
     @patch.object(wks, "_user32")
     def test_the_menu_mask_taps_the_no_key_code_once_tagged_as_ours(self, mock_user32):

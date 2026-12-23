@@ -125,6 +125,7 @@ from skryb.output.win32_key_sender import (
     SKRYB_INPUT_TAG,
     Win32KeySender,
     send_menu_mask,
+    window_in_front_refuses_keys,
 )
 from skryb.output.win32_modifier_key_state_reader import (
     Win32ModifierKeyStateReader,
@@ -654,7 +655,8 @@ def _deliver_with_hooks(
         copy=ClipboardAdapter(writer=writer),
         gui=gui_dispatcher,
         on_failed=hooks.on_failed,
-        text_field_focused=text_field_focused if app_aware else _no_text_field_needed,
+        keys_refused=window_in_front_refuses_keys if app_aware else lambda: False,
+        text_field_focused=text_field_focused if app_aware else lambda: True,
         forget_paste=_paste_memory.take_last_paste,
     )
     hooks.last_dictation.route(
@@ -677,10 +679,6 @@ def _foreground_paste_method(config: JsonConfigAdapter) -> PasteMethod:
 
 def _no_paste_report() -> None:
     return None
-
-
-def _no_text_field_needed() -> bool:
-    return True
 
 
 def _publish_delivery_failure(

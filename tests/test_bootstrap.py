@@ -1509,8 +1509,9 @@ class TestStartupWiring:
 class TestAppAwareOutputChain:
     @pytest.fixture(autouse=True)
     def _a_plain_editor_has_focus(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The chain reads the foreground app; on a desktop with a browser in front it would drop the full stop."""
+        """The chain asks about the window in front; a browser or an administrator window there would change the result."""
         monkeypatch.setattr("skryb.bootstrap._foreground_process", lambda: "notepad.exe")
+        monkeypatch.setattr("skryb.bootstrap.window_in_front_refuses_keys", lambda: False)
 
     def _hooks(self, failures: list, method=None):
         from skryb.output.app_aware_delivery import DeliveryHooks
@@ -1741,6 +1742,7 @@ class TestAppAwareOutputChain:
             promises=MagicMock(),
             keys=MagicMock(),
             text_field_focused=MagicMock(return_value=True),
+            keys_refused=MagicMock(return_value=False),
         )
         fakes.promises.publish.side_effect = lambda text: PasteReceipts(published_at=0.0)
         for name, stand_in in {
@@ -1750,6 +1752,7 @@ class TestAppAwareOutputChain:
             "Win32KeySender": lambda: fakes.keys,
             "Win32ModifierKeyStateReader": lambda: MagicMock(any_modifier_down=lambda: False),
             "text_field_focused": fakes.text_field_focused,
+            "window_in_front_refuses_keys": fakes.keys_refused,
             "read_caret_context": lambda: NO_CONTEXT,
             "caps_lock_enabled": lambda: False,
             "_paste_memory": PasteMemory(lambda: 101, lambda: 0, 0),
@@ -1773,6 +1776,25 @@ class TestAppAwareOutputChain:
         assert failures == [("paste_failed", "Meeting moved to Thursday. ")]
         assert hooks.last_dictation.undo() is not UndoOutcome.UNDONE
         windows.keys.send_backspaces.assert_not_called()
+
+    @pytest.mark.parametrize(("mode", "reported"), [
+        (OutputMode.DIRECT_PASTE, ["admin_window"]),
+        (OutputMode.PASTE_AND_CLIPBOARD, ["admin_window"]),
+        (OutputMode.CLIPBOARD_ONLY, []),
+    ])
+    def test_an_administrator_window_gets_no_keys_and_copying_alone_is_no_failure(
+        self, windows: SimpleNamespace, mode: OutputMode, reported: list[str],
+    ) -> None:
+        failures: list = []
+        windows.keys_refused.return_value = True
+
+        output = _build_output(mode, windows.dispatcher, hooks=self._hooks(failures))
+        output.output("Meeting moved to Thursday.")
+
+        windows.clipboard.set_text.assert_called_once_with("Meeting moved to Thursday. ")
+        windows.keys.send_paste.assert_not_called()
+        windows.preserver.restore.assert_not_called()
+        assert [reason for reason, _ in failures] == reported
 
     @pytest.mark.parametrize("mode", list(OutputMode))
     def test_a_clipboard_that_stays_busy_is_reported_in_every_mode_and_the_dictation_can_be_pasted_later(

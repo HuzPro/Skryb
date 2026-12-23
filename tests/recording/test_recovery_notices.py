@@ -91,6 +91,17 @@ def test_text_that_was_not_pasted_says_where_it_is_and_can_be_pasted_again(
     assert setup.calls == ["paste"]
 
 
+def test_an_administrator_window_is_named_and_no_button_offers_what_would_fail_again() -> None:
+    setup = Setup()
+
+    setup.publish_on_worker(DeliveryFailedEvent(reason="admin_window", text="Hi — ✓"))
+
+    assert setup.notice.shown == [(
+        "Windows doesn't let Skryb paste into an administrator window, so it's on your clipboard.", [],
+    )]
+    assert setup.notice.warnings == [True]
+
+
 def test_every_way_a_paste_can_fail_has_a_sentence_of_its_own() -> None:
     messages = set()
     for failure in DeliveryFailure:

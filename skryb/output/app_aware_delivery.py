@@ -17,6 +17,7 @@ class DeliveryFailure(Enum):
     """Why a dictation wasn't pasted. The text is on the clipboard after every one but the last."""
 
     NO_TEXT_FIELD = "no_text_field"
+    ADMIN_WINDOW = "admin_window"
     PASTE_FAILED = "paste_failed"
     CLIPBOARD_BUSY = "clipboard_busy"
 
@@ -44,8 +45,9 @@ class AppAwareDelivery(TextOutputHandler):
     asking UI Automation about the focused control can take longer than
     the GUI thread may block. Without a text field the text goes to the
     clipboard and nothing is typed, so a menu, the desktop or a game never
-    receives a stray paste. It goes there too when the paste itself fails,
-    and either way the person is told only once it is there.
+    receives a stray paste. It goes there too when Windows would keep the
+    paste from the window in front, and when the paste itself fails. Either
+    way the person is told only once it is there.
 
     A paste is not read back afterwards. Some chat boxes read as empty to
     UI Automation whatever they hold, so a check there reported pastes
@@ -59,6 +61,7 @@ class AppAwareDelivery(TextOutputHandler):
         gui: GuiThreadDispatcher,
         on_failed: OnDeliveryFailed,
         *,
+        keys_refused: Callable[[], bool],
         text_field_focused: Callable[[], bool],
         forget_paste: Callable[[], object],
     ) -> None:
@@ -66,11 +69,14 @@ class AppAwareDelivery(TextOutputHandler):
         self._copy = copy
         self._gui = gui
         self._on_failed = on_failed
+        self._keys_refused = keys_refused
         self._text_field_focused = text_field_focused
         self._forget_paste = forget_paste
 
     def output(self, text: str) -> None:
-        if self._text_field_focused():
+        if self._keys_refused():
+            self._gui.dispatch(lambda: self._copy_and_report(text, DeliveryFailure.ADMIN_WINDOW))
+        elif self._text_field_focused():
             self._gui.dispatch(lambda: self._paste_or_copy(text))
         else:
             self._gui.dispatch(lambda: self._copy_and_report(text, DeliveryFailure.NO_TEXT_FIELD))

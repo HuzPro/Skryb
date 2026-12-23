@@ -13,9 +13,12 @@ from skryb.recording.notice import NoticeAction
 
 ScheduleOnGuiThread = Callable[[Callable[[], None]], None]
 
-# What happened, and the button that tries again.
+# What happened, and the button that tries again where that can help.
 _NOT_PASTED = {
     DeliveryFailure.NO_TEXT_FIELD: ("No text box here, so it's on your clipboard.", "Paste again"),
+    DeliveryFailure.ADMIN_WINDOW: (
+        "Windows doesn't let Skryb paste into an administrator window, so it's on your clipboard.", None,
+    ),
     DeliveryFailure.PASTE_FAILED: ("Couldn't paste it, so it's on your clipboard.", "Paste again"),
     DeliveryFailure.CLIPBOARD_BUSY: (
         "Another app is using the clipboard, so your text isn't there yet.", "Try again",
@@ -68,7 +71,7 @@ class RecoveryNotices:
         if not isinstance(event, DeliveryFailedEvent):
             return
         message, button = _NOT_PASTED[DeliveryFailure(event.reason)]
-        self._show(message, [(button, self._paste_again)], warning=True)
+        self._show(message, [(button, self._paste_again)] if button else [], warning=True)
 
     def _on_recording_cancelled(self, event: DomainEvent) -> None:
         if isinstance(event, RecordingCancelledEvent) and event.recoverable:

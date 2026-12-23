@@ -221,7 +221,6 @@ class FakeWindows:
         self.hooks: dict[int, object] = {}
         self.notes: dict[int, int] = {}
         self.window_in_front = 700
-        self.administrator_in_front = False
         self.refuses_hooks = False
         self._handles = iter(range(100, 10_000))
 
@@ -254,12 +253,6 @@ class FakeWindows:
     def GetForegroundWindow(self):  # noqa: N802
         return self.window_in_front
 
-    def RegisterWindowMessageW(self, _name):  # noqa: N802
-        return 0xC0DE
-
-    def PostMessageW(self, *_args):  # noqa: N802
-        return not self.administrator_in_front
-
 
 class TestAHookThatWindowsStoppedCalling:
     @pytest.fixture
@@ -267,6 +260,7 @@ class TestAHookThatWindowsStoppedCalling:
         windows = FakeWindows()
         monkeypatch.setattr(wkh, "_user32", windows)
         monkeypatch.setattr(wkh, "_times_put_back", itertools.count(1))
+        monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: False)
         return windows
 
     @pytest.fixture
@@ -295,8 +289,8 @@ class TestAHookThatWindowsStoppedCalling:
             "Dropped by Windows: yes. Administrator window in front: no.",
         ]
 
-    def test_each_time_is_counted_with_what_was_wrong_and_what_was_in_front(self, windows, hook, app_caplog):
-        windows.administrator_in_front = True
+    def test_each_time_is_counted_with_what_was_wrong_and_what_was_in_front(self, hook, app_caplog, monkeypatch):
+        monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: True)
         for _ in range(3):
             hook.put_back()
             hook._look()
