@@ -53,6 +53,8 @@ def amd() -> dict:
 def results(amd: dict) -> dict[str, list[dict]]:
     """A flawless run."""
     habits = [{"along": "book-4", "text": _LONG, "at_once": _LONG, "seconds": 0.2, "fresh_seconds": 0.9}, {"cancelled": 0.03, "same": True},
+              {"several": 3.1, "one_by_one": 9.8, "memory": 727},
+              *({"line": f"book-{at}", "text": text, "alone": text} for at, text in enumerate(_SENTENCES)),
               {"rested": 0.45, "usual": 0.4}, {"left_behind": 0, "load_seconds": 1.4}]
     size = [{"loaded": 1.4, "memory": 3160}, {"guesses": True, "memory_most": 3402}]
     read = copy.deepcopy(amd["shipped"])
@@ -113,6 +115,17 @@ def test_reading_along_may_change_a_rare_word_but_not_many(results, amd, word, e
 
     assert engine in block[0]
     assert any(f"ends as if read at once in 0 of 1 ({share} of the words differ)" in line for line in block)
+
+
+@pytest.mark.parametrize(("lines", "engine", "same"), [(1, "Qwen3-ASR works, ", 39), (20, "Qwen3-ASR works, with trouble (see below), ", 20)])
+def test_lines_written_together_may_differ_in_a_rare_word_but_not_in_many(results, amd, lines, engine, same):
+    for fact in [fact for fact in results["qwen-habits"] if "line" in fact][:lines]:
+        fact["text"] = fact["text"].replace("harbour", "arbor")
+
+    block = _block(results, amd)
+
+    assert engine in block[0]
+    assert any(f"the same text as one by one in {same} of 40, all of them after 3.1 s instead of 9.8, 727 MB more" in line for line in block)
 
 
 def test_speakers_who_got_each_others_numbers_are_the_same_speakers(results, amd):

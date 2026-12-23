@@ -12,7 +12,7 @@ so one that crashes or hangs costs only itself. At the end comes one block of te
 
 - card:         every engine's own comparison with the processor
 - qwen:         Qwen3-ASR on every clip, alone and with a list of names
-- qwen-habits:  reading along, a cancelled run, the first clip after a rest, loading ten times
+- qwen-habits:  reading along, a cancelled run, several lines at once, the first clip after a rest, loading ten times
 - qwen-no-copy: every clip without the 4-bit copy that guesses ahead
 - ultra, phonon: Parakeet Ultra and Phonon, alone and with the decoder that listens for names
 - speakers:     who is talking, live and for a finished recording
@@ -401,6 +401,7 @@ def habits(bench: Bench, free: float | None = None) -> None:
     bench.attempt("reading along", read_along, bench, engine, clips["book-4"], int(1.5 * RATE))
     bench.attempt("reading along", read_along, bench, engine, clips["long-0"], 5 * RATE)
     bench.attempt("a cancelled run", cancel, bench, engine, clips["book-4"])
+    bench.attempt("several lines at once", several, bench, engine, [clips[f"book-{at}"] for at in _BOOK])
     bench.attempt("a rest", rest, bench, engine, clips[TEN_SECONDS])
     bench.attempt("loading ten times", load_again, bench, engine, clips[TEN_SECONDS])
     engine.dispose()
@@ -431,6 +432,26 @@ def cancel(bench: Bench, engine: object, clip: Clip) -> None:
     ended = time.perf_counter()
     key.join()
     bench.note(cancelled=round(ended - pressed[0], 3), same=read(engine, clip)[0] == usual)
+
+
+def several(bench: Bench, engine: NativeQwen3AsrAdapter, clips: list[Clip]) -> None:
+    """The clips as the lines of a file, whose next ones the engine knows. Each must read as it does alone."""
+    lines = [(AudioSegment(clip.sound, RATE), None, clip.language) for clip in clips]
+
+    def written(ahead: int) -> tuple[list[str], float]:
+        texts, started = [], time.perf_counter()
+        for at, line in enumerate(lines):
+            engine.expect(lines[at:at + 1 + ahead])
+            texts.append(engine.transcribe_prompted(*line).text)
+        return texts, round(time.perf_counter() - started, 2)
+
+    alone, usual = written(0)
+    before = used_memory()
+    together, seconds = written(engine.lines_ahead)
+    bench.note(several=seconds, one_by_one=usual, memory=used_memory() - before)
+    engine.expect(())
+    for clip, text, same in zip(clips, together, alone, strict=True):
+        bench.note(line=clip.name, text=text, alone=same)
 
 
 def rest(bench: Bench, engine: object, clip: Clip) -> None:

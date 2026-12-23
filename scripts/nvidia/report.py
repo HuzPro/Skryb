@@ -182,6 +182,13 @@ class Report:
                    f"{'as before' if cancelled['same'] else 'DIFFERENT'}")
             if not cancelled["same"] or cancelled["cancelled"] > 1:
                 self._wrong["Qwen3-ASR"].append(f"{part}, a cancelled run goes on for too long or spoils the next one")
+        if lines := {fact["line"]: fact for fact in facts if "line" in fact}:
+            same, took = sum(fact["text"] == fact["alone"] for fact in lines.values()), _fact(facts, "several")
+            yield (f"  A file's lines, up to eight at once: the same text as one by one in {same} of {len(lines)}, all of them after "
+                   f"{took['several']:.1f} s instead of {took['one_by_one']:.1f}, {took['memory']} MB more")
+            apart = _words_apart({name: fact["alone"] for name, fact in lines.items()}, lines)
+            if apart > MOST_WORDS_APART:
+                self._wrong["Qwen3-ASR"].append(f"{part}, writing several lines at once changed {apart:.1%} of the words")
         if rested:
             yield f"  After 90 seconds of rest: {rested['rested']:.2f} s for the 10-second clip, {rested['usual']:.2f} before"
         if loads:
