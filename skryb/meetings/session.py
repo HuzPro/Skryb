@@ -3,6 +3,7 @@
 import logging
 import queue
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -43,23 +44,32 @@ class Models(Protocol):
 
 
 class _Audio:
-    """All audio of one track so far, sliceable by time."""
+    """The audio of one track that a line still to come may need, sliceable by time."""
 
     def __init__(self) -> None:
-        self._data = np.zeros(RATE * 60, np.float32)
+        self._pieces: deque[tuple[int, np.ndarray]] = deque()  # (its first sample, the samples)
         self._length = 0
+        self._lock = threading.Lock()  # recorded on one thread, cut and forgotten on another
 
     def append(self, audio: np.ndarray) -> None:
-        if self._length + len(audio) > len(self._data):
-            self._data = np.resize(self._data, max(2 * len(self._data), self._length + len(audio)))
-        self._data[self._length:self._length + len(audio)] = audio
-        self._length += len(audio)
+        with self._lock:
+            self._pieces.append((self._length, audio))
+            self._length += len(audio)
 
-    def between(self, start: float, end: float) -> np.ndarray:
-        return self._data[int(start * RATE):min(int(end * RATE), self._length)].copy()
+    def cut(self, segments: list[Segment], needed_since: float) -> list[np.ndarray]:
+        """Each segment's audio; what comes before *needed_since* is then let go of."""
+        with self._lock:
+            cuts = [self._between(*(int(at * RATE) for at in (s.start, s.end))) for s in segments]
+            while self._pieces and self._pieces[0][0] + len(self._pieces[0][1]) <= int(needed_since * RATE):
+                self._pieces.popleft()
+        return cuts
+
+    def _between(self, first: int, last: int) -> np.ndarray:
+        parts = [piece[max(0, first - at):last - at] for at, piece in self._pieces if at < last and at + len(piece) > first]
+        return np.concatenate(parts) if parts else np.zeros(0, np.float32)
 
 
-Job = tuple[str, Segment]
+Job = tuple[str, Segment, np.ndarray]
 
 
 class Session:
@@ -171,14 +181,14 @@ class Session:
         while True:
             stopping = self._stopping.wait(_READ_SECONDS)
             if voice is not None:
-                for segment in mine.push(voice.push(self._take("me"))):
-                    self._inbox.put(("me", segment))
+                for job in self._jobs("me", mine.push(voice.push(self._take("me"))), mine):
+                    self._inbox.put(("me", job))
             self._inbox.put(("diarize", self._take("them")))
             self._pass_on_capture_news()
             if stopping:
                 break
-        for segment in mine.flush():
-            self._inbox.put(("me", segment))
+        for job in self._jobs("me", mine.flush(), mine):
+            self._inbox.put(("me", job))
 
     def _pass_on_capture_news(self) -> None:
         if self._capture.warning:
@@ -187,6 +197,9 @@ class Session:
         if self._capture.output_name != self.device:
             self.device = self._capture.output_name
             self._set_status()
+
+    def _jobs(self, track: str, segments: list[Segment], segmenter: Segmenter) -> list[Job]:
+        return [(track, s, audio) for s, audio in zip(segments, self._audio[track].cut(segments, segmenter.needed_since), strict=True)]
 
     def _take(self, track: str) -> np.ndarray:
         audio = getattr(self._capture, track).read()
@@ -222,19 +235,18 @@ class Session:
             for kind, payload in self._drain(block=not jobs and not done):
                 if kind == "diarize":
                     assert isinstance(payload, np.ndarray)
-                    jobs += [("them", s) for s in theirs.push(labeller.push(payload))]
+                    jobs += self._jobs("them", theirs.push(labeller.push(payload)), theirs)
                 elif kind == "me":
-                    assert isinstance(payload, Segment)
-                    jobs.append(("me", payload))
+                    assert isinstance(payload, tuple)
+                    jobs.append(payload)
                 elif kind == "stop":
-                    jobs += [("them", s) for s in theirs.push(labeller.push(np.zeros(0, np.float32), last=True))]
-                    jobs += [("them", s) for s in theirs.flush()]
+                    jobs += self._jobs("them", theirs.push(labeller.push(np.zeros(0, np.float32), last=True)), theirs)
+                    jobs += self._jobs("them", theirs.flush(), theirs)
                     done = True
             if jobs:
                 self._transcribe_one(*jobs.pop(0))
 
-    def _transcribe_one(self, track: str, segment: Segment) -> None:
-        audio = self._audio[track].between(segment.start, segment.end)
+    def _transcribe_one(self, track: str, segment: Segment, audio: np.ndarray) -> None:
         if not len(audio):
             return
         context = asr_context(self._people, dict(self.transcript.names))

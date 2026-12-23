@@ -171,14 +171,16 @@ def test_only_real_speaker_keys_are_accepted(key: str, valid: bool) -> None:
     assert is_speaker_key(key) is valid
 
 
-def test_audio_slices_by_time_across_many_appends() -> None:
+def test_a_tracks_sound_is_cut_by_time_and_let_go_of_once_no_line_can_need_it() -> None:
     audio = _Audio()
     tone = np.arange(RATE * 600, dtype=np.float32)  # ten minutes, each sample its own index
     for i in range(0, len(tone), 1600):
         audio.append(tone[i:i + 1600])
-    piece = audio.between(123.5, 125.0)
-    assert piece[0] == 123.5 * RATE and len(piece) == 1.5 * RATE
-    assert len(audio.between(599.0, 700.0)) == RATE
+    middle, end = audio.cut([Segment(123.5, 125.0, 0), Segment(599.0, 700.0, 0)], needed_since=599.0)
+    assert middle[0] == 123.5 * RATE and len(middle) == 1.5 * RATE
+    assert len(end) == RATE
+    old, kept = audio.cut([Segment(123.5, 125.0, 0), Segment(599.0, 600.0, 0)], needed_since=600.0)
+    assert len(old) == 0 and len(kept) == RATE
 
 
 # -- the names-and-terms hint ----------------------------------------------------

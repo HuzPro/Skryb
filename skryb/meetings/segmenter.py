@@ -37,6 +37,11 @@ class Segmenter:
         # (speaker, first frame, frames seen, previous speech end) of a possible turn change
         self._pending: tuple[int, int, int, int] | None = None
 
+    @property
+    def needed_since(self) -> float:
+        """Every segment still to come starts at this second or later."""
+        return (self._i if self._start is None else self._start) * self._frame
+
     def push(self, labels: Iterable[int]) -> list[Segment]:
         done: list[Segment] = []
         for label in labels:
