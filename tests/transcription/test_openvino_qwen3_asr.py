@@ -4,9 +4,11 @@ The graphs are checked against transformers' own Qwen3-ASR modules; the speculat
 greedy decoding through the same graph, which it must match token for token whatever the draft says.
 """
 
+import gc
 import importlib
 import json
 import logging
+import shutil
 import stat
 from pathlib import Path
 
@@ -142,7 +144,16 @@ def test_the_audio_graph_gives_transformers_audio_embeddings_one_window_at_a_tim
     np.testing.assert_allclose(np.concatenate(pieces), expected, atol=1e-4)
 
 
-def test_the_int8_text_decoder_gives_transformers_logits_through_its_cache(snapshot, reference, decoder_graph) -> None:
+def test_the_decoder_looks_its_position_angles_up_instead_of_rounding_them_on_the_way(snapshot) -> None:
+    config = json.loads((snapshot / "config.json").read_text())
+    model = build_decoder(openvino, Safetensors(snapshot / "model.safetensors"), config["text_config"])
+
+    assert not {"Cos", "Sin"} & {op.get_type_name() for op in model.get_ops()}
+
+
+# The engine's longest prompt and answer end at position 1,535.
+@pytest.mark.parametrize("first", [0, 1236])
+def test_the_int8_text_decoder_gives_transformers_logits_through_its_cache(snapshot, reference, decoder_graph, first) -> None:
     embedding = widen_bf16(Safetensors(snapshot / "model.safetensors").bf16_rows(EMBEDDING))
     request = decoder_graph.create_infer_request()
     request.reset_state()
@@ -150,11 +161,13 @@ def test_the_int8_text_decoder_gives_transformers_logits_through_its_cache(snaps
 
     def run(start: int, end: int) -> np.ndarray:
         return request.infer({"inputs_embeds": embedding[ids[start:end]][None], "attention_mask": np.ones((1, end), np.int64),
-                              "position_ids": np.arange(start, end)[None], "beam_idx": np.zeros(1, np.int32)})["logits"][0]
+                              "position_ids": np.arange(first + start, first + end)[None], "beam_idx": np.zeros(1, np.int32)})["logits"][0]
 
     got = np.concatenate([run(0, 280), run(280, 281), run(281, 300)])
     with torch.no_grad():
-        hidden = reference.model.language_model(inputs_embeds=torch.from_numpy(embedding[ids][None])).last_hidden_state
+        hidden = reference.model.language_model(
+            inputs_embeds=torch.from_numpy(embedding[ids][None]), position_ids=torch.arange(first, first + 300)[None],
+        ).last_hidden_state
         expected = reference.lm_head(hidden)[0].numpy()
 
     scale = np.abs(expected).max()
@@ -292,8 +305,29 @@ def test_loading_builds_the_graphs_once_beside_the_download_and_reuses_them(mode
 
     OpenVinoQwen3AsrAdapter(models_dir, _REPO).load_model()
 
-    assert set(built) == {"audio-encoder.xml", "text-decoder.xml"}
+    assert set(built) == {ENCODER_FILENAME, DECODER_FILENAME}
     assert {path.name: path.stat().st_mtime_ns for path in (snapshot / ".openvino").glob("*.xml")} == built
+
+
+def test_an_update_replaces_only_the_decoder_and_deletes_the_old_one(models_dir, tmp_path, monkeypatch) -> None:
+    _on_cpu(monkeypatch)
+    root = tmp_path / "models"
+    shutil.copytree(models_dir, root)
+    files = next(root.glob("*/snapshots/*")) / ".openvino"
+    shutil.rmtree(files, ignore_errors=True)
+    OpenVinoQwen3AsrAdapter(root, _REPO).load_model()
+    encoder = (files / ENCODER_FILENAME).stat().st_mtime_ns
+    old = [files / name for name in ("text-decoder.xml", "text-decoder.bin")]
+    for path in old:
+        path.write_bytes(b"from 0.32")
+    gc.collect()
+    (files / DECODER_FILENAME).unlink()
+
+    engine = OpenVinoQwen3AsrAdapter(root, _REPO)
+    engine.load_model()
+
+    assert engine.is_model_loaded() and not any(path.exists() for path in old)
+    assert (files / ENCODER_FILENAME).stat().st_mtime_ns == encoder
 
 
 def test_compiled_files_an_older_version_left_are_deleted_even_when_read_only(models_dir, snapshot, monkeypatch) -> None:

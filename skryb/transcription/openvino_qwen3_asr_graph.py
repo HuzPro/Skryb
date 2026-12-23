@@ -30,7 +30,11 @@ TOKENS_PER_CHUNK = 13
 WINDOW_CHUNKS = 8
 WINDOW_FRAMES = WINDOW_CHUNKS * CHUNK_FRAMES
 ENCODER_FILENAME = "audio-encoder.xml"
-DECODER_FILENAME = "text-decoder.xml"
+DECODER_FILENAME = "text-decoder-2.xml"
+# Up to 0.32. It worked its position angles out in the graph.
+REPLACED_DECODER_FILENAME = "text-decoder.xml"
+# The longest prompt and answer the decoder can place; the engine stops at 1,536.
+_POSITIONS = 4096
 _AUDIO_PREFIX = "model.audio_tower."
 _PROJECTOR_PREFIX = "model.multi_modal_projector."
 _JAIS_ADAPTER_PREFIX = "model.embed_audio."
@@ -51,14 +55,16 @@ def window_tokens(frames: int) -> int:
 
 
 def build(openvino: object, snapshot: Path, target: Path) -> None:
-    """Write both graphs for *snapshot* into *target*; each ``.xml`` lands last, so a half-written one never loads."""
+    """Write the graphs *target* lacks for *snapshot*; each ``.xml`` lands last, so a half-written one never loads."""
     config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
     weights = open_checkpoint(snapshot)
     target.mkdir(parents=True, exist_ok=True)
-    save(openvino, build_audio(openvino, weights, config), target / ENCODER_FILENAME, compress_to_fp16=True)
-    jais = config.get("model_type") == "jais_asr"
-    save(openvino, build_decoder(openvino, weights, config["text_config"], head="lm_head.weight" if jais else None),
-         target / DECODER_FILENAME, compress_to_fp16=False)
+    if not (target / ENCODER_FILENAME).is_file():
+        save(openvino, build_audio(openvino, weights, config), target / ENCODER_FILENAME, compress_to_fp16=True)
+    if not (target / DECODER_FILENAME).is_file():
+        head = "lm_head.weight" if config.get("model_type") == "jais_asr" else None
+        save(openvino, build_decoder(openvino, weights, config["text_config"], head=head), target / DECODER_FILENAME,
+             compress_to_fp16=False)
 
 
 def build_audio(openvino: object, weights: Safetensors, config: dict) -> object:
@@ -135,10 +141,11 @@ def build_decoder(
     positions = g.parameter([1, -1], i64, "position_ids")
     beam = g.parameter([-1], openvino.Type.i32, "beam_idx")
 
+    # Looked up, not worked out in the graph: an NPU computes in 16 bits, where the angle at position 600 is off by
+    # up to a third of a radian. The cosines and sines themselves fit 16 bits.
     inv_freq = (1.0 / theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim)).astype(np.float32)
-    freqs = ops.multiply(ops.unsqueeze(ops.convert(positions, f32), g.const([-1])), g.const(inv_freq))
-    angles = ops.unsqueeze(ops.concat([freqs, freqs], -1), g.const([1]))
-    cos, sin = ops.cos(angles), ops.sin(angles)
+    angles = np.arange(_POSITIONS, dtype=np.float32)[:, None] * np.concatenate([inv_freq, inv_freq])
+    cos, sin = (ops.gather(g.const(wave(angles)[None]), positions, g.const(1)) for wave in (np.cos, np.sin))
 
     batch = ops.gather(ops.shape_of(embeds), g.const([0]), g.const(0))
     empty_shape = ops.concat([batch, g.const(np.array([kv_heads, 0, head_dim]))], 0)

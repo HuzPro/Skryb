@@ -33,7 +33,7 @@ from skryb.transcription.openvino_devices import CPU, NPU, called, same_output, 
 from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory, import_openvino, split_at_pauses
 from skryb.transcription.openvino_graph import open_checkpoint, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import (
-    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
+    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
 )
 from skryb.transcription.qwen3_asr_adapter import new_token_budget
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES, prompt_text
@@ -133,6 +133,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
         for stale in _STALE_CACHE_DIRECTORY_NAMES:
             delete_cache_directory(files / stale)
+        _delete_graph(files / REPLACED_DECODER_FILENAME)
 
     def _bring_up(self, files: Path) -> None:
         """Both graphs, each on the first device that takes it and computes what the CPU does."""
@@ -337,6 +338,15 @@ def _load_embedding(snapshot: Path) -> np.ndarray:
 def devices(core: object) -> list[str]:
     """Where to try a graph, best first."""
     return [*(device for device in core.available_devices if device == NPU), CPU]
+
+
+def _delete_graph(path: Path) -> None:
+    """Delete a graph and its weights (1.7 GB for a decoder); a failure is logged, never raised."""
+    try:
+        path.unlink(missing_ok=True)
+        path.with_suffix(".bin").unlink(missing_ok=True)
+    except OSError:
+        _logger.warning("Could not delete %s", path, exc_info=True)
 
 
 def _encoded_noise(encoder: object, device: str) -> np.ndarray:
