@@ -43,8 +43,41 @@ def without_broken_samples(samples: np.ndarray) -> np.ndarray:
     return np.where(np.abs(samples) <= _NO_SOUND_IS_LOUDER, samples, np.float32(0))
 
 
-def load_wav(path: Path) -> AudioSegment:
-    """Read a 16-bit PCM recording, as the diagnostics logs save them, as mono."""
+def save_recording(path: Path, audio: AudioSegment) -> None:
+    """Write *audio* as FLAC: the same 16-bit samples as a WAV file holds, in half the space."""
+    import numpy as np
+    import soundfile
+
+    pcm = np.clip(audio.data * 32768.0, -32768, 32767).astype(np.int16)
+    soundfile.write(path, pcm, audio.sample_rate, format="FLAC", subtype="PCM_16")
+
+
+def load_recording(path: Path) -> AudioSegment:
+    """Read a recording from the diagnostics logs as mono: FLAC, or 16-bit WAV from before Skryb wrote FLAC."""
+    import numpy as np
+
+    samples, rate = _flac_samples(path) if path.suffix == ".flac" else _wav_samples(path)
+    mono = samples.astype(np.float32).mean(axis=1) / 32768.0
+    return AudioSegment(data=mono.astype(np.float32), sample_rate=rate)
+
+
+def copy_as_wav(recording: Path, destination: Path) -> None:
+    """Write a FLAC *recording* as a WAV file, sample for sample."""
+    samples, rate = _flac_samples(recording)
+    with wave.open(str(destination), "wb") as output:
+        output.setnchannels(samples.shape[1])
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes(samples.astype("<i2").tobytes())
+
+
+def _flac_samples(path: Path) -> tuple[np.ndarray, int]:
+    import soundfile
+
+    return soundfile.read(path, dtype="int16", always_2d=True)
+
+
+def _wav_samples(path: Path) -> tuple[np.ndarray, int]:
     import numpy as np
 
     with wave.open(str(path), "rb") as source:
@@ -53,6 +86,4 @@ def load_wav(path: Path) -> AudioSegment:
         channels = source.getnchannels()
         rate = source.getframerate()
         frames = source.readframes(source.getnframes())
-    samples = np.frombuffer(frames, dtype="<i2").reshape(-1, channels)
-    mono = samples.astype(np.float32).mean(axis=1) / 32768.0
-    return AudioSegment(data=mono.astype(np.float32), sample_rate=rate)
+    return np.frombuffer(frames, dtype="<i2").reshape(-1, channels), rate

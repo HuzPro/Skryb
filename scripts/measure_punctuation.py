@@ -61,7 +61,7 @@ import numpy as np
 
 from skryb.output.dictation_trace import TYPED_FIELD
 from skryb.output.text_pipeline import _NEVER_FINAL_WORDS
-from skryb.recording.audio_segment import AudioSegment, load_wav
+from skryb.recording.audio_segment import AudioSegment, load_recording
 
 DEFAULT_MODEL = "qwen3-asr-1.7b"
 DEFAULT_CAPS_MS = (300, 500, 800)
@@ -705,7 +705,7 @@ def replay(
 
 def _replay_clip(dictation: _Dictation, decode: Decode, keys: Sequence[str], earlier: _Event | None) -> _Event:
     assert dictation.audio is not None
-    audio = load_wav(dictation.audio)
+    audio = load_recording(dictation.audio)
     # A clip replayed before keeps its raw text and every variant it has, so
     # asking for more decodes only what is new.
     raw = str(earlier["raw"]) if earlier else decode(audio.data, audio.sample_rate)
@@ -1040,7 +1040,7 @@ def _judged_items(
         if len(items) == options.count:
             break
         raw_tokens = _tokens(str(record["raw"]))
-        audio = load_wav(Path(str(record["audio_path"])))
+        audio = load_recording(Path(str(record["audio_path"])))
         words = [word for word, _ in raw_tokens]
         cut = place_in_clip(words, int(spot["word"]), audio.data, audio.sample_rate, decode)
         if cut is None:

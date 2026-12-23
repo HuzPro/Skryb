@@ -44,7 +44,7 @@ from skryb.output.handler import TextOutputHandler
 from skryb.output.last_dictation import LastDictation, UndoOutcome
 from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
-from skryb.recording.audio_segment import AudioSegment, load_wav
+from skryb.recording.audio_segment import AudioSegment, load_recording
 from skryb.recording.recorder import AudioRecorder
 from skryb.recording.speech_level import has_no_sound
 from skryb.transcription.engine import TranscriptionEngine
@@ -378,13 +378,13 @@ class RecordAndTranscribeUseCase:
         )
 
     def retranscribe(
-        self, wav_path: Path, on_done: Callable[[str | Exception], None],
+        self, recording: Path, on_done: Callable[[str | Exception], None],
     ) -> None:
         """Transcribe a saved recording again, for history; nothing is pasted."""
 
         def run() -> None:
             try:
-                text = self._cleaned_transcript_of(wav_path)
+                text = self._cleaned_transcript_of(recording)
             except Exception as exc:  # noqa: BLE001 - reported to the window
                 on_done(exc)
                 return
@@ -392,8 +392,8 @@ class RecordAndTranscribeUseCase:
 
         self._dispatcher.dispatch(run)
 
-    def _cleaned_transcript_of(self, wav_path: Path) -> str:
-        return self._clean_up(self._transcribe(load_wav(wav_path)).text)
+    def _cleaned_transcript_of(self, recording: Path) -> str:
+        return self._clean_up(self._transcribe(load_recording(recording)).text)
 
     def _handle_pause_toggle(self) -> None:
         with self._action_lock:

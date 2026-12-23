@@ -23,16 +23,16 @@ from skryb.history.management import (
     export_csv,
 )
 from skryb.history.usage import UsageReport, report
-from skryb.recording.audio_segment import AudioSegment, load_wav
+from skryb.recording.audio_segment import AudioSegment, load_recording
 from skryb.recording.input_devices import play, stop_playing
 
 RetryOutcome = str | Exception
 Retranscribe = Callable[[Path, Callable[[RetryOutcome], None]], None]
 
 
-def play_wav(path: Path) -> None:
+def play_recording(path: Path) -> None:
     """Start playing *path* on the default output device, without waiting."""
-    play_audio(load_wav(path))
+    play_audio(load_recording(path))
 
 
 def play_audio(audio: AudioSegment) -> None:
@@ -57,7 +57,7 @@ class HistoryService:
         diagnostics_dir: Path,
         retranscribe: Retranscribe,
         *,
-        play: Callable[[Path], None] = play_wav,
+        play: Callable[[Path], None] = play_recording,
         stop: Callable[[], None] = stop_playing,
         now: Callable[[], datetime] = utc_now,
         cache_path: Path | None = None,

@@ -1008,7 +1008,7 @@ class CoreApi:
         destination = _path_from(request)
         try:
             self._require_history().export(entry, destination)
-        except (OSError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:  # soundfile's errors are RuntimeErrors
             raise ApiError(400, f"Couldn't save the recording. {exc}") from exc
         return _NO_CONTENT
 

@@ -431,7 +431,7 @@ def _print_summary(corpus: _Corpus, manifest_rows: int, copied: int) -> None:
     _print_value("rows", len(rows))
     _print_value("deliveries dropped", corpus.deliveries - len(rows))
     _print_value("reliable rows", sum(1 for row in rows if row.reliable))
-    _print_value("wav files copied", copied)
+    _print_value("recordings copied", copied)
     _print_value("manifest rows", manifest_rows)
     _print_value("kept_as_is_rate", f"{_share(kept_as_is, len(rows)):.3f}")
     # Streaming pastes one word at a time, so a single utterance becomes many

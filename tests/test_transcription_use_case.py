@@ -29,7 +29,7 @@ from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import current_trace
-from skryb.recording.audio_segment import AudioSegment
+from skryb.recording.audio_segment import AudioSegment, save_recording
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 
@@ -1243,6 +1243,11 @@ class ThreadPerActionDispatcher:
 
 
 class TestRetranscribe:
+    def _flac(self, tmp_path):
+        path = tmp_path / "0008.flac"
+        save_recording(path, AudioSegment(np.zeros(16000, dtype=np.float32), 16000))
+        return path
+
     def _wav(self, tmp_path, seconds: float = 1.0):
         import wave
 
@@ -1254,12 +1259,13 @@ class TestRetranscribe:
             output.writeframes(np.zeros(int(16000 * seconds), dtype="<i2").tobytes())
         return path
 
-    def test_transcribes_a_saved_recording_without_pasting_it(self, tmp_path):
+    @pytest.mark.parametrize("kept_as", ["_wav", "_flac"])
+    def test_transcribes_a_saved_recording_without_pasting_it(self, tmp_path, kept_as):
         use_case, _, engine, output, _, _ = _build_use_case()
         engine.transcribe.return_value = _make_result("second try, café ✓")
         results = []
 
-        use_case.retranscribe(self._wav(tmp_path), results.append)
+        use_case.retranscribe(getattr(self, kept_as)(tmp_path), results.append)
 
         assert results == ["second try, café ✓"]
         output.output.assert_not_called()

@@ -28,7 +28,7 @@ from scripts.measure_punctuation import (
     sentences,
     shorten_pauses,
 )
-from skryb.recording.audio_segment import load_wav
+from skryb.recording.audio_segment import load_recording
 
 pytestmark = pytest.mark.integration
 
@@ -808,7 +808,7 @@ class TestReplayControls:
 
         # Long-pause clip: raw, 300 ms, 800 ms, repeat, shift. The other: raw, repeat, shift.
         assert len(engine.heard) == 8
-        recorded = load_wav(logs / _SESSION / "audio" / "0001.wav").data
+        recorded = load_recording(logs / _SESSION / "audio" / "0001.wav").data
         assert sum(np.array_equal(clip, recorded) for clip in engine.clips) == 2
         assert sum(np.array_equal(clip, recorded[320:]) for clip in engine.clips) == 1
 
@@ -1158,7 +1158,7 @@ class _SteadyReader:
     def __init__(self, tmp_path: Path) -> None:
         self.built_for: list[tuple[str, str]] = []
         self.closed = 0
-        self._clips = [load_wav(path).data for path in sorted((tmp_path / "logs" / _SESSION / "audio").glob("*.wav"))]
+        self._clips = [load_recording(path).data for path in sorted((tmp_path / "logs" / _SESSION / "audio").glob("*.wav"))]
 
     def build(self, model: str, engine: str) -> tuple:
         self.built_for.append((model, engine))

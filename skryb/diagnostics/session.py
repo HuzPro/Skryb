@@ -4,7 +4,6 @@ import logging
 import shutil
 import sys
 import threading
-import wave
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -27,7 +26,7 @@ from skryb.diagnostics.timing_estimate import (
     TranscriptionTimeEstimate,
     engine_key,
 )
-from skryb.recording.audio_segment import AudioSegment
+from skryb.recording.audio_segment import AudioSegment, save_recording
 from skryb.transcription.engine_factory import (
     probed_hardware_kind,
     resolve_device,
@@ -171,7 +170,7 @@ class SessionDiagnostics:
     def recording_cancelled(self, audio: AudioSegment | None) -> None:
         """Keep a cancelled recording, so a stray cancel can be undone."""
         index = self._next_transcription_index()
-        audio_path = Path("audio") / f"{index:04d}.wav"
+        audio_path = Path("audio") / f"{index:04d}.flac"
         saved = content_recording_enabled(self._config) and audio is not None
         if saved:
             self._attempt_write(
@@ -276,7 +275,7 @@ class SessionDiagnostics:
             _audio_levels(audio) if audio is not None
             else _AudioLevels(rms=0.0, peak=0.0, noise_floor=0.0)
         )
-        audio_path = Path("audio") / f"{index:04d}.wav"
+        audio_path = Path("audio") / f"{index:04d}.flac"
         transcript_path = Path("transcripts") / f"{index:04d}.txt"
         capture_content = content_recording_enabled(self._config) and not secret
         if capture_content and audio is not None:
@@ -443,15 +442,8 @@ class SessionDiagnostics:
 
     @staticmethod
     def _save_audio(path: Path, audio: AudioSegment) -> None:
-        import numpy as np
-
         path.parent.mkdir(parents=True, exist_ok=True)
-        pcm = np.clip(audio.data * 32768.0, -32768, 32767).astype("<i2")
-        with wave.open(str(path), "wb") as output:
-            output.setnchannels(1)
-            output.setsampwidth(2)
-            output.setframerate(audio.sample_rate)
-            output.writeframes(pcm.tobytes())
+        save_recording(path, audio)
 
     @staticmethod
     def _save_transcript(path: Path, text: str) -> None:
