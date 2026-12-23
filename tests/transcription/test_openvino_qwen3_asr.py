@@ -484,3 +484,39 @@ def test_an_npu_that_gets_only_the_audio_encoder_wrong_keeps_the_decoder(engine_
 
     assert engine.encoder_device == "NPU"
     assert engine.device_note == "Part of Qwen3-ASR runs on your processor."
+
+
+class _Lost:
+    """A compiled graph whose device has gone."""
+
+    def reset_state(self) -> None:
+        pass
+
+    def infer(self, inputs: dict) -> None:
+        raise RuntimeError("ZE_RESULT_ERROR_DEVICE_LOST")
+
+    infer_new_request = infer
+
+
+@pytest.mark.parametrize("lost", [ENCODER_FILENAME, DECODER_FILENAME])
+def test_when_the_npu_stops_working_mid_session_the_dictation_is_redone_on_the_cpu(engine, engine_with_npu, lost) -> None:
+    clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
+    expected = engine.transcribe(clip).text
+    other, _ = engine_with_npu()
+    other.load_model()
+    if lost == ENCODER_FILENAME:
+        other._encoder = _Lost()
+    else:
+        other._decoder._request = _Lost()
+
+    assert other.transcribe(clip).text == expected != ""
+    assert other.encoder_device == "CPU"
+    assert other.device_note == "Qwen3-ASR runs on your processor, because your NPU stopped working. ZE_RESULT_ERROR_DEVICE_LOST"
+
+
+@pytest.mark.parametrize("audio_device", ["CPU", None])  # None: an engine built on this one that doesn't split the work
+def test_a_failure_on_the_cpu_itself_is_passed_on(engine, audio_device) -> None:
+    engine._encoder, engine._audio_device = _Lost(), audio_device
+
+    with pytest.raises(RuntimeError, match="DEVICE_LOST"):
+        engine.transcribe(AudioSegment(_speechlike(2.0, seed=4), 16000))

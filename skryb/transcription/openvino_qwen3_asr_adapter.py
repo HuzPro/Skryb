@@ -12,8 +12,8 @@ have written itself are kept. The text is exactly what greedy decoding gives; th
 On a Core 5 320 a 10 s clip takes about 0.6 s this way against 2.5 s token by token, and 9 s through
 transformers on the CPU.
 
-Without an NPU, or when the NPU refuses the decoder or computes something else than the CPU, it all runs on
-OpenVINO's CPU device and the engine says so in ``device_note``.
+Without an NPU, or when the NPU refuses the decoder, computes something else than the CPU or stops working
+mid-session, it all runs on OpenVINO's CPU device and the engine says so in ``device_note``.
 """
 
 import logging
@@ -100,10 +100,12 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self._token_cache: dict[str, tuple[int, ...]] = {}
         self._eos: tuple[int, ...] = ()
         self._device: str | None = None
+        self._audio_device: str | None = None
         self._note: str | None = None
+        self._files: Path | None = None
         self._core: object = None
         self._ops: object = None
-        # What each device that wouldn't do said, by graph file and device.
+        # What went wrong on each device that wouldn't do, by graph file and device.
         self._refused: dict[tuple[str, str], str] = {}
         self._comparing = threading.Lock()
         self._lock = threading.Lock()
@@ -127,36 +129,38 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             build(openvino, snapshot, files)
             _logger.info("Built in %.1fs", time.monotonic() - build_started)
         self._core, self._ops, self._refused = openvino.Core(), opset(openvino), {}
-        self._embedding = _load_embedding(snapshot)
+        self._embedding, self._files = _load_embedding(snapshot), files
         with ThreadPoolExecutor(1) as beside:
             tokenizer = beside.submit(_tokenizer, snapshot)
-            self._bring_up(files)
+            self._bring_up()
             self._tokenizer, self._eos = tokenizer.result()
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
         for stale in _STALE_CACHE_DIRECTORY_NAMES:
             delete_cache_directory(files / stale)
         _delete_graph(files / REPLACED_DECODER_FILENAME)
 
-    def _bring_up(self, files: Path) -> None:
+    def _bring_up(self) -> None:
         """Both graphs, each on the first device that takes it and computes what the CPU does."""
         with ThreadPoolExecutor(2) as pool:
-            encoder = pool.submit(self._compiled, files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
-            decoder = pool.submit(self._compiled, files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
-            (self._encoder, encoder_device), (compiled, self._device) = encoder.result(), decoder.result()
-        self._note = self._why_here(encoder_device)
+            encoder = pool.submit(self._compiled, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
+            decoder = pool.submit(self._compiled, self._files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
+            (self._encoder, self._audio_device), (compiled, self._device) = encoder.result(), decoder.result()
+        self._note = self._why_here()
         self._decoder = _Decoder(compiled, on_npu=self._device == NPU)
 
     def _compiled(
         self, path: Path, npu_config: dict, answer: Callable[[object, str], np.ndarray],
     ) -> tuple[object, str]:
         for device in devices(self._core):
+            if (path.name, device) in self._refused:
+                continue
             try:
                 return self._compiled_on(device, path, npu_config if device == NPU else {}, answer), device
             except RuntimeError as refusal:
                 if device == CPU:
                     raise
                 _logger.warning("The %s refused %s's %s", device, self.name, path.stem, exc_info=True)
-                self._refused[path.name, device] = str(refusal)
+                self._refused[path.name, device] = f"couldn't run it. {refusal}"
         raise AssertionError("the CPU is always tried")
 
     def _compiled_on(
@@ -189,13 +193,13 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         prompt, drafted = (self._embeds(ids) for ids in (list(range(100, 160)), list(range(200, 200 + PASS_WIDTH))))
         return np.concatenate([run.scores(prompt, 0)[-1:], run.scores(drafted, len(prompt))[-PASS_WIDTH:]])
 
-    def _why_here(self, encoder_device: str) -> str | None:
+    def _why_here(self) -> str | None:
         """Why the engine isn't on the first choice of device, for the user to see."""
-        for (graph, device), refusal in self._refused.items():
+        for (graph, device), problem in self._refused.items():
             if graph == DECODER_FILENAME:
-                return f"{self.name} runs on your {called(self._device)}, because your {called(device)} couldn't run it. {refusal}"[:300]
-        if encoder_device != self._device:
-            return f"Part of {self.name} runs on your {called(encoder_device)}."
+                return f"{self.name} runs on your {called(self._device)}, because your {called(device)} {problem}"[:300]
+        if self._audio_device != self._device:
+            return f"Part of {self.name} runs on your {called(self._audio_device)}."
         return "Skryb couldn't use an NPU, so your processor is doing the work." if self._device == CPU else None
 
     def is_model_loaded(self) -> bool:
@@ -214,9 +218,11 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         started_at = time.monotonic()
         samples = np.ascontiguousarray(audio.data, dtype=np.float32)
         with self._lock:
-            longest = HINDI_PIECE_SECONDS if language in ("hi", None) else PIECE_SECONDS
-            pieces = split_at_pauses(samples, longest * _SAMPLE_RATE) or [samples]
-            text = " ".join(part for part in (self._transcribe_piece(p, context, language) for p in pieces) if part)
+            try:
+                text = self._text(samples, context, language)
+            except RuntimeError as failure:
+                self._leave_the_device(failure)
+                text = self._text(samples, context, language)
         return TranscriptionResult(
             # Qwen3-ASR has no Urdu: it writes spoken Urdu in Hindi script.
             text=romanize(text),
@@ -224,6 +230,22 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             language_probability=0.0,
             transcription_seconds=time.monotonic() - started_at,
         )
+
+    def _leave_the_device(self, failure: RuntimeError) -> None:
+        """Bring both graphs up on what is left when a device stops working mid-session."""
+        in_use = {self._device, self._audio_device} - {CPU, None}
+        if not in_use:
+            raise failure
+        _logger.warning("%s stopped working on the %s, moving on", self.name, " and ".join(in_use), exc_info=failure)
+        for graph in (ENCODER_FILENAME, DECODER_FILENAME):
+            self._refused.update({(graph, device): f"stopped working. {failure}" for device in in_use})
+        self._encoder = self._decoder = None
+        self._bring_up()
+
+    def _text(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
+        longest = HINDI_PIECE_SECONDS if language in ("hi", None) else PIECE_SECONDS
+        pieces = split_at_pauses(samples, longest * _SAMPLE_RATE) or [samples]
+        return " ".join(part for part in (self._transcribe_piece(p, context, language) for p in pieces) if part)
 
     def _transcribe_piece(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
         prefix, suffix = (self._ids(text) for text in self._prompt(context, language))
