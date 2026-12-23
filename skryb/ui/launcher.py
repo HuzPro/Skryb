@@ -130,8 +130,11 @@ class ShellLauncher:
         with self._lock:
             if self._closed:
                 return False
+            started = bool(self._children)
             self._children = [child for child in self._children if child.poll() is None]
-        if not restore and self._present_running is not None:
+            # Its page counts as connected for up to a heartbeat more, and would be asked to show itself.
+            ended = started and not self._children
+        if not restore and not ended and self._present_running is not None:
             _let_the_shell_come_to_the_front()
             if self._present_running(page):
                 _logger.info("Reopened warm UI shell on the %s page.", page)

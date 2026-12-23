@@ -348,3 +348,45 @@ def test_reopening_a_warm_shell_uses_present_running_without_spawning_a_new_proc
     assert launcher.open("settings", restore=True) is True
     assert len(spawn.commands) == 2
     assert presented == ["history"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 1, -1_073_741_819])
+def test_the_first_click_after_the_window_crashed_or_was_ended_opens_a_new_one(tmp_path: Path, exit_code: int) -> None:
+    spawn = _Spawner()
+    exe = _exe(tmp_path)
+    asked_to_show: list[str] = []
+    # The event stream only notices at its next heartbeat that a page has gone.
+    counts_as_connected = [False]
+
+    def present(page: str) -> bool:
+        if counts_as_connected[0]:
+            asked_to_show.append(page)
+        return counts_as_connected[0]
+
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [exe], present_running=present)
+    launcher.open("settings")
+    counts_as_connected[0] = True
+    spawn.shells[0].exit_code = exit_code
+
+    assert launcher.open("history") is True
+    assert asked_to_show == []
+    assert [command[-1] for command in spawn.commands] == ["settings", "history"]
+
+    assert launcher.open("settings") is True
+    assert asked_to_show == ["settings"]
+    assert len(spawn.commands) == 2
+
+
+def test_a_window_that_outlived_a_restart_of_skryb_is_shown_again_rather_than_started_twice(tmp_path: Path) -> None:
+    # The Skryb before this one started it, so this one has never heard of its process.
+    spawn = _Spawner()
+    asked_to_show: list[str] = []
+    launcher = ShellLauncher(
+        _Address(), MagicMock(), spawn=spawn, candidates=lambda: [_exe(tmp_path)],
+        present_running=lambda page: asked_to_show.append(page) is None,
+    )
+
+    assert launcher.open("meetings") is True
+
+    assert asked_to_show == ["meetings"]
+    assert spawn.commands == []
