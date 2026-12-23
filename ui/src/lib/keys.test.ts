@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { endsOnKey, formatCombo, keyCaps, validateBindings } from "./keys";
+import { CLASHES, clashOf, endsOnKey, formatCombo, keyCaps, validateBindings } from "./keys";
 import type { Binding, BindingAction, BindingMode } from "./types";
 
 const bind = (keys: string, action: BindingAction = "dictate", mode: BindingMode = "toggle"): Binding => ({ keys, mode, action });
@@ -52,6 +52,38 @@ describe("key caps", () => {
     expect(formatCombo(" ctrl + a ")).toBe("Ctrl + A");
     expect(formatCombo("")).toBe("");
     expect(keyCaps("ctrl++m")).toEqual(["Ctrl", "M"]);
+  });
+});
+
+describe("keys other apps already use", () => {
+  it("says what Word and Google Docs do with the default shortcut, in any order and on either side", () => {
+    for (const combo of ["ctrl+alt+m", "alt+ctrl+m", "ctrl_r+alt+m", "ctrl_l+alt_r+m", " CTRL + Alt + M "]) {
+      expect(clashOf(combo)).toBe("Word and Google Docs use this to add a comment.");
+    }
+  });
+
+  it("names the shortcuts of Windows and of most apps", () => {
+    expect(clashOf("cmd_r+h")).toBe("Windows uses this to start its own dictation.");
+    expect(clashOf("shift+cmd+s")).toBe("Windows uses this to take a screenshot.");
+    expect(clashOf("ctrl+v")).toBe("Most apps use this to paste.");
+    expect(clashOf("cmd+l")).toBe("Windows locks your PC with this, and Skryb can’t stop it.");
+  });
+
+  it("warns that keys which start other shortcuts will be set off by them", () => {
+    for (const combo of ["ctrl+cmd", "ctrl+shift", "ctrl_r+shift_r", "ctrl+alt+shift+cmd"]) {
+      expect(clashOf(combo)).toBe("Any longer shortcut that starts with these keys will set this off too.");
+    }
+  });
+
+  it("says nothing about keys no well known app uses, one with a key more or less, or an empty field", () => {
+    for (const combo of ["ctrl_r+m", "ctrl+alt+shift+m", "alt+m", "f13", "mouse4", "cmd+shift+f23+quote", "ctrl", "ctrl+ä", "", " + "]) {
+      expect(clashOf(combo)).toBe("");
+    }
+  });
+
+  it("only lists shortcuts that can be saved", () => {
+    expect([...CLASHES.keys()].filter((keys) => validateBindings([bind(keys)]))).toEqual([]);
+    expect(CLASHES.size).toBe(25);
   });
 });
 

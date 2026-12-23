@@ -5,7 +5,7 @@ import { Button } from "../components/ui/button";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { api, errorText } from "../lib/api";
-import { endsOnKey, validateBindings } from "../lib/keys";
+import { clashOf, endsOnKey, validateBindings } from "../lib/keys";
 import { onBeforeClose } from "../lib/platform";
 import { useServerEvent } from "../lib/sse";
 import { useStore } from "../lib/store";
@@ -143,6 +143,13 @@ export function ShortcutField({
   );
 }
 
+/** Under a shortcut: what is wrong with it, or else what its keys already do in other apps. */
+function ShortcutNote({ error, keys }: { error: string; keys: string }) {
+  if (error) return <InlineError>{error}</InlineError>;
+  const clash = clashOf(keys);
+  return clash ? <p className="selectable mt-2 text-[12.5px] text-muted-foreground">{clash}</p> : null;
+}
+
 export function ShortcutsPage() {
   const { settings, editSettings } = useStore();
   const capture = useCapture();
@@ -197,7 +204,7 @@ export function ShortcutsPage() {
                       clearLabel="Remove this shortcut"
                       clearDisabled={dictation.length <= 1}
                     />
-                    {error ? <InlineError>{error}</InlineError> : null}
+                    <ShortcutNote error={error} keys={binding.keys} />
                   </div>
                 );
               })}
@@ -239,7 +246,7 @@ export function ShortcutsPage() {
                     clearLabel="Turn this shortcut off"
                     clearDisabled={!binding}
                   />
-                  {error ? <InlineError>{error}</InlineError> : null}
+                  <ShortcutNote error={error} keys={binding?.keys ?? ""} />
                 </div>
               </Row>
             );

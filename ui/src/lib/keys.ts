@@ -79,6 +79,38 @@ export function formatCombo(combo: string): string {
   return keyCaps(combo).join(" + ");
 }
 
+/** The keys whichever way round they are written, and on whichever side of the keyboard they are. */
+const plainCombo = (combo: string) =>
+  combo.toLowerCase().split("+").map((part) => part.trim().replace(/_[lr]$/, "")).sort().join("+");
+
+/** From Microsoft's own lists of shortcuts for Windows and for Word, and Google's for Docs. */
+const ALREADY_USED: [who: string, uses: Record<string, string>][] = [
+  ["Windows uses", {
+    "cmd+h": "start its own dictation", "cmd+v": "open your clipboard history", "cmd+shift+s": "take a screenshot",
+    "cmd+d": "show your desktop", "cmd+e": "open File Explorer", "cmd+r": "open the Run box", "cmd+s": "open search",
+    "cmd+i": "open its settings", "cmd+period": "open the emoji panel", "cmd+space": "switch your keyboard language",
+    "alt+space": "open the menu of the window you’re in", "alt+f4": "close the window you’re in", f5: "refresh the window you’re in",
+  }],
+  ["Word and Google Docs use", { "ctrl+alt+m": "add a comment", "ctrl+alt+c": "copy formatting", "ctrl+alt+v": "paste formatting" }],
+  ["Most apps use", {
+    "ctrl+c": "copy", "ctrl+x": "cut", "ctrl+v": "paste", "ctrl+z": "undo", "ctrl+a": "select everything",
+    "ctrl+s": "save", "ctrl+f": "find text", "ctrl+p": "print",
+  }],
+];
+
+export const CLASHES = new Map([
+  // Skryb keeps the others from Windows while they are its shortcut. This one Windows acts on anyway.
+  ["cmd+l", "Windows locks your PC with this, and Skryb can’t stop it."],
+  ...ALREADY_USED.flatMap(([who, uses]) => Object.entries(uses).map(([keys, use]) => [plainCombo(keys), `${who} this to ${use}.`] as const)),
+]);
+
+/** What a shortcut's keys already do elsewhere, in one sentence; empty when nothing well known uses them. */
+export function clashOf(combo: string): string {
+  const parts = combo.split("+").map((part) => part.trim().toLowerCase());
+  const onlyModifiers = parts.length > 1 && parts.every((part) => part in MODIFIERS);
+  return CLASHES.get(plainCombo(combo)) ?? (onlyModifiers ? "Any longer shortcut that starts with these keys will set this off too." : "");
+}
+
 export interface BindingProblem {
   message: string;
   /** Index of the binding at fault, or -1 when the problem is the whole set. */
