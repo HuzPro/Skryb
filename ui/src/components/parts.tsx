@@ -628,10 +628,48 @@ function formatHour(hour: number): string {
   return `${h}${period}`;
 }
 
-/** 7x24 dictation activity heatmap (Monday-Sunday across 0-23h). */
-export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; className?: string }) {
-  const [hovered, setHovered] = useState<{ day: number; hour: number } | null>(null);
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+
+/** One square of the heatmap: a day of the week, Monday first, and an hour of it. */
+export interface WeekHour {
+  day: number;
+  hour: number;
+}
+
+/** Where `key` goes from a square, no further than the edge; null for a key the heatmap has no use for. */
+export function movedOnHeatmap({ day, hour }: WeekHour, key: string): WeekHour | null {
+  if (key === "ArrowLeft") return { day, hour: Math.max(0, hour - 1) };
+  if (key === "ArrowRight") return { day, hour: Math.min(23, hour + 1) };
+  if (key === "ArrowUp") return { day: Math.max(0, day - 1), hour };
+  if (key === "ArrowDown") return { day: Math.min(6, day + 1), hour };
+  if (key === "Home") return { day, hour: 0 };
+  if (key === "End") return { day, hour: 23 };
+  return null;
+}
+
+/** The square with the most dictations, the first of them in the week. */
+export function busiestHour(matrix: number[][]): WeekHour {
   const peak = Math.max(0, ...matrix.flat());
+  const day = Math.max(0, matrix.findIndex((hours) => hours.includes(peak)));
+  return { day, hour: Math.max(0, matrix[day]?.indexOf(peak) ?? 0) };
+}
+
+/**
+ * 7x24 dictation activity heatmap (Monday-Sunday across 0-23h). One stop for the Tab key, as `Bars` is: the arrow keys
+ * go from square to square, starting at the busiest, and a table carries the numbers for screen readers.
+ */
+export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; className?: string }) {
+  const [hovered, setHovered] = useState<WeekHour | null>(null);
+  const [focused, setFocused] = useState<WeekHour | null>(null);
+  const active = hovered ?? focused;
+  const peak = Math.max(0, ...matrix.flat());
+  const dictations = (value: number) => `${value} ${value === 1 ? "dictation" : "dictations"}`;
+  const onKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = movedOnHeatmap(focused ?? busiestHour(matrix), event.key);
+    if (!next) return;
+    event.preventDefault();
+    setFocused(next);
+  };
   const tone = (value: number) => {
     if (value <= 0 || peak <= 0) return "bg-muted";
     const ratio = value / peak;
@@ -640,8 +678,8 @@ export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; cla
     if (ratio >= 0.2) return "bg-primary/45";
     return "bg-primary/25";
   };
-  const readout = hovered
-    ? `${WEEKDAYS[hovered.day]} ${formatHour(hovered.hour)}, ${matrix[hovered.day]?.[hovered.hour] ?? 0} ${(matrix[hovered.day]?.[hovered.hour] ?? 0) === 1 ? "dictation" : "dictations"}`
+  const readout = active
+    ? `${WEEKDAYS[active.day]} ${formatHour(active.hour)}, ${dictations(matrix[active.day]?.[active.hour] ?? 0)}`
     : peak > 0
       ? `At most ${peak.toLocaleString()} in an hour`
       : "No dictations yet";
@@ -649,25 +687,34 @@ export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; cla
     <Card className={cn("flex flex-col px-4 py-4", className)}>
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="text-[12.5px] text-muted-foreground">When you dictate</h3>
-        <p className="text-[12px] text-muted-foreground tabular-nums">{readout}</p>
+        <p className="text-[12px] text-muted-foreground tabular-nums" aria-live="polite">
+          {readout}
+        </p>
       </div>
-      <div className="mt-3 flex flex-col gap-1" onPointerLeave={() => setHovered(null)}>
+      <div
+        role="group"
+        aria-label="When you dictate. The arrow keys read out each hour."
+        tabIndex={0}
+        onKeyDown={onKeys}
+        onFocus={() => setFocused((prev) => prev ?? hovered ?? busiestHour(matrix))}
+        onBlur={() => setFocused(null)}
+        onPointerLeave={() => setHovered(null)}
+        className="-mx-1 mt-2 -mb-1 flex flex-col gap-1 rounded-md p-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
         {WEEKDAYS.map((dayName, day) => (
-          <div key={dayName} className="grid grid-cols-[28px_repeat(24,minmax(0,1fr))] items-center gap-[3px]">
+          <div key={dayName} aria-hidden className="grid grid-cols-[28px_repeat(24,minmax(0,1fr))] items-center gap-[3px]">
             <span className="text-[10.5px] text-muted-foreground">{dayName}</span>
-            {Array.from({ length: 24 }, (_, hour) => {
+            {HOURS.map((hour) => {
               const value = matrix[day]?.[hour] ?? 0;
               return (
-                <button
+                <div
                   key={hour}
-                  type="button"
-                  aria-label={`${dayName} ${formatHour(hour)}: ${value} ${value === 1 ? "dictation" : "dictations"}`}
                   onPointerEnter={() => setHovered({ day, hour })}
-                  onFocus={() => setHovered({ day, hour })}
                   className={cn(
-                    "h-3.5 w-full rounded-[3px] transition-opacity outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    "h-3.5 w-full rounded-[3px] transition-opacity",
                     tone(value),
-                    hovered && (hovered.day !== day || hovered.hour !== hour) && value > 0 && "opacity-75",
+                    active && (active.day !== day || active.hour !== hour) && value > 0 && "opacity-75",
+                    focused?.day === day && focused.hour === hour && "ring-1 ring-ring",
                   )}
                 />
               );
@@ -684,6 +731,31 @@ export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; cla
             <span>11pm</span>
           </div>
         </div>
+      </div>
+      <div className="sr-only">
+        <table>
+          <caption>When you dictate</caption>
+          <thead>
+            <tr>
+              <td />
+              {HOURS.map((hour) => (
+                <th key={hour} scope="col">
+                  {formatHour(hour)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {WEEKDAYS.map((dayName, day) => (
+              <tr key={dayName}>
+                <th scope="row">{dayName}</th>
+                {HOURS.map((hour) => (
+                  <td key={hour}>{dictations(matrix[day]?.[hour] ?? 0)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </Card>
   );

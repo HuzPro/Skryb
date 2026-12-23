@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
+import { busiestHour, movedOnHeatmap, type WeekHour } from "../components/parts";
 import type { HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
@@ -357,6 +358,44 @@ describe("the numbers on dictation Home", () => {
     expect(count(9_999, "word", "words")).toBe(`${(9_999).toLocaleString()} words`);
     expect(count(169_483, "word", "words")).toMatch(/^169.*words$/);
     expect(count(169_483, "word", "words").length).toBeLessThan("169,483 words".length);
+  });
+});
+
+describe("the heatmap on Home", () => {
+  const quiet = () => Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+  const walk = (from: WeekHour, ...keys: string[]) => keys.reduce<WeekHour>((at, key) => movedOnHeatmap(at, key) ?? at, from);
+
+  it("opens on the busiest hour, the first of them when several are, and on Monday midnight before any dictation", () => {
+    const matrix = quiet();
+    matrix[2]![15] = 9;
+    matrix[4]![9] = 41;
+    matrix[6]![23] = 41;
+
+    expect(busiestHour(matrix)).toEqual({ day: 4, hour: 9 });
+    expect(busiestHour(quiet())).toEqual({ day: 0, hour: 0 });
+    expect(busiestHour([])).toEqual({ day: 0, hour: 0 });
+  });
+
+  it("goes an hour or a day at a time, and Home and End to the ends of the day", () => {
+    expect(walk({ day: 4, hour: 9 }, "ArrowRight", "ArrowRight", "ArrowUp")).toEqual({ day: 3, hour: 11 });
+    expect(walk({ day: 4, hour: 9 }, "ArrowDown", "ArrowLeft")).toEqual({ day: 5, hour: 8 });
+    expect(walk({ day: 4, hour: 9 }, "End")).toEqual({ day: 4, hour: 23 });
+    expect(walk({ day: 4, hour: 9 }, "Home")).toEqual({ day: 4, hour: 0 });
+  });
+
+  it("stops at every edge and reaches all 168 hours", () => {
+    expect(walk({ day: 0, hour: 0 }, "ArrowUp", "ArrowLeft")).toEqual({ day: 0, hour: 0 });
+    expect(walk({ day: 6, hour: 23 }, "ArrowDown", "ArrowRight")).toEqual({ day: 6, hour: 23 });
+
+    const seen = new Set<string>();
+    for (let row: WeekHour = { day: 0, hour: 0 }, rows = 0; rows < 10; rows += 1, row = walk(row, "ArrowDown")) {
+      for (let at = row, steps = 0; steps < 30; steps += 1, at = walk(at, "ArrowRight")) seen.add(`${at.day} ${at.hour}`);
+    }
+    expect(seen.size).toBe(168);
+  });
+
+  it("leaves every other key to the window", () => {
+    for (const key of ["Tab", "Enter", " ", "Escape", "PageDown", "a", "é"]) expect(movedOnHeatmap({ day: 4, hour: 9 }, key)).toBeNull();
   });
 });
 
