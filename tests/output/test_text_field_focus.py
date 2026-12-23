@@ -4,6 +4,7 @@ UI Automation and the Win32 caret are faked; nothing here imports
 ``comtypes`` or touches the desktop, so the file runs on any platform.
 """
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -211,3 +212,18 @@ def test_an_unreadable_foreground_thread_falls_back_to_ui_automation(monkeypatch
     monkeypatch.setattr(module, "foreground_has_caret", no_gui_state)
 
     assert module.text_field_focused() is False
+
+
+def test_an_app_that_has_stopped_answering_is_given_half_a_second_and_not_twenty(monkeypatch) -> None:
+    client = SimpleNamespace(ConnectionTimeout=2000, TransactionTimeout=20000)
+    com = SimpleNamespace(
+        CoInitializeEx=lambda: None,
+        client=SimpleNamespace(CreateObject=lambda _class_id, interface: client),
+    )
+    monkeypatch.setitem(sys.modules, "comtypes", com)
+    monkeypatch.setitem(sys.modules, "comtypes.client", com.client)
+    monkeypatch.setattr(module, "_uia", lambda: SimpleNamespace(IUIAutomation2=object()))
+
+    asked = module._automation()
+
+    assert (asked.ConnectionTimeout, asked.TransactionTimeout) == (500, 500)

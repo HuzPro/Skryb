@@ -12,6 +12,7 @@ from skryb.output.paste_method import PasteMethod
 from skryb.output.win32_key_sender import Win32KeySender
 
 
+_VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
 _VK_V = 0x56
 _VK_NONE = 0xFF
@@ -76,6 +77,33 @@ class TestWin32KeySenderSendCtrlV:
         mock_user32.SendInput.return_value = 0
 
         with pytest.raises(OutputError):
+            Win32KeySender().send_paste(PasteMethod.CTRL_V, "")
+
+
+class TestABatchWindowsTakesOnlyPartOf:
+    @pytest.mark.parametrize("at_a_time", [1, 2, 3])
+    @patch.object(wks, "_user32")
+    def test_the_rest_follows_so_ctrl_never_stays_down(self, mock_user32, at_a_time):
+        arrived: list[tuple[int, int]] = []
+
+        def take_a_few(count, events, size):
+            taken = min(count, at_a_time)
+            arrived.extend((events[i].union.ki.wVk, events[i].union.ki.dwFlags) for i in range(taken))
+            return taken
+
+        mock_user32.SendInput.side_effect = take_a_few
+
+        Win32KeySender().send_paste(PasteMethod.CTRL_V, "")
+
+        assert arrived == [
+            (_VK_CONTROL, 0), (_VK_V, 0), (_VK_V, _KEYEVENTF_KEYUP), (_VK_CONTROL, _KEYEVENTF_KEYUP),
+        ]
+
+    @patch.object(wks, "_user32")
+    def test_when_the_rest_is_refused_the_paste_counts_as_failed(self, mock_user32):
+        mock_user32.SendInput.side_effect = [2, 0]
+
+        with pytest.raises(OutputError, match="2 of 4"):
             Win32KeySender().send_paste(PasteMethod.CTRL_V, "")
 
 
@@ -213,19 +241,22 @@ class TestWin32KeySenderPasteMethods:
         ]
 
     @patch.object(wks, "_user32")
-    def test_typing_sends_every_character_as_tagged_unicode_keystrokes(
+    def test_typing_sends_characters_as_tagged_unicode_keystrokes_and_presses_the_keys_for_breaks_and_tabs(
         self, mock_user32,
     ):
-        text = ("Grüße 🎙️ naïve café, 東京 → done.\n" * 120)[:5000]
+        text = ("Grüße 🎙️ naïve café,\t東京 → done.\n\n" * 120)[:5000]
         typed: list[int] = []
+        character_of_key = {0x0D: ord("\n"), 0x09: ord("\t")}
 
         def send_input(count, events, size):
             for index in range(count):
                 ki = events[index].union.ki
                 assert ki.dwExtraInfo == wks.SKRYB_INPUT_TAG
-                assert ki.dwFlags & 0x0004
-                if not ki.dwFlags & _KEYEVENTF_KEYUP:
-                    typed.append(ki.wScan)
+                if ki.wVk == 0:
+                    assert ki.dwFlags & 0x0004
+                    assert ki.wScan not in character_of_key.values()
+                if not ki.dwFlags & _KEYEVENTF_KEYUP and ki.wVk != _VK_SHIFT:
+                    typed.append(character_of_key[ki.wVk] if ki.wVk else ki.wScan)
             return count
 
         mock_user32.SendInput.side_effect = send_input
@@ -234,6 +265,20 @@ class TestWin32KeySenderPasteMethods:
 
         units = b"".join(unit.to_bytes(2, "little") for unit in typed)
         assert units.decode("utf-16-le") == text
+
+    @pytest.mark.parametrize("line_break", ["\n", "\r\n"])
+    @patch.object(wks, "_user32")
+    def test_a_line_break_is_one_enter_with_shift_held_so_a_chat_never_sends_half_the_message(
+        self, mock_user32, line_break,
+    ):
+        mock_user32.SendInput.side_effect = lambda count, events, size: count
+
+        Win32KeySender().send_paste(PasteMethod.TYPE, line_break)
+
+        count, events, _ = mock_user32.SendInput.call_args.args
+        assert [(events[i].union.ki.wVk, events[i].union.ki.dwFlags) for i in range(count)] == [
+            (_VK_SHIFT, 0), (0x0D, 0), (0x0D, _KEYEVENTF_KEYUP), (_VK_SHIFT, _KEYEVENTF_KEYUP),
+        ]
 
 
 class TestWin32KeySenderBackspaces:

@@ -51,7 +51,9 @@ _HANDLED = frozenset({
 _HWND_MESSAGE = -3
 _CLASS_NAME = "SkrybPaste"
 _TICK_MILLISECONDS = 25
-_PUBLISH_WAIT_SECONDS = 2.0
+# A frozen app that copied last can take ten seconds: five to be told apart from a busy one, and
+# five more that Windows gives it when the clipboard is emptied.
+_PUBLISH_WAIT_SECONDS = 12.0
 _SETTLE_WAIT_SECONDS = 1.0
 _POLL_SECONDS = 0.005
 

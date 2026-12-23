@@ -23,6 +23,8 @@ _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 _KEYEVENTF_UNICODE = 0x0004
 _VK_BACK = 0x08
+_VK_TAB = 0x09
+_VK_RETURN = 0x0D
 _VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
 _VK_INSERT = 0x2D
@@ -40,6 +42,10 @@ _EXTENDED_KEYS = frozenset({_VK_INSERT, VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN}
 _KEY_DOWN_FLAG = 0x8000
 
 _ERROR_ACCESS_DENIED = 5
+
+# Sent as characters these are not the keys: a terminal gets no new line and a form stays on its field.
+# With Shift, because Enter alone sends the message in a chat.
+_TYPED_WITH_KEYS = {ord("\n"): (_VK_SHIFT, _VK_RETURN), ord("\t"): (_VK_TAB,)}
 
 _COMBINATIONS = {
     PasteMethod.CTRL_V: (_VK_CONTROL, _VK_V),
@@ -180,6 +186,13 @@ def _key_event(virtual_key: int, *, key_up: bool) -> _Input:
     return event
 
 
+def _typed(code_unit: int) -> list[_Input]:
+    keys = _TYPED_WITH_KEYS.get(code_unit)
+    if keys is not None:
+        return _pressed_together(keys)
+    return [_unicode_event(code_unit, key_up=False), _unicode_event(code_unit, key_up=True)]
+
+
 def _unicode_event(code_unit: int, *, key_up: bool) -> _Input:
     event = _Input()
     event.type = _INPUT_KEYBOARD
@@ -193,25 +206,19 @@ def _unicode_event(code_unit: int, *, key_up: bool) -> _Input:
     return event
 
 
-def _send_combination(virtual_keys: tuple[int, ...]) -> None:
+def _pressed_together(virtual_keys: tuple[int, ...]) -> list[_Input]:
     presses = [_key_event(vk, key_up=False) for vk in virtual_keys]
     releases = [_key_event(vk, key_up=True) for vk in reversed(virtual_keys)]
-    _send_bare([*presses, *releases], "paste")
+    return [*presses, *releases]
+
+
+def _send_combination(virtual_keys: tuple[int, ...]) -> None:
+    _send_bare(_pressed_together(virtual_keys), "paste")
 
 
 def _type_text(text: str) -> None:
-    for chunk in utf16_chunks(text):
-        _send_bare(
-            [
-                event
-                for unit in chunk
-                for event in (
-                    _unicode_event(unit, key_up=False),
-                    _unicode_event(unit, key_up=True),
-                )
-            ],
-            "typed",
-        )
+    for chunk in utf16_chunks(text.replace("\r\n", "\n")):
+        _send_bare([event for unit in chunk for event in _typed(unit)], "typed")
 
 
 def _send_backspaces(count: int) -> None:
@@ -233,9 +240,16 @@ def _send_backspaces(count: int) -> None:
 
 
 def _send(inputs: list[_Input], what: str) -> None:
-    events = (_Input * len(inputs))(*inputs)
-    sent = _user32.SendInput(len(events), events, ctypes.sizeof(_Input))
-    if sent != len(events):
-        raise OutputError(
-            f"SendInput injected {sent} of {len(events)} {what} key events."
-        )
+    """Send all of *inputs*, going on from where Windows stopped if it takes only some.
+
+    Giving up half-way would leave Ctrl down and turn whatever is typed next into shortcuts.
+    """
+    sent = 0
+    while sent < len(inputs):
+        events = (_Input * (len(inputs) - sent))(*inputs[sent:])
+        accepted = _user32.SendInput(len(events), events, ctypes.sizeof(_Input))
+        if not accepted:
+            raise OutputError(
+                f"SendInput injected {sent} of {len(inputs)} {what} key events."
+            )
+        sent += accepted

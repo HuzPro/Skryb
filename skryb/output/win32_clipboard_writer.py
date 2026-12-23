@@ -1,11 +1,12 @@
 import ctypes
 import ctypes.wintypes as _wt
+import functools
 import logging
 import struct
 from collections.abc import Callable
 
 from skryb.output.clipboard_write_error import ClipboardWriteError
-from skryb.output.sleeper import Sleeper
+from skryb.output.sleeper import Sleeper, run_on_its_own_thread
 from skryb.output.win32_clipboard_open import open_clipboard_with_retry
 
 
@@ -64,7 +65,11 @@ class Win32ClipboardWriter:
         self._keep_out_of_history = keep_out_of_history
 
     def set_text(self, text: str) -> None:
-        _write_text_to_clipboard(text, self._sleeper, self._keep_out_of_history())
+        # Emptying the clipboard waits five seconds for the app that copied last when that is frozen.
+        run_on_its_own_thread(
+            functools.partial(_write_text_to_clipboard, text, self._sleeper, self._keep_out_of_history()),
+            self._sleeper,
+        )
 
 
 def _write_text_to_clipboard(text: str, sleeper: Sleeper, keep_out_of_history: bool) -> None:

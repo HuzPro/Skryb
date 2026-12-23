@@ -6,6 +6,8 @@ via monkeypatch.  We test observable outcomes (what ends up in the
 clipboard, what exception is raised) rather than call sequences.
 """
 
+import threading
+
 import pytest
 
 from tests.fakes import InstantSleeper
@@ -151,6 +153,31 @@ class TestWin32ClipboardWriterSetsText:
         writer.set_text("café ✓")
 
         assert fake_clipboard.clipboard[_CF_UNICODETEXT] == "café ✓\0".encode("utf-16-le")
+
+
+class TestAFrozenAppCopiedLast:
+    def test_skrybs_windows_stay_alive_while_windows_waits_for_it_to_let_the_clipboard_go(
+        self, fake_clipboard: _FakeWin32Clipboard, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        a_window_was_drawn = threading.Event()
+        drawn_while_waiting: list[bool] = []
+
+        class _GuiThread(InstantSleeper):
+            def sleep(self, seconds: float) -> None:
+                a_window_was_drawn.set()
+
+        def empty_once_the_frozen_app_has_had_its_time() -> int:
+            drawn_while_waiting.append(a_window_was_drawn.wait(5))
+            return fake_clipboard.EmptyClipboard()
+
+        monkeypatch.setattr(f"{_MODULE}._user32.EmptyClipboard", empty_once_the_frozen_app_has_had_its_time)
+
+        Win32ClipboardWriter(_GuiThread()).set_text("Tell Zoë the figures are in cell B12 🙂")
+
+        assert drawn_while_waiting == [True]
+        assert fake_clipboard.clipboard == {
+            _CF_UNICODETEXT: "Tell Zoë the figures are in cell B12 🙂\0".encode("utf-16-le"),
+        }
 
 
 class TestWin32ClipboardWriterFailures:

@@ -1,6 +1,7 @@
 import heapq
 import itertools
 import logging
+import threading
 from collections.abc import Callable
 from unittest.mock import MagicMock
 
@@ -72,6 +73,7 @@ class _Rig:
         self.preserver.restore.side_effect = lambda: self._note("restore")
         self.decorator = ClipboardPreservingDecorator(
             inner=self.inner, preserver=self.preserver, gui=self.gui, clock=lambda: self.gui.now,
+            run_elsewhere=lambda action, _sleeper: action(),
         )
 
     def _note(self, what: str) -> None:
@@ -151,6 +153,22 @@ class TestThePersonsOwnClipboard:
 
         rig.inner.output.assert_called_once_with("text")
         assert "save failed" in log_capture.text.lower()
+
+    def test_an_app_that_is_slow_to_hand_over_what_it_copied_freezes_none_of_skrybs_windows(self) -> None:
+        a_window_was_drawn = threading.Event()
+        order: list[str] = []
+
+        class _GuiThread(_Gui):
+            def sleep(self, seconds: float) -> None:
+                a_window_was_drawn.set()
+
+        inner, preserver = MagicMock(spec=TextOutputHandler), MagicMock(spec=ClipboardPreserver)
+        preserver.save.side_effect = lambda: order.append(f"saved, windows alive: {a_window_was_drawn.wait(5)}")
+        inner.output.side_effect = lambda text: order.append(f"pasted {text}")
+
+        ClipboardPreservingDecorator(inner=inner, preserver=preserver, gui=_GuiThread()).output("the figures")
+
+        assert order == ["saved, windows alive: True", "pasted the figures"]
 
     def test_a_clipboard_that_cannot_be_restored_is_logged_and_the_next_paste_still_works(self, log_capture) -> None:
         rig = _Rig()

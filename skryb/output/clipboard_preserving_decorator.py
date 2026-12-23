@@ -5,6 +5,7 @@ from collections.abc import Callable
 from skryb.output.clipboard_preserver import ClipboardPreserver
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.output.handler import TextOutputHandler
+from skryb.output.sleeper import Sleeper, run_on_its_own_thread
 
 
 _logger = logging.getLogger(__name__)
@@ -37,11 +38,13 @@ class ClipboardPreservingDecorator(TextOutputHandler):
         preserver: ClipboardPreserver,
         gui: GuiThreadDispatcher,
         clock: Callable[[], float] = time.monotonic,
+        run_elsewhere: Callable[[Callable[[], None], Sleeper], None] = run_on_its_own_thread,
     ) -> None:
         self._inner = inner
         self._preserver = preserver
         self._gui = gui
         self._clock = clock
+        self._run_elsewhere = run_elsewhere
         # When the paste went out whose clipboard is still to come back.
         self._pasted_at: float | None = None
 
@@ -70,8 +73,9 @@ class ClipboardPreservingDecorator(TextOutputHandler):
             self._restore()
 
     def _save(self) -> None:
+        # The app that copied last may still have to hand its data over, and can be slow or frozen.
         try:
-            self._preserver.save()
+            self._run_elsewhere(self._preserver.save, self._gui)
         except Exception as exc:
             _logger.warning("Clipboard save failed (%s); pasting without it.", exc)
 

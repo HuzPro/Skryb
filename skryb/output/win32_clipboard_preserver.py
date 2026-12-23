@@ -17,6 +17,10 @@ _string_at = ctypes.string_at
 _memmove = ctypes.memmove
 
 _GMEM_MOVEABLE = 0x0002
+_WM_NULL = 0x0000
+_SMTO_ABORTIFHUNG = 0x0002
+# As long as Windows itself gives a program before it calls it frozen.
+_ANSWER_LIMIT_MS = 5000
 
 # Standard clipboard formats that the Win32 docs guarantee use an
 # ``HGLOBAL``-backed handle, which is what ``GlobalSize`` / ``GlobalLock``
@@ -77,6 +81,9 @@ _user32.SetClipboardData.restype = _wt.HANDLE
 _user32.GetClipboardSequenceNumber.argtypes = []
 _user32.GetClipboardSequenceNumber.restype = _wt.DWORD
 
+_user32.GetClipboardOwner.argtypes = []
+_user32.GetClipboardOwner.restype = _wt.HWND
+
 _kernel32.GlobalSize.argtypes = [_wt.HGLOBAL]
 _kernel32.GlobalSize.restype = ctypes.c_size_t
 
@@ -95,6 +102,18 @@ def _try_open_clipboard(action: str, sleeper: Sleeper) -> bool:
         return True
     _logger.warning("Could not open clipboard for %s.", action)
     return False
+
+
+def _owner_answers() -> bool:
+    """Whether the program that copied last can still hand its data over.
+
+    It may only have promised the data. Reading that from a frozen program
+    never returns, and keeps the clipboard closed to every other one.
+    """
+    owner = _user32.GetClipboardOwner()
+    return not owner or bool(_user32.SendMessageTimeoutW(
+        owner, _WM_NULL, 0, 0, _SMTO_ABORTIFHUNG, _ANSWER_LIMIT_MS, None,
+    ))
 
 
 def _iter_clipboard_formats() -> Iterator[int]:
@@ -141,8 +160,12 @@ class Win32ClipboardPreserver(ClipboardPreserver):
         self._ours: int | None = None
 
     def save(self) -> None:
-        self._snapshot.clear()
+        # A new list each time: a save that was given up on may still add to the one before.
+        snapshot = self._snapshot = []
         self._ours = None
+        if not _owner_answers():
+            _logger.warning("The app that copied last is frozen, so what it copied can't be kept.")
+            return
         if not _try_open_clipboard("save", self._sleeper):
             return
         try:
@@ -155,7 +178,7 @@ class Win32ClipboardPreserver(ClipboardPreserver):
                     continue
                 data = _read_format_bytes(fmt)
                 if data is not None:
-                    self._snapshot.append((fmt, data))
+                    snapshot.append((fmt, data))
         finally:
             _user32.CloseClipboard()
 

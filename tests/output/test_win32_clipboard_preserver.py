@@ -50,6 +50,9 @@ class _FakeWin32Clipboard:
         self.fail_global_lock_calls: int = 0
         self.sequence_number: int = 4711
         self.on_open = lambda: None
+        self.owner: int | None = None
+        self.owner_answers: bool = True
+        self.asked_for: list[int] = []
         self._handles: dict[int, bytes] = {}
         self._next_handle: int = 1
 
@@ -84,7 +87,15 @@ class _FakeWin32Clipboard:
             return 0
         return formats[idx] if idx < len(formats) else 0
 
+    def GetClipboardOwner(self) -> int | None:  # noqa: N802
+        return self.owner
+
+    def SendMessageTimeoutW(self, hwnd, *_question) -> int:  # noqa: N802
+        assert hwnd == self.owner
+        return int(self.owner_answers)
+
     def GetClipboardData(self, fmt: int):  # noqa: N802
+        self.asked_for.append(fmt)
         if fmt not in self.contents:
             return None
         handle = self._next_handle
@@ -139,6 +150,8 @@ def fake_clipboard(
         GetClipboardData=fake.GetClipboardData,
         SetClipboardData=fake.SetClipboardData,
         GetClipboardSequenceNumber=fake.GetClipboardSequenceNumber,
+        GetClipboardOwner=fake.GetClipboardOwner,
+        SendMessageTimeoutW=fake.SendMessageTimeoutW,
     )
     fake_kernel32 = SimpleNamespace(
         GlobalSize=fake.GlobalSize,
@@ -406,6 +419,47 @@ class TestSomethingCopiedAfterThePaste:
         assert fake_clipboard.contents == self._NEWER
 
 
+class TestTheAppThatCopiedLast:
+    _CELLS = {13: "Zoë\t1,204.50\nJosé\t88.10".encode("utf-16-le"), 0xC0A1: b"<table>two rows</table>"}
+
+    def test_a_frozen_one_is_not_asked_for_data_because_it_would_never_come(
+        self, fake_clipboard: _FakeWin32Clipboard, log_capture,
+    ) -> None:
+        fake_clipboard.contents = dict(self._CELLS)
+        fake_clipboard.owner, fake_clipboard.owner_answers = 0x2045E, False
+        preserver = Win32ClipboardPreserver(InstantSleeper())
+
+        preserver.save()
+
+        assert fake_clipboard.asked_for == []
+        assert "frozen" in log_capture.text
+
+    def test_what_was_saved_before_it_froze_does_not_come_back_in_its_place(
+        self, fake_clipboard: _FakeWin32Clipboard,
+    ) -> None:
+        preserver = Win32ClipboardPreserver(InstantSleeper())
+        fake_clipboard.contents = {13: "copied an hour ago".encode("utf-16-le")}
+        preserver.save()
+        fake_clipboard.contents = dict(self._CELLS)
+        fake_clipboard.owner, fake_clipboard.owner_answers = 0x2045E, False
+
+        preserver.save()
+        preserver.restore()
+
+        assert fake_clipboard.contents == self._CELLS
+
+    def test_one_that_answers_is_saved_and_put_back(self, fake_clipboard: _FakeWin32Clipboard) -> None:
+        fake_clipboard.contents = dict(self._CELLS)
+        fake_clipboard.owner = 0x2045E
+        preserver = Win32ClipboardPreserver(InstantSleeper())
+
+        preserver.save()
+        fake_clipboard.contents = {13: "a dictation".encode("utf-16-le")}
+        preserver.restore()
+
+        assert fake_clipboard.contents == self._CELLS
+
+
 class TestInterfaceConformance:
     def test_should_implement_clipboard_preserver_interface(
         self, fake_clipboard: _FakeWin32Clipboard
@@ -435,6 +489,7 @@ class TestWin32ClipboardPreserverCtypesSignatures:
             ("GetClipboardData", _wt.HANDLE),
             ("SetClipboardData", _wt.HANDLE),
             ("GetClipboardSequenceNumber", _wt.DWORD),
+            ("GetClipboardOwner", _wt.HWND),
         ],
     )
     def test_user32_function_has_correct_restype(

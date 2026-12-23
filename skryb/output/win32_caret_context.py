@@ -31,6 +31,9 @@ _ALL_TEXT = -1
 
 # CUIAutomation8, the class that also serves pre-Windows-8 clients.
 _AUTOMATION_CLSID = "{E22AD333-B25F-460C-83D0-0581107395C9}"
+# Windows' own limit is twenty seconds a question, which is how long a frozen app would hold up the
+# dictation. An app that is well answers in about ten milliseconds.
+_ANSWER_LIMIT_MILLISECONDS = 500
 
 # Chromium, Electron and WebView2 build a page's accessibility tree lazily,
 # so until it exists the focus reads as a blank pane of the browser around
@@ -453,9 +456,12 @@ def _automation() -> _Automation:
     import comtypes.client
 
     comtypes.CoInitializeEx()
-    return comtypes.client.CreateObject(
-        _AUTOMATION_CLSID, interface=_uia().IUIAutomation,
+    automation = comtypes.client.CreateObject(
+        _AUTOMATION_CLSID, interface=_uia().IUIAutomation2,
     )
+    automation.ConnectionTimeout = _ANSWER_LIMIT_MILLISECONDS
+    automation.TransactionTimeout = _ANSWER_LIMIT_MILLISECONDS
+    return automation
 
 
 @cache

@@ -176,6 +176,9 @@ class _FakeWindows:
     def GetClipboardOwner(self):  # noqa: N802
         return self.owner or None
 
+    def SendMessageTimeoutW(self, *_question) -> int:  # noqa: N802
+        return 1
+
     def PostMessageW(self, hwnd, message: int, wparam: int, lparam: int) -> int:  # noqa: N802
         self._deliver(message, wparam)
         return 1
