@@ -210,6 +210,20 @@ def test_drafted_decoding_writes_exactly_what_plain_greedy_decoding_writes_whate
     assert all(decoder.decode(prompt, draft, embed, 80, _EOS) == plain for draft in drafts)
 
 
+def test_rejected_words_leave_no_trace_in_the_scores_of_what_follows(snapshot, decoder_graph) -> None:
+    embedding = widen_bf16(Safetensors(snapshot / "model.safetensors").bf16_rows(EMBEDDING))
+    ids = np.random.default_rng(5).integers(0, _VOCAB - 3, (12, 16))
+    prompt, wrong, right = embedding[ids[:8].ravel()], [embedding[row] for row in ids[8:]], embedding[ids[0]]
+    plain, drafted = _Decoder(decoder_graph, on_npu=False), _Decoder(decoder_graph, on_npu=False)
+    plain.scores(prompt, 0)
+    drafted.scores(prompt, 0)
+
+    for draft in wrong:
+        drafted.scores(draft, len(prompt))
+
+    np.testing.assert_allclose(drafted.scores(right, len(prompt)), plain.scores(right, len(prompt)), atol=1e-3)
+
+
 def test_a_draft_follows_the_output_through_a_swapped_a_dropped_and_an_added_word() -> None:
     draft = Draft([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
 

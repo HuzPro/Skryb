@@ -275,7 +275,9 @@ class _Decoder:
     """Greedy decoding through the stateful decoder, checking drafted tokens a pass at a time.
 
     On the NPU, NPUW takes the position of the first token fed as where the cache now ends, so dropping
-    rejected tokens is free; OpenVINO's CPU device appends whatever it is fed, so its state is cut back.
+    rejected tokens is free. Other devices append whatever they are fed, so there a rejected token stays in the
+    cache with its mask bit off. Cutting it out instead means reading the cache, which is in 8 bits, and writing it
+    back rounded once more: that changed words.
     """
 
     def __init__(self, compiled: object, on_npu: bool) -> None:
@@ -283,6 +285,7 @@ class _Decoder:
         self._request = compiled.create_infer_request()
         self._on_npu = on_npu
         self._cache_len = 0
+        self._mask = np.zeros(0, np.int64)
 
     def decode(
         self, prompt: np.ndarray, draft_ids: list[int], embeds: Callable[[list[int]], np.ndarray], budget: int,
@@ -292,6 +295,7 @@ class _Decoder:
         # The draft starts after the prompt: NPUW fails when a rejected draft is cut back out of the prompt's chunk.
         self._request.reset_state()
         self._cache_len = 0
+        self._mask = np.zeros(0, np.int64)
         rows = self.scores(prompt, 0)[-1:]
         kept, proposal, tokens = len(prompt), [], []
         while True:
@@ -314,21 +318,19 @@ class _Decoder:
 
     def scores(self, embeds: np.ndarray, start: int) -> np.ndarray:
         """A score for every word piece after each of *embeds*, which go in at position *start*."""
-        if not self._on_npu and start < self._cache_len:
-            self._cut_cache(start)
         end = start + len(embeds)
+        if self._on_npu:
+            self._mask = np.ones(end, np.int64)
+        else:
+            if start < self._cache_len:
+                self._mask[start - self._cache_len:] = 0
+            self._mask = np.concatenate([self._mask, np.ones(len(embeds), np.int64)])
         result = self._request.infer({
-            "inputs_embeds": embeds[None], "attention_mask": np.ones((1, end), np.int64),
+            "inputs_embeds": embeds[None], "attention_mask": self._mask[None],
             "position_ids": np.arange(start, end, dtype=np.int64)[None], "beam_idx": np.zeros(1, np.int32),
         })
         self._cache_len = end
         return result[self._compiled.output("logits")][0]
-
-    def _cut_cache(self, length: int) -> None:
-        for state in self._request.query_state():
-            cache = state.state.data
-            if cache.shape[2] > length:
-                state.state = type(state.state)(np.ascontiguousarray(cache[:, :, :length]))
 
 
 def _load_embedding(snapshot: Path) -> np.ndarray:
