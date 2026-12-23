@@ -361,10 +361,11 @@ describe("the numbers on dictation Home", () => {
 });
 
 describe("the page a launch opens", () => {
-  it("opens the window on Home, the tray's Meetings on meeting Home, and History, setup and updates on themselves", () => {
+  it("opens the window on Home, the tray's Meetings on meeting Home, and the other pages on themselves", () => {
     expect(launchPath("settings")).toBe("/home");
     expect(launchPath("meetings")).toBe("/meeting-home");
     expect(launchPath("history")).toBe("/history");
+    expect(launchPath("microphone")).toBe("/microphone");
     expect(launchPath("setup")).toBe("/setup");
     expect(launchPath("updates")).toBe("/updates");
   });

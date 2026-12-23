@@ -53,6 +53,8 @@ from skryb.transcription.streaming.streaming_engine import (
 
 _logger = logging.getLogger(__name__)
 _MIN_DURATION_SECONDS = 0.1
+# A shorter recording without words is somebody brushing the shortcut, and needs no message.
+_BRUSH_SECONDS = 0.5
 _DEFAULT_MAX_RECORDING_SECONDS = 600.0
 # How long an open microphone may send nothing before Skryb says so, and before it gives
 # up. Bluetooth headsets have taken three seconds.
@@ -267,6 +269,7 @@ class RecordAndTranscribeUseCase:
         self._diagnostics.transcription_finished(
             audio, result, requested_at, trace=trace,
         )
+        self._say_if_empty(result, audio)
         self._event_bus.publish(
             TranscriptionCompletedEvent(
                 text=result.text,
@@ -627,18 +630,14 @@ class RecordAndTranscribeUseCase:
         self._diagnostics.transcription_finished(
             audio, result, requested_at,
         )
-        self._announce_streaming_empty(result)
         self._state_machine.transition_to(AppState.IDLE)
+        self._say_if_empty(result, audio)
         self._event_bus.publish(
             TranscriptionCompletedEvent(
                 text=result.text,
                 transcription_seconds=result.transcription_seconds,
             )
         )
-
-    def _announce_streaming_empty(self, result: TranscriptionResult) -> None:
-        if result.is_empty:
-            self._announce_empty_transcription(result)
 
     def _reset_cap(self) -> None:
         self._cap_seconds = self._max_recording_seconds()
@@ -739,6 +738,7 @@ class RecordAndTranscribeUseCase:
         self._event_bus.publish(RecordingStoppedEvent())
         if self._audio_is_skippable(audio):
             self._state_machine.transition_to(AppState.IDLE)
+            self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio))
             return
         _logger.info(
             "Recording stopped: %.1fs of audio. Transcribing...",
@@ -766,13 +766,16 @@ class RecordAndTranscribeUseCase:
                 "Recording stopped: too short (%.2fs).", audio.duration_seconds
             )
             return True
-        if self._is_silent is not None and self._is_silent(audio):
+        if self._is_too_quiet(audio):
             _logger.info(
                 "Recording stopped: silent or accidental tap (%.2fs).",
                 audio.duration_seconds,
             )
             return True
         return False
+
+    def _is_too_quiet(self, audio: AudioSegment) -> bool:
+        return self._is_silent is not None and self._is_silent(audio)
 
     def _do_transcription(self, audio: AudioSegment, requested_at: datetime) -> None:
         try:
@@ -808,6 +811,7 @@ class RecordAndTranscribeUseCase:
         )
         self._state_machine.transition_to(AppState.IDLE)
         _logger.debug("post-transcribe: state -> IDLE")
+        self._say_if_empty(result, audio)
         self._event_bus.publish(
             TranscriptionCompletedEvent(
                 text=result.text,
@@ -818,7 +822,6 @@ class RecordAndTranscribeUseCase:
 
     def _deliver_transcribed_text(self, result: TranscriptionResult) -> None:
         if result.is_empty:
-            self._announce_empty_transcription(result)
             return
         _logger.debug("output.output: calling")
         try:
@@ -827,12 +830,18 @@ class RecordAndTranscribeUseCase:
             self._handle_clipboard_write_failure(exc)
         _logger.debug("output.output: returned")
 
-    def _announce_empty_transcription(self, result: TranscriptionResult) -> None:
-        self._event_bus.publish(
-            TranscriptionEmptyEvent(
-                transcription_seconds=result.transcription_seconds,
-            )
-        )
+    def _say_if_empty(self, result: TranscriptionResult, audio: AudioSegment | None) -> None:
+        if result.is_empty:
+            self._say_no_words_were_heard(audio, result.transcription_seconds)
+
+    def _say_no_words_were_heard(
+        self, audio: AudioSegment | None, transcription_seconds: float = 0.0,
+    ) -> None:
+        if audio is None or audio.duration_seconds < _BRUSH_SECONDS:
+            return
+        self._event_bus.publish(TranscriptionEmptyEvent(
+            transcription_seconds=transcription_seconds, silent=self._is_too_quiet(audio),
+        ))
 
     def _handle_clipboard_write_failure(self, error: ClipboardWriteError) -> None:
         _logger.warning("Clipboard write failed: %s", error)

@@ -16,7 +16,6 @@ from skryb.core.events import (
     RecordingCappedEvent,
     RetryStartedEvent,
     StateChangedEvent,
-    TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
     UndoUnavailableEvent,
 )
@@ -142,9 +141,6 @@ class SystemTrayApp:
         self._event_bus.subscribe(TranscriptionFailedEvent, self._handle_error)
         self._event_bus.subscribe(
             EngineLoadFailedEvent, self._handle_engine_load_failed,
-        )
-        self._event_bus.subscribe(
-            TranscriptionEmptyEvent, self._handle_transcription_empty,
         )
         self._event_bus.subscribe(
             RecordingCappedEvent, self._handle_recording_capped,
@@ -393,15 +389,6 @@ class SystemTrayApp:
         # broken state is visible even if the OS notification balloon
         # is suppressed by Focus Assist / DND.
         self._icon.update_state(AppState.ERROR, _STATE_LABELS[AppState.ERROR])
-
-    def _handle_transcription_empty(self, event: TranscriptionEmptyEvent) -> None:
-        if self._icon is None:
-            return
-        # Soft signal - the engine ran successfully, it just produced
-        # no text (silent audio, unsupported language). No sticky
-        # ERROR icon; just inform the user so they know why the
-        # clipboard is empty.
-        self._icon.notify("Skryb", "Skryb didn't hear any words.")
 
     def _handle_state_changed(self, event: StateChangedEvent) -> None:
         if (

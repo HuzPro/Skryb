@@ -23,8 +23,7 @@ class RecoveryNotices:
     """Offers the way back right beside a dictation that went wrong.
 
     Events arrive on whichever thread published them; the notice is shown
-    on the GUI thread through ``schedule``. An empty transcription gets no
-    notice: there is nothing to recover.
+    on the GUI thread through ``schedule``.
     """
 
     def __init__(

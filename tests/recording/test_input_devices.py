@@ -363,6 +363,17 @@ class TestLabels:
     def test_the_windows_default_reads_as_such(self):
         assert Microphones(query=_query).label(SYSTEM_DEFAULT) == "Windows default"
 
+    @pytest.mark.parametrize(("windows", "label"), [
+        ((1, ["Mikrofon (Gerät für Café ✓)", "Microphone (Maono PD300X Microp"]), "Microphone (Maono PD300X Microphone)"),
+        ((0, ["Mikrofon (Gerät für Café ✓)"]), "Mikrofon (Gerät für Café ✓)"),
+        ((-1, []), "Windows default"),
+        ((4, ["Mikrofon (Gerät für Café ✓)"]), "Windows default"),
+    ], ids=["cut short by Windows", "short enough", "no microphone", "unplugged while asking"])
+    def test_the_default_is_named_after_the_microphone_windows_uses_right_now(self, monkeypatch, windows, label):
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: windows)
+
+        assert Microphones(query=_query).label(SYSTEM_DEFAULT) == label
+
     def test_a_cut_name_reads_in_full(self):
         assert Microphones(query=_query).label("Microphone (Maono PD300X Microp") == (
             "Microphone (Maono PD300X Microphone)"

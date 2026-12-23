@@ -1847,7 +1847,13 @@ def build_app(
         retry=record_and_transcribe_use_case.retry_last_recording,
         open_history=functools.partial(show_page, "history"),
     )
-    MicrophoneNotices(event_bus, notice, gui_dispatcher.dispatch)
+    MicrophoneNotices(
+        event_bus,
+        notice,
+        gui_dispatcher.dispatch,
+        microphone=lambda: microphones.label(recorder.device_name),
+        choose_microphone=functools.partial(show_page, "microphone"),
+    )
     history_pruner = HistoryPruner(
         paths.diagnostics_dir, functools.partial(history_retention_days, config),
     )

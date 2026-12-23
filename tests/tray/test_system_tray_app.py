@@ -11,7 +11,6 @@ from skryb.core.events import (
     ErrorOccurredEvent,
     RecordingCappedEvent,
     StateChangedEvent,
-    TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
 )
 from skryb.core.state_machine import AppState, AppStateMachine
@@ -554,51 +553,6 @@ class TestEngineLoadFailureNotification:
         app.run()
 
         icon.update_state.assert_called_with(AppState.IDLE, "Ready")
-
-
-class TestTranscriptionEmptyNotification:
-    """An empty transcription is the symptom the friend reported. The
-    tray must say that no words were heard, so the user sees a reason
-    for the empty clipboard rather than silence.
-    """
-
-    def _build_app_with_icon(self):
-        icon = MagicMock()
-
-        def factory(**kwargs):
-            icon.run.side_effect = lambda setup: setup(icon)
-            return icon
-
-        app = _build_app(tray_factory=factory)
-        app.run()
-        return app, icon
-
-    def test_should_notify_user_when_transcription_is_empty(self):
-        app, icon = self._build_app_with_icon()
-
-        app._event_bus.publish(
-            TranscriptionEmptyEvent(transcription_seconds=0.5)
-        )
-
-        icon.notify.assert_called_once()
-        args = icon.notify.call_args.args
-        assert args[0] == "Skryb"
-        message = args[1].lower()
-        assert "didn't hear any words" in message
-
-    def test_should_not_flip_icon_to_error_on_empty_transcription(self):
-        # Empty audio / no speech is not a hard error - the engine
-        # ran successfully, it just had nothing to transcribe. The
-        # icon must NOT enter the sticky ERROR state for this.
-        app, icon = self._build_app_with_icon()
-        icon.update_state.reset_mock()
-
-        app._event_bus.publish(
-            TranscriptionEmptyEvent(transcription_seconds=0.5)
-        )
-
-        for update_call in icon.update_state.call_args_list:
-            assert update_call.args[0] != AppState.ERROR
 
 
 class TestErrorIconStickiness:

@@ -245,7 +245,9 @@ class FakeNotice:
 class TestTheNotice:
     def _notices(self) -> tuple[RecordingEventBus, FakeNotice, list[Callable[[], None]]]:
         bus, notice, scheduled = RecordingEventBus(), FakeNotice(), []
-        MicrophoneNotices(bus, notice, scheduled.append)
+        MicrophoneNotices(
+            bus, notice, scheduled.append, microphone=lambda: "Desk mic", choose_microphone=lambda: None,
+        )
         return bus, notice, scheduled
 
     def test_no_sound_yet_goes_away_when_the_sound_comes_or_the_user_cancels(self) -> None:

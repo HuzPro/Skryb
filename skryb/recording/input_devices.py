@@ -132,6 +132,16 @@ def _windows_inputs() -> tuple[int, list[str]] | None:
     return default.value, names
 
 
+def default_microphone() -> str:
+    """The microphone Windows uses when none is picked, or "" when it won't say."""
+    try:
+        default, names = _windows_inputs() or (-1, [])
+        return names[default] if default >= 0 else SYSTEM_DEFAULT
+    except Exception:  # only a name on screen is at stake
+        _logger.warning("Asking Windows for its default microphone failed.", exc_info=True)
+        return SYSTEM_DEFAULT
+
+
 def _portaudio_inputs() -> tuple[int, list[str]]:
     """The same, as it was when PortAudio last looked."""
     import sounddevice as sd
@@ -286,9 +296,9 @@ class Microphones:
             return {name: name for name in names}
 
     def label(self, name: str) -> str:
-        if name == SYSTEM_DEFAULT:
-            return DEFAULT_LABEL
-        return self.labels([name]).get(name, name)
+        """``name`` in full; for the default, the microphone that is right now."""
+        name = name or default_microphone()
+        return self.labels([name]).get(name, name) if name else DEFAULT_LABEL
 
     def names(self, rescan: bool = False) -> list[str]:
         if rescan and not self._is_busy() and self._meter is None:

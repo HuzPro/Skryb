@@ -4,7 +4,6 @@ from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
     RecordingCancelledEvent,
-    TranscriptionEmptyEvent,
     TranscriptionFailedEvent,
 )
 from skryb.recording.notice import NoticeAction
@@ -104,14 +103,6 @@ def test_failures_are_marked_as_warnings_and_a_cancel_is_not() -> None:
         warned.extend(setup.notice.warnings)
 
     assert warned == [True, True, False]
-
-
-def test_an_empty_transcription_shows_no_notice() -> None:
-    setup = Setup()
-
-    setup.publish_on_worker(TranscriptionEmptyEvent(transcription_seconds=0.2))
-
-    assert setup.notice.shown == []
 
 
 def test_notices_are_shown_on_the_gui_thread_not_the_publisher() -> None:

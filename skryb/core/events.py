@@ -124,14 +124,10 @@ class TranscriptionFailedEvent(DomainEvent):
 
 @dataclass(frozen=True)
 class TranscriptionEmptyEvent(DomainEvent):
-    """Engine returned no text - surfaces "no speech detected" to the UI.
+    """A recording ended without any words in it; ``silent`` when it was too quiet to try."""
 
-    Without this event the use case silently dropped empty results,
-    leaving the user with an empty clipboard and no indication of
-    whether the engine ran at all. The tray subscribes to this and
-    shows a notification balloon.
-    """
     transcription_seconds: float = 0.0
+    silent: bool = False
 
 
 @dataclass(frozen=True)
