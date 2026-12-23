@@ -63,6 +63,8 @@ class ModelDownloadJob:
     yet to bring. Their files take up room only as they fill, so what the
     disk calls free is partly theirs. ``room_after`` is what comes along
     with this model and has yet to be fetched and unpacked.
+    ``beside_another`` says that the same folder holds another form of the
+    model, and that one is complete.
     """
 
     job_id: str
@@ -74,8 +76,9 @@ class ModelDownloadJob:
     post_install: PostInstallStep = _no_post_install
     others_to_come: Callable[[], int] = no_other_downloads
     room_after: Callable[[], int] = no_other_downloads
+    beside_another: bool = False
     _bytes_done: int = field(default=0, init=False)
-    _fetched: bool = field(default=False, init=False)
+    _fetched: list[Path] = field(default_factory=list, init=False)
     _progress_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
@@ -117,7 +120,7 @@ class ModelDownloadJob:
             if self._is_here(resolved):
                 self._on_file_progress(resolved.size, total, on_progress)
                 continue
-            self._fetched = True
+            self._fetched.append(target)
             plan = FileDownloadPlan(
                 url=resolved.url,
                 target=target,
@@ -142,6 +145,11 @@ class ModelDownloadJob:
 
     def discard(self) -> None:
         """Delete what this download, and any earlier try at it, brought. A model it found complete stays."""
+        if self.beside_another:
+            for target in self._fetched:
+                for path in (target, *target.parent.glob(f"{target.name}.part*")):
+                    path.unlink(missing_ok=True)
+            return
         if self._is_finished():
             if not self._fetched:
                 return

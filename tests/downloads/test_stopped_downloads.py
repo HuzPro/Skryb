@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +19,12 @@ from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import DownloadFailedEvent
 from skryb.downloads.chunked_file_downloader import ChunkedFileDownloader, HeadResult
 from skryb.downloads.download_manager import DownloadHandle, DownloadManager
-from skryb.downloads.hf_repo_resolver import ResolvedFile
+from skryb.downloads.hf_repo_resolver import ResolvedFile, ResolvedRepo
 from skryb.downloads.model_download_job import ModelDownloadJob
 from skryb.downloads.state import DownloadState
+from skryb.transcription.hf_model_manager import HuggingFaceModelManager
+from skryb.transcription.model_info import ModelInfo
+from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.links import move_behind_a_link
 
 FILES = {
@@ -211,6 +215,31 @@ def test_cancelling_a_newer_version_keeps_the_one_already_here(desk: Desk, tmp_p
     assert sorted(path.relative_to(repo).as_posix() for path in repo.rglob("*") if path.is_file()) == [
         "refs/main", "snapshots/0lder/model.safetensors",
     ]
+
+
+def test_cancelling_the_large_form_of_a_model_keeps_the_small_one_that_is_complete_in_the_same_folder(desk: Desk) -> None:
+    large = ModelInfo(name="large", size_mb=2, description="Example", repo_id="example/asr", compatible_engines=("asr",))
+    small = replace(large, name="small", weights="small.gguf")
+    snapshot = desk.models_dir / "models--example--asr" / "snapshots" / "c0mm1t"
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_bytes(FILES["config.json"])
+    (snapshot / small.weights).write_bytes(b"small")
+    (snapshot.parents[1] / "refs").mkdir()
+    (snapshot.parents[1] / "refs" / "main").write_text("c0mm1t")
+    files = [ResolvedFile(name, len(data), name) for name, data in FILES.items()]
+    models = HuggingFaceModelManager(
+        desk.models_dir, desk.manager, models={info.name: info for info in (large, small)},
+        resolver=SimpleNamespace(resolve=lambda *_asked: ResolvedRepo("", "c0mm1t", files)),  # type: ignore[arg-type]
+        file_downloader=ChunkedFileDownloader(http=desk.server), license_policy=AllowAllLicensePolicy(),
+    )
+
+    handle = models.download(large.name)
+    until(lambda: handle.stats().bytes_done >= FIRST_SHARD_AND_SOME)
+    handle.cancel()
+
+    until(lambda: handle.state() is DownloadState.CANCELLED)
+    assert {path.name for path in snapshot.iterdir()} == {"config.json", small.weights}
+    assert models.is_installed(small.name)
 
 
 def test_cancelling_a_download_of_a_model_that_was_here_all_along_keeps_it(desk: Desk) -> None:
