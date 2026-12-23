@@ -475,7 +475,7 @@ class TestSettingsTransfer:
         path = tmp_path / "settings.json"
         path.write_text(
             json.dumps({
-                "transcription": {"language": "fr"},
+                "transcription": {"language": "ar", "engine": "auto"},
                 "future": {"nested": {"option": "enabled"}},
             }),
             encoding="utf-8",
@@ -483,7 +483,7 @@ class TestSettingsTransfer:
 
         service.import_settings(path)
 
-        assert config.get("transcription.language") == "fr"
+        assert config.get("transcription.language") == "ar"
         assert config.get("transcription.device") == "auto"
         assert config.get("hotkey.bindings") == [{"keys": "ctrl+alt+m", "mode": "toggle", "action": "dictate"}]
         assert config.get("future.nested.option") == "enabled"
@@ -493,11 +493,12 @@ class TestSettingsTransfer:
         config_path = tmp_path / "config.json"
         config = JsonConfigAdapter(config_path)
         config.load()
+        config.set("transcription.engine", "auto")
         config.save()
         service, *_ = _build_service(config_store=config)
         import_path = tmp_path / "settings.json"
         import_path.write_text(
-            json.dumps({"output": {"mode": "clipboard_only"}}),
+            json.dumps({"output": {"mode": "clipboard_only"}, "transcription": {"engine": "auto"}}),
             encoding="utf-8",
         )
 
@@ -529,6 +530,35 @@ class TestSettingsTransfer:
             Binding("f12", BindingMode.HOLD, BindingAction.DICTATE),
         )
         assert config.get("hotkey.mode") is None
+
+    @pytest.mark.parametrize(("old_model", "imported"), [
+        ("parakeet-tdt-0.6b-v3", "parakeet-ultra"),
+        ("phonon-2", "phonon-2.5-english"),
+        ("crisperwhisper-2.0-turbo", "qwen3-asr-1.7b"),  # it has no one successor, so the model in use stays
+        ("jais-asr", "jais-asr"),
+    ])
+    def test_a_file_from_an_older_skryb_picks_nothing_that_is_gone_since(
+        self, tmp_path: Path, old_model: str, imported: str,
+    ) -> None:
+        config = JsonConfigAdapter(tmp_path / "config.json")
+        config.load()
+        config.set("transcription.model_size", "qwen3-asr-1.7b")
+        service, *_ = _build_service(config_store=config)
+        file = tmp_path / "old-export.json"
+        file.write_text(json.dumps({
+            "transcription": {"model_size": old_model, "engine": "transformers", "language": "fr", "device": None},
+            "output": {"mode": "auto_paste"}, "batch": {"cleanup": "none"}, "overlay": False,
+        }), encoding="utf-8")
+
+        service.import_settings(file)
+
+        draft = service.current_draft()
+        assert (draft.model_size, draft.engine, draft.language, draft.device) == (imported, "auto", "en", "auto")
+        assert draft.output_mode is OutputMode.PASTE_AND_CLIPBOARD
+        assert config.get("batch") is None and config.get("overlay.enabled") is True
+        saved = JsonConfigAdapter(tmp_path / "config.json")
+        saved.load()
+        assert saved.get_all() == config.get_all()
 
     def test_names_and_words_move_to_another_pc_and_the_ones_already_there_stay(self, tmp_path: Path) -> None:
         old_pc, new_pc, file = tmp_path / "old", tmp_path / "new", tmp_path / "Einstellungen für Zuhause.json"
@@ -581,10 +611,10 @@ class TestSettingsTransfer:
         update_people(tmp_path / "people.json", lambda people: replace(people, terms=(Term("Priya"),)))
         file = tmp_path / "settings.json"
 
-        file.write_text(json.dumps({"transcription": {"language": "fr"}}), encoding="utf-8")
+        file.write_text(json.dumps({"transcription": {"language": "ar"}}), encoding="utf-8")
         service.import_settings(file)
 
-        assert config.get("transcription.language") == "fr"
+        assert config.get("transcription.language") == "ar"
         assert service.dictionary_rules() == words
         assert load_people(tmp_path / "people.json").terms == (Term("Priya"),)
 

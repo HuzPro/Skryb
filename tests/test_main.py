@@ -143,7 +143,7 @@ class TestStartingTheEnginePreload:
         assert result is None
         start.assert_not_called()
 
-    @pytest.mark.parametrize("legacy_language", [None, "auto"])
+    @pytest.mark.parametrize("legacy_language", [None, "auto", "fr", "ur"])
     def test_a_legacy_language_the_tray_will_migrate_leaves_the_load_to_the_tray(
         self, legacy_language, tmp_path,
     ) -> None:
@@ -183,11 +183,34 @@ class TestReadingTheSettingsAtTheStart:
     @staticmethod
     def _started_with(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transcription: dict[str, object],
+        card: HardwareProfile | None = None, downloaded: tuple[str, ...] = (),
     ) -> _Startup:
+        monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: card)
         monkeypatch.setattr("skryb.__main__._start_torch_prewarm_if_needed", lambda *_: lambda: None)
+        monkeypatch.setattr(
+            "skryb.transcription.engine_factory.engines_with_model_on_disk",
+            lambda model, _models_dir: frozenset(model.compatible_engines if model.name in downloaded else ()),
+        )
         paths = AppPaths(base=tmp_path)
         paths.config_path.write_text(json.dumps({"transcription": transcription}), encoding="utf-8")
         return _prepare_startup(paths)
+
+    @pytest.mark.parametrize(("card", "downloaded", "kept"), [
+        (HardwareProfile("amd_rocm", "AMD Radeon RX 7800 XT", "gfx1101"), ("qwen3-asr-1.7b", "phonon-2.5-english"), "qwen3-asr-1.7b"),
+        (HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4070", "sm_89"), ("parakeet-ultra",), "parakeet-ultra"),
+        (HardwareProfile("cpu", "Intel Core i5-1240P", None), ("phonon-2.5-english",), "phonon-2.5-english"),
+        (None, (), "phonon-2.5-english"),
+    ])
+    def test_who_used_crisperwhisper_goes_on_with_a_model_that_is_already_here(
+        self, tmp_path, monkeypatch, card, downloaded, kept,
+    ) -> None:
+        startup = self._started_with(
+            tmp_path, monkeypatch, {"model_size": "crisperwhisper-2.0-turbo", "engine": "crisperwhisper"}, card, downloaded,
+        )
+
+        assert startup.config.get("transcription.model_size") == kept
+        assert startup.config.get("transcription.engine") == "auto"
+        assert startup.model_was_configured is True
 
     @pytest.mark.parametrize("model", [None, 5, [], {"name": "parakeet-ultra"}])
     @pytest.mark.parametrize("engine", [None, 5, [], "no_such_engine"])

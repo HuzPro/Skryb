@@ -67,7 +67,6 @@ from skryb.edit_capture.win32_input import caps_lock_enabled, click_count, key_c
 from skryb.hotkeys.actions import HotkeyActions, strategies_for
 from skryb.hotkeys.bindings import (
     BindingAction,
-    migrate_legacy_hotkey,
     parse_bindings,
 )
 from skryb.hotkeys.listener import HotkeyListener
@@ -156,7 +155,6 @@ from skryb.recording.overlay import RecordingOverlay
 from skryb.recording.preferences import (
     RecordingPreferences,
     active_colourway,
-    fold_paper_colourway,
     load_pill_position,
     load_pill_skin,
     save_pill_position,
@@ -176,6 +174,7 @@ from skryb.settings.engine_hot_swap import (
     EngineHotSwapCoordinator,
     NullEngineHotSwap,
 )
+from skryb.settings.migrations import bring_up_to_date
 from skryb.settings.model_installation_cache import ModelInstallationCache
 from skryb.settings.service import SettingsService
 from skryb.settings.settings_draft import ChangeSet, SettingsDraft
@@ -204,13 +203,11 @@ from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
     CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
-    best_model_left,
     ModelInfo,
     get_model_info,
 )
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.placeholder_engine import PlaceholderEngine
-from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
@@ -250,59 +247,6 @@ def show_english(config: JsonConfigAdapter) -> bool:
 def english_for_meetings(config: JsonConfigAdapter, translation: TranslationService) -> English | None:
     """Where a meeting sends its Arabic lines for English: nowhere while Show English is off or still downloading."""
     return translation.submit if show_english(config) and translation.installed() else None
-
-
-def migrate_output_mode(config: JsonConfigAdapter) -> None:
-    """Rewrite a legacy or unknown ``output.mode`` config value in place.
-
-    Delegates to :meth:`OutputMode.migrate` for the string-to-enum
-    mapping and only touches the config when the canonical form
-    differs from what was stored.
-    """
-    current = config.get("output.mode")
-    canonical = OutputMode.migrate(current).value
-    if canonical == current:
-        return
-    _logger.info("Migrating output mode '%s' -> '%s'.", current, canonical)
-    config.set("output.mode", canonical)
-    config.save()
-
-
-def migrate_language(config: JsonConfigAdapter) -> None:
-    """Rewrite a language Qwen3-ASR isn't held to (``None``, ``"auto"``, or one the old list offered) to ``"en"``."""
-    current = config.get("transcription.language")
-    if current in LANGUAGE_NAMES:
-        return
-    _logger.info("Migrating transcription language %r -> 'en'.", current)
-    config.set("transcription.language", "en")
-    config.save()
-
-
-def migrate_stale_batch_block(config: JsonConfigAdapter) -> None:
-    """Drop the ``batch`` block an abandoned feature left behind; its values mean nothing now."""
-    document = config.get_all()
-    if "batch" not in document:
-        return
-    _logger.info("Removing the stale 'batch' settings block.")
-    del document["batch"]
-    config.replace_all(document)
-    config.save()
-
-
-def migrate_hotkey_bindings(config: JsonConfigAdapter) -> None:
-    """Turn a single ``hotkey.combination``/``hotkey.mode`` into ``hotkey.bindings``."""
-    if not migrate_legacy_hotkey(config):
-        return
-    _logger.info("Migrated the hotkey to shortcut bindings.")
-    config.save()
-
-
-def migrate_paper_colourway(config: JsonConfigAdapter) -> None:
-    """Move Paper's own ``ui.paper_colourway`` into ``ui.colourways``, which holds every theme's."""
-    if not fold_paper_colourway(config):
-        return
-    _logger.info("Moved Paper's colourway into the colourways of every theme.")
-    config.save()
 
 
 def _paint_app_icon(config: JsonConfigAdapter) -> None:
@@ -790,16 +734,6 @@ def _seconds(config: JsonConfigAdapter, key: str, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return default
     return max(float(value), 0.0)
-
-
-def _best_model_left(config: JsonConfigAdapter, paths: AppPaths, hardware_detector: HardwareDetector) -> str:
-    """What a config that picked CrisperWhisper moves to, judged by the GPU last probed."""
-    hardware = hardware_detector.peek()
-    return best_model_left(
-        None if hardware is None else hardware.kind,
-        hardware is not None and hardware.gfx_arch in NATIVE_GPU_ARCHS,
-        lambda name: bool(engines_with_model_on_disk(get_model_info(name), paths.models_dir)),
-    )
 
 
 def _dictation_language(config: JsonConfigAdapter) -> str:
@@ -1549,17 +1483,7 @@ def build_app(
     check_for_updates: bool = False,
 ) -> SystemTrayApp:
     milestone("build-app-started")
-    from skryb.transcription.model_info import (
-        migrate_engine_field,
-        migrate_removed_models,
-    )
-    migrate_removed_models(config, functools.partial(_best_model_left, config, paths, hardware_detector))
-    migrate_engine_field(config)
-    migrate_output_mode(config)
-    migrate_language(config)
-    migrate_stale_batch_block(config)
-    migrate_hotkey_bindings(config)
-    migrate_paper_colourway(config)
+    bring_up_to_date(config)
 
     if event_bus is None:
         event_bus = SimpleEventBus()

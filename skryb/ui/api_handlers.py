@@ -589,7 +589,7 @@ class CoreApi:
         before = self._service.current_draft()
         try:
             self._service.import_settings(path)
-        except (OSError, ValueError) as exc:
+        except (OSError, TypeError, ValueError) as exc:
             raise ApiError(400, f"Couldn't import those settings. {exc}") from exc
         changes = ChangeSet.between(before, self._service.current_draft())
         # The file's words and names are not part of the draft, and they work from the next dictation on.

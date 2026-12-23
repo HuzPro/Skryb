@@ -28,7 +28,6 @@ from skryb.coach.models import coach_settings_from
 from skryb.meetings.storage import meeting_settings_from
 from skryb.hotkeys.bindings import (
     bindings_to_config,
-    migrate_legacy_hotkey,
     parse_bindings,
 )
 from skryb.history.retention import history_retention_days
@@ -48,13 +47,13 @@ from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.recording.preferences import (
     RecordingPreferences,
     active_colourway,
-    fold_paper_colourway,
     load_appearance,
     load_colourways,
     save_pill_position,
 )
 from skryb.settings.download_coordinator import DownloadCoordinator
 from skryb.settings.engine_hot_swap import EngineHotSwap
+from skryb.settings.migrations import bring_up_to_date
 from skryb.settings.model_installation_cache import ModelInstallationCache
 from skryb.settings.model_view import ModelView
 from skryb.settings.settings_draft import UI_THEMES, ChangeSet, SettingsDraft
@@ -467,10 +466,9 @@ class SettingsService:
             update_dictionary(self._dictionary_path, lambda saved: with_missing_rules(words, saved))
         if people is not None and self._people_path is not None:
             update_people(self._people_path, lambda saved: with_terms(saved, joined(people, saved.terms)))
-        colourway = active_colourway(self._config)
+        colourway, in_use = active_colourway(self._config), self.selected_model()
         self._config.replace_all(deep_merge_config(DEFAULT_CONFIG, imported))
-        migrate_legacy_hotkey(self._config)
-        fold_paper_colourway(self._config)
+        bring_up_to_date(self._config, lambda: in_use)
         self._config.save()
         self._repaint_app_icon_if_changed(colourway)
 

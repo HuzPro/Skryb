@@ -360,7 +360,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     config.load()
     model_was_configured = isinstance(config.get("transcription.model_size"), str)
     milestone("config-loaded")
-    migrate_removed_models(config)
+    migrate_removed_models(config, lambda: _best_model_left(config, paths.models_dir))
     migrate_engine_field(config)
     registry = build_engine_registry()
     return _Startup(
@@ -370,6 +370,20 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
         await_torch_prewarm=_start_torch_prewarm_if_needed(
             config, registry, paths.models_dir,
         ),
+    )
+
+
+def _best_model_left(config: ConfigurationStore, models_dir: Path) -> str:
+    """What a config that picked CrisperWhisper moves to, judged by this PC's graphics card."""
+    from skryb.transcription.engine_factory import engines_with_model_on_disk
+    from skryb.transcription.model_info import best_model_left, get_model_info
+    from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
+
+    hardware = _hardware_without_pytorch(config)
+    return best_model_left(
+        None if hardware is None else hardware.kind,
+        hardware is not None and hardware.gfx_arch in NATIVE_GPU_ARCHS,
+        lambda name: bool(engines_with_model_on_disk(get_model_info(name), models_dir)),
     )
 
 
@@ -546,17 +560,18 @@ def _start_engine_preload(
     loading after the tray as before.
 
     Also skipped where ``build_app`` would change what gets loaded first:
-    streaming builds its engine elsewhere, and a legacy ``None``/``"auto"``
-    language is rewritten by ``migrate_language`` before the load.
+    streaming builds its engine elsewhere, and a language an older Skryb
+    offered is rewritten by ``migrate_language`` before the load.
     """
     from skryb.transcription.engine_factory import (
         create_engine_for_active_model,
         startup_requires_torch,
     )
+    from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 
     if config.get("transcription.mode", "batch") == "streaming":
         return None
-    if config.get("transcription.language") in (None, "auto"):
+    if config.get("transcription.language") not in LANGUAGE_NAMES:
         return None
     if startup_requires_torch(config, registry, paths.models_dir, hardware_detector.peek()):
         return None

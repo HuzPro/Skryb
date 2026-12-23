@@ -1,6 +1,6 @@
 import json
 
-from skryb.bootstrap import migrate_output_mode
+from skryb.settings.migrations import migrate_output_mode
 from skryb.core.json_config_adapter import JsonConfigAdapter
 
 
