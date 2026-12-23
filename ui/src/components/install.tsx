@@ -1,7 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { estimateInstall, parseInstallProgress, waitText, type InstallEstimate, type InstallProgress, type InstallStep } from "../lib/install";
-import { handOver, inTauri, readUpdateProgress } from "../lib/platform";
+import { handOver, inTauri, readUpdateProgress, runBeforeClose, windowControls } from "../lib/platform";
 import type { AppInfo } from "../lib/types";
 import { ProgressBar } from "./parts";
 
@@ -10,7 +10,7 @@ export interface InstallView {
   estimate: InstallEstimate;
 }
 
-/** The update installing right now, or null; Skryb itself is closed while it runs. */
+/** The update installing right now, or null. Skryb goes on working until the new version is ready. */
 export const InstallContext = createContext<InstallView | null>(null);
 
 export function useInstall(): InstallView | null {
@@ -20,18 +20,25 @@ export function useInstall(): InstallView | null {
 const POLL_MS = 300;
 const RESTORE_SCROLL_FOR_MS = 3000;
 
+/** Skryb is still open and takes what was typed last. A window that was closed stays closed in the new version. */
+async function leave(route: string, scroll: number): Promise<void> {
+  await runBeforeClose();
+  if (route === "/idle") windowControls.close();
+  else await handOver(route, scroll);
+}
+
 /**
- * Follows setup's progress file while an update installs, and once setup
- * reaches its last step hands this window over to the new version, which
- * reopens it with `where()`'s page and scroll. When setup fails it starts the
- * old version again, which then says why on the Updates page.
+ * Follows setup's progress file while an update installs, and once it is at
+ * its last step hands this window over to the new version, which reopens it
+ * with `where()`'s page and scroll. When setup fails, Skryb says why on the
+ * Updates page. If it was closed by then, setup starts it again.
  */
 export function useInstallWatch(app: AppInfo | undefined, lost: boolean, where: () => { route: string; scroll: number }): InstallView | null {
-  // Skryb quits before setup starts, so a window that can't reach it may be watching an install.
+  // Skryb quits for the new version, so a window that can't reach it may be watching an install.
   const watching = inTauri && (lost || app === undefined || app.update?.state === "installing");
   const running = app?.version;
-  const latestWhere = useRef(where);
-  latestWhere.current = where;
+  const latest = useRef({ where, lost });
+  latest.current = { where, lost };
   const [view, setView] = useState<InstallView | null>(null);
 
   useEffect(() => {
@@ -46,6 +53,7 @@ export function useInstallWatch(app: AppInfo | undefined, lost: boolean, where: 
       const progress = parseInstallProgress(await readUpdateProgress().catch(() => null));
       // Nothing to show, a file caught half written, or one left by the update this copy came from.
       if (!progress || progress.version === running) return;
+      if (progress.step === "failed" && !latest.current.lost) return; // Skryb is about to say so itself
       if (progress.step !== step) {
         step = progress.step;
         stepStarted = Date.now();
@@ -53,8 +61,8 @@ export function useInstallWatch(app: AppInfo | undefined, lost: boolean, where: 
       setView({ progress, estimate: estimateInstall(progress, (Date.now() - stepStarted) / 1000) });
       if ((progress.step === "starting" || progress.step === "failed") && !handedOver) {
         handedOver = true;
-        const { route, scroll } = progress.step === "failed" ? { route: "/updates", scroll: 0 } : latestWhere.current();
-        void handOver(route, scroll).catch(() => undefined);
+        const { route, scroll } = progress.step === "failed" ? { route: "/updates", scroll: 0 } : latest.current.where();
+        void leave(route, scroll).catch(() => undefined);
       }
     };
     void poll();

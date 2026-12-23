@@ -260,7 +260,7 @@ class TestQuitHandling:
             download_manager=download_manager,
         )
         # Inject the icon as if ``run`` had assigned it. This is the
-        # state ``_handle_quit`` operates in.
+        # state ``quit`` operates in.
         app._icon = icon
         return app, use_case, listener, download_manager, icon
 
@@ -271,7 +271,7 @@ class TestQuitHandling:
         ):
             app, *_ = self._build_app_with_mocks()
 
-            app._handle_quit()
+            app.quit()
 
             exit_now.assert_called_with()
 
@@ -282,7 +282,7 @@ class TestQuitHandling:
         ):
             app, *_ = self._build_app_with_mocks()
 
-            app._handle_quit()
+            app.quit()
 
             Timer.assert_called_once()
             interval, callback = Timer.call_args.args
@@ -311,7 +311,7 @@ class TestQuitHandling:
             )
             icon.stop.side_effect = lambda: call_order.append("icon")
 
-            app._handle_quit()
+            app.quit()
 
             assert call_order == ["listener", "use_case", "downloads", "icon"]
 
@@ -325,7 +325,7 @@ class TestQuitHandling:
             )
             use_case.dispose.side_effect = RuntimeError("dispose broke")
 
-            app._handle_quit()
+            app.quit()
 
             # Listener.stop ran (it was step 1, before the raising one).
             listener.stop.assert_called_once()
@@ -348,7 +348,7 @@ class TestQuitHandling:
             patch("skryb.tray.app.threading.Timer"),
             patch("skryb.tray.app._exit_now"),
         ):
-            app._handle_quit()
+            app.quit()
 
         assert closed == ["windows"]
 
@@ -979,7 +979,7 @@ class TestRestart:
         exit_now.assert_not_called()
         assert call_order == []
 
-    def test_restart_leaves_open_windows_alone_for_update_progress_and_handover(self):
+    def test_restart_leaves_open_windows_alone_for_the_copy_that_takes_over(self):
         closed: list[str] = []
         app = SystemTrayApp(
             use_case=MagicMock(),

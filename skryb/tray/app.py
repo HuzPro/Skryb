@@ -181,7 +181,7 @@ class SystemTrayApp:
                 if self._on_open_settings is not None
                 else None
             ),
-            on_quit_clicked=self._handle_quit,
+            on_quit_clicked=self.quit,
         )
         self._icon.run(setup=self._on_setup)
 
@@ -270,18 +270,17 @@ class SystemTrayApp:
             return
         self._on_open_settings()
 
-    def restart(self, start_replacement: Callable[[], None] | None = None) -> None:
+    def restart(self) -> None:
         """Quit, with a fresh copy of the app already starting in its place.
 
         The fresh copy waits for this one to exit, so it starts first and
-        loads its libraries while this one cleans up. An update passes the
-        installer as the replacement, and keeps any open Settings window
-        alive so it can show install progress and hand over to the new copy.
+        loads its libraries while this one cleans up. An open Settings window
+        stays, for that copy to use.
         """
-        (start_replacement or self._start_replacement)()
+        self._start_replacement()
         self._quit(close_windows=False)
 
-    def _handle_quit(self) -> None:
+    def quit(self) -> None:
         self._quit(close_windows=True)
 
     def _quit(self, *, close_windows: bool) -> None:

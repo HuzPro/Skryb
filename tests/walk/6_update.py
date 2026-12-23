@@ -43,7 +43,7 @@ def play_github() -> None:
     shutil.move(release / "latest.json", latest)
 
     authority = trustme.CA()
-    everyone_else = (APP / "python/Lib/site-packages/certifi/cacert.pem").read_bytes()
+    everyone_else = next(APP.glob("*/Lib/site-packages/certifi/cacert.pem")).read_bytes()
     trusted = site / "trusted.pem"
     trusted.write_bytes(everyone_else + authority.cert_pem.bytes())
     subprocess.run(["setx", "REQUESTS_CA_BUNDLE", str(trusted)], check=True, capture_output=True)
@@ -89,7 +89,7 @@ with step("It closes, installs and is back by itself"):
     wait_for_log("session-start", before, 240)
     wait_for_log("Engine ready.", before, 60)
     until(icon, 10, "Skryb's icon by the clock")
-    assert (APP / f"python/Lib/site-packages/skryb-{VERSION}.dist-info").exists(), f"Skryb {VERSION} isn't what is installed"
+    assert any(APP.glob(f"*/Lib/site-packages/skryb-{VERSION}.dist-info")), f"Skryb {VERSION} isn't what is installed"
 
 with step("Everything of mine is still there, and it dictates"):
     assert_settings_are(mine)

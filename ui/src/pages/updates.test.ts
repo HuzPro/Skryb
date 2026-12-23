@@ -16,7 +16,7 @@ describe("the Updates page with a version ready", () => {
 
     expect(describeUpdate(failedCheck, "0.18.0")).toEqual({
       title: "Skryb 0.18.1 is ready",
-      description: "Skryb will close, update and open again. It waits for you to finish a dictation or a meeting first.",
+      description: "You can carry on while it installs. Then Skryb closes and opens again, after any dictation or meeting.",
     });
     expect(updateControls(failedCheck)).toEqual(["check", "install"]);
   });
@@ -76,7 +76,7 @@ describe("the Updates page after an update", () => {
   });
 });
 
-describe("the update installing while Skryb is closed", () => {
+describe("the update installing", () => {
   it("names the version, the step and the time left", () => {
     const view = { progress: { step: "copying" as const, percent: 50, version: "0.4.0", log: "" }, estimate: { fraction: 0.2, label: "Copying files", secondsLeft: 35 } };
 
@@ -84,10 +84,10 @@ describe("the update installing while Skryb is closed", () => {
     expect(installDescription(view)).toBe("Copying files · About 35 seconds left");
   });
 
-  it("says a download can take minutes instead of guessing how long is left", () => {
-    const view = { progress: { step: "runtime" as const, percent: 0, version: "0.4.0", log: "" }, estimate: { fraction: 0.4, label: "Downloading what Skryb needs", secondsLeft: 9 } };
+  it("says that it waits for a dictation or a meeting instead of guessing how long is left", () => {
+    const view = { progress: { step: "ready" as const, percent: 100, version: "0.4.0", log: "" }, estimate: { fraction: 0.8, label: "Ready", secondsLeft: 4 } };
 
-    expect(installDescription(view)).toBe("Downloading what Skryb needs · This can take several minutes");
+    expect(installDescription(view)).toBe("Ready · Skryb restarts after your dictation or meeting");
   });
 
   it("says a failed update didn't finish, how to carry on, and where the log is", () => {

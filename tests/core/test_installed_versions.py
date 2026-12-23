@@ -9,6 +9,7 @@ import pytest
 
 from skryb.core import installed_versions
 from skryb.core.installed_versions import (
+    be_found_by_setups_up_to_035,
     did_not_come_up,
     it_works,
     packages_of_035,
@@ -37,7 +38,7 @@ def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
 def _unpacked(app: Path, name: str, programs: bytes = b"MZ programs 1.0") -> Path:
     """What Setup unpacks: one version, whole, with the two programs that every shortcut starts."""
     version = app / name
-    for file in ("skryb_host.dll", "python312.dll", "pythonw.exe", "Lib/site-packages/skryb/__init__.py"):
+    for file in ("skryb_host.dll", "python312.dll", "python3.dll", "pythonw.exe", "Lib/site-packages/skryb/__init__.py"):
         (version / file).parent.mkdir(parents=True, exist_ok=True)
         (version / file).write_text(f"{name} {file}", encoding="utf-8")
     (version / "programs").mkdir()
@@ -160,6 +161,51 @@ def test_an_update_that_never_came_up_is_never_what_the_next_one_goes_back_to(ap
     take_over(_unpacked(app, "0.37.0.2"))
 
     assert _starts(app) == ["0.37.0.2", "0.36.0"]
+
+
+def test_the_update_after_going_back_to_035_with_its_own_setup_goes_back_to_that_one(app: Path) -> None:
+    _skryb_035(app)
+    newer = _unpacked(app, "0.36.0")
+    take_over(newer)
+    it_works(newer)
+    _skryb_035(app)  # its Setup again, which knows of no other version and puts its own programs back
+
+    take_over(_unpacked(app, "0.37.0"))
+
+    assert _starts(app) == ["0.37.0", "python"]
+
+
+def test_a_newer_skryb_that_still_runs_deletes_nothing_of_the_035_that_somebody_is_going_back_to(app: Path) -> None:
+    _skryb_035(app)
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    it_works(version)
+    before = _files(_skryb_035(app))  # its own Setup is at work
+
+    tidy_up(version=version)
+
+    assert _files(app / "python") == before
+
+
+@pytest.mark.parametrize("left_by_035", [b"its own python3.dll", None])
+def test_035s_own_setup_finds_the_skryb_that_runs_by_a_file_it_looks_at(app: Path, left_by_035: bytes | None) -> None:
+    version = _unpacked(app, "0.36.0")
+    take_over(version)
+    library = app / "python" / "python3.dll"
+    if left_by_035:
+        library.write_bytes(left_by_035)
+
+    held = be_found_by_setups_up_to_035(version)
+
+    assert held is not None and os.read(held, 100) == library.read_bytes() == (left_by_035 or (version / "python3.dll").read_bytes())
+    os.close(held)
+
+
+def test_a_source_checkout_makes_no_file_for_setups_to_find(app: Path) -> None:
+    (app / "venv").mkdir()
+
+    assert be_found_by_setups_up_to_035(app / "venv") is None
+    assert not (app / "python").exists()
 
 
 @pytest.mark.parametrize(("folder", "number"), [("0.37.0", "0.37.0"), ("0.37.0.2", "0.37.0")])

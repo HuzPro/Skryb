@@ -44,6 +44,7 @@ _PACKAGE_DIR = Path(__file__).resolve().parent.parent
 _ASFW_ANY = -1
 _SETUP_POLL_MS = 100
 _QUIT_GRACE_SECONDS = 0.5
+_HANDOVER_SECONDS = 3.0
 _QUIT_POLL_SECONDS = 0.02
 _CLIENT_FLUSH_SECONDS = 0.15
 _WINDOW_TITLE = "Skryb"  # from ui/src-tauri/tauri.conf.json
@@ -236,6 +237,14 @@ class ShellLauncher:
             _wait_for_exit(live, _QUIET_GRACE_SECONDS, _QUIT_POLL_SECONDS, sleep, clock)
             self._children.clear()
         _logger.info("The window was closed for %d minutes, so its process has ended.", _QUIET_MINUTES)
+
+    def hand_over(
+        self, *, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Wait for the window to leave its place to the next version's, as an update asks it to, and end one that doesn't."""
+        with self._lock:
+            live = [child for child in self._children if child.poll() is None]
+        _wait_then_terminate(live, _HANDOVER_SECONDS, _QUIT_POLL_SECONDS, sleep, clock)
 
     def close(
         self,

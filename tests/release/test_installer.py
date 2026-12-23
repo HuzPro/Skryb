@@ -38,8 +38,13 @@ _REPO = Path(__file__).resolve().parents[2]
 
 
 class TestIssDefines:
-    def test_carries_the_version_and_the_payload(self):
-        assert iss_defines("0.2.0", Path("payload")) == {"AppVersion": "0.2.0", "PayloadDir": "payload"}
+    def test_carries_the_version_the_payload_and_the_room_it_takes_on_a_disk_with_some_to_spare(self, tmp_path):
+        (tmp_path / "version" / "Lib").mkdir(parents=True)
+        (tmp_path / "version" / "python312.dll").write_bytes(bytes(7_000_000))
+        for number in range(500):  # each takes a whole block of 4 KB
+            (tmp_path / "version" / "Lib" / f"{number}.py").write_text("x = 1\n", encoding="utf-8")
+
+        assert iss_defines("0.2.0", tmp_path) == {"AppVersion": "0.2.0", "PayloadDir": str(tmp_path), "NeededMB": "10"}
 
 
 class TestThePackagesInTheInstaller:
@@ -409,22 +414,26 @@ class TestTheSetupScript:
         assert [entry["Source"] for entry in entries if entry["DestDir"] == "{app}"] == [r"..\brand\skryb.ico"]
         assert "onlyifdoesntexist" in entries[-1]["Flags"]
         assert "[InstallDelete]" not in script
-        # Never a folder that is there already: a Skryb of the same version may be running from it.
-        assert "while DirExists(VersionDir) do" in choosing
+        # Never a folder that is there already: a Skryb of the same version may be running from it, or another setup be at work.
+        assert "while not CreateDir(VersionDir) and DirExists(VersionDir) do" in choosing
         assert "ChooseVersionFolder();" in _code_between("function PrepareToInstall(", "end;")
 
     def test_skryb_is_only_asked_to_close_when_the_new_version_can_start(self):
         steps = _code_between("function HandOver(): Boolean;", "{ [Run] starts the new version.")
 
         _assert_in_this_order(steps, [
-            "NewVersionCan('check')", "WriteProgress('ready'", "WaitForUpdatingCopy();", "WriteProgress('starting'",
+            "NewVersionCan('check')", "WaitForUpdatingCopy();", "WriteProgress('starting'",
             "WaitForOldSettingsWindows(True);", "CloseSkryb();", "NewVersionCan('take-over')",
         ])
 
-    def test_a_skryb_that_stays_open_is_waited_for_however_long_a_meeting_takes(self):
+    def test_a_skryb_that_stays_open_is_told_until_it_can_have_read_it_and_waited_for_however_long_a_meeting_takes(self):
         waiting = _code_between("procedure WaitForUpdatingCopy();", "{ Up to 0.35 the settings window")
 
-        _assert_in_this_order(waiting, ["UpdatingCopyKeepsRunning()", "INFINITE", "else", "WaitForExitMilliseconds"])
+        # Setup can't write while Skryb or its window reads. Told only once, one update in a few dozen waited for ever in a test that reads a lot.
+        _assert_in_this_order(waiting, [
+            "UpdatingCopyKeepsRunning()", "repeat", "if not Told then", "Told := WriteProgress('ready'",
+            "until WaitForSingleObject(UpdatingCopy, BetweenLooksMilliseconds) <> WAIT_TIMEOUT", "else", "WaitForExitMilliseconds",
+        ])
 
     def test_the_process_that_is_waited_for_is_the_one_that_started_setup_even_if_its_number_is_given_away(self):
         # A Skryb that ended while setup unpacked leaves its number to any other program.

@@ -4,6 +4,7 @@
 ;   AppVersion  - the release version (display, tag, Add/Remove Programs)
 ;   PayloadDir  - staged payload: one whole version of Skryb with a Python of
 ;                 its own (version\), and the launcher (bin\)
+;   NeededMB    - the room that takes on the disk
 ;
 ; Setup brings all of Skryb and downloads nothing. It unpacks the new version
 ; into a folder of its own, {app}\<version>, and changes no file of a Skryb
@@ -25,6 +26,9 @@
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\build\installer-payload"
+#endif
+#ifndef NeededMB
+  #define NeededMB "300"
 #endif
 
 #define AppName "Skryb"
@@ -49,8 +53,6 @@ RedirectionGuard=no
 RestartApplications=no
 ChangesEnvironment=yes
 OutputBaseFilename={#AppName}-Setup-{#AppVersion}
-; Two at once would unpack into the same folder.
-SetupMutex={#AppName}-Setup
 ; Every version brings its own list of what to remove, and [UninstallDelete] takes the rest.
 UninstallLogMode=overwrite
 ; The exact time of each file: skryb\modules.bin is only used while every source has the one it was made from.
@@ -99,10 +101,12 @@ Type: filesandordirs; Name: "{localappdata}\com.skryb.ui"
 const
   EnvironmentKey = 'Environment';
   SYNCHRONIZE = $00100000;
-  INFINITE = $FFFFFFFF;
+  WAIT_TIMEOUT = $102;
   WaitForExitMilliseconds = 60000;
   LookForHeldFilesTimes = 20;
   BetweenLooksMilliseconds = 500;
+  WriteTimes = 100;
+  BetweenWritesMilliseconds = 20;
   RM_SESSION_KEY_LENGTH = 32;
   RM_FORCE_SHUTDOWN = 1;
 
@@ -115,17 +119,33 @@ var
   InstallFinished: Boolean;
   InstallFailed: Boolean;
   HeldFile: String;          { the file another program had open, when that stopped Setup }
+  LacksRoom: Boolean;        { or the disk was too full }
+
+function DriveLetter(): String;
+begin
+  Result := Copy(ExpandConstant('{app}'), 1, 1);
+end;
 
 { --- progress for the Settings window ----------------------------------- }
 
 { One small JSON object, rewritten at each step. The reader ignores a file
-  it catches half written and keeps showing the step before. }
-procedure WriteProgress(const Step: String; Percent: Integer; const Extra: String);
+  it catches half written and keeps showing the step before. While somebody
+  reads it Setup can't write, so every step is tried again but a percent,
+  which the next one makes up for. }
+function WriteProgress(const Step: String; Percent: Integer; const Extra: String): Boolean;
+var
+  Left: Integer;
 begin
-  if ProgressFile = '' then
-    Exit;
-  SaveStringToFile(ProgressFile, '{"step":"' + Step + '","percent":' + IntToStr(Percent)
-    + ',"version":"{#AppVersion}"' + Extra + '}', False);
+  Left := 1;
+  if Step <> 'copying' then
+    Left := WriteTimes;
+  repeat
+    Result := (ProgressFile = '') or SaveStringToFile(ProgressFile, '{"step":"' + Step + '","percent":'
+      + IntToStr(Percent) + ',"version":"{#AppVersion}"' + Extra + '}', False);
+    Left := Left - 1;
+    if not Result and (Left > 0) then
+      Sleep(BetweenWritesMilliseconds);
+  until Result or (Left = 0);
 end;
 
 procedure WriteFailure();
@@ -136,7 +156,9 @@ begin
   Log := ExpandConstant('{log}');
   StringChangeEx(Log, '\', '\\', True);
   if HeldFile <> '' then
-    Why := ',"held":"' + ExtractFileName(HeldFile) + '"';
+    Why := ',"held":"' + ExtractFileName(HeldFile) + '"'
+  else if LacksRoom then
+    Why := ',"room":{#NeededMB},"drive":"' + DriveLetter() + '"';
   WriteProgress('failed', 0, ',"log":"' + Log + '"' + Why);
 end;
 
@@ -156,14 +178,19 @@ end;
 { --- the folder of the new version --------------------------------------- }
 
 { Always a new one. A Skryb of the same version may be running from the
-  folder with its plain name, or a Setup that was ended left half of one. }
+  folder with its plain name, or a Setup that was ended left half of one. It
+  is made at once, so another Setup at work in the same minute gets the next.
+  Someone who went back a page comes here again. }
 procedure ChooseVersionFolder();
 var
   Another: Integer;
 begin
+  if VersionDir <> '' then
+    RemoveDir(VersionDir);
+  ForceDirectories(ExpandConstant('{app}'));
   VersionDir := ExpandConstant('{app}\{#AppVersion}');
   Another := 2;
-  while DirExists(VersionDir) do
+  while not CreateDir(VersionDir) and DirExists(VersionDir) do
   begin
     VersionDir := ExpandConstant('{app}\{#AppVersion}.') + IntToStr(Another);
     Another := Another + 1;
@@ -460,14 +487,21 @@ begin
   Result := WasStartedWith('/KEEPSRUNNING');
 end;
 
-{ That one closes when nobody is dictating and no meeting is recorded, however
-  long it takes. One that closed first is stuck after a minute. }
+{ That one closes once it has read that the new version is ready, nobody is
+  dictating and no meeting is recorded, however long it takes. One that closed
+  first is stuck after a minute. }
 procedure WaitForUpdatingCopy();
+var
+  Told: Boolean;
 begin
   if UpdatingCopy = 0 then
     Exit;
+  Told := False;
   if UpdatingCopyKeepsRunning() then
-    WaitForSingleObject(UpdatingCopy, INFINITE)
+    repeat
+      if not Told then
+        Told := WriteProgress('ready', 100, '');
+    until WaitForSingleObject(UpdatingCopy, BetweenLooksMilliseconds) <> WAIT_TIMEOUT
   else
     WaitForSingleObject(UpdatingCopy, WaitForExitMilliseconds);
 end;
@@ -509,10 +543,23 @@ begin
   Result := True;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function WhatItLacks(const ThenDo: String): String;
 begin
-  ChooseVersionFolder();
+  Result := '{#AppName} {#AppVersion} needs {#NeededMB} MB of room on drive ' + DriveLetter()
+    + '. Make some room there, then ' + ThenDo + '.';
+end;
+
+{ Said before the first file, and not halfway through one. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Free, Total: Int64;
+begin
   Result := '';
+  LacksRoom := GetSpaceOnDisk64(DriveLetter() + ':\', Free, Total) and (Free < {#NeededMB} * 1000000);
+  if LacksRoom then
+    Result := WhatItLacks('run setup again')
+  else
+    ChooseVersionFolder();
 end;
 
 { Setup run by hand asks before it closes Skryb. None of the files it copies is
@@ -535,7 +582,6 @@ begin
       + ' A virus scanner may be holding them back. Run setup again in a few minutes.', mbError, MB_OK, IDOK);
     Exit;
   end;
-  WriteProgress('ready', 100, '');
   WaitForUpdatingCopy();
   WriteProgress('starting', 100, '');
   if not UpdatingCopyKeepsRunning() then
@@ -580,8 +626,14 @@ begin
   if not InstallFailed then
     WriteFailure();
   if not TakenOver and (VersionDir <> '') then
+  begin
     DelTree(VersionDir, True, True, True);
+    RemoveDir(ExpandConstant('{app}'));  { unless there is something in it }
+  end;
   ReopenAfterStoppedUpdate();
+  { A Skryb up to 0.35 only knows that something went wrong, and where the log is. }
+  if LacksRoom and (UpdatingCopyPid() > 0) and not UpdatingCopyKeepsRunning() then
+    MsgBox(WhatItLacks('update again'), mbError, MB_OK);
 end;
 
 function GetCustomSetupExitCode(): Integer;

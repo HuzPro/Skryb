@@ -1808,7 +1808,8 @@ def build_app(
     updater = _release_updater(
         config,
         is_busy=lambda: _still_writing(record_and_transcribe_use_case, meetings),
-        quit_into=lambda start: gui_dispatcher.dispatch(lambda: app.restart(start)),
+        close_window=lambda: launcher.hand_over(),
+        quit=lambda: gui_dispatcher.dispatch(lambda: app.quit()),
         on_change=lambda _status: api.publish_app_info(),
         offer=lambda version: gui_dispatcher.dispatch(
             lambda: notice.show(
@@ -2181,7 +2182,8 @@ def _release_updater(
     config: JsonConfigAdapter,
     *,
     is_busy: Callable[[], bool],
-    quit_into: Callable[[Callable[[], None]], None],
+    close_window: Callable[[], None],
+    quit: Callable[[], None],
     on_change: Callable[[UpdateStatus], None],
     offer: Callable[[str], None],
 ) -> ReleaseUpdater | None:
@@ -2196,7 +2198,8 @@ def _release_updater(
         fetch_latest=functools.partial(fetch_latest_release, running),
         downloader=chunked_downloader(),
         is_busy=is_busy,
-        quit_into=quit_into,
+        close_window=close_window,
+        quit=quit,
         on_change=on_change,
         offer=offer,
     )

@@ -6,7 +6,7 @@ const at = (step: InstallProgress["step"], percent = 0): InstallProgress => ({ s
 describe("reading setup's progress file", () => {
   it("reads each step setup writes, with its version", () => {
     expect(parseInstallProgress('{"step":"copying","percent":45,"version":"0.4.0"}')).toEqual(at("copying", 45));
-    expect(parseInstallProgress('{"step":"closing","percent":0,"version":"0.4.0"}')).toEqual(at("closing"));
+    expect(parseInstallProgress('{"step":"ready","percent":100,"version":"0.4.0"}')).toEqual(at("ready", 100));
   });
 
   it("keeps the log of a failed update, unicode and backslashes included", () => {
@@ -29,31 +29,29 @@ describe("reading setup's progress file", () => {
 });
 
 describe("estimating how long the install takes", () => {
-  it("starts near the beginning with about 15 seconds to go", () => {
-    const estimate = estimateInstall(at("closing"), 0);
+  it("starts at the beginning with about 20 seconds to go", () => {
+    const estimate = estimateInstall(at("copying"), 0);
 
     expect(estimate.fraction).toBe(0);
-    expect(estimate.secondsLeft).toBe(15);
-    expect(estimate.label).toBe("Closing Skryb");
+    expect(estimate.secondsLeft).toBe(19);
+    expect(estimate.label).toBe("Copying files");
   });
 
   it("follows setup's own percent while it copies files", () => {
     const half = estimateInstall(at("copying", 50), 999);
 
-    expect(half.secondsLeft).toBe(11);
-    expect(estimateInstall(at("copying", 100), 0).fraction).toBeCloseTo(6 / 15);
+    expect(half.secondsLeft).toBe(12);
+    expect(estimateInstall(at("copying", 100), 0).fraction).toBeCloseTo(15 / 19);
   });
 
   it("only ever moves forward through the steps", () => {
     const fractions = [
-      estimateInstall(at("closing"), 2.9),
       estimateInstall(at("copying", 0), 0),
       estimateInstall(at("copying", 60), 0),
-      estimateInstall(at("runtime"), 0),
-      estimateInstall(at("runtime"), 300),
-      estimateInstall(at("app"), 0),
-      estimateInstall(at("notices"), 1),
+      estimateInstall(at("ready"), 0),
+      estimateInstall(at("ready"), 300),
       estimateInstall(at("starting"), 0),
+      estimateInstall(at("starting"), 300),
     ].map((estimate) => estimate.fraction);
 
     expect(fractions).toEqual([...fractions].sort((a, b) => a - b));
@@ -61,16 +59,16 @@ describe("estimating how long the install takes", () => {
   });
 
   it("holds near the end of a step that runs long", () => {
-    const minutesIn = estimateInstall(at("app"), 200);
+    const minutesIn = estimateInstall(at("starting"), 200);
 
-    expect(minutesIn.fraction).toBeCloseTo(estimateInstall(at("app"), 6).fraction, 1);
-    expect(minutesIn.fraction).toBeLessThan(estimateInstall(at("starting"), 0).fraction);
+    expect(minutesIn.fraction).toBeCloseTo(estimateInstall(at("starting"), 3).fraction, 1);
+    expect(minutesIn.fraction).toBeLessThan(1);
     expect(minutesIn.secondsLeft).toBeGreaterThanOrEqual(1);
   });
 
-  it("stands still through a download instead of running ahead of it", () => {
-    expect(estimateInstall(at("runtime"), 600).fraction).toBe(estimateInstall(at("runtime"), 0).fraction);
-    expect(estimateInstall(at("runtime"), 600).fraction).toBe(estimateInstall(at("copying", 100), 0).fraction);
+  it("stands still while a meeting goes on, however long", () => {
+    expect(estimateInstall(at("ready"), 7200).fraction).toBe(estimateInstall(at("ready"), 60).fraction);
+    expect(estimateInstall(at("ready"), 7200).fraction).toBeLessThan(estimateInstall(at("starting"), 0).fraction);
   });
 
   it("says plainly when the update failed", () => {

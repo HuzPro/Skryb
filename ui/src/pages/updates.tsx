@@ -149,7 +149,7 @@ export function describeUpdate(update: UpdateStatus | null, running: string): { 
       // Said the same whether a check or "Restart and update" started it.
       return { title: `Downloading Skryb ${update.version}`, description: `${percent}%` };
     case "ready":
-      return { title: `Skryb ${update.version} is ready`, description: "Skryb will close, update and open again. It waits for you to finish a dictation or a meeting first." };
+      return { title: `Skryb ${update.version} is ready`, description: "You can carry on while it installs. Then Skryb closes and opens again, after any dictation or meeting." };
     case "installing":
       return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in a moment, or when your meeting is over." };
     case "updated":
@@ -202,7 +202,7 @@ export function SettingsPage() {
   const [fileNote, setFileNote] = useState({ text: "", error: false });
   const [tab, setTab] = useState<Tab>("general");
   const draft = settings?.draft;
-  // Skryb is closed while setup runs, so this shows without it.
+  // Skryb may be closed by now, so this shows without it.
   if (install) {
     return (
       <PageBody>

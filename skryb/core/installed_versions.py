@@ -36,6 +36,7 @@ _STARTS = "starts.txt"
 _TRIED = "tried"
 _WORKS = "works"
 _DELETED = "deleted-"
+_LOOKED_AT_BY_035 = "python3.dll"
 _A_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?")
 _LEFT_BY_SETUPS_UP_TO_035 = (
     "requirements", "tools", "wheels", "installed.ini", "LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt",
@@ -95,6 +96,23 @@ def it_works(version: Path = Path(sys.prefix)) -> None:
             (version / _WORKS).touch()
 
 
+def be_found_by_setups_up_to_035(version: Path = Path(sys.prefix)) -> int | None:
+    """Keep a file open until Skryb ends, which such a Setup looks at before it copies anything: whatever has it open is closed.
+
+    Somebody can run one to go back. It would leave a Skryb open that runs from another folder, and every start after it
+    would only bring that one to the front.
+    """
+    library = version.parent / PROGRAMS / _LOOKED_AT_BY_035
+    if not (version / _HOST).is_file():
+        return None
+    try:
+        if not library.exists():
+            shutil.copy(version / _LOOKED_AT_BY_035, library)
+        return os.open(library, os.O_RDONLY)
+    except OSError:
+        return None
+
+
 def did_not_come_up(version: Path = Path(sys.prefix)) -> str:
     """The number of the update that Skryb came back from to this version, or ""."""
     starts = _read_starts(version.parent)
@@ -115,7 +133,8 @@ def tidy_up(keep: Collection[Path] = (), version: Path = Path(sys.prefix)) -> No
             write_whole(app / _STARTS, f"{version.name}\n")
         for folder in _no_longer_started(app, version, starts):
             _delete_version(folder)
-        _delete_035(app, {program(SKRYB, version), program(IN_A_TERMINAL, version), *keep})
+        if _same(version / "programs" / SKRYB, program(SKRYB, version)):  # else its own Setup is putting 0.35 back there
+            _delete_035(app, {program(SKRYB, version), program(IN_A_TERMINAL, version), *keep})
 
 
 def _have_the_disk_hold(folder: Path) -> None:
@@ -143,8 +162,14 @@ def _the_one_that_works(app: Path) -> str:
     listed = [name for name in _read_starts(app) if (app / name / _HOST).is_file()]
     works = [name for name in listed if (app / name / _WORKS).exists()]
     if (app / PROGRAMS / "pythonw.exe").is_file():
-        works.append(PROGRAMS)
+        # It starts itself, and not what is listed, where its own Setup was run again to go back to it.
+        starts_itself = not any(_same(app / PROGRAMS / SKRYB, app / name / "programs" / SKRYB) for name in listed)
+        works.insert(0 if starts_itself else len(works), PROGRAMS)
     return next(iter([*works, *listed]), "")
+
+
+def _same(one: Path, other: Path) -> bool:
+    return one.is_file() and other.is_file() and one.read_bytes() == other.read_bytes()
 
 
 def _read_starts(app: Path) -> list[str]:
@@ -159,12 +184,11 @@ def _put_in_place(source: Path, target: Path, *, may_be_away: bool = False) -> N
 
     One that *may be away* for a moment gets another name first, which Windows allows: an agent can have it running for days.
     """
-    content = source.read_bytes()
-    if target.is_file() and target.read_bytes() == content:
+    if _same(source, target):
         return
     staged = target.with_name(f"{target.name}.new")
     with staged.open("wb") as file:
-        file.write(content)
+        file.write(source.read_bytes())
         put_on_disk(file)
     if may_be_away and target.exists():
         with contextlib.suppress(OSError):

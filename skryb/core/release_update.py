@@ -3,13 +3,15 @@
 Only a copy Skryb-Setup installed updates this way; a copy running from a
 git checkout keeps updating through git (``self_update``). The installer is
 downloaded in the background and checked against the SHA-256 GitHub records
-for it before it is offered. Installing runs it silently: it waits for this
-process to exit, installs over it and starts Skryb again, the old version
-when it had to stop. Setup shows no window of its own: it writes how far it
-has got to ``install-progress.json`` for the Settings window to show, and
-that window hands its place over to the next one through ``window.json``.
+for it before it is offered. Installing runs it silently: it unpacks the new
+version beside this one, which goes on working, and writes how far it has got
+to ``install-progress.json`` for the Settings window to show. Once it is ready
+this copy closes, and setup starts the new version, or this one again when it
+had to stop. The window hands its place over to the next one through
+``window.json``.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -23,6 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from skryb.core.installed_versions import did_not_come_up
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 from skryb.downloads.failure import in_words
 
@@ -35,9 +38,10 @@ LATEST_RELEASE_URL = "https://github.com/HuzPro/Skryb/releases/latest/download/l
 _FETCH_TIMEOUT = (5, 10)
 FIRST_CHECK_SECONDS = 15.0
 CHECK_EVERY_SECONDS = 3600.0
-# The installer is about 31 MB; anything far bigger is not one of ours.
+# The installer is about 50 MB; anything far bigger is not one of ours.
 _MAX_INSTALLER_BYTES = 500 * 1024 * 1024
 _IDLE_POLL_SECONDS = 0.5
+_SETUP_POLL_SECONDS = 0.25
 # Setup's log of one update is about 1.5 MB, and nobody reads one from three updates ago.
 _LOGS_KEPT = 3
 _PENDING_FILE = "pending.json"
@@ -81,6 +85,10 @@ class InstallerDownloader(Protocol):
         cancel_event: threading.Event,
         pause_event: threading.Event,
     ) -> None: ...
+
+
+class RunningSetup(Protocol):
+    def poll(self) -> int | None: ...
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -148,24 +156,23 @@ def fetch_latest_release(running_version: str) -> object:
     return response.json()
 
 
-def run_installer(installer: Path, log: Path, progress: Path) -> None:
-    """Start the installer on its own, so it outlives this process and can replace it."""
+def run_installer(installer: Path, log: Path, progress: Path) -> RunningSetup:
+    """Start the installer on its own, so it outlives this process and can start the next one."""
     import os
 
     # No setup window or message box: the Settings window shows the progress.
-    # Setup waits a minute for this process; anything still holding Skryb's
-    # files after that is stuck, so it is closed rather than asked about.
+    # Setup waits for this process, however long, and closes nothing before.
     command = [
-        str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS",
+        str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS", "/KEEPSRUNNING",
         f"/WAITPID={os.getpid()}", f"/LOG={log}", f"/PROGRESSFILE={progress}",
     ]
     flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
     try:
-        subprocess.Popen(command, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB, close_fds=True)
+        return subprocess.Popen(command, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB, close_fds=True)
     except PermissionError:
         # A job that forbids breaking away refuses the flag; the installer
         # still runs, it only shares the job.
-        subprocess.Popen(command, creationflags=flags, close_fds=True)
+        return subprocess.Popen(command, creationflags=flags, close_fds=True)
 
 
 class ReleaseUpdater:
@@ -174,10 +181,10 @@ class ReleaseUpdater:
     ``on_change`` hears every status change; ``offer`` is told once per
     version that an update is ready. Checks and downloads run on the
     updater's own thread; ``install`` may be called from any thread, looks
-    for a release newer than the one downloaded first, and waits for a
-    dictation to finish before ``quit_into`` closes the app. A downloaded
-    installer is replaced only by a newer one that has downloaded and
-    matched its SHA-256.
+    for a release newer than the one downloaded first, and has setup unpack
+    it. Then it waits for a dictation to finish before ``close_window`` and
+    ``quit`` close the app. A downloaded installer is replaced only by a
+    newer one that has downloaded and matched its SHA-256.
     """
 
     def __init__(
@@ -189,10 +196,12 @@ class ReleaseUpdater:
         fetch_latest: Callable[[], object],
         downloader: InstallerDownloader,
         is_busy: Callable[[], bool],
-        quit_into: Callable[[Callable[[], None]], None],
-        start_installer: Callable[[Path, Path, Path], None] = run_installer,
+        close_window: Callable[[], None],
+        quit: Callable[[], None],
+        start_installer: Callable[[Path, Path, Path], RunningSetup] = run_installer,
         on_change: Callable[[UpdateStatus], None] = lambda _status: None,
         offer: Callable[[str], None] = lambda _version: None,
+        came_back_from: Callable[[], str] = did_not_come_up,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._running_version = running_version
@@ -201,10 +210,12 @@ class ReleaseUpdater:
         self._fetch_latest = fetch_latest
         self._downloader = downloader
         self._is_busy = is_busy
-        self._quit_into = quit_into
+        self._close_window = close_window
+        self._quit = quit
         self._start_installer = start_installer
         self._on_change = on_change
         self._offer = offer
+        self._came_back_from = came_back_from
         self._sleep = sleep
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -267,7 +278,7 @@ class ReleaseUpdater:
         self._wake.set()
 
     def install(self) -> None:
-        """Install the newest release once no dictation is under way.
+        """Install the newest release, and close Skryb for it once no dictation is under way.
 
         A release newer than the one downloaded is fetched first; when that
         fails, the one downloaded is installed. Ignored while an install is
@@ -409,8 +420,7 @@ class ReleaseUpdater:
 
     def _install_when_idle(self, release: Release, error: str = "") -> None:
         self._set(UpdateStatus(state="installing", version=release.version, error=error))
-        while self._is_busy():
-            self._sleep(_IDLE_POLL_SECONDS)
+        self._wait_until_idle()  # unpacking takes from a dictation's time
         installer = self._updates_dir / release.installer_name
         if not installer.is_file() or sha256_of(installer) != release.sha256:
             with self._lock:
@@ -423,28 +433,63 @@ class ReleaseUpdater:
             return
         _logger.info("Installing Skryb %s.", release.version)
         log = self._updates_dir / f"install-{release.version}.log"
-        self._remember_pending(release.version, log)
-        self._quit_into(lambda: self._launch_installer(installer, log))
+        try:
+            self._remember_pending(release.version, log)
+            setup = self._start_installer(installer, log, self._updates_dir / PROGRESS_FILE)
+        except OSError as exc:
+            self._give_up(UpdateStatus(state="failed", error=_failure("Couldn't start the installer", exc)))
+            return
+        if self._unpacks(setup):
+            self._make_room(release.version)
+        else:
+            self._give_up(UpdateStatus(state="failed", version=release.version, error=self._why_it_stopped(release.version, str(log))))
+
+    def _wait_until_idle(self) -> None:
+        while self._is_busy():
+            self._sleep(_IDLE_POLL_SECONDS)
 
     def _remember_pending(self, version: str, log: Path) -> None:
         pending = {"version": version, "log": str(log)}
         (self._updates_dir / _PENDING_FILE).write_text(json.dumps(pending), encoding="utf-8")
-        # Written before Skryb quits, so a Settings window that opens after
-        # this process is gone still finds the install under way.
-        first_step = {"step": "closing", "percent": 0, "version": version}
-        (self._updates_dir / PROGRESS_FILE).write_text(json.dumps(first_step), encoding="utf-8")
+        self._note_step("copying", version)
 
-    def _launch_installer(self, installer: Path, log: Path) -> None:
-        """Start the installer; raising stops the quit, so Skryb keeps running when it can't."""
-        try:
-            self._start_installer(installer, log, self._updates_dir / PROGRESS_FILE)
-        except OSError as exc:
-            for marker in (_PENDING_FILE, PROGRESS_FILE):
-                (self._updates_dir / marker).unlink(missing_ok=True)
-            with self._lock:
-                self._installing = False
-            self._set(UpdateStatus(state="failed", error=_failure("Couldn't start the installer", exc)))
-            raise
+    def _note_step(self, step: str, version: str) -> None:
+        """For the Settings window, in the words of setup, which writes every other step. Without it the update still goes on."""
+        with contextlib.suppress(OSError):
+            (self._updates_dir / PROGRESS_FILE).write_text(json.dumps({"step": step, "percent": 0, "version": version}), encoding="utf-8")
+
+    def _unpacks(self, setup: RunningSetup) -> bool:
+        """Wait until the new version is there; False when setup stopped before."""
+        while True:
+            ended = setup.poll() is not None  # asked first: what it wrote last is there by then
+            step = self._setups_note().get("step")
+            if step == "ready":
+                return True
+            if ended or step == "failed":
+                return False
+            self._sleep(_SETUP_POLL_SECONDS)
+
+    def _make_room(self, version: str) -> None:
+        """Close Skryb, its window first, which needs a moment to hand over. Whoever begins to dictate in that moment goes first."""
+        while True:
+            self._wait_until_idle()
+            self._note_step("starting", version)
+            self._close_window()
+            if not self._is_busy():
+                self._quit()
+                return
+            self._note_step("ready", version)
+
+    def _give_up(self, status: UpdateStatus) -> None:
+        self._forget_the_attempt()
+        with self._lock:
+            self._installing = False
+        self._set(status)
+
+    def _forget_the_attempt(self) -> None:
+        for marker in (_PENDING_FILE, PROGRESS_FILE):
+            with contextlib.suppress(OSError):  # not there, or a virus scanner looks at it
+                (self._updates_dir / marker).unlink()
 
     def _report_unfinished_update(self) -> None:
         marker = self._updates_dir / _PENDING_FILE
@@ -463,23 +508,27 @@ class ReleaseUpdater:
             self._set(UpdateStatus(state="failed", version=version, error=self._why_it_stopped(version, log)))
 
     def _why_it_stopped(self, version: str, log: str) -> str:
-        failure = self._setup_failure()
-        if held := failure.get("held"):
+        note = self._setups_note()
+        if note.get("step") != "failed":
+            note = {}
+        if held := note.get("held"):
             return (
                 f"Skryb {version} didn't install because another program is using {held} in Skryb's folder."
                 " Close that program or restart your PC, then update again."
             )
-        if failure.get("download"):
-            return f"Skryb {version} couldn't download everything it needs. Check your internet connection, then update again."
+        if room := note.get("room"):
+            return f"Skryb {version} needs {room} MB of room on drive {note.get('drive')}. Make some room there, then update again."
+        if self._came_back_from() == version:
+            return f"Skryb {version} couldn't start on this PC, so you have {self._running_version} again. Try the update again, or wait for the next one."
         return f"Skryb {version} didn't finish installing. What went wrong is in {log}."
 
-    def _setup_failure(self) -> dict[str, object]:
-        """What setup noted when it stopped, or nothing."""
+    def _setups_note(self) -> dict[str, object]:
+        """The step setup is at, as it wrote it, or nothing."""
         try:
-            progress = json.loads((self._updates_dir / PROGRESS_FILE).read_text(encoding="utf-8"))
+            note = json.loads((self._updates_dir / PROGRESS_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        return progress if isinstance(progress, dict) and progress.get("step") == "failed" else {}
+        return note if isinstance(note, dict) else {}
 
     def _delete_old_logs(self) -> None:
         logs = sorted(self._updates_dir.glob("install-*.log"), key=lambda log: log.stat().st_mtime, reverse=True)

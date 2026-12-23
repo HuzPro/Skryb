@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -71,6 +72,20 @@ class _Downloader:
             list(pool.map(on_progress, pieces))
 
 
+class _Setup:
+    """Each time it is asked whether it has ended, it has got one step further, as it writes them to its file."""
+
+    def __init__(self, progress: Path, steps: list[str]) -> None:
+        self._progress = progress
+        self._steps = steps
+
+    def poll(self) -> int | None:
+        if not self._steps:
+            return 1
+        self._progress.write_text(self._steps.pop(0), encoding="utf-8")
+        return None
+
+
 class _Rig:
     def __init__(self, tmp_path: Path, *, running: str = "0.1.0", latest: object = None) -> None:
         self.updates_dir = tmp_path / "updates"
@@ -81,6 +96,9 @@ class _Rig:
         self.offers: list[str] = []
         self.busy_for_sleeps = 0
         self.started: list[tuple[Path, Path, Path]] = []
+        self.setup_writes = ['{"step":"copying","percent":0}', '{"step":"cop', '{"step":"copying","percent":100}', '{"step":"ready","percent":100}']
+        self.came_back_from = ""
+        self.window_closed_at: list[str] = []
         self.quits = 0
         self.enabled = True
         self.updater = ReleaseUpdater(
@@ -90,10 +108,12 @@ class _Rig:
             fetch_latest=self._fetch,
             downloader=self.downloader,
             is_busy=lambda: self.busy_for_sleeps > 0,
-            quit_into=self._quit_into,
-            start_installer=lambda installer, log, progress: self.started.append((installer, log, progress)),
+            close_window=lambda: self.window_closed_at.append(self.step()),
+            quit=self._quit,
+            start_installer=self._start_installer,
             on_change=self.statuses.append,
             offer=self.offers.append,
+            came_back_from=lambda: self.came_back_from,
             sleep=self._sleep,
         )
 
@@ -106,10 +126,18 @@ class _Rig:
     def _sleep(self, _seconds: float) -> None:
         self.busy_for_sleeps -= 1
 
-    def _quit_into(self, start) -> None:
+    def _start_installer(self, installer: Path, log: Path, progress: Path) -> _Setup:
+        assert self.busy_for_sleeps <= 0, "setup takes from a dictation's time"
+        self.started.append((installer, log, progress))
+        return _Setup(progress, list(self.setup_writes))
+
+    def _quit(self) -> None:
         assert self.busy_for_sleeps <= 0, "quit in the middle of a dictation"
-        start()
         self.quits += 1
+
+    def step(self) -> str:
+        """What a Settings window reads at this moment."""
+        return str(json.loads((self.updates_dir / "install-progress.json").read_text(encoding="utf-8"))["step"])
 
     def installers_run(self) -> list[str]:
         return [installer.name for installer, _log, _progress in self.started]
@@ -483,7 +511,7 @@ class TestCheckingWhileAnUpdateIsReady:
 
 
 class TestInstalling:
-    def test_waits_for_the_dictation_then_quits_into_the_installer(self, tmp_path):
+    def test_waits_for_the_dictation_then_has_setup_unpack_and_closes_when_the_new_version_is_ready(self, tmp_path):
         rig = _Rig(tmp_path)
         rig.updater.check_once()
         rig.busy_for_sleeps = 5
@@ -491,6 +519,7 @@ class TestInstalling:
         rig.updater._install_when_idle(release_from_github(rig.latest))
 
         assert rig.quits == 1
+        assert rig.window_closed_at == ["starting"]
         assert rig.started == [(
             rig.updates_dir / "Skryb-Setup-0.2.0.exe",
             rig.updates_dir / "install-0.2.0.log",
@@ -499,20 +528,89 @@ class TestInstalling:
         pending = json.loads((rig.updates_dir / "pending.json").read_text(encoding="utf-8"))
         assert pending == {"version": "0.2.0", "log": str(rig.updates_dir / "install-0.2.0.log")}
 
-    def test_leaves_the_first_step_for_a_settings_window_that_opens_after_skryb_has_quit(self, tmp_path):
+    def test_a_settings_window_finds_the_install_under_way_before_setup_has_written_anything(self, tmp_path):
         rig = _Rig(tmp_path)
         rig.updater.check_once()
-        progress_when_quitting: list[object] = []
+        found: list[object] = []
 
-        def quit_into(start) -> None:
-            progress_when_quitting.append(json.loads((rig.updates_dir / "install-progress.json").read_text(encoding="utf-8")))
-            start()
+        def start_installer(_installer: Path, _log: Path, progress: Path) -> _Setup:
+            found.append(json.loads(progress.read_text(encoding="utf-8")))
+            return _Setup(progress, list(rig.setup_writes))
 
-        rig.updater._quit_into = quit_into
+        rig.updater._start_installer = start_installer
 
         rig.updater._install_when_idle(release_from_github(rig.latest))
 
-        assert progress_when_quitting == [{"step": "closing", "percent": 0, "version": "0.2.0"}]
+        assert found == [{"step": "copying", "percent": 0, "version": "0.2.0"}]
+
+    def test_a_dictation_begun_while_setup_unpacks_is_waited_for(self, tmp_path):
+        rig = _Rig(tmp_path)
+        rig.updater.check_once()
+        start_installer = rig.updater._start_installer
+
+        def start_and_begin_to_dictate(*files: Path) -> _Setup:
+            setup = start_installer(*files)
+            rig.busy_for_sleeps = 400
+            return setup
+
+        rig.updater._start_installer = start_and_begin_to_dictate
+
+        rig.updater._install_when_idle(release_from_github(rig.latest))
+
+        assert rig.busy_for_sleeps <= 0
+        assert rig.quits == 1
+
+    def test_whoever_begins_to_dictate_while_the_window_closes_goes_first(self, tmp_path):
+        rig = _Rig(tmp_path)
+        rig.updater.check_once()
+        waiting: list[str] = []
+
+        def close_window() -> None:
+            rig.window_closed_at.append(rig.step())
+            if len(rig.window_closed_at) == 1:
+                rig.busy_for_sleeps = 7
+
+        def sleep(_seconds: float) -> None:
+            if rig.window_closed_at:
+                waiting.append(rig.step())
+            rig.busy_for_sleeps -= 1
+
+        rig.updater._close_window, rig.updater._sleep = close_window, sleep
+
+        rig.updater._install_when_idle(release_from_github(rig.latest))
+
+        # A window opened meanwhile must not take itself for the old one and close.
+        assert waiting == ["ready"] * 7
+        assert rig.window_closed_at == ["starting", "starting"]
+        assert rig.quits == 1
+        assert len(rig.started) == 1
+
+    @pytest.mark.parametrize(
+        ("setup_writes", "said"),
+        [
+            (['{"step":"copying","percent":40}', '{"step":"failed","percent":0,"log":"a.log"}'], "didn't finish installing. What went wrong is in {log}."),
+            (['{"step":"copying","percent":99}'], "didn't finish installing. What went wrong is in {log}."),  # ended from outside
+            ([], "didn't finish installing. What went wrong is in {log}."),
+        ],
+    )
+    def test_a_setup_that_stops_leaves_skryb_open_and_the_update_there_to_try_again(self, tmp_path, setup_writes, said):
+        rig = _ready_on(tmp_path, "0.18.1")
+        rig.setup_writes = setup_writes
+
+        rig.install_and_wait()
+
+        assert rig.quits == 0 and rig.window_closed_at == []
+        log = rig.updates_dir / "install-0.18.1.log"
+        assert rig.updater.status() == UpdateStatus(state="failed", version="0.18.1", error=f"Skryb 0.18.1 {said.format(log=log)}")
+        assert not (rig.updates_dir / "pending.json").exists()
+        assert not (rig.updates_dir / "install-progress.json").exists()
+
+        rig.updater.check_once()
+        assert rig.updater.status() == UpdateStatus(state="ready", version="0.18.1")
+        rig.setup_writes = ['{"step":"ready","percent":100}']
+        rig.install_and_wait()
+        assert rig.quits == 1
+        assert len(rig.downloader.plans) == 1
 
     def test_runs_install_off_the_calling_thread(self, tmp_path):
         rig = _Rig(tmp_path)
@@ -520,11 +618,11 @@ class TestInstalling:
         quit_on: list[threading.Thread] = []
         quitting = threading.Event()
 
-        def quit_into(_start) -> None:
+        def quit() -> None:
             quit_on.append(threading.current_thread())
             quitting.set()
 
-        rig.updater._quit_into = quit_into
+        rig.updater._quit = quit
 
         rig.updater.install()
 
@@ -561,8 +659,7 @@ class TestInstalling:
 
         rig.updater._start_installer = blocked
 
-        with pytest.raises(PermissionError):
-            rig.updater._install_when_idle(release_from_github(rig.latest))
+        rig.updater._install_when_idle(release_from_github(rig.latest))
 
         assert rig.quits == 0
         assert not (rig.updates_dir / "pending.json").exists()
@@ -572,24 +669,46 @@ class TestInstalling:
             "Close any program that has it open, or pick another folder."
         )
 
+    def test_an_update_goes_on_when_its_step_cannot_be_written_down_for_the_window(self, tmp_path):
+        rig = _Rig(tmp_path)
+        rig.updater.check_once()
+        progress = rig.updates_dir / "install-progress.json"
+        rig.updater._is_busy = lambda: progress.exists() and progress.chmod(0o444)
+
+        rig.updater._install_when_idle(release_from_github(rig.latest))
+
+        assert rig.window_closed_at == ["ready"]
+        assert rig.quits == 1
+
+    def test_a_disk_too_full_to_note_the_update_stops_it_with_the_reason(self, tmp_path, monkeypatch):
+        def is_full(*_args, **_options) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        rig = _ready_on(tmp_path, "0.18.1")
+        monkeypatch.setattr(Path, "write_text", is_full)
+
+        rig.install_and_wait()
+
+        assert rig.started == [] and rig.quits == 0
+        assert rig.updater.status() == UpdateStatus(
+            state="failed", error="Couldn't start the installer. The disk is full. Free up some space, then try again.",
+        )
+        monkeypatch.undo()
+        rig.updater.check_once()
+        rig.install_and_wait()
+        assert rig.quits == 1
+
     def test_can_be_asked_again_after_the_installer_would_not_start(self, tmp_path):
         rig = _ready_on(tmp_path, "0.18.1")
         tries: list[str] = []
 
-        def blocked_once(installer: Path, _log: Path, _progress: Path) -> None:
+        def blocked_once(installer: Path, _log: Path, progress: Path) -> _Setup:
             tries.append(installer.name)
             if len(tries) == 1:
                 raise PermissionError("Access is denied")
-
-        def quit_into(start) -> None:
-            try:
-                start()
-            except OSError:
-                return
-            rig.quits += 1
+            return _Setup(progress, list(rig.setup_writes))
 
         rig.updater._start_installer = blocked_once
-        rig.updater._quit_into = quit_into
 
         rig.install_and_wait()
         rig.install_and_wait()
@@ -814,8 +933,8 @@ class TestAfterAnUpdate:
                 " Close that program or restart your PC, then update again.",
             ),
             (
-                '{"step":"failed","percent":0,"version":"0.2.0","log":"a.log","download":true}',
-                "Skryb 0.2.0 couldn't download everything it needs. Check your internet connection, then update again.",
+                '{"step":"failed","percent":0,"version":"0.2.0","log":"a.log","room":281,"drive":"D"}',
+                "Skryb 0.2.0 needs 281 MB of room on drive D. Make some room there, then update again.",
             ),
             ('{"step":"failed","percent":0,"version":"0.2.0","log":"a.log"}', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
             ('{"step":"copying","percent":40,"version":"0.2.0"}', "Skryb 0.2.0 didn't finish installing. What went wrong is in a.log."),
@@ -832,6 +951,20 @@ class TestAfterAnUpdate:
         rig.updater.dispose()
 
         assert rig.updater.status() == UpdateStatus(state="failed", version="0.2.0", error=said)
+
+    def test_a_version_that_took_over_and_never_came_up_is_said_to_be_the_one_that_did_not_start(self, tmp_path):
+        rig = _Rig(tmp_path, running="0.1.0")
+        rig.came_back_from = "0.2.0"
+        self._pending(rig, json.dumps({"version": "0.2.0", "log": "a.log"}))
+        (rig.updates_dir / "install-progress.json").write_text('{"step":"starting","percent":100}', encoding="utf-8")
+
+        rig.updater.start(first_check_after=3600)
+        rig.updater.dispose()
+
+        assert rig.updater.status() == UpdateStatus(
+            state="failed", version="0.2.0",
+            error="Skryb 0.2.0 couldn't start on this PC, so you have 0.1.0 again. Try the update again, or wait for the next one.",
+        )
 
     def test_starting_keeps_the_logs_of_the_last_three_updates_only(self, tmp_path):
         rig = _Rig(tmp_path, running="0.2.0")
@@ -919,16 +1052,16 @@ class TestTheHourlyLoop:
 class TestStartingTheInstaller:
     def test_runs_it_silently_detached_and_waiting_for_this_process(self, monkeypatch, tmp_path):
         calls = []
-        monkeypatch.setattr(release_update.subprocess, "Popen", lambda command, **kwargs: calls.append((command, kwargs)))
+        monkeypatch.setattr(release_update.subprocess, "Popen", lambda command, **kwargs: calls.append((command, kwargs)) or "setup")
         monkeypatch.setattr("os.getpid", lambda: 4242)
         installer, log = tmp_path / "Skryb Setup 0.2.0.exe", tmp_path / "logs ü" / "install.log"
         progress = tmp_path / "logs ü" / "install-progress.json"
 
-        run_installer(installer, log, progress)
+        assert run_installer(installer, log, progress) == "setup"
 
         command, kwargs = calls[0]
         assert command == [
-            str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS",
+            str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS", "/KEEPSRUNNING",
             "/WAITPID=4242", f"/LOG={log}", f"/PROGRESSFILE={progress}",
         ]
         assert kwargs["creationflags"] & 0x00000008  # detached

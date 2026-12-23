@@ -344,7 +344,7 @@ fn set_outer_bounds(window: &tauri::WebviewWindow, saved: &SavedWindow) -> bool 
         && window.set_size(PhysicalSize::new(saved.width, saved.height)).is_ok()
 }
 
-/// For Skryb.exe (native/host/skryb_host.c), which calls this on its main thread and exits with the result.
+/// For Skryb.exe (native/host/skryb.c), which calls this on its main thread and exits with the result.
 #[no_mangle]
 pub extern "C" fn skryb_ui_run() -> i32 {
     run();

@@ -1,5 +1,5 @@
-/** What setup writes to install-progress.json while an in-app update installs. */
-export type InstallStep = "closing" | "copying" | "runtime" | "app" | "notices" | "starting" | "failed";
+/** What setup writes to install-progress.json while an in-app update installs. Skryb stays open until "starting". */
+export type InstallStep = "copying" | "ready" | "starting" | "failed";
 
 export interface InstallProgress {
   step: InstallStep;
@@ -16,22 +16,18 @@ export interface InstallEstimate {
 
 type RunningStep = Exclude<InstallStep, "failed">;
 
-const STEPS: RunningStep[] = ["closing", "copying", "runtime", "app", "notices", "starting"];
+const STEPS: RunningStep[] = ["copying", "ready", "starting"];
 
 // How long each step took on a desktop PC. A slower disk runs over, and the estimate then
-// holds near the end of that step. Most updates leave out "runtime" and "notices": they are there
-// only when a release needs other packages, and then the download decides how long it takes.
-const EXPECTED_SECONDS: Record<RunningStep, number> = { closing: 3, copying: 3, runtime: 0, app: 6, notices: 0, starting: 3 };
+// holds near the end of that step.
+const EXPECTED_SECONDS: Record<RunningStep, number> = { copying: 15, ready: 1, starting: 3 };
 const TOTAL_SECONDS = STEPS.reduce((sum, step) => sum + EXPECTED_SECONDS[step], 0);
 // A step with no progress of its own never shows done before setup says it is.
 const MOST_OF_A_STEP = 0.9;
 
 const LABELS: Record<RunningStep, string> = {
-  closing: "Closing Skryb",
   copying: "Copying files",
-  runtime: "Downloading what Skryb needs",
-  app: "Installing Skryb",
-  notices: "Finishing up",
+  ready: "Ready",
   starting: "Opening the new version",
 };
 
@@ -66,9 +62,9 @@ export function estimateInstall(progress: InstallProgress, stepSeconds: number):
   return { fraction: done / TOTAL_SECONDS, label: LABELS[step], secondsLeft: Math.max(1, Math.ceil(TOTAL_SECONDS - done)) };
 }
 
-/** What to say beside the step: how long is left, except for a download, which takes as long as the connection needs. */
+/** What to say beside the step: how long is left, or that Skryb waits for you, which can take as long as a meeting. */
 export function waitText({ step }: InstallProgress, { secondsLeft }: InstallEstimate): string {
-  return step === "runtime" ? "This can take several minutes" : timeLeft(secondsLeft);
+  return step === "ready" ? "Skryb restarts after your dictation or meeting" : timeLeft(secondsLeft);
 }
 
 /** "About 25 seconds left", rounded so it doesn't flicker every poll. */

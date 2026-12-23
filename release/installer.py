@@ -64,7 +64,14 @@ _NATIVE_CPU_BUILDS = tuple(
 
 def iss_defines(version: str, payload_dir: Path) -> dict[str, str]:
     """Build the ``/D`` defines the ``.iss`` script reads."""
-    return {"AppVersion": version, "PayloadDir": str(payload_dir)}
+    return {"AppVersion": version, "PayloadDir": str(payload_dir), "NeededMB": str(_room_needed_mb(payload_dir))}
+
+
+def _room_needed_mb(payload_dir: Path) -> int:
+    """What Setup unpacks, in whole blocks as a disk counts it, and a tenth more for what Setup and Skryb write besides."""
+    block = 4096
+    blocks = sum(-(-path.stat().st_size // block) for path in payload_dir.rglob("*") if path.is_file())
+    return -(-blocks * block * 11 // 10_000_000)
 
 
 def build_iscc_args(

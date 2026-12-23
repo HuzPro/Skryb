@@ -287,6 +287,29 @@ def test_closing_terminates_a_window_that_does_not_exit_after_the_quit_notice(tm
     assert now[0] >= 0.1
 
 
+@pytest.mark.parametrize(("leaves_after", "ended"), [(0.7, False), (60.0, True)])
+def test_an_update_waits_for_the_window_to_leave_its_place_and_ends_one_that_does_not(
+    tmp_path: Path, leaves_after: float, ended: bool,
+) -> None:
+    spawn = _Spawner()
+    launcher = ShellLauncher(_Address(), MagicMock(), spawn=spawn, candidates=lambda: [_exe(tmp_path)])
+    launcher.open("history")
+    window, now = spawn.shells[0], [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+        if now[0] >= leaves_after:
+            window.exit_code = 0
+
+    launcher.hand_over(sleep=sleep, clock=lambda: now[0])
+
+    assert window.poll() is not None
+    assert window.terminated is ended
+    assert now[0] < 4
+    # Skryb itself is still open, for whoever began to dictate at that moment.
+    assert launcher.open("home") is True
+
+
 def test_closing_notifies_a_connected_window_from_an_earlier_restart_and_waits_for_flush(tmp_path: Path) -> None:
     spawn = _Spawner()
     exe = _exe(tmp_path)
