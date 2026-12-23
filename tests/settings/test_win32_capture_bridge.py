@@ -144,6 +144,7 @@ class TestBothCaptureHooksThroughTheirRealProcs:
     def next_hook(self, monkeypatch) -> MagicMock:
         user32 = MagicMock()
         user32.CallNextHookEx.return_value = 5
+        user32.GetAsyncKeyState.return_value = 0
         monkeypatch.setattr(wkh, "_user32", user32)
         return user32.CallNextHookEx
 

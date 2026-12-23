@@ -20,6 +20,7 @@ from skryb.hotkeys.hold_strategy import HoldStrategy
 from skryb.hotkeys.keys import VK_LCONTROL
 from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
+from skryb.hotkeys import win32_keyboard_hook
 from skryb.hotkeys.win32_keyboard_hook import Win32LowLevelHook
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from skryb.tray.app import SystemTrayApp
@@ -40,11 +41,11 @@ TAPPED = [("f9", BindingMode.TOGGLE), ("ctrl+cmd", BindingMode.TOGGLE), ("ctrl+a
 class SkrybExe:
     """What native/host/skryb_host.c does with each key, and what it tells Python."""
 
-    def __init__(self, binding: Binding) -> None:
+    def __init__(self, binding: Binding, already_down: set[int]) -> None:
         self._vks = [key.vk for key in binding.keys]
         self._holds = binding.mode is BindingMode.HOLD
         self._active = False
-        self._down: set[int] = set()
+        self._down = already_down
         self._swallowed: set[int] = set()
         self._presses = self._ends = 0
         self.listens = True
@@ -99,16 +100,23 @@ class SkrybExe:
 class Desk:
     """Skryb starting up, with one dictation shortcut, somebody at the keyboard and a window in front."""
 
-    def __init__(self, monkeypatch, combo: str, mode: BindingMode, state: AppState = AppState.LOADING) -> None:
+    def __init__(
+        self, monkeypatch, combo: str, mode: BindingMode, state: AppState = AppState.LOADING, already_down: int = 0,
+    ) -> None:
         binding = Binding(combo, mode, BindingAction.DICTATE)
         self.vks = [key.vk for key in binding.keys]
         self.microphone, self.timers, self.clock = FakeAudioRecorder(), FakeTimers(), FakeClock()
-        self.window_saw: list[tuple[bool, int]] = []
+        self.window_saw: list[tuple[bool, int]] = [(True, vk) for vk in self.vks[:already_down]]
         self.meanwhile: dict[str, list[Callable[[], None]]] = {moment: [] for moment in MOMENTS}
-        self.exe = SkrybExe(binding)
+        self.exe = SkrybExe(binding, self.keys_stuck_in_the_window())
         self.exe.last_words = lambda: self._now(WHILE_BOTH_LISTEN)
         monkeypatch.setattr(host_bridge, "_host_module", lambda: self.exe)
         monkeypatch.setattr(Win32LowLevelHook, "start", lambda _hook: self._hook_goes_in())
+        # Windows only knows of the keys that no hook kept from it.
+        monkeypatch.setattr(
+            win32_keyboard_hook._user32, "GetAsyncKeyState",
+            lambda vk: -0x8000 if vk in self.keys_stuck_in_the_window() else 0,
+        )
         events = SimpleEventBus()
         states = AppStateMachine(events, initial_state=state)
         skryb = RecordAndTranscribeUseCase(
@@ -141,7 +149,8 @@ class Desk:
 
     def key(self, is_down: bool, vk: int) -> None:
         """The newest hook hears a key first, and the window only gets what no hook keeps."""
-        if self.listens and self.listener._hook._hand_over(is_down, vk):
+        event = win32_keyboard_hook._KBDLLHOOKSTRUCT(vkCode=vk)
+        if self.listens and self.listener._hook._handle_then_observe(is_down, event):
             return
         if self.exe.listens and self.exe.swallows(is_down, vk):
             return
@@ -295,6 +304,30 @@ def test_locking_the_pc_lets_go_of_a_shortcut_that_was_down_before_the_listener(
     desk.listener.session_changed(SessionChange.LOCKED)
 
     assert not desk.microphone.is_recording()
+
+
+@pytest.mark.parametrize("up", MOMENTS)
+@pytest.mark.parametrize(("combo", "mode"), HELD + TAPPED, ids=str)
+def test_a_shortcut_that_was_down_before_skryb_exe_is_let_go_in_windows_too(monkeypatch, combo, mode, up) -> None:
+    desk = Desk(monkeypatch, combo, mode, already_down=3)
+    desk.press = lambda: None
+
+    desk.start_skryb_with_the_shortcut_down(BEFORE, up)
+
+    assert desk.keys_stuck_in_the_window() == set()
+    assert desk.microphone.start_calls == 0
+
+
+@pytest.mark.parametrize("up", MOMENTS)
+def test_ctrl_may_have_gone_down_before_skryb_exe_and_win_after_it(monkeypatch, up) -> None:
+    desk = Desk(monkeypatch, "ctrl+cmd", BindingMode.HOLD, already_down=1)
+    desk.press = lambda: desk.key(True, desk.vks[-1])
+
+    desk.start_skryb_with_the_shortcut_down(BEFORE, up)
+
+    assert not desk.microphone.is_recording()
+    assert desk.microphone.start_calls == (0 if up == BEFORE else 1)
+    assert desk.keys_stuck_in_the_window() == set()
 
 
 def test_a_letter_typed_while_skryb_starts_reaches_the_window(monkeypatch) -> None:

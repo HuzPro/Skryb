@@ -698,6 +698,7 @@ static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
     HINSTANCE hinst = GetModuleHandleW(NULL);
     WNDCLASSW wc;
     MSG msg;
+    int vk;
     (void)unused;
 
     g_wm_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
@@ -728,8 +729,13 @@ static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
             }
         }
     }
-    if (g_binding_count > 0)
+    if (g_binding_count > 0) {
         g_early_hook = SetWindowsHookExW(WH_KEYBOARD_LL, early_kbd_hook_proc, hinst, 0);
+        /* What is down already only repeats from here on. Taken for a press, Windows would never hear that key come up. */
+        for (vk = 8; vk < 255; vk++)
+            if (GetAsyncKeyState(vk) & 0x8000)
+                g_held_vk[vk] = 1;
+    }
 
     if (g_ui_ready_event)
         SetEvent(g_ui_ready_event);

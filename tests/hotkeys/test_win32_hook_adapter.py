@@ -569,6 +569,7 @@ class TestInjectedTextThroughTheRealHookProc:
         monkeypatch.setattr(sys, "unraisablehook", reported.append)
         user32 = MagicMock()
         user32.CallNextHookEx.return_value = 0
+        user32.GetAsyncKeyState.return_value = 0
         monkeypatch.setattr(wkh, "_user32", user32)
         calls = Calls()
         adapter = _adapter(

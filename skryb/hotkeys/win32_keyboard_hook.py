@@ -341,6 +341,9 @@ class Win32KeyboardHook(Win32LowLevelHook):
     ) -> bool:
         # What Skryb presses itself, to paste, is never the shortcut.
         may_be_shortcut = info.vkCode not in _NOT_KEYS and info.dwExtraInfo != SKRYB_INPUT_TAG
+        # A key Windows has down only repeats. Swallowed from here on, it would stay down for every program.
+        if is_key_down and _user32.GetAsyncKeyState(info.vkCode) & _DOWN_NOW:
+            may_be_shortcut = False
         suppress = may_be_shortcut and self._hand_over(is_key_down, info.vkCode)
         # A swallowed key never reached the focused app, so watchers of
         # what the user typed there must not see it either.

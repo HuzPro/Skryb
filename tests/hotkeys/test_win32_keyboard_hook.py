@@ -7,6 +7,9 @@ import pytest
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys import win32_keyboard_hook as wkh
+from skryb.hotkeys.hold_strategy import HoldStrategy
+from skryb.hotkeys.keys import VK_RCONTROL, from_vk
+from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys.win32_keyboard_hook import Win32KeyboardHook
 
 
@@ -26,6 +29,11 @@ _X = 0x58
 _LLKHF_LOWER_IL_INJECTED = 0x02
 _LLKHF_INJECTED = 0x10
 _NEXT_HOOK_RESULT = 7
+
+
+@pytest.fixture(autouse=True)
+def nobody_types_on_this_pc(monkeypatch) -> None:
+    monkeypatch.setattr(wkh._user32, "GetAsyncKeyState", lambda _vk: 0)
 
 
 class TestWin32KeyboardHookDispatch:
@@ -125,6 +133,7 @@ class TestWin32KeyboardHookObserver:
 class TestWin32KeyboardHookProc:
     @patch.object(wkh, "_user32")
     def test_should_suppress_when_handler_returns_true(self, mock_user32):
+        mock_user32.GetAsyncKeyState.return_value = 0
         hook = Win32KeyboardHook(MagicMock(return_value=True))
         info = wkh._KBDLLHOOKSTRUCT(vkCode=0x4D)
 
@@ -252,6 +261,30 @@ class FakeWindows:
 
     def GetForegroundWindow(self):  # noqa: N802
         return self.window_in_front
+
+
+class TestAKeyThatIsDownBeforeTheHookIsIn:
+    def test_it_is_no_press_of_the_shortcut_and_windows_hears_it_come_up(self, monkeypatch):
+        windows = FakeWindows()
+        monkeypatch.setattr(wkh, "_user32", windows)
+        dictation: list[str] = []
+        strategy = HoldStrategy((from_vk(VK_RCONTROL),))
+        strategy.set_callbacks(lambda: dictation.append("starts"), lambda: dictation.append("ends"))
+        listener = Win32HookAdapter([strategy])
+
+        windows.key(VK_RCONTROL, down=True)
+        listener._hook._install_hook()
+        for _repeat in range(3):
+            windows.key(VK_RCONTROL, down=True)
+        windows.key(VK_RCONTROL, down=False)
+
+        assert dictation == []
+        assert not windows.GetAsyncKeyState(VK_RCONTROL) & 0x8000
+
+        windows.key(VK_RCONTROL, down=True)
+        windows.key(VK_RCONTROL, down=False)
+
+        assert dictation == ["starts", "ends"]
 
 
 class TestAHookThatWindowsStoppedCalling:
@@ -406,6 +439,7 @@ def reported(monkeypatch) -> list[object]:
 def next_hook(monkeypatch) -> MagicMock:
     user32 = MagicMock()
     user32.CallNextHookEx.return_value = _NEXT_HOOK_RESULT
+    user32.GetAsyncKeyState.return_value = 0
     monkeypatch.setattr(wkh, "_user32", user32)
     return user32.CallNextHookEx
 
