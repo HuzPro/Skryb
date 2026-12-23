@@ -380,7 +380,7 @@ class ReleaseUpdater:
                     state="downloading", version=release.version,
                     bytes_done=done, bytes_total=release.size,
                 )
-            self._set(status)
+                self._set(status)  # still in turn, or 99% can be shown after 100%
 
         plan = FileDownloadPlan(url=release.url, target=target, expected_size=release.size)
         self._downloader.download(plan, advance, self._stopped, threading.Event())
