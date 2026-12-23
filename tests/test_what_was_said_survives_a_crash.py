@@ -1,5 +1,6 @@
 """Skryb crashes, closes or loses its model before a dictation has its text. The next start still has what was said."""
 
+import os
 import subprocess
 import sys
 import threading
@@ -13,6 +14,7 @@ import pytest
 
 from skryb.core.action_dispatcher import ActionDispatcher, ThreadedActionDispatcher
 from skryb.core.event_bus import SimpleEventBus
+from skryb.core.events import DictationBroughtBackEvent
 from skryb.core.paths import AppPaths
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
@@ -22,6 +24,7 @@ from skryb.recording.unfinished import UnfinishedRecording, bring_back, unfinish
 from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
+from skryb.tray.app import SystemTrayApp
 from tests.fakes import FakeAudioRecorder, FakeConfig, FakeTextOutputHandler, FakeTranscriptionEngine, InlineActionDispatcher
 from tests.fakes.hardware import FakeHardwareDetector
 
@@ -92,19 +95,18 @@ class NextStart:
         session = self.paths.diagnostics_dir / "20261223T143000Z-0a1b2c3d"
         session.mkdir()
         self.paths.activate_session(session)
-        self._history = SessionDiagnostics(
-            self.paths,
-            FakeConfig({
-                "diagnostics.capture_content": True, "transcription.engine": "native_qwen3_asr", "transcription.device": "cpu",
-            }),
-            build_engine_registry(), FakeHardwareDetector(), defer_startup_io=True,
+        self.settings = FakeConfig({
+            "diagnostics.capture_content": True, "transcription.engine": "native_qwen3_asr", "transcription.device": "cpu",
+        })
+        self.history = SessionDiagnostics(
+            self.paths, self.settings, build_engine_registry(), FakeHardwareDetector(), defer_startup_io=True,
         )
 
     def bring_back(self) -> tuple[Path, float] | None:
         closed = RuntimeError("Skryb closed before it wrote this down.")
         return bring_back(
             self.paths.diagnostics_dir, self.paths.session_dir.name,
-            lambda audio, at: self._history.transcription_finished(audio, closed, at),
+            lambda audio, at: self.history.transcription_finished(audio, closed, at),
         )
 
 
@@ -245,6 +247,49 @@ def test_the_next_dictation_has_a_file_of_its_own_while_the_last_text_is_still_w
     may_answer.release()
     _until(lambda: not second.exists())
     assert desk.typed.outputs == [SAID, SAID]
+
+
+def quit_before_the_text_is_there(folder: str, seconds_after_the_stop_key: str) -> None:
+    """Runs in a process of its own: Skryb is closed from its menu while the model still works on what was said."""
+    desk, menu = Desk(Path(folder), ThreadedActionDispatcher(), piece_seconds=60.0), {}
+    desk.model.transcribe = lambda audio: threading.Event().wait()
+    SystemTrayApp(
+        use_case=desk.skryb, state_machine=desk.state, event_bus=SimpleEventBus(), hotkey_listener=MagicMock(),
+        tray_factory=lambda **clicked: menu.update(clicked) or MagicMock(),
+    ).run()
+    desk.press()
+    _until(lambda: desk.state.state is AppState.RECORDING)
+    desk.say(7.3)
+    desk.press()
+    _until(lambda: desk.state.state is AppState.TRANSCRIBING)
+    time.sleep(float(seconds_after_the_stop_key))
+    menu["on_quit_clicked"]()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Skryb ends itself in Windows' own way, and runs nowhere else")
+@pytest.mark.parametrize("seconds_after_the_stop_key", ["0", "0.5"])
+def test_quitting_between_the_stop_key_and_the_text_offers_every_word_of_it_at_the_next_start(
+    tmp_path: Path, seconds_after_the_stop_key: str,
+) -> None:
+    from skryb import bootstrap
+
+    next_start, offered, bus, nobody = NextStart(tmp_path), [], SimpleEventBus(), MagicMock()
+    bus.subscribe(DictationBroughtBackEvent, offered.append)
+    nobody.is_dictating.return_value = False
+    closed = subprocess.run(
+        [sys.executable, "-c",
+         "import sys, tests.test_what_was_said_survives_a_crash as crash; crash.quit_before_the_text_is_there(*sys.argv[1:])",
+         str(next_start.paths.diagnostics_dir), seconds_after_the_stop_key],
+        cwd=REPO, env={**os.environ, "APPDATA": str(tmp_path)}, timeout=60,
+    )
+    assert closed.returncode == 0
+
+    bootstrap._bring_back_unfinished(next_start.settings, next_start.paths, next_start.history, nobody, bus)
+
+    event, = offered
+    assert np.array_equal(load_recording(event.recording).data, _sound(7.3))
+    entry, = load_history(next_start.paths.diagnostics_dir)
+    assert (entry.audio_path, entry.status) == (event.recording, FAILED)
 
 
 def talk_until_killed(folder: str) -> None:
