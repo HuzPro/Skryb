@@ -41,6 +41,9 @@ _DOUBT, _MAYBE_A_VOICE = 0.0001, 0.3
 # silence, as it is where there is none. It loses whole sentences. In laughter it only finds "Thank you." or "Ha ha ha".
 _SURELY_A_VOICE, _FEWEST_WINDOWS, _SURE_OF_SILENCE, _FEWEST_WORDS = 0.8, 12, 0.998, 4
 _WORD_MARK = "\u2581"
+# It sets commas round every "uh", whether the sentence has one there ("fine, uh, but late") or not ("open the, uh, gate"). Where it finds
+# the next word so much likelier (in logs) without the comma than behind it, the commas go: 471 of 776 in 537 dictations.
+_HESITATION, _NO_COMMA_THERE = re.compile(r"\u2581?(?:um|uh)", re.IGNORECASE), 3.0
 # What may follow a listed name inside the same word: "Ngozis", "Slacked".
 _ENDINGS = frozenset({"s", "es", "ed", "er", "ing"})
 _CONTROL = re.compile(r"<\|.*\|>|<unk>|<pad>")
@@ -59,6 +62,7 @@ class Written(NamedTuple):
     tokens: list[int]
     language: str | None = None  # None where the model was left to find out
     unsure: bool = False  # so much in doubt that another model may well do better
+    draft: Sequence[int] = ()  # what the model would write again for the same sound, with the commas that were left out
 
 
 class CohereWriter:
@@ -72,6 +76,8 @@ class CohereWriter:
         written_out = lambda piece: not (_CONTROL.fullmatch(piece) or _RAW_BYTE.fullmatch(piece))
         self._spoken = {piece: token for piece, token in self._tokens.items() if written_out(piece)}
         self._starts_word = {token for piece, token in self._spoken.items() if piece.startswith(_WORD_MARK)}
+        self._comma = self._tokens.get(",")
+        self._hesitations = {token for piece, token in self._spoken.items() if _HESITATION.fullmatch(piece)}
         self._goes_on = {token for piece, token in self._spoken.items() if piece[:1].isalpha() and piece not in _ENDINGS}
         self._listed: list[tuple[list[int], int]] = []  # the tokens of each name, and its limit
 
@@ -121,6 +127,7 @@ class CohereWriter:
         ahead = Draft([*draft, self._end] if draft else [])
         written: list[int] = []
         steps: list[float] = []  # the log of the likeliest token's chance at each, but for names from the list
+        halts: dict[int, np.ndarray] = {}  # the scores at each comma and "uh"
         held = 0  # how much of the prompt and the text the engine still has as it is
 
         def read_behind(guess: list[int], wanted: int) -> np.ndarray:
@@ -133,7 +140,8 @@ class CohereWriter:
         def so_far() -> Written:
             language = self._languages.get(prompt[-1])
             unsure = len(steps) >= _FEWEST_STEPS and sum(steps) / len(steps) < _DOUBTED
-            return Written(written, language if language in LANGUAGES else None, unsure)
+            tokens = self._without_spare_commas(written, halts) if language == "en" else written  # "um" is a word in German
+            return Written(tokens, language if language in LANGUAGES else None, unsure, written)
 
         while not dropped():
             guesses, began, opening = ahead.propose(_IN_ONE_PASS), len(written), not held
@@ -163,10 +171,12 @@ class CohereWriter:
                     likely = [(name, limit) for name, limit in likely if name[0] == best]
                 name = self._best_name(read_behind, scores, likely, written)
                 if not name:
-                    steps.append(-math.log(np.exp(scores - scores.max()).sum()))
+                    steps.append(_log_chance(scores, best))
                 for token in name or [best]:
                     if token == self._end:
                         return so_far()
+                    if token == self._comma or token in self._hesitations:
+                        halts[len(written)] = scores.copy()
                     written.append(token)
                     if len(written) == budget or is_looping(written, budget):
                         return so_far()
@@ -175,6 +185,19 @@ class CohereWriter:
                     held = min(held, len(prompt) + at)
             ahead.advance(written[began:])
         return so_far()
+
+    def _without_spare_commas(self, written: list[int], halts: dict[int, np.ndarray]) -> list[int]:
+        spare: set[int] = set()
+        for at in halts:
+            if at - 1 not in halts or written[at - 1] != self._comma or written[at] == self._comma:
+                continue
+            next_word = next((place for place in range(at, len(written)) if place not in halts), None)
+            if next_word is None:
+                break
+            without, behind = (_log_chance(halts[place], written[next_word]) for place in (at - 1, at))
+            if without - behind > _NO_COMMA_THERE:
+                spare |= {place for place in range(at - 1, next_word) if written[place] == self._comma}
+        return [token for place, token in enumerate(written) if place not in spare]
 
     def _surely_named(self, scores: np.ndarray) -> int | None:
         """The token of the language the model would name here, if it is one it writes and there is hardly a doubt."""
@@ -220,6 +243,10 @@ class CohereWriter:
             at = min(joined)[1]
             parts[at:at + 2] = [parts[at] + parts[at + 1]]
         return [self._tokens[part] for part in parts]
+
+
+def _log_chance(scores: np.ndarray, token: int) -> float:
+    return float(scores[token] - scores.max()) - math.log(np.exp(scores - scores.max()).sum())
 
 
 def _as_bytes(piece: str) -> bytes:

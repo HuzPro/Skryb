@@ -146,7 +146,7 @@ class CohereAdapter(TranscriptionEngine):
             if known not in so_far.finished:
                 drop = so_far.drop if part is parts[-1] else ctypes.c_int(0)
                 written = self._written(part, clean, so_far.guesses.get(at, []), drop)
-                so_far.guesses[at] = written.tokens or so_far.guesses.get(at, [])
+                so_far.guesses[at] = list(written.draft) or so_far.guesses.get(at, [])
                 if drop.value:
                     yield written
                     return

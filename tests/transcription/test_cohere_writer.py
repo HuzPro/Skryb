@@ -17,7 +17,7 @@ _CONTROL = ["<unk>", "<pad>", "<|endoftext|>", "<|startoftranscript|>", "<|pnc|>
 _RAW = [f"<0x{byte:02X}>" for byte in range(256)]
 _WORDS = ["▁", "▁N", "▁Ng", "gozi", "go", "zi", "z", "i", "o", "s", "es", "ed", "g", "▁the", "▁a", "nd", "▁Zo", "ë", "▁Ada", "▁Adaeze",
           "eze", "e", "▁Obi", ",", ".", "▁met", "▁is", "ing", "er", "日本", "▁O", "b", "a", "d", "▁A", "da", "▁Z", "ze",
-          "N", "A", "Z", "O"]
+          "N", "A", "Z", "O", "▁uh"]
 _PIECES = _CONTROL + _RAW + _WORDS
 _END = _PIECES.index("<|endoftext|>")
 _FIRST_WORD = len(_CONTROL) + len(_RAW)
@@ -383,6 +383,25 @@ def test_it_writes_in_the_language_it_is_sure_to_hear_and_else_in_the_one_it_is_
 
     assert (writer.text(written.tokens), written.language) == (text, language)
     assert len(engine.reads) == (2 if language == told else 3)
+
+
+@pytest.mark.parametrize(("behind_a_comma", "told", "text"), [
+    (0.015, "en", "the uh Obi"), (0.025, "en", "the, uh, Obi"), (0.015, "de", "the, uh, Obi"),
+])
+def test_the_commas_round_an_uh_only_stay_where_the_sentence_has_one(writer, behind_a_comma: float, told: str, text: str) -> None:
+    """The model finds "Obi" 0.4 likely behind "the", and right behind a comma this likely."""
+    after = {
+        "": {"▁the": 1}, "▁the": {",": 0.6, "▁Obi": 0.4}, "▁the,": {"▁uh": 1 - behind_a_comma, "▁Obi": behind_a_comma},
+        "▁the,▁uh": {",": 1}, "▁the,▁uh,": {"▁Obi": 1},
+    }
+    prompt, model = writer.prompt(told, False), _written_after(after)
+    first, second = (_Engine(lambda tokens: model(tokens[len(prompt) - 2:])) for _ in range(2))
+
+    written = writer.write(first.read, prompt, 40)
+    again = writer.write(second.read, prompt, 40, written.draft)
+
+    assert writer.text(written.tokens) == text and again == written
+    assert len(second.reads) == 1  # the same sound is still read in one pass
 
 
 _LINE = ["▁the", "▁Obi", "▁met", "▁Ada", "<|endoftext|>"]
