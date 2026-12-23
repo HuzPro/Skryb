@@ -353,6 +353,19 @@ static int best_kernel(Dot8* dot8) {
     return *dot8 = dot8_avx2, KERNEL_AVX2;
 }
 
+/* The build of native/cpu's engines this CPU can run: 0 none, 1 "avx2", 2 "avxvnni", 3 "avx512" (that one needs what
+   Ice Lake and Zen 4 have: VBMI, ECX bit 1, tells them from older AVX-512 chips). */
+EXPORT int cpu_level(void) {
+    Dot8 unused;
+    const int kernel = best_kernel(&unused);
+    int r[4];
+    if (kernel < KERNEL_AVX2) return 0;
+    cpuid(7, 0, r);
+    if ((saved_registers() & 0xe6) == 0xe6 && ((r[1] >> 16) & 1) && ((r[2] >> 11) & 1) && ((r[2] >> 1) & 1)) return 3;
+    cpuid(7, 1, r);
+    return (r[0] >> 4) & 1 ? 2 : 1;
+}
+
 /* ---- products ---------------------------------------------------------------------------------------- */
 
 static void* aligned(size_t bytes) {

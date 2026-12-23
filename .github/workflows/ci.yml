@@ -224,7 +224,8 @@ jobs:
   # compilers changed. AMD's rocm-sdk-core wheel carries hipcc, clang and the HIP
   # headers; the runner's Visual Studio supplies the C runtime headers. Compiling
   # needs no GPU. (rocm-sdk-devel isn't needed: the DLLs come out the same without it.)
-  # Also the NPU engine's CPU decoder (tdt_cpu.dll), plain C built with MSVC.
+  # Also the engines for PCs without a GPU (native/cpu, plain C, the same clang), and the
+  # CPU decoder they share with the NPU engine (tdt_cpu.dll), plain C built with MSVC.
   rocm:
     name: Native engines (AMD) and CPU decoder
     # Pinned, not windows-latest: Visual Studio 2026's C++ library made <cmath>
@@ -243,7 +244,7 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
-          "rocm=native-rocm$env:ROCM_VERSION-vs$vs-${{ hashFiles('native/engine/**', 'native/parakeet/**', 'native/diar/**') }}" >> $env:GITHUB_OUTPUT
+          "rocm=native-rocm$env:ROCM_VERSION-vs$vs-${{ hashFiles('native/engine/**', 'native/parakeet/**', 'native/diar/**', 'native/cpu/**') }}" >> $env:GITHUB_OUTPUT
           "tdt=native-tdt-vs$vs-${{ hashFiles('native/tdt/**') }}" >> $env:GITHUB_OUTPUT
       - id: rocm
         uses: actions/cache/restore@v4
@@ -252,6 +253,7 @@ jobs:
             native/engine/build/qasr.dll
             native/parakeet/build/npk.dll
             native/diar/build/nd.dll
+            native/cpu/build/*.dll
           key: ${{ steps.key.outputs.rocm }}
       # The 645 MB wheel as AMD's server sent it, kept so a rebuild doesn't fetch it again.
       - if: steps.rocm.outputs.cache-hit != 'true'
@@ -274,6 +276,7 @@ jobs:
           for engine in engine parakeet diar; do bash native/$engine/build.sh > $engine.log 2>&1 & pids+=($!); done
           for pid in "${pids[@]}"; do wait $pid || { cat engine.log parakeet.log diar.log; exit 1; }; done
           tail -n 1 engine.log parakeet.log diar.log
+          python native/cpu/build.py
       - if: steps.rocm.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -281,6 +284,7 @@ jobs:
             native/engine/build/qasr.dll
             native/parakeet/build/npk.dll
             native/diar/build/nd.dll
+            native/cpu/build/*.dll
           key: ${{ steps.key.outputs.rocm }}
       - id: tdt
         uses: actions/cache/restore@v4
@@ -302,6 +306,7 @@ jobs:
             native/engine/build/qasr.dll
             native/parakeet/build/npk.dll
             native/diar/build/nd.dll
+            native/cpu/build/*.dll
             native/tdt/build/tdt_cpu.dll
           if-no-files-found: error
           retention-days: 1

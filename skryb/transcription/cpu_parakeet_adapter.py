@@ -1,0 +1,116 @@
+"""Parakeet (Phonon or Ultra) on the processor, for PCs without a graphics card Skryb can use.
+
+``native/cpu/npk_cpu.c`` runs the encoder on 4 or 8 bit weights, ``native/tdt`` makes the features and picks the words:
+no torch, no OpenVINO. The weights are packed once from the download (``cpu_parakeet_pack``), inside it.
+"""
+
+import ctypes
+import logging
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+
+from skryb.core.exceptions import TranscriptionError
+from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, PackWriter, packed_once, read_pack
+from skryb.transcription.engine import TranscriptionEngine
+from skryb.transcription.native_engine_dll import native_cpu_dll, native_tdt_dll
+from skryb.transcription.native_tdt_decoder import NativeTdtDecoder
+from skryb.transcription.openvino_graph import Safetensors
+from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
+from skryb.transcription.parakeet_pack import decoding_half
+from skryb.transcription.result import TranscriptionResult
+
+_FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
+_SAMPLE_RATE = 16_000
+_LONGEST_SECONDS = 30
+# The features reflect 256 samples at each edge, so a clip needs more than that (16 ms).
+_SHORTEST_SAMPLES = 256
+_ENCODER_WIDTH = 1024
+# More than eight threads wait for memory, and leave nothing for the app being dictated into.
+_MOST_THREADS = 8
+
+_logger = logging.getLogger(__name__)
+
+
+class CpuParakeetAdapter(TranscriptionEngine):
+    encoder_device = "CPU"
+
+    def __init__(self, snapshot: Path) -> None:
+        self._snapshot = snapshot
+        self._encoder: _Encoder | None = None
+
+    def load_model(self) -> None:
+        started_at = time.monotonic()
+        packed = packed_once(self._snapshot / PACK_DIRECTORY_NAME / "parakeet.bin", self._pack)
+        tensors, self._pieces = decoding_half(read_pack(packed))
+        self._decoder = NativeTdtDecoder(native_tdt_dll(), tensors)
+        self._encoder = _Encoder(native_cpu_dll("npk"), packed)
+        _logger.info("[load_model parakeet cpu] %s in %.2fs", self._encoder.build, time.monotonic() - started_at)
+
+    def _pack(self, out: PackWriter) -> None:
+        from skryb.transcription.cpu_parakeet_pack import pack
+        from skryb.transcription.phonon2_cpu_adapter import PhononWeights, phonon_container
+
+        weights = self._snapshot / "model.safetensors"
+        pack(Safetensors(weights) if weights.is_file() else PhononWeights(phonon_container(self._snapshot)), out)
+
+    def is_model_loaded(self) -> bool:
+        return self._encoder is not None
+
+    def set_hotwords(self, words: Sequence[str]) -> None:
+        """Names the decoder tries to spell where the audio is close."""
+        if self._encoder is not None and tuple(words) != self._decoder.names:
+            self._decoder.set_names(words, self._pieces)
+
+    def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
+        if self._encoder is None:
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
+        started_at = time.monotonic()
+        parts = split_at_pauses(audio.data, _LONGEST_SECONDS * _SAMPLE_RATE)
+        text = " ".join(filter(None, map(self._transcribe_part, parts)))
+        return TranscriptionResult(
+            text=text, language="en", language_probability=0.0, transcription_seconds=time.monotonic() - started_at,
+        )
+
+    def _transcribe_part(self, samples: np.ndarray) -> str:
+        if samples.size <= _SHORTEST_SAMPLES:
+            return ""
+        tokens = self._decoder.decode(self._encoder(self._decoder.log_mel(samples)[0]))
+        return "".join(self._pieces[token] for token in tokens).replace("\u2581", " ").strip()
+
+    def dispose(self) -> None:
+        encoder, self._encoder = self._encoder, None
+        if encoder is not None:
+            encoder.close()
+
+
+class _Encoder:
+    def __init__(self, dll: Path, packed: Path) -> None:
+        self.build = dll.stem
+        self._lib = lib = ctypes.CDLL(str(dll))
+        lib.pk_open.restype = ctypes.c_void_p
+        lib.pk_open.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
+        lib.pk_encode.argtypes = [ctypes.c_void_p, _FLOATS, ctypes.c_int, _FLOATS]
+        lib.pk_close.argtypes = [ctypes.c_void_p]
+        self._handle = lib.pk_open(str(packed), engine_threads())
+        if not self._handle:
+            raise OSError(f"{dll.name} can't run {packed}")
+
+    def __call__(self, mel: np.ndarray) -> np.ndarray:
+        """Encoder frames for ``[128, T]`` features."""
+        mel = np.ascontiguousarray(mel, np.float32)
+        out = np.empty((mel.shape[1] // 8 + 2, _ENCODER_WIDTH), np.float32)
+        return out[:self._lib.pk_encode(self._handle, mel, mel.shape[1], out)]
+
+    def close(self) -> None:
+        self._lib.pk_close(self._handle)
+
+
+def engine_threads() -> int:
+    """One per core: a core's second thread shares the multipliers its first one already fills."""
+    import psutil
+
+    return min(psutil.cpu_count(logical=False) or 4, _MOST_THREADS)

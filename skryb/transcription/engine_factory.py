@@ -37,6 +37,7 @@ from skryb.transcription.model_info import (
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.native_engine_dll import (
     NATIVE_GPU_ARCHS,
+    native_cpu_dll,
     native_engine_dll,
     native_parakeet_dll,
 )
@@ -87,6 +88,16 @@ _NATIVE_PARAKEET_DESCRIPTOR = EngineDescriptor(
     base_priority=95,
     requires_torch=False,
     supported_gfx=NATIVE_GPU_ARCHS,
+)
+
+
+# Parakeet on hand-written kernels for processors with AVX2 (native/cpu): no torch, no OpenVINO.
+_CPU_PARAKEET_DESCRIPTOR = EngineDescriptor(
+    engine_id="cpu_parakeet",
+    display_name="Processor",
+    supported_hardware=("cpu",),
+    base_priority=95,
+    requires_torch=False,
 )
 
 
@@ -158,6 +169,7 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "openvino_qwen3_asr": 1,
     "native_jais_asr": 1,
     "openvino_jais_asr": 1,
+    "cpu_parakeet": 1,
 }
 _FALLBACK_BEAM_SIZE = 1
 
@@ -185,6 +197,7 @@ def build_engine_registry() -> EngineRegistry:
                 _OPENVINO_JAIS_ASR_DESCRIPTOR,
                 available=importlib.util.find_spec("openvino") is not None,
             ),
+            replace(_CPU_PARAKEET_DESCRIPTOR, available=native_cpu_dll("npk") is not None),
         ],
         builders={
             "nano_parakeet": _build_nano_parakeet_engine,
@@ -197,6 +210,7 @@ def build_engine_registry() -> EngineRegistry:
             "openvino_qwen3_asr": _build_openvino_qwen3_asr_engine,
             "native_jais_asr": _build_native_jais_asr_engine,
             "openvino_jais_asr": _build_openvino_jais_asr_engine,
+            "cpu_parakeet": _build_cpu_parakeet_engine,
         },
     )
 
@@ -244,6 +258,13 @@ def _build_native_parakeet_engine(spec: EngineSpec) -> TranscriptionEngine:
     from skryb.transcription.native_parakeet_adapter import NativeParakeetAdapter
 
     return NativeParakeetAdapter(model_dir=spec.model_dir, repo_id=spec.repo_id, cuda=_on_nvidia(spec))
+
+
+def _build_cpu_parakeet_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+
+    return CpuParakeetAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision))
 
 
 def _build_phonon2_cpu_engine(spec: EngineSpec) -> TranscriptionEngine:
@@ -592,6 +613,9 @@ def create_engine_for_active_model(
         config, model_info, hardware_detector, registry,
         installed_engines=installed,
     )
+    if device_override == "cpu" and registry.descriptor(engine_id).supported_hardware == ("cpu",):
+        # It has just failed there, so the retry gets the next one.
+        engine_id = _cpu_engine_for(model_info, registry, installed, failed=engine_id) or engine_id
     if device_override == "cpu" and "cpu" not in registry.descriptor(engine_id).supported_hardware:
         engine_id = _cpu_engine_for(model_info, registry, installed) or engine_id
     elif device_override == "cuda" and registry.descriptor(engine_id).supported_gfx:
@@ -621,11 +645,13 @@ def _cpu_engine_for(
     model_info: ModelInfo,
     registry: EngineRegistry,
     installed: frozenset[EngineId],
+    failed: EngineId | None = None,
 ) -> EngineId | None:
-    """The engine the CPU fallback runs after a GPU-only engine failed to load, if the model has one."""
+    """The engine the CPU fallback runs after a GPU-only engine, or *failed*, did not load, if the model has one."""
     ranked = [
         candidate.engine_id
         for candidate in rank_engines(model_info, _UNPROBED_HARDWARE, registry.all_descriptors())
+        if candidate.engine_id != failed
     ]
     return next((e for e in ranked if e in installed), ranked[0] if ranked else None)
 
@@ -739,6 +765,7 @@ def build_composite_model_manager(
             "nano_parakeet": nano_parakeet_manager,
             "openvino_parakeet": nano_parakeet_manager,
             "native_parakeet": nano_parakeet_manager,
+            "cpu_parakeet": nano_parakeet_manager,
             "nemotron_streaming": nemotron_streaming_manager,
             "phonon2_cpu": phonon2_manager,
             "native_qwen3_asr": qwen3_asr_manager,

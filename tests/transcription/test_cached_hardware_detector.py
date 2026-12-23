@@ -147,6 +147,17 @@ def test_a_tuned_npu_is_reported_on_a_fresh_probe_and_on_a_remembered_one(tmp_pa
     assert remembered.detect().npu == "FD3E"
 
 
+def test_an_npu_skryb_was_not_tuned_on_is_reported_too(tmp_path: Path) -> None:
+    config = JsonConfigAdapter(tmp_path / "config.json")
+    config.load()
+    detector = CachedHardwareDetector(
+        FakeHardwareDetector(_CORE_5_320, probed=False), config, lambda: _LAPTOP, _no_npu, has_npu=lambda: True,
+    )
+
+    for hardware in (detector.detect(), detector.peek()):
+        assert (hardware.npu, hardware.has_npu) == (None, True)
+
+
 def test_the_npu_is_read_fresh_each_time_and_never_saved_in_the_config(tmp_path: Path) -> None:
     config = JsonConfigAdapter(tmp_path / "config.json")
     config.load()

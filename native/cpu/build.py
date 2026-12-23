@@ -1,0 +1,41 @@
+"""Build the processor engines (npk_cpu.c: Parakeet's encoder, qasr_cpu.c: Qwen3-ASR), one DLL per instruction set.
+
+    python native/cpu/build.py [output folder] [npk_cpu | qasr_cpu] [instruction set]
+
+With the clang of AMD's ROCm wheel, which the GPU engines are built with too, and the Windows SDK that
+native/tdt/build.py finds. Windows only.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tdt"))
+from build import _msvc  # noqa: E402
+
+CLANG = Path(sys.prefix) / "Lib/site-packages/_rocm_sdk_core/lib/llvm/bin/clang.exe"
+SOURCES = [source.stem for source in sorted(HERE.glob("*.c"))]
+_AVX2 = ["-mavx2", "-mfma", "-mf16c"]
+VARIANTS = {"avx2": _AVX2, "avxvnni": [*_AVX2, "-mavxvnni"], "avx512": ["-march=icelake-client"]}
+# The AVX-VNNI kernels in the encoding Zen 4 has, to measure them on a processor without AVX-VNNI. Not shipped.
+_MEASURING = {"ymmvnni": [*_AVX2, "-mavx512f", "-mavx512vl", "-mavx512vnni", "-DYMM"]}
+
+
+def main(out: Path, sources: list[str], variants: dict[str, list[str]]) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    environment, _ = _msvc()
+    for source in sources:
+        for name, flags in variants.items():
+            subprocess.run(
+                [str(CLANG), "-O3", "-std=c11", "-shared", "-ffp-contract=fast", "-fno-math-errno", "-Wall",
+                 "-Wno-unused-parameter", "-Wno-unused-function", *flags, str(HERE / f"{source}.c"),
+                 "-o", str(out / f"{source}_{name}.dll"), "-lSynchronization"],
+                check=True, env=environment,
+            )
+            print(f"built {source}_{name}.dll", flush=True)
+
+
+if __name__ == "__main__":
+    chosen = {name: flags for name, flags in {**VARIANTS, **_MEASURING}.items() if name in sys.argv[3:]}
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "build", sys.argv[2:3] or SOURCES, chosen or VARIANTS)

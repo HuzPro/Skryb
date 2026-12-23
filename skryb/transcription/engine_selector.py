@@ -89,7 +89,8 @@ def _score(
     hardware: HardwareProfile,
     descriptors: Sequence[EngineDescriptor],
 ) -> list[tuple[EngineDescriptor, int]]:
-    priorities = {**model.engine_priorities, **(model.npu_engine_priorities if hardware.npu else {})}
+    on_npu = model.npu_engine_priorities if hardware.npu else model.other_npu_engine_priorities if hardware.has_npu else {}
+    priorities = {**model.engine_priorities, **on_npu}
     return [(d, priorities.get(d.engine_id, d.base_priority)) for d in descriptors]
 
 

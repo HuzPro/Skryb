@@ -43,12 +43,14 @@ class CachedHardwareDetector(HardwareDetector):
         fingerprint: Callable[[], str],
         npu: Callable[[], str | None],
         driver: Callable[[], HardwareProfile | None] = lambda: None,
+        has_npu: Callable[[], bool] = lambda: False,
     ) -> None:
         self._inner = inner
         self._config = config
         self._fingerprint = fingerprint
         self._npu = npu
         self._driver = driver  # the card the native engines run on, tried in a process of its own
+        self._has_npu = has_npu
 
     def detect(self) -> HardwareProfile:
         known = self.detect_without_pytorch()
@@ -85,7 +87,7 @@ class CachedHardwareDetector(HardwareDetector):
         return None if profile is None else self._with_npu(profile)
 
     def _with_npu(self, profile: HardwareProfile) -> HardwareProfile:
-        return replace(profile, npu=self._npu())
+        return replace(profile, npu=self._npu(), has_npu=self._has_npu())
 
     def _tried(self, fingerprint: str) -> bool:
         same_card = fingerprint != "" and self._config.get(_FINGERPRINT_KEY) == fingerprint

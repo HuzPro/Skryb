@@ -1,0 +1,189 @@
+"""Parakeet's packed file and engine for the processor. The packing is checked by unpacking it again in NumPy; the DLL
+itself needs real weights, so here it only has to refuse what it can't run."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from skryb.people.hints import transcribe_with_terms
+from skryb.people.terms import Term
+from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription import cpu_pack_file, native_engine_dll
+from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_pack
+from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
+from skryb.transcription.cpu_parakeet_pack import linear
+
+
+def _weights(blocks: np.ndarray, outputs: int, inputs: int) -> np.ndarray:
+    """[block of 64 outputs][4 inputs][output][input] back to [output][input]."""
+    blocks = blocks.reshape(-1, blocks.shape[1], 64, 4)
+    return blocks.transpose(0, 2, 1, 3).reshape(len(blocks) * 64, -1)[:outputs, :inputs]
+
+
+@pytest.mark.parametrize(("outputs", "inputs"), [(64, 4), (256, 256), (100, 30), (1, 3)])
+def test_ordinary_weights_come_back_within_half_a_step_of_their_rows_scale(outputs: int, inputs: int) -> None:
+    w = np.random.default_rng(outputs).normal(0, 0.1, (outputs, inputs)).astype(np.float32)
+    w[1:2] = 0  # a row of zeros has no scale of its own
+
+    packed = dict(linear("p", w, np.arange(outputs, dtype=np.float32)))
+    q, scale = _weights(packed["p.q"], outputs, inputs), packed["p.s"][:outputs, None]
+
+    assert (np.abs(q * scale - w) <= scale / 2 + 1e-7).all()
+    np.testing.assert_array_equal(packed["p.z"][:outputs], q.astype(int).sum(axis=1))
+    np.testing.assert_array_equal(packed["p.b"][:outputs], np.arange(outputs))
+    assert len(packed["p.s"]) % 64 == 0
+
+
+@pytest.mark.parametrize(("form", "top"), [("", 127), ("15", 15)])
+def test_rows_of_five_values_pack_into_4_bits(form: str, top: int) -> None:
+    rng = np.random.default_rng(3)
+    low, high = rng.uniform(0.01, 0.05, (100, 1)), rng.uniform(0.05, 0.2, (100, 1))
+    signs, kind = rng.choice([-1, 1], (100, 60)), rng.integers(0, 3, (100, 60))
+    w = (signs * np.choose(kind, [np.zeros_like(low), low, high])).astype(np.float32)
+    w[1] = 0  # a row of zeros has no scale of its own
+
+    packed = dict(linear("p", w))
+    pairs = packed["p.q4"]  # [block][4 inputs][outputs 0-31, 32-63][64 bytes, two outputs each]
+    codes = np.stack([pairs & 15, pairs >> 4], axis=3).transpose(0, 1, 2, 3, 4).reshape(len(pairs), -1, 64, 4)
+    codes = _weights(codes, 100, 60)
+    values = np.take_along_axis(packed["p.lut" + form][:100], (codes & 3).astype(int), axis=1) * np.where(codes & 8, -1, 1)
+
+    assert "p.q" not in packed
+    assert np.abs(values).max() <= top
+    np.testing.assert_allclose(values * packed["p.s" + form][:100, None], w, atol=0.2 / top)
+    np.testing.assert_array_equal(packed["p.z" + form][:100], values.sum(axis=1))
+    # The largest value of a row is exact; only the smaller one moves to the nearest step.
+    np.testing.assert_allclose(np.abs(values * packed["p.s" + form][:100, None]).max(axis=1), np.abs(w).max(axis=1), rtol=1e-6)
+
+
+def test_a_model_is_packed_once_and_read_back_byte_for_byte(tmp_path) -> None:
+    target, packs = tmp_path / "model" / "pack.bin", []
+
+    def write(out: PackWriter) -> None:
+        packs.append(1)
+        out.tensor("small", np.arange(3, dtype=np.int32))
+        out.begin("in pieces")
+        for piece in np.arange(10_000, dtype=np.float32).reshape(4, -1):
+            out.add(piece)
+
+    packed_once(target, write)
+    tensors = read_pack(packed_once(target, write))
+
+    assert packs == [1]
+    np.testing.assert_array_equal(tensors["small"].view(np.int32), [0, 1, 2])
+    np.testing.assert_array_equal(tensors["in pieces"].view(np.float32), np.arange(10_000))
+    assert [file.name for file in target.parent.iterdir()] == ["pack.bin"]
+
+
+@pytest.mark.parametrize("length", [0, 5, 100_000, 131_072 + 4096, -1])
+def test_a_pack_that_lost_its_end_is_made_again(tmp_path, length: int) -> None:
+    target = packed_once(tmp_path / "pack.bin", _two_tensors)
+    whole = target.read_bytes()
+    target.write_bytes(whole[:length])
+
+    assert packed_once(target, _two_tensors).read_bytes() == whole
+
+
+def test_a_pack_another_version_wrote_is_made_again_and_its_room_is_free_by_then(tmp_path, monkeypatch) -> None:
+    target, there = tmp_path / "pack.bin", []
+    monkeypatch.setattr(cpu_pack_file, "_MAGIC", b"PKCPU000")
+    packed_once(target, _two_tensors)
+    monkeypatch.undo()
+
+    packed_once(target, lambda out: (there.append(target.exists()), _two_tensors(out)))
+
+    assert there == [False]
+    assert target.read_bytes()[:8] == b"PKCPU001"
+
+
+def test_a_pack_gets_its_name_only_once_it_is_on_the_disk(tmp_path, monkeypatch) -> None:
+    target, named = tmp_path / "pack.bin", []
+    monkeypatch.setattr(cpu_pack_file.os, "fsync", lambda _file: named.append(target.exists()))
+
+    packed_once(target, _two_tensors)
+
+    assert named == [False]
+    assert target.exists()
+
+
+def _two_tensors(out: PackWriter) -> None:
+    out.tensor("first", np.arange(2000, dtype=np.int32))
+    out.tensor("last", np.arange(10, dtype=np.float32))
+
+
+def test_a_pack_that_fails_half_way_leaves_nothing_behind(tmp_path) -> None:
+    def fail(out: PackWriter) -> None:
+        out.tensor("first", np.zeros(10))
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        packed_once(tmp_path / "pack.bin", fail)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("level", "name"), [(1, "npk_cpu_avx2.dll"), (2, "npk_cpu_avxvnni.dll"), (3, "npk_cpu_avx512.dll")])
+def test_each_processor_gets_the_build_it_runs_best(tmp_path, monkeypatch, level: int, name: str) -> None:
+    for build in ("avx2", "avxvnni", "avx512"):
+        (tmp_path / f"npk_cpu_{build}.dll").touch()
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: level)
+    monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
+
+    found = native_engine_dll.native_cpu_dll("npk", environ={})
+
+    assert found is not None and found.name == name
+
+
+def test_a_processor_without_avx2_gets_no_processor_engine(tmp_path, monkeypatch) -> None:
+    (tmp_path / "npk_cpu_avx2.dll").touch()
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 0)
+
+    assert native_engine_dll.native_cpu_dll("npk", environ={"NPK_CPU_DLL": str(tmp_path / "npk_cpu_avx2.dll")}) is None
+
+
+class _Decoder:
+    names: tuple[str, ...] = ()
+
+    def __init__(self) -> None:
+        self.names_per_clip: list[tuple[str, ...]] = []
+
+    def set_names(self, names: list[str], pieces: list[str]) -> None:
+        self.names = tuple(names)
+
+    def log_mel(self, samples: np.ndarray) -> list[np.ndarray]:
+        return [samples]
+
+    def decode(self, encoded: np.ndarray) -> list[int]:
+        self.names_per_clip.append(self.names)
+        return [0, 1]
+
+
+def test_a_name_on_the_list_reaches_the_decoder_before_the_next_clip_and_is_gone_once_it_is_removed() -> None:
+    engine, decoder = CpuParakeetAdapter(Path("not read")), _Decoder()
+    engine._decoder, engine._pieces, engine._encoder = decoder, ["\u2581Ngo", "zi"], lambda mel: mel
+    clip = AudioSegment(np.zeros(16_000, np.float32), 16_000)
+
+    texts = [transcribe_with_terms(engine, clip, terms, "en").text for terms in ([], [Term("Ngozi"), Term("Zoë")], [])]
+
+    assert decoder.names_per_clip == [(), ("Ngozi", "Zoë"), ()]
+    assert texts == ["Ngozi"] * 3
+
+
+@pytest.mark.parametrize("content", ["nothing", "another format", "no tensors"])
+def test_the_engine_refuses_a_file_it_cannot_run_instead_of_crashing(tmp_path, monkeypatch, content: str) -> None:
+    from skryb.transcription.cpu_parakeet_adapter import _Encoder
+
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 1)
+    dll = native_engine_dll.native_cpu_dll("npk", environ={})
+    if dll is None:
+        pytest.skip("native/cpu isn't built")
+    file = tmp_path / "parakeet.bin"
+    if content == "no tensors":
+        packed_once(file, lambda out: out.tensor("unrelated", np.zeros(4)))
+    else:
+        file.write_bytes(b"" if content == "nothing" else b"NPK00001" * 1000)
+
+    with pytest.raises(OSError, match="can't run"):
+        _Encoder(dll, file)
+    file.unlink()  # and lets go of it

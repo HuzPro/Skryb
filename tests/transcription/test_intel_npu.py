@@ -10,8 +10,10 @@ from skryb.transcription import intel_npu
 @pytest.fixture(autouse=True)
 def _forget_the_last_answer():
     intel_npu.tuned_intel_npu.cache_clear()
+    intel_npu.has_intel_npu.cache_clear()
     yield
     intel_npu.tuned_intel_npu.cache_clear()
+    intel_npu.has_intel_npu.cache_clear()
 
 
 @pytest.fixture
@@ -38,18 +40,27 @@ def test_an_npu_the_engine_was_not_measured_on_does_not_count(pci) -> None:
     pci(["643E", "7D1D", "B03E"])  # Lunar Lake, Meteor Lake, Panther Lake
 
     assert intel_npu.tuned_intel_npu() is None
+    assert intel_npu.has_intel_npu() is True
+
+
+def test_a_pc_whose_other_intel_devices_are_no_npu_has_none(pci) -> None:
+    pci(["7D67", "A0EF", "7E7F"])
+
+    assert intel_npu.has_intel_npu() is False
 
 
 def test_an_unreadable_registry_means_no_npu(pci) -> None:
     pci(PermissionError("access denied"))
 
     assert intel_npu.tuned_intel_npu() is None
+    assert intel_npu.has_intel_npu() is False
 
 
 def test_off_windows_there_is_never_an_npu(monkeypatch) -> None:
     monkeypatch.setattr(intel_npu.sys, "platform", "linux")
 
     assert intel_npu.tuned_intel_npu() is None
+    assert intel_npu.has_intel_npu() is False
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows registry")

@@ -339,6 +339,7 @@ class TestBuildEngineRegistry:
         assert {d.engine_id for d in registry.all_descriptors()} == {
             "nano_parakeet", "nemotron_streaming", "phonon2_cpu", "native_qwen3_asr", "openvino_parakeet",
             "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr",
+            "cpu_parakeet",
         }
 
 
@@ -579,6 +580,77 @@ class TestEngineResolutionSkipsTheProbe:
         )
 
         assert detector.detect_calls == 1
+
+
+class TestTheProcessorEngine:
+    """Parakeet runs on the hand-written processor engine on a PC without a GPU, when its DLL is there."""
+
+    _CPU_ONLY = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None)
+    _TUNED_NPU = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None, npu="FD3E", has_npu=True)
+    _OTHER_NPU = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None, has_npu=True)
+
+    @pytest.fixture(autouse=True)
+    def _processor_dll_present(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(
+            "skryb.transcription.engine_factory.native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll",
+        )
+
+    @staticmethod
+    def _picked(model: str, hardware: HardwareProfile, override: str | None = None) -> str:
+        built: list[str] = []
+        registry = build_engine_registry()
+        recording = EngineRegistry(
+            descriptors=[
+                replace(d, available=True) if d.engine_id == "openvino_parakeet" else d for d in registry.all_descriptors()
+            ],
+            builders={d.engine_id: lambda spec, name=d.engine_id: built.append(name) for d in registry.all_descriptors()},
+        )
+        create_engine_for_active_model(
+            _config(model_size=model), _paths(Path("no models")), recording, FakeHardwareDetector(hardware),
+            license_policy=AllowAllLicensePolicy(), device_override=override,
+        )
+        return built[0]
+
+    @pytest.mark.parametrize(("model", "engine"), [("parakeet-ultra", "cpu_parakeet")])
+    def test_a_computer_without_a_gpu_runs_the_model_on_it(self, model: str, engine: str) -> None:
+        assert self._picked(model, self._CPU_ONLY) == engine
+
+    @pytest.mark.parametrize(("model", "engine"), [("parakeet-ultra", "openvino_parakeet")])
+    def test_a_tuned_npu_still_comes_first(self, model: str, engine: str) -> None:
+        assert self._picked(model, self._TUNED_NPU) == engine
+
+    @pytest.mark.parametrize(("model", "todays"), [
+        ("parakeet-ultra", "openvino_parakeet"),
+    ])
+    def test_with_an_npu_skryb_was_not_tuned_on_the_engine_that_ran_before_stays_first(self, model: str, todays: str) -> None:
+        assert self._picked(model, self._OTHER_NPU) == todays
+
+    @pytest.mark.parametrize(("model", "engine"), [
+        ("parakeet-ultra", "cpu_parakeet"),
+    ])
+    def test_it_takes_over_where_openvino_does_not_load(self, model: str, engine: str) -> None:
+        assert self._picked(model, self._OTHER_NPU, override="cpu") == engine
+
+    @pytest.mark.parametrize("kind", ["amd_rocm", "nvidia_cuda"])
+    def test_a_computer_with_a_gpu_never_starts_on_it(self, kind: str) -> None:
+        assert self._picked("parakeet-ultra", HardwareProfile(kind=kind, device_name="GPU", gfx_arch=None)) == "nano_parakeet"
+
+    @pytest.mark.parametrize(("model", "next_best"), [("parakeet-ultra", "openvino_parakeet")])
+    def test_when_it_does_not_load_the_next_best_engine_is_tried_instead_of_the_same_one(
+        self, model: str, next_best: str,
+    ) -> None:
+        assert self._picked(model, self._CPU_ONLY, override="cpu") == next_best
+
+    def test_a_gpu_only_engine_that_does_not_load_hands_over_to_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_parakeet_dll", lambda cuda=False: Path("npk.dll"))
+        rx_9060_xt = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 9060 XT", gfx_arch="gfx1200")
+
+        assert self._picked("parakeet-ultra", rx_9060_xt, override="cpu") == "cpu_parakeet"
+
+    def test_startup_loads_it_without_torch(self, tmp_path: Path) -> None:
+        config = FakeConfig({"transcription.model_size": "parakeet-ultra", "transcription.engine": "auto"})
+
+        assert startup_requires_torch(config, build_engine_registry(), tmp_path, self._CPU_ONLY) is False
 
 
 class TestPhonon2OnTheCpuEngine:

@@ -18,6 +18,7 @@ import pytest
 
 from release.errors import InstallerBuildError
 from release.installer import (
+    _NATIVE_CPU_BUILDS,
     _UI_SHELL_IN_WHEEL,
     _drop_developer_files,
     _require_standalone_runtime,
@@ -234,6 +235,9 @@ def _fake_repo(root: Path, *, ui_built: bool = True, engine_built: bool = True) 
         decoder = repo / "native" / "tdt" / "build" / "tdt_cpu.dll"
         decoder.parent.mkdir(parents=True)
         decoder.write_bytes(b"MZ cpu decoder")
+        for build in _NATIVE_CPU_BUILDS:
+            (repo / build).parent.mkdir(parents=True, exist_ok=True)
+            (repo / build).write_bytes(b"MZ " + build.name.encode())
     (repo / "skryb" / "transcription").mkdir()
     (root / "scratch").mkdir()
     return repo
@@ -270,6 +274,12 @@ class TestStageWheelSource:
         assert (source / "skryb" / "transcription" / "nd.dll").read_bytes() == b"MZ native diarizer"
         assert (source / "skryb" / "transcription" / "tdt_cpu.dll").read_bytes() == b"MZ cpu decoder"
 
+    def test_puts_every_build_of_the_processor_engines_there_too(self, tmp_path):
+        source = _stage_wheel_source(_fake_repo(tmp_path), tmp_path / "scratch")
+
+        for name in ("npk_cpu_avx2.dll", "npk_cpu_avxvnni.dll", "npk_cpu_avx512.dll"):
+            assert (source / "skryb" / "transcription" / name).read_bytes() == b"MZ " + name.encode()
+
     def test_puts_each_engines_nvidia_build_beside_it(self, tmp_path):
         repo = _fake_repo(tmp_path)
 
@@ -297,6 +307,13 @@ class TestStageWheelSource:
         (repo / "native" / "tdt" / "build" / "tdt_cpu.dll").unlink()
 
         with pytest.raises(InstallerBuildError, match=r"native/tdt/build\.py"):
+            _stage_wheel_source(repo, tmp_path / "scratch")
+
+    def test_refuses_to_build_an_installer_without_one_of_the_processor_engines(self, tmp_path):
+        repo = _fake_repo(tmp_path)
+        (repo / "native" / "cpu" / "build" / "npk_cpu_avxvnni.dll").unlink()
+
+        with pytest.raises(InstallerBuildError, match=r"native/cpu/build\.py"):
             _stage_wheel_source(repo, tmp_path / "scratch")
 
     def test_refuses_to_build_an_installer_without_the_native_engine(self, tmp_path):

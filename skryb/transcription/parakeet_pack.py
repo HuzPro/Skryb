@@ -17,6 +17,7 @@ import importlib.util
 import json
 import struct
 import sys
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import numpy as np
@@ -55,9 +56,17 @@ def bf16(array: np.ndarray) -> np.ndarray:
     return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
 
-def _device_tensors(w: dict[str, np.ndarray]) -> list[tuple[str, np.ndarray]]:
+def _device_tensors(w: Mapping[str, np.ndarray]) -> Iterator[tuple[str, np.ndarray]]:
+    """parakeet.bin's tensors from nano-parakeet's names, made one part at a time."""
+    yield from front_tensors(w)
+    for i in range(_LAYERS):
+        yield from layer_tensors(w, i)
+    yield from decoding_tensors(w)
+
+
+def front_tensors(w: Mapping[str, np.ndarray]) -> list[tuple[str, np.ndarray]]:
     pre = "encoder.pre_encode."
-    out = [
+    return [
         ("sub.conv0.w", bf16(w[pre + "conv.0.weight"].reshape(256, 9))),
         ("sub.conv0.b", bf16(w[pre + "conv.0.bias"])),
         ("sub.dw1.w", bf16(w[pre + "conv.2.weight"].reshape(256, 9))),
@@ -72,38 +81,43 @@ def _device_tensors(w: dict[str, np.ndarray]) -> list[tuple[str, np.ndarray]]:
         ("sub.out.w", bf16(w[pre + "out.weight"].reshape(1024, 256, 16).transpose(0, 2, 1).reshape(1024, 4096))),
         ("sub.out.b", bf16(w[pre + "out.bias"])),
     ]
-    for i in range(_LAYERS):
-        p, q = f"encoder.layers.{i}.", f"L{i}."
-        bn = p + "conv.batch_norm."
-        scale = w[bn + "weight"] / np.sqrt(w[bn + "running_var"] + _BN_EPS)
-        out += [
-            (q + "ff1.ln.w", bf16(w[p + "norm_feed_forward1.weight"])),
-            (q + "ff1.ln.b", bf16(w[p + "norm_feed_forward1.bias"])),
-            (q + "ff1.w1", bf16(w[p + "feed_forward1.linear1.weight"])),
-            (q + "ff1.w2", bf16(w[p + "feed_forward1.linear2.weight"])),
-            (q + "ln_att.w", bf16(w[p + "norm_self_att.weight"])),
-            (q + "ln_att.b", bf16(w[p + "norm_self_att.bias"])),
-            (q + "qkv", bf16(np.concatenate([w[p + f"self_attn.linear_{x}.weight"] for x in "qkv"]))),
-            (q + "pos", bf16(w[p + "self_attn.linear_pos.weight"])),
-            (q + "u", bf16(w[p + "self_attn.pos_bias_u"])),
-            (q + "v", bf16(w[p + "self_attn.pos_bias_v"])),
-            (q + "out", bf16(w[p + "self_attn.linear_out.weight"])),
-            (q + "ln_conv.w", bf16(w[p + "norm_conv.weight"])),
-            (q + "ln_conv.b", bf16(w[p + "norm_conv.bias"])),
-            (q + "pw1", bf16(w[p + "conv.pointwise_conv1.weight"].reshape(2048, 1024))),
-            # Batch norm folded into the depthwise conv, kept in fp32.
-            (q + "dw.w", np.ascontiguousarray(w[p + "conv.depthwise_conv.weight"].reshape(1024, 9) * scale[:, None],
-                                              dtype=np.float32)),
-            (q + "dw.b", np.ascontiguousarray(w[bn + "bias"] - w[bn + "running_mean"] * scale, dtype=np.float32)),
-            (q + "pw2", bf16(w[p + "conv.pointwise_conv2.weight"].reshape(1024, 1024))),
-            (q + "ff2.ln.w", bf16(w[p + "norm_feed_forward2.weight"])),
-            (q + "ff2.ln.b", bf16(w[p + "norm_feed_forward2.bias"])),
-            (q + "ff2.w1", bf16(w[p + "feed_forward2.linear1.weight"])),
-            (q + "ff2.w2", bf16(w[p + "feed_forward2.linear2.weight"])),
-            (q + "ln_out.w", bf16(w[p + "norm_out.weight"])),
-            (q + "ln_out.b", bf16(w[p + "norm_out.bias"])),
-        ]
-    out += [
+
+
+def layer_tensors(w: Mapping[str, np.ndarray], i: int) -> list[tuple[str, np.ndarray]]:
+    p, q = f"encoder.layers.{i}.", f"L{i}."
+    bn = p + "conv.batch_norm."
+    scale = w[bn + "weight"] / np.sqrt(w[bn + "running_var"] + _BN_EPS)
+    return [
+        (q + "ff1.ln.w", bf16(w[p + "norm_feed_forward1.weight"])),
+        (q + "ff1.ln.b", bf16(w[p + "norm_feed_forward1.bias"])),
+        (q + "ff1.w1", bf16(w[p + "feed_forward1.linear1.weight"])),
+        (q + "ff1.w2", bf16(w[p + "feed_forward1.linear2.weight"])),
+        (q + "ln_att.w", bf16(w[p + "norm_self_att.weight"])),
+        (q + "ln_att.b", bf16(w[p + "norm_self_att.bias"])),
+        (q + "qkv", bf16(np.concatenate([w[p + f"self_attn.linear_{x}.weight"] for x in "qkv"]))),
+        (q + "pos", bf16(w[p + "self_attn.linear_pos.weight"])),
+        (q + "u", bf16(w[p + "self_attn.pos_bias_u"])),
+        (q + "v", bf16(w[p + "self_attn.pos_bias_v"])),
+        (q + "out", bf16(w[p + "self_attn.linear_out.weight"])),
+        (q + "ln_conv.w", bf16(w[p + "norm_conv.weight"])),
+        (q + "ln_conv.b", bf16(w[p + "norm_conv.bias"])),
+        (q + "pw1", bf16(w[p + "conv.pointwise_conv1.weight"].reshape(2048, 1024))),
+        # Batch norm folded into the depthwise conv, kept in fp32.
+        (q + "dw.w", np.ascontiguousarray(w[p + "conv.depthwise_conv.weight"].reshape(1024, 9) * scale[:, None],
+                                          dtype=np.float32)),
+        (q + "dw.b", np.ascontiguousarray(w[bn + "bias"] - w[bn + "running_mean"] * scale, dtype=np.float32)),
+        (q + "pw2", bf16(w[p + "conv.pointwise_conv2.weight"].reshape(1024, 1024))),
+        (q + "ff2.ln.w", bf16(w[p + "norm_feed_forward2.weight"])),
+        (q + "ff2.ln.b", bf16(w[p + "norm_feed_forward2.bias"])),
+        (q + "ff2.w1", bf16(w[p + "feed_forward2.linear1.weight"])),
+        (q + "ff2.w2", bf16(w[p + "feed_forward2.linear2.weight"])),
+        (q + "ln_out.w", bf16(w[p + "norm_out.weight"])),
+        (q + "ln_out.b", bf16(w[p + "norm_out.bias"])),
+    ]
+
+
+def decoding_tensors(w: Mapping[str, np.ndarray]) -> Iterator[tuple[str, np.ndarray]]:
+    yield from [
         ("joint.enc.w", bf16(w["joint.enc.weight"])),
         ("joint.enc.b", bf16(w["joint.enc.bias"])),
         ("joint.pred.w", bf16(w["joint.pred.weight"])),
@@ -114,14 +128,13 @@ def _device_tensors(w: dict[str, np.ndarray]) -> list[tuple[str, np.ndarray]]:
     ]
     for layer in (0, 1):
         lstm = "decoder.lstm."
-        out += [
+        yield from [
             (f"lstm{layer}.ih", bf16(w[lstm + f"weight_ih_l{layer}"])),
             (f"lstm{layer}.hh", bf16(w[lstm + f"weight_hh_l{layer}"])),
             # The model runs in bf16, so each bias is rounded before the two are added.
             (f"lstm{layer}.b", (_round_bf16(w[lstm + f"bias_ih_l{layer}"]) + _round_bf16(w[lstm + f"bias_hh_l{layer}"]))
              .astype(np.float32)),
         ]
-    return out
 
 
 def decoder_half(packed: Path) -> tuple[dict[str, np.ndarray], list[str]]:
@@ -129,7 +142,11 @@ def decoder_half(packed: Path) -> tuple[dict[str, np.ndarray], list[str]]:
     raw = np.memmap(packed, np.uint8, "r")
     entries = np.frombuffer(raw[12:_HEADER].tobytes(), np.dtype([("name", "S64"), ("at", "<u8"), ("size", "<u8"), ("host", "<u4")]),
                             int(raw[8:12].view("<u4")[0]))
-    part = {entry["name"].decode(): raw[int(entry["at"]):int(entry["at"] + entry["size"])] for entry in entries}
+    return decoding_half({entry["name"].decode(): raw[int(entry["at"]):int(entry["at"] + entry["size"])] for entry in entries})
+
+
+def decoding_half(part: Mapping[str, np.ndarray]) -> tuple[dict[str, np.ndarray], list[str]]:
+    """The same from the bytes of a pack's tensors by name; the processor's pack stores them alike."""
 
     def dense(name: str, rows: int) -> np.ndarray:
         return (np.array(part[name].view(np.uint16), np.uint32) << 16).view(np.float32).reshape(rows, -1)
@@ -178,7 +195,7 @@ def pack(weights: Path, out: Path) -> None:
 
 def pack_state(state: dict[str, np.ndarray], out: Path) -> None:
     """Write *state* (nano-parakeet's names, fp32) to *out* as the engine's parakeet.bin, atomically."""
-    device = _device_tensors(state)
+    device = list(_device_tensors(state))
     offsets, vocab_bytes = _vocab()
     host = [("vocab.offsets", offsets), ("vocab.bytes", vocab_bytes)]
     entries, offset = [], _HEADER

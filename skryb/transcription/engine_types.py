@@ -3,7 +3,7 @@ from typing import Literal, get_args
 
 EngineId = Literal[
     "nano_parakeet", "nemotron_streaming", "phonon2_cpu", "native_qwen3_asr", "openvino_parakeet",
-    "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr",
+    "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr", "cpu_parakeet",
 ]
 HardwareKind = Literal["nvidia_cuda", "amd_rocm", "cpu"]
 ALL_HARDWARE_KINDS: frozenset[HardwareKind] = frozenset(get_args(HardwareKind))
@@ -16,6 +16,8 @@ class HardwareProfile:
     gfx_arch: str | None
     # PCI device ID of an Intel NPU the NPU engine was tuned on, such as "FD3E".
     npu: str | None = None
+    # Whether there is an Intel NPU at all, that one or another.
+    has_npu: bool = False
     # Why this PC's graphics card isn't used, in a sentence, when trying it crashed or hung its driver.
     problem: str | None = None
 

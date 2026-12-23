@@ -2,13 +2,17 @@
 and ``nd.dll`` (the meeting diarizer), each with an NVIDIA build beside it
 (``qasr_cuda.dll`` and so on, from ``native/cuda/build.py``).
 
+The processor engines (``native/cpu``) come in one build per instruction set: ``npk_cpu_avx2.dll`` and so on.
+
 Kept free of heavy imports: the engine registry asks at startup.
 """
 
+import ctypes
 import importlib.util
 import os
 import sys
 from collections.abc import Mapping
+from functools import cache
 from pathlib import Path
 
 DLL_ENV = "QASR_DLL"
@@ -59,6 +63,36 @@ def native_diarizer_dll(environ: Mapping[str, str] = os.environ, cuda: bool = Fa
 def native_tdt_dll(environ: Mapping[str, str] = os.environ) -> Path | None:
     """The same for the CPU TDT decoder. ``TDT_CPU_DLL`` wins and never falls back."""
     return _find_dll(environ, TDT_DLL_ENV, SHIPPED_TDT_DLL, DEV_BUILD_TDT_DLL, cuda=False)
+
+
+_CPU_BUILD_FOLDER = Path(__file__).resolve().parents[2] / "native" / "cpu" / "build"
+_CPU_BUILDS = {1: "avx2", 2: "avxvnni", 3: "avx512"}
+
+
+def native_cpu_dll(engine: str, environ: Mapping[str, str] = os.environ) -> Path | None:
+    """The same for a processor engine, "npk" (Parakeet) or "qasr" (Qwen3-ASR), in the build this processor runs best.
+    None on one without AVX2: Intel Core before 2013, Celeron and Pentium before late 2020, AMD before 2015.
+    ``NPK_CPU_DLL`` wins and never falls back."""
+    build = _CPU_BUILDS.get(cpu_level())
+    if build is None:
+        return None
+    name = f"{engine}_cpu_{build}.dll"
+    return _find_dll(
+        environ, f"{engine.upper()}_CPU_DLL", Path(__file__).with_name(name), _CPU_BUILD_FOLDER / name, cuda=False)
+
+
+@cache
+def cpu_level() -> int:
+    """What this processor can multiply with, as ``tdt_cpu.dll`` reads it: 0 no AVX2, 1 AVX2, 2 AVX-VNNI, 3 AVX-512 VNNI."""
+    dll = native_tdt_dll()
+    try:
+        return _ask_cpu_level(dll) if dll is not None else 0
+    except (OSError, AttributeError):  # one that doesn't load, or from before it could tell
+        return 0
+
+
+def _ask_cpu_level(dll: Path) -> int:
+    return ctypes.CDLL(str(dll)).cpu_level()
 
 
 def cuda_dll_name(dll: Path) -> Path:

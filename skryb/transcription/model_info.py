@@ -41,6 +41,8 @@ class ModelInfo:
     engine_priorities: Mapping[EngineId, int] = field(default_factory=lambda: _EMPTY_PRIORITIES)
     # Overrides for a computer with an Intel NPU the NPU engine was tuned on (``intel_npu``).
     npu_engine_priorities: Mapping[EngineId, int] = field(default_factory=lambda: _EMPTY_PRIORITIES)
+    # The same with any other Intel NPU: OpenVINO tries it, so Skryb's own processor engines come after OpenVINO there.
+    other_npu_engine_priorities: Mapping[EngineId, int] = field(default_factory=lambda: _EMPTY_PRIORITIES)
     # Where it sits in the dictation lineup (Small, Medium, Large) and roughly what it needs to run well.
     tier: str = ""
     needs: str = ""
@@ -64,9 +66,12 @@ def format_size_mb(size_mb: int) -> str:
 
 # Transformers-layout checkpoints can also run on the native gfx1200 engine
 # or put the encoder on an Intel NPU; nano-parakeet is the default elsewhere.
-_NPU_PARAKEET_ENGINES: tuple[EngineId, ...] = ("native_parakeet", "openvino_parakeet", "nano_parakeet")
+_NPU_PARAKEET_ENGINES: tuple[EngineId, ...] = ("native_parakeet", "cpu_parakeet", "openvino_parakeet", "nano_parakeet")
 _NPU_PARAKEET_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
-    {"native_parakeet": 120, "openvino_parakeet": 110, "nano_parakeet": 100},
+    {"native_parakeet": 120, "cpu_parakeet": 115, "openvino_parakeet": 110, "nano_parakeet": 100},
+)
+_NPU_PARAKEET_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
+    {"openvino_parakeet": 130},
 )
 
 
@@ -83,8 +88,10 @@ PARAKEET_MODELS: dict[str, ModelInfo] = {
         revision="73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
         compatible_engines=_NPU_PARAKEET_ENGINES,
         engine_priorities=_NPU_PARAKEET_ENGINE_PRIORITIES,
+        npu_engine_priorities=_NPU_PARAKEET_NPU_ENGINE_PRIORITIES,
+        other_npu_engine_priorities=MappingProxyType({"cpu_parakeet": 105}),
         tier="Medium",
-        needs="a graphics card with 2 GB free, or an Intel NPU",
+        needs="a graphics card with 2 GB free, an Intel NPU, or only the processor and 1 GB of free memory",
     ),
 }
 

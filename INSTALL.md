@@ -56,7 +56,8 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 runs on graphics cards and Intel NPUs.
 
 On a 6-core desktop limited to AVX2, Phonon turned 3 seconds of speech into text
-in about 0.2 s. Parakeet works on a processor too, but slowly.
+in about 0.2 s, and Parakeet 10 seconds in the same time. Parakeet needs AVX2 for
+that, which Intel Core processors have since 2013 and AMD's since 2015.
 
 ### Intel NPU and Intel graphics
 

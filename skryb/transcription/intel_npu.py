@@ -11,6 +11,8 @@ from functools import cache
 # CPU engine. Core Series 3 (Wildcat Lake), NPU 5, after a pause as between dictations: Phonon
 # types 3 s in 63 ms against 421 and 10 s in 190 against 878, with a thirtieth of the CPU time.
 TUNED_NPU_DEVICE_IDS = frozenset({"FD3E"})
+# Meteor, Arrow, Lunar, Panther, Wildcat and Nova Lake: every one Intel's Linux driver knows (ivpu_drv.h, December 2026).
+NPU_DEVICE_IDS = frozenset({"7D1D", "AD1D", "643E", "B03E", "FD3E", "D71D"})
 _PCI_KEY = r"SYSTEM\CurrentControlSet\Enum\PCI"
 _INTEL_VENDOR = "VEN_8086&DEV_"
 
@@ -24,6 +26,15 @@ def tuned_intel_npu() -> str | None:
         return next((device for device in _intel_pci_device_ids() if device in TUNED_NPU_DEVICE_IDS), None)
     except OSError:
         return None
+
+
+@cache
+def has_intel_npu() -> bool:
+    """Whether this computer has any of Intel's NPUs, tuned on or not."""
+    try:
+        return sys.platform == "win32" and not NPU_DEVICE_IDS.isdisjoint(_intel_pci_device_ids())
+    except OSError:
+        return False
 
 
 def _intel_pci_device_ids() -> list[str]:
