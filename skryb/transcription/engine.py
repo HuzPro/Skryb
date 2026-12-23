@@ -36,6 +36,10 @@ class TranscriptionEngine(ABC):
     def rest(self) -> None:
         """Give the memory back until the next ``transcribe``, if having the model again is quick. For most it isn't."""
 
+    def is_resting(self) -> bool:
+        """Whether the next ``transcribe`` loads the model again first."""
+        return False
+
     def warmup(self) -> None:
         """Run one inference pass to compile kernels and warm allocators.
 

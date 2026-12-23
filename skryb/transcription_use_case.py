@@ -102,6 +102,10 @@ def _no_prefetch() -> None:
     return None
 
 
+def _nothing_in_the_way() -> None:
+    return None
+
+
 class _Opening:
     """A microphone Windows has opened that hasn't sent a block of sound yet."""
 
@@ -133,6 +137,7 @@ class RecordAndTranscribeUseCase:
         terms: Callable[[], Sequence[Term]] = _no_terms,
         language: Callable[[], str] = _english,
         clean_up: Callable[[str], str] = _as_heard,
+        make_room: Callable[[], None] = _nothing_in_the_way,
         on_transcription_starting: Callable[[], None] = _no_prefetch,
         is_silent: Callable[[AudioSegment], bool] | None = None,
         into_password_box: Callable[[], bool] = lambda: False,
@@ -195,6 +200,8 @@ class RecordAndTranscribeUseCase:
         # kept in memory so the notice beside it can still transcribe it.
         self._unfinished_audio: AudioSegment | None = None
         self._unfinished_lock = threading.Lock()
+        # Empties the graphics memory of what can wait, before a resting model comes back to it.
+        self._make_room = make_room
         # After a quiet spell the first decode ran several times slower in
         # the logs, most likely the GPU clocking down and the driver paging
         # the idle model out. A recording that starts after this long wakes
@@ -333,6 +340,8 @@ class RecordAndTranscribeUseCase:
     def _noted_as_use(self, turn: AbstractContextManager[None]) -> Iterator[None]:
         with turn:
             try:
+                if self._engine.is_resting():
+                    self._make_room()
                 yield
             finally:
                 self._engine_used_at = self._clock()

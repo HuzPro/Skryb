@@ -25,6 +25,7 @@ from skryb.core.event_bus import EventBus, SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     MicrophoneMissingEvent,
     SessionChange,
     SessionChangedEvent,
@@ -136,7 +137,7 @@ from skryb.output.win32_modifier_key_state_reader import (
 )
 from skryb.history.retention import HistoryPruner, history_retention_days
 from skryb.meetings.model_files import MeetingModelFiles
-from skryb.meetings.models import DIARIZER, ROMAN_URDU
+from skryb.meetings.models import DIARIZER, ROMAN_URDU, KeptUrduModel
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.query import MeetingLibrary
 from skryb.meetings.storage import meeting_settings_from
@@ -1242,6 +1243,13 @@ def _make_active_engine_provider(
     return provider
 
 
+def _urdu_model_between_files(event_bus: EventBus) -> KeptUrduModel:
+    """The Urdu model a file leaves for the next one, out of the way as soon as dictation loads another model."""
+    kept = KeptUrduModel()
+    event_bus.subscribe(EngineLoadStartedEvent, lambda _event: kept.let_go())
+    return kept
+
+
 def _build_meetings(
     config: JsonConfigAdapter,
     paths: AppPaths,
@@ -1252,6 +1260,7 @@ def _build_meetings(
     settings_service: SettingsService,
     use_case: RecordAndTranscribeUseCase,
     *,
+    kept_urdu: KeptUrduModel,
     publish: Callable[[dict[str, object]], None],
     on_change: Callable[[bool], None],
     english: Callable[[], English | None],
@@ -1292,6 +1301,7 @@ def _build_meetings(
             diarizer_snapshot=functools.partial(diarizer_snapshot, paths.models_dir),
             roman_urdu_snapshot=functools.partial(roman_urdu_snapshot, paths.models_dir),
             native_diarizer=functools.partial(native_diarizer_for, hardware_detector),
+            kept_urdu=kept_urdu,
         )
 
     def make_capture(record_microphone: bool) -> object:
@@ -1581,6 +1591,7 @@ def build_app(
     )
     milestone("build-app-output")
     action_dispatcher: ActionDispatcher = ThreadedActionDispatcher()
+    kept_urdu = _urdu_model_between_files(event_bus)
 
     # The real engine load happens on a background thread so the tray
     # appears immediately. The use case needs an engine reference for
@@ -1610,6 +1621,7 @@ def build_app(
         terms=functools.partial(load_terms, paths.people_path),
         language=functools.partial(_dictation_language, config),
         clean_up=functools.partial(_clean_up_with_current_rules, paths),
+        make_room=kept_urdu.let_go,
         on_transcription_starting=caret_prefetcher.start,
         is_silent=is_silent_or_accidental_tap,
         into_password_box=_into_password_box,
@@ -1735,6 +1747,7 @@ def build_app(
     meetings, meeting_files = _build_meetings(
         config, paths, registry, hardware_detector, license_policy, download_manager,
         settings_service, record_and_transcribe_use_case,
+        kept_urdu=kept_urdu,
         publish=publish_meeting_event,
         on_change=meeting_changed,
         english=functools.partial(english_for_meetings, config, translation),

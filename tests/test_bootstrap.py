@@ -35,6 +35,7 @@ from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     SessionChange,
     SessionChangedEvent,
     StateChangedEvent,
@@ -1842,6 +1843,20 @@ def test_a_model_that_could_not_be_sent_to_rest_is_looked_at_again_a_minute_late
     bootstrap._rest_engine_when_quiet(use_case, config, lambda: False, stop)
 
     assert use_case.rest_engine_if_quiet.call_count == 3
+
+
+def test_the_urdu_model_kept_for_the_next_voice_note_makes_way_for_a_dictation_model_picked_in_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    given_back: list[str] = []
+    monkeypatch.setattr("skryb.meetings.models.release_gpu", lambda: given_back.append("given back"))
+    bus = SimpleEventBus()
+    kept = bootstrap._urdu_model_between_files(bus)
+    kept.keep(MagicMock())
+
+    bus.publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+
+    assert given_back == ["given back"] and kept.take() is None
 
 
 def test_an_update_waits_for_a_dictation_and_for_a_meeting_until_its_last_line_is_written(tmp_path: Path) -> None:

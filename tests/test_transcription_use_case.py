@@ -487,7 +487,7 @@ class TestWakeAfterIdle:
         use_case.on_hotkey_activated()
         dispatcher.drain_all()
 
-        assert [call[0] for call in engine.method_calls] == ["warmup", "transcribe"]
+        assert [call[0] for call in engine.method_calls if call[0] != "is_resting"] == ["warmup", "transcribe"]
 
     def test_a_failed_wake_still_lets_the_dictation_through(self) -> None:
         clock = _Clock()

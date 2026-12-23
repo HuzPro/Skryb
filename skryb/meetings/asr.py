@@ -25,7 +25,7 @@ from skryb.meetings.diarization import NativeDiarizer
 from skryb.meetings.openvino_diarizer import OpenVinoDiarizer
 from skryb.meetings.models import (
     DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES,
-    Diarizer, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
+    Diarizer, KeptUrduModel, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
 )
 from skryb.people.hints import transcribe_with_hint
 from skryb.recording.audio_segment import AudioSegment
@@ -112,6 +112,7 @@ class MeetingModels:
         roman_urdu_snapshot: Callable[[], Path],
         native_diarizer: Callable[[], Path | None] = lambda: None,
         asr_model: str = QWEN3_ASR,
+        kept_urdu: KeptUrduModel | None = None,
     ) -> None:
         self._urdu = language in URDU_LANGUAGES
         self._lazy_urdu = language == "en"
@@ -125,6 +126,8 @@ class MeetingModels:
         self._diarizer_snapshot = diarizer_snapshot
         self._roman_urdu_snapshot = roman_urdu_snapshot
         self._native_diarizer = native_diarizer
+        self._kept_urdu = kept_urdu
+        self._finished = False
         self._own: TranscriptionEngine | None = None
         self._diarizer: Labeller | None = None
         self._roman_urdu: RomanUrduAsr | NpuRomanUrduAsr | None = None
@@ -135,6 +138,9 @@ class MeetingModels:
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]:
         """Who is talking on the speakers, and a warning when that cannot be told. The native diarizer and the NPU's go
         through a *finished* recording in bigger steps, about 8 times faster on a card; PyTorch's labels it as if live."""
+        self._finished = finished
+        if self._kept_urdu is not None and not self._urdu and not (finished and self._lazy_urdu):
+            self._kept_urdu.let_go()
         if not self._borrowed_engine_is_prompted():
             self._own_engine()
         if self._urdu:
@@ -208,6 +214,8 @@ class MeetingModels:
         self._diarizer = None
         if isinstance(self._roman_urdu, NpuRomanUrduAsr):
             self._roman_urdu.dispose()
+        elif self._roman_urdu is not None and self._finished and self._kept_urdu is not None and gpu_available():
+            self._kept_urdu.keep(self._roman_urdu)
         self._roman_urdu = None
         if self._own is not None:
             self._own.dispose()
@@ -240,8 +248,7 @@ class MeetingModels:
 
     def _roman_urdu_engine(self) -> RomanUrduAsr | NpuRomanUrduAsr:
         if self._roman_urdu is None:
-            self._roman_urdu = self._load_roman_urdu(self._roman_urdu_snapshot())
-            _logger.info("Loaded Whisper Hindi2Hinglish Apex for an Urdu meeting.")
+            self._roman_urdu = self._kept_or_loaded_roman_urdu("for an Urdu meeting")
         return self._roman_urdu
 
     def _lazy_roman_urdu_engine(self) -> RomanUrduAsr | NpuRomanUrduAsr | None:
@@ -260,10 +267,16 @@ class MeetingModels:
             return None
 
     def _load_lazy_roman_urdu(self) -> RomanUrduAsr | NpuRomanUrduAsr:
-        snapshot = self._roman_urdu_snapshot()
-        self._roman_urdu = self._load_roman_urdu(snapshot)
-        _logger.info("Loaded Whisper Hindi2Hinglish Apex after hearing Urdu in an English meeting.")
+        self._roman_urdu = self._kept_or_loaded_roman_urdu("after hearing Urdu in an English meeting")
         return self._roman_urdu
+
+    def _kept_or_loaded_roman_urdu(self, why: str) -> RomanUrduAsr | NpuRomanUrduAsr:
+        kept = None if self._kept_urdu is None else self._kept_urdu.take()
+        if kept is not None:
+            return kept
+        model = self._load_roman_urdu(self._roman_urdu_snapshot())
+        _logger.info("Loaded Whisper Hindi2Hinglish Apex %s.", why)
+        return model
 
     @staticmethod
     def _load_roman_urdu(snapshot: Path) -> RomanUrduAsr | NpuRomanUrduAsr:
