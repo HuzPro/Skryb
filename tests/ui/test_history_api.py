@@ -270,7 +270,7 @@ def test_a_failed_retry_is_reported_and_an_entry_without_audio_cannot_be_played(
     }
     stream.close()
     assert seeded.call("POST", f"/api/history/{silent['id']}/play") == (
-        404, {"error": "No recording was saved for this entry."},
+        404, {"error": "The sound wasn't saved for this dictation."},
     )
     assert seeded.call("POST", f"/api/history/{silent['id']}/retry")[0] == 404
     assert seeded.played == []
@@ -290,7 +290,7 @@ def test_a_recording_that_cannot_be_played_asks_for_speakers_instead_of_a_bare_e
 
     assert status == 500
     assert body == {
-        "error": "The recording could not be played. Check that speakers or headphones are connected.",
+        "error": "Couldn't play the recording. Check that your speakers or headphones are connected.",
         "detail": "Error querying device -1",
     }
 
@@ -334,4 +334,4 @@ def test_exporting_to_a_folder_that_does_not_exist_says_so(seeded: Rig, tmp_path
     status, body = seeded.call("POST", "/api/history/export", {"path": str(tmp_path / "missing" / "h.csv")})
 
     assert status == 400
-    assert "Could not save the history" in str(body)
+    assert "Couldn't export your history. " in str(body)

@@ -75,7 +75,7 @@ UninstallDisplayIcon={app}\skryb.ico
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+Name: "desktopicon"; Description: "Put Skryb on the desktop"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
 Source: "{#PayloadDir}\python\*"; DestDir: "{app}\python"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -229,20 +229,20 @@ var
 begin
   DetectedTarget := DetectTarget();
   if DetectedGpuText = '' then
-    DetectedGpuText := '(no display adapter reported)';
+    DetectedGpuText := '(Windows didn''t name one)';
 
   Description :=
-    'Setup detected the following graphics hardware:' + #13#10#13#10
+    'Graphics in this PC:' + #13#10#13#10
     + DetectedGpuText + #13#10#13#10
-    + 'Choose which runtime to install. This determines a one-time download'
-    + ' during installation (CPU is small; the GPU runtimes are several GB).';
+    + 'Setup has picked the best match. It downloads about 2 GB for a'
+    + ' graphics card, or about 330 MB for the processor.';
 
   TargetPage := CreateInputOptionPage(wpSelectDir,
-    'Acceleration', 'How should Skryb run transcription?',
+    'Where Skryb runs', 'Skryb turns speech into text on your own PC.',
     Description, True, False);
-  TargetPage.Add('NVIDIA GPU (CUDA)');
-  TargetPage.Add('AMD GPU (ROCm) - Windows, RDNA3 / RDNA4');
-  TargetPage.Add('CPU only - runs anywhere, slower');
+  TargetPage.Add('NVIDIA graphics card');
+  TargetPage.Add('AMD graphics card (RX 7000 or newer)');
+  TargetPage.Add('Processor or Intel NPU');
   if ParamTargetIndex() >= 0 then
     TargetPage.SelectedValueIndex := ParamTargetIndex()
   else
@@ -561,9 +561,9 @@ begin
     if not InstallDependencies() then
     begin
       WriteFailure();
-      MsgBox('Skryb was installed, but downloading its dependencies'
-        + ' failed (check your internet connection). You can finish the'
-        + ' install later by running, from this folder:' + #13#10#13#10
+      MsgBox('Setup couldn''t download everything Skryb needs. Check your'
+        + ' internet connection and run setup again.' + #13#10#13#10
+        + 'If that doesn''t help, this command shows what goes wrong:' + #13#10#13#10
         + ExpandConstant('{app}') + '\python\python.exe -m pip install -r '
         + ExpandConstant('{app}') + '\requirements\' + ChosenRequirements(),
         mbError, MB_OK);

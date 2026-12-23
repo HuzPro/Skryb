@@ -186,8 +186,8 @@ class Win32LowLevelHook(ABC):
         )
         if not self._hook:
             raise HotkeyError(
-                f"Could not install the global {self._device} hook "
-                "(SetWindowsHookExW returned NULL)."
+                f"Windows didn't let Skryb listen to the {self._device}, so shortcuts won't work. "
+                "Try restarting Skryb."
             )
 
     def _uninstall_hook(self) -> None:

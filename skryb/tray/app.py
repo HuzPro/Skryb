@@ -30,11 +30,11 @@ from skryb.transcription_use_case import RecordAndTranscribeUseCase
 _logger = logging.getLogger(__name__)
 
 _STATE_LABELS = {
-    AppState.LOADING: "Loading model...",
-    AppState.IDLE: "Idle - ready",
-    AppState.RECORDING: "Recording...",
-    AppState.TRANSCRIBING: "Transcribing...",
-    AppState.ERROR: "Error",
+    AppState.LOADING: "Loading the model…",
+    AppState.IDLE: "Ready",
+    AppState.RECORDING: "Recording…",
+    AppState.TRANSCRIBING: "Transcribing…",
+    AppState.ERROR: "Something went wrong",
 }
 
 _QUIT_CLEANUP_TIMEOUT_SECONDS = 3.0
@@ -325,8 +325,8 @@ class SystemTrayApp:
             return
         self._icon.notify(
             "Skryb",
-            f"Recording auto-stopped at "
-            f"{format_duration(event.max_duration_seconds)} cap.",
+            f"Recording stopped, because it reached your limit of "
+            f"{format_duration(event.max_duration_seconds)}.",
         )
 
     def _handle_microphone_missing(self, event: MicrophoneMissingEvent) -> None:
@@ -334,8 +334,8 @@ class SystemTrayApp:
             return
         self._icon.notify(
             "Skryb",
-            f"Can't find the microphone \"{event.name}\". Using the Windows "
-            "default until it's back.",
+            f"Can't find {event.name}, so Skryb is using the same microphone "
+            "as Windows until it's back.",
         )
 
     def _handle_microphone_silent(self, event: MicrophoneSilentEvent) -> None:
@@ -346,26 +346,26 @@ class SystemTrayApp:
         self._silence_reported = True
         self._icon.notify(
             "Skryb",
-            f"No audio from {event.device_name}. Check it is unmuted or pick "
-            "another microphone from the tray menu.",
+            f"No sound from {event.device_name}. Check it isn't muted, or pick "
+            "another microphone in the tray menu.",
         )
 
     def _handle_microphone_connected(self, event: MicrophoneConnectedEvent) -> None:
         if self._icon is None:
             return
         if event.will_be_used:
-            message = f"Using {event.name} for the next dictation."
+            message = f"Your next dictation will use {event.name}."
         else:
             message = (
-                f"New microphone: {event.name}. Choose it from the tray "
-                "Microphone menu."
+                f"Found {event.name}. To use it, pick it under Microphone "
+                "in the tray menu."
             )
         self._icon.notify("Skryb", message)
 
     def _handle_no_last_dictation(self, _event: NoLastDictationEvent) -> None:
         if self._icon is None:
             return
-        self._icon.notify("Skryb", "No dictation yet.")
+        self._icon.notify("Skryb", "You haven't dictated anything yet.")
 
     def _handle_undo_unavailable(self, _event: UndoUnavailableEvent) -> None:
         if self._icon is None:
@@ -380,12 +380,13 @@ class SystemTrayApp:
         self._icon.update_state(state, _STATE_LABELS.get(state, "Unknown"))
 
     def _handle_engine_load_failed(self, event: EngineLoadFailedEvent) -> None:
-        self._pending_engine_failure = event.error
+        message = f"The model didn't load. {event.error}"
+        self._pending_engine_failure = message
         self._pending_engine_ready = False
         if self._icon is None:
             return
         self._error_sticky = True
-        self._icon.notify("Skryb", event.error)
+        self._icon.notify("Skryb", message)
         # Mirror ``_handle_error``: flip the icon to ERROR so the
         # broken state is visible even if the OS notification balloon
         # is suppressed by Focus Assist / DND.
@@ -398,7 +399,7 @@ class SystemTrayApp:
         # no text (silent audio, unsupported language). No sticky
         # ERROR icon; just inform the user so they know why the
         # clipboard is empty.
-        self._icon.notify("Skryb", "No speech detected.")
+        self._icon.notify("Skryb", "Skryb didn't hear any words.")
 
     def _handle_state_changed(self, event: StateChangedEvent) -> None:
         if (

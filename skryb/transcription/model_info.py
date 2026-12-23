@@ -71,13 +71,13 @@ PARAKEET_MODELS: dict[str, ModelInfo] = {
     "parakeet-ultra": ModelInfo(
         name="parakeet-ultra",
         size_mb=1260,
-        description="Parakeet v3 retrained by Moondream: fewer errors, same 25 languages",
+        description="Fast and accurate, in 25 languages.",
         repo_id="moondream/parakeet-ultra",
         revision="73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
         compatible_engines=_NPU_PARAKEET_ENGINES,
         engine_priorities=_NPU_PARAKEET_ENGINE_PRIORITIES,
         tier="Medium",
-        needs="A GPU with about 2 GB of VRAM, or an Intel NPU",
+        needs="a graphics card with 2 GB free, or an Intel NPU",
     ),
 }
 
@@ -101,14 +101,14 @@ PHONON2_MODELS: dict[str, ModelInfo] = {
     "phonon-2.5-english": ModelInfo(
         name="phonon-2.5-english",
         size_mb=164,
-        description="Parakeet v3 shrunk to 164 MB by Fermion Research: fast on CPU, English only",
+        description="Fast on any PC. English only.",
         repo_id="FermionResearch/Phonon-2.5-English",
         revision="da200358d638886bc96c758c672ad5568828b119",
         compatible_engines=("phonon2_cpu", "native_parakeet", "openvino_parakeet"),
         engine_priorities=_PHONON2_ENGINE_PRIORITIES,
         npu_engine_priorities=_PHONON2_NPU_ENGINE_PRIORITIES,
         tier="Small",
-        needs="No GPU: the CPU or an Intel NPU, with under 1 GB of RAM",
+        needs="under 1 GB of memory, and no graphics card",
     ),
 }
 
@@ -136,14 +136,14 @@ QWEN3_ASR_MODELS: dict[str, ModelInfo] = {
     "qwen3-asr-1.7b": ModelInfo(
         name="qwen3-asr-1.7b",
         size_mb=4080,
-        description="Qwen3-ASR 1.7B: most accurate. Native engine on the RX 9060 XT, the NPU on Intel, PyTorch elsewhere",
+        description="Makes the fewest mistakes, in English and Arabic.",
         repo_id="Qwen/Qwen3-ASR-1.7B-hf",
         revision="bcd2b5b7f32b480ab5790554cfa8347f246a14f3",
         compatible_engines=("native_qwen3_asr", "openvino_qwen3_asr", "qwen3_asr"),
         engine_priorities=_QWEN3_ASR_ENGINE_PRIORITIES,
         npu_engine_priorities=_QWEN3_ASR_NPU_ENGINE_PRIORITIES,
         tier="Large",
-        needs="A GPU with about 4 GB of VRAM free; an Intel NPU runs it more slowly",
+        needs="a graphics card with 4 GB free, or an Intel NPU, which is slower",
     ),
 }
 
@@ -162,13 +162,13 @@ JAIS_ASR_MODELS: dict[str, ModelInfo] = {
     "jais-asr": ModelInfo(
         name="jais-asr",
         size_mb=11460,
-        description="Jais-ASR: Arabic in every dialect, Gulf best, English words kept in English",
+        description="Arabic in every dialect, and best at Gulf Arabic. English words stay in English.",
         repo_id="IFM/Jais-ASR",
         revision="1323995fa189c479369a3929be0e95039eba5cba",
         compatible_engines=("native_jais_asr", "openvino_jais_asr"),
         engine_priorities=_JAIS_ASR_ENGINE_PRIORITIES,
         npu_engine_priorities=_JAIS_ASR_NPU_ENGINE_PRIORITIES,
-        needs="A GPU with about 6 GB of VRAM free, or an Intel NPU; Arabic only",
+        needs="a graphics card with 6 GB free, or an Intel NPU",
     ),
 }
 # The models that hear Arabic, best first.
@@ -184,7 +184,7 @@ NEMOTRON_STREAMING_MODELS: dict[str, ModelInfo] = {
     "nemotron-speech-streaming-en-0.6b": ModelInfo(
         name="nemotron-speech-streaming-en-0.6b",
         size_mb=2470,
-        description="NVIDIA cache-aware streaming (English, low-latency, GPU)",
+        description="Writes while you talk. English only.",
         repo_id="nvidia/nemotron-speech-streaming-en-0.6b",
         compatible_engines=("nemotron_streaming",),
         engine_priorities=_NEMOTRON_STREAMING_ENGINE_PRIORITIES,

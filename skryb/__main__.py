@@ -32,8 +32,8 @@ _MB_ICONERROR = 0x10
 _MB_SETFOREGROUND = 0x10000
 _MB_TOPMOST = 0x40000
 SETUP_NOT_FINISHED = (
-    "Setup was closed before a speech model was installed, so Skryb will close. "
-    "Start Skryb again to finish setting it up."
+    "Skryb needs a model before it can work, so it's closing. "
+    "Open it again to finish setting up."
 )
 
 
@@ -188,8 +188,8 @@ def _move_settings_from_voicetotext() -> None:
 def _refuse_to_start_without_old_settings(error: OSError) -> None:
     _try_show_message(
         "Skryb",
-        f"Skryb couldn't move your settings and models over from VoiceToText "
-        f"({error}). Close VoiceToText if it's running, then start Skryb again.",
+        f"Skryb couldn't bring over your settings and models from VoiceToText. "
+        f"Close VoiceToText if it's open, then open Skryb again. {error}",
     )
     raise SystemExit(1) from error
 
@@ -676,8 +676,8 @@ def _show_setup_problem(message: str) -> None:
 def _show_instance_conflict() -> None:
     _try_show_message(
         "Skryb",
-        "Skryb is already running but not responding, and it couldn't "
-        "be closed. End it in Task Manager, then start Skryb again.",
+        "Skryb is already open but it's stuck, and it couldn't be closed. "
+        "End it in Task Manager, then open Skryb again.",
     )
 
 
@@ -705,7 +705,7 @@ def _try_show_message(title: str, message: str) -> None:
 
 
 def _try_show_error_dialog(message: str) -> None:
-    _try_show_message("Skryb Error", message)
+    _try_show_message("Skryb had a problem", message)
 
 
 if __name__ == "__main__":

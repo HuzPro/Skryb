@@ -69,7 +69,7 @@ class Win32ClipboardWriter:
 
 def _write_text_to_clipboard(text: str, sleeper: Sleeper, keep_out_of_history: bool) -> None:
     if not open_clipboard_with_retry(_user32, sleeper):
-        raise ClipboardWriteError("Could not open clipboard for write.")
+        raise ClipboardWriteError("Another app is using the clipboard, so Skryb couldn't put your text there.")
     try:
         _user32.EmptyClipboard()
         if keep_out_of_history:

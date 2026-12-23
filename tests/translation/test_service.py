@@ -147,10 +147,10 @@ def test_a_gpu_build_that_finds_no_gpu_says_so_and_never_falls_back_to_the_proce
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake, devices=[])
         installed(tmp_path / "models", AMD)
-        with pytest.raises(ServerError, match="found no AMD graphics card"):
+        with pytest.raises(ServerError, match="couldn't find an AMD graphics card"):
             translation.annotate(LINE)
         assert fake.requests == [] and translation.view()["device"] is None
-        assert "found no AMD graphics card" in str(translation.view()["error"])
+        assert "couldn't find an AMD graphics card" in str(translation.view()["error"])
 
 
 def test_a_failed_start_is_not_retried_for_every_line_until_install_is_asked_for_again(tmp_path: Path) -> None:
@@ -158,7 +158,7 @@ def test_a_failed_start_is_not_retried_for_every_line_until_install_is_asked_for
         translation, _downloads, servers = service(tmp_path, fake, devices=[])
         installed(tmp_path / "models", AMD)
         for _ in range(3):
-            with pytest.raises(ServerError, match="found no AMD graphics card"):
+            with pytest.raises(ServerError, match="couldn't find an AMD graphics card"):
                 translation.annotate(LINE)
         assert servers[0].starts == 1
         translation.install()
@@ -169,7 +169,7 @@ def test_amd_without_the_rocm_libraries_is_refused(tmp_path: Path) -> None:
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake, rocm=[])
         installed(tmp_path / "models", AMD)
-        with pytest.raises(ServerError, match="ROCm libraries"):
+        with pytest.raises(ServerError, match="Install Skryb again"):
             translation.annotate(LINE)
 
 
@@ -189,7 +189,7 @@ def test_an_npu_openvino_cannot_see_is_reported_not_swapped_for_the_processor(tm
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake, "cpu", "FD3E", cpu_only)
         installed(tmp_path / "models", NPU)
-        with pytest.raises(ServerError, match="found no NPU"):
+        with pytest.raises(ServerError, match="couldn't find an NPU"):
             translation.annotate(LINE)
         assert fake.requests == []
 

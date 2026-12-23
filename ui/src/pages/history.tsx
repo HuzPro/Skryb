@@ -88,7 +88,7 @@ export function preview(entry: HistoryEntry): string {
   const text = finalText(entry).split(/\s+/).filter(Boolean).join(" ");
   if (text) return text;
   if (entry.error) return `(${entry.error})`;
-  return entry.status === "Cancelled" ? "(cancelled - not transcribed)" : "(no text)";
+  return entry.status === "Cancelled" ? "(cancelled)" : "(no text)";
 }
 
 /** Newest first, as given, with a heading wherever the day changes; `at` reads each entry's ISO local time. */
@@ -152,7 +152,7 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
     if (name !== "history") return;
     const event = data as { event?: string; error?: string };
     if (event.event === "deleted_all") setNote({ text: "", error: false });
-    if (event.event === "changed" && event.error) setNote({ text: `Could not delete everything: ${event.error}`, error: true });
+    if (event.event === "changed" && event.error) setNote({ text: `Couldn't delete everything. ${event.error}`, error: true });
   });
   const draft = settings?.draft;
   if (!draft) return null;
@@ -160,20 +160,20 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
   const choices = [...new Set([...RETENTION_DAYS, Math.max(days, 0)])].sort((a, b) => a - b);
   const failed = (error: unknown) => setNote({ text: errorText(error), error: true });
   const changeFolder = async (current: string) => {
-    const path = await chooseFolder("Choose where logs and history are kept", current);
+    const path = await chooseFolder("Choose where to keep your history", current);
     if (!path) return;
     try {
       await api.put("/api/logs/directory", { path });
-      setNote({ text: `Moves to ${path} on the next start.`, error: false });
+      setNote({ text: `Your history moves to ${path} the next time Skryb starts.`, error: false });
     } catch (error) {
       failed(error);
     }
   };
   const deleteAll = async () => {
-    if (!(await confirm("Delete all history", "Every dictation's text and recording goes. This can't be undone.", "Delete all"))) return;
+    if (!(await confirm("Delete all your history?", "This deletes every dictation, text and sound. You can't undo it.", "Delete all"))) return;
     try {
       await api.del("/api/history");
-      setNote({ text: "Deleting...", error: false });
+      setNote({ text: "Deleting…", error: false });
     } catch (error) {
       failed(error);
     }
@@ -183,22 +183,22 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
       <DialogContent className="w-[min(520px,calc(100vw-48px))]">
         <DialogTitle>History settings</DialogTitle>
         <div className="-mx-4 -my-2 divide-y overflow-y-auto">
-          <Row title="Save history" description="Keeps each dictation's text and recording on this computer.">
-            <Switch aria-label="Save history" checked={draft.capture_content} onCheckedChange={(on) => editSettings((current) => ({ ...current, capture_content: on }))} />
+          <Row title="Save my dictations" description="Keeps the text and the sound on this PC.">
+            <Switch aria-label="Save my dictations" checked={draft.capture_content} onCheckedChange={(on) => editSettings((current) => ({ ...current, capture_content: on }))} />
           </Row>
           <Row
-            title="Capture my edits"
-            description="After you dictate into a window, keeps the keys you type there until you send, to learn what you corrected. Saved with that window's title, beside your history. Needs Save history, and starts the next time Skryb starts."
+            title="Record my corrections"
+            description="Records what you type in a window after you dictate there, until you send it, to show what Skryb got wrong. It's saved on this PC with the window's title. Starts the next time Skryb does."
           >
             <Switch
-              aria-label="Capture my edits"
+              aria-label="Record my corrections"
               disabled={!draft.capture_content}
               checked={draft.capture_content && draft.capture_edits}
               onCheckedChange={(on) => editSettings((current) => ({ ...current, capture_edits: on }))}
             />
           </Row>
-          <Row title="Show English" description="Arabic dictations word by word, with the English under each word.">
-            <Switch aria-label="Show English" checked={draft.show_english} onCheckedChange={(on) => editSettings((current) => ({ ...current, show_english: on }))} />
+          <Row title="Show English under Arabic" description="Word by word.">
+            <Switch aria-label="Show English under Arabic" checked={draft.show_english} onCheckedChange={(on) => editSettings((current) => ({ ...current, show_english: on }))} />
           </Row>
           <Row title="Keep for">
             <Select
@@ -210,7 +210,7 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
             />
           </Row>
           {app?.diagnostics_directory ? (
-            <Row title="Saved in" description={<span className="selectable break-all" title="Use a local folder that isn't synced or shared.">{app.diagnostics_directory}</span>}>
+            <Row title="Saved in" description={<span className="selectable break-all" title="Pick a folder that isn't synced or shared.">{app.diagnostics_directory}</span>}>
               <Button variant="outline" data-track="change-folder" onClick={() => void changeFolder(app.diagnostics_directory)}>
                 Change
               </Button>
@@ -219,7 +219,7 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
               </Button>
             </Row>
           ) : null}
-          <Row title="Delete all history" description="Every dictation's text and recording." error={note.error ? note.text : undefined}>
+          <Row title="Delete all history" error={note.error ? note.text : undefined}>
             <Button variant="destructive" data-track="delete-all" onClick={() => void deleteAll()}>
               <Trash2 />
               Delete all
@@ -228,7 +228,7 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
         </div>
         <DialogFooter className="items-center">
           <DialogDescription className="mr-auto text-[12.5px]">
-            {note.error ? "" : note.text || (isDirty(settings) ? "Click Save to apply your changes." : "History settings are saved.")}
+            {note.error ? "" : note.text || (isDirty(settings) ? "You have unsaved changes." : "")}
           </DialogDescription>
           <Button
             data-track="settings-done"
@@ -244,7 +244,7 @@ function HistorySettings({ open, onClose }: { open: boolean; onClose: () => void
               }
             }}
           >
-            {saving ? "Saving..." : isDirty(settings) ? "Save" : "Done"}
+            {saving ? "Saving…" : isDirty(settings) ? "Save" : "Done"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -334,13 +334,13 @@ export function HistoryPage() {
   const statusNote =
     note.text ||
     (retry?.state === "done"
-      ? "New transcription, not saved."
+      ? "This is a new try. It isn't saved."
       : retry?.state === "failed"
-        ? `Transcription failed: ${retry.error}`
+        ? `That didn't work. ${retry.error}`
         : selected?.error
-          ? `Failed: ${selected.error}`
+          ? `This one failed. ${selected.error}`
           : selected && !selected.has_audio && (selected.status === "Cancelled" || !selected.text)
-            ? "No recording was saved."
+            ? "The sound wasn't saved."
             : "");
   const noteIsError = note.text ? note.error : retry?.state === "failed" || Boolean(selected?.error && !retry);
 
@@ -378,7 +378,7 @@ export function HistoryPage() {
       }),
     remove: () =>
       act(async () => {
-        if (!(await confirm("Delete dictation", "Delete this dictation's text and recording from history?", "Delete"))) return "";
+        if (!(await confirm("Delete this dictation?", "The text and the sound both go. You can't undo it.", "Delete"))) return "";
         await api.del(`/api/history/${encodeURIComponent(selected.id)}`);
         const next = entries[entries.indexOf(selected) + 1] ?? entries[entries.indexOf(selected) - 1];
         select(next?.id ?? null);
@@ -412,12 +412,12 @@ export function HistoryPage() {
   const emptyText = history.isPending
     ? "Loading…"
     : history.isError
-      ? "History could not be loaded."
+      ? "Couldn't load your history."
       : search
-        ? "No dictations match your search."
+        ? "Nothing found."
         : settings && !settings.saved.capture_content
-          ? "History is off. Turn on Save history in History settings."
-          : "No dictations yet. Press your shortcut and speak.";
+          ? "Skryb isn't saving your dictations. You can turn that on in History settings."
+          : "No dictations yet. Press your shortcut and say something.";
 
   const isPlaying = playing === selected?.id;
   const retrying = retry?.state === "running";
@@ -570,7 +570,7 @@ export function HistoryPage() {
               </div>
             </>
           ) : (
-            <p className="m-auto px-6 text-center text-[12.5px] text-muted-foreground">Pick a dictation to read it.</p>
+            <p className="m-auto px-6 text-center text-[12.5px] text-muted-foreground">Pick a dictation to read it here.</p>
           )}
         </Card>
       </div>

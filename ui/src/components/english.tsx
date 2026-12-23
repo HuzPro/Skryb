@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api, errorText } from "../lib/api";
 import { useServerEvent } from "../lib/sse";
 import type { DownloadState, EnglishLine, TranslationStatus } from "../lib/types";
-import { cn } from "../lib/utils";
+import { cn, partName } from "../lib/utils";
 import { formatGigabytes } from "./models";
 import { InlineError, ProgressBar } from "./parts";
 import { Button } from "./ui/button";
@@ -50,14 +50,14 @@ export function useTranslationStatus(): TranslationStatus | undefined {
 
 export function englishStatusLine(status: TranslationStatus, on: boolean): string {
   const download = status.download;
-  if (status.error) return `${status.label} couldn't start: ${status.error}`;
-  if (download?.state === "failed") return `The download of ${status.label} failed: ${download.error}`;
+  if (status.error) return `${status.label} didn't start. ${status.error}`;
+  if (download?.state === "failed") return `${status.label} didn't download. ${download.error}`;
   if (download && IN_FLIGHT.has(download.state)) {
-    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}: ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}.`;
+    return download.state === "queued" ? `${status.label} is waiting to download.` : `Downloading ${status.label}, ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}.`;
   }
-  if (!status.installed) return on ? `${status.label} (${status.display_size}) isn't downloaded yet.` : `Turning this on downloads ${status.label}, ${status.display_size}.`;
-  if (!status.device) return `${status.label} is downloaded and loads the first time a line needs it.`;
-  const where = status.device === "CPU" ? "the processor" : `the ${status.device}${status.device_name ? ` (${status.device_name})` : ""}`;
+  if (!status.installed) return on ? `This needs ${status.label}, which is a ${status.display_size} download.` : `Turning this on downloads ${status.label}, ${status.display_size}.`;
+  if (!status.device) return `${status.label} is ready, and loads when there's Arabic to translate.`;
+  const where = status.device_name || `your ${partName(status.device)}`;
   return `${status.label} runs on ${where}.`;
 }
 
@@ -74,7 +74,7 @@ export function EnglishStatus({ on }: { on: boolean }) {
       {download && IN_FLIGHT.has(download.state) ? <ProgressBar className="mt-1.5 max-w-80" value={download.bytes_total ? download.bytes_done / download.bytes_total : 0} /> : null}
       {retry ? (
         <Button variant="link" className="text-[12.5px]" onClick={() => void api.post("/api/translation/download").then(() => setProblem(""), (error: unknown) => setProblem(errorText(error)))}>
-          Download now
+          Download
         </Button>
       ) : null}
       {problem ? <InlineError>{problem}</InlineError> : null}

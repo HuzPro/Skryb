@@ -405,7 +405,7 @@ class TestRepeatLastDictationMenu:
         backend._show_context_menu()
 
         items = [label for label in labels if label]
-        assert items[1:4] == ["Paste last dictation", "Copy last dictation", "History..."]
+        assert items[1:4] == ["Paste the last dictation again", "Copy the last dictation", "History"]
 
     def test_a_ready_update_sits_first_and_installs_when_chosen(self, monkeypatch):
         calls: list = []
@@ -423,7 +423,7 @@ class TestRepeatLastDictationMenu:
         backend._show_context_menu()
 
         items = [label for label in labels if label]
-        assert items[1:3] == ["Restart and update to 0.3.0", "Paste last dictation"]
+        assert items[1:3] == ["Restart and update to 0.3.0", "Paste the last dictation again"]
         assert calls == ["update"]
 
     def test_no_update_item_while_nothing_is_ready(self, monkeypatch):
@@ -771,12 +771,12 @@ class TestMeetingRecording:
     def test_the_menu_offers_to_start_a_meeting_recording_near_the_top(self, monkeypatch):
         items = self._menu(monkeypatch, self._backend([], [False]))
 
-        assert items[1:3] == ["Start meeting recording", "Meetings..."]
+        assert items[1:3] == ["Start meeting", "Meetings"]
 
     def test_while_a_meeting_records_the_menu_offers_to_stop_it(self, monkeypatch):
         items = self._menu(monkeypatch, self._backend([], [True]))
 
-        assert items[1] == "Stop meeting recording"
+        assert items[1] == "Stop recording the meeting"
 
     def test_choosing_the_item_starts_or_stops_and_meetings_opens_the_window(self, monkeypatch):
         calls: list = []

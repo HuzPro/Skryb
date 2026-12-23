@@ -466,22 +466,13 @@ jobs:
           body: |
             Skryb v${{ needs.gate.outputs.version }} for Windows x64.
 
-            Run the installer. It detects your GPU and lets you choose a
-            runtime (NVIDIA CUDA / AMD ROCm / CPU); the matching PyTorch
-            build is downloaded during installation, so this download stays
-            small. After install, run `skryb` from any terminal or
-            launch it from the Start Menu. Speech-to-text models download on
-            first run.
+            **New here?** Run `Skryb-Setup-${{ needs.gate.outputs.version }}.exe`. It looks at your
+            graphics card and downloads what Skryb needs for it, about 2 GB for an
+            AMD or NVIDIA card or 330 MB for the processor. Then open Skryb from the
+            Start menu, and it helps you pick a model.
 
-            Skryb installs for your Windows account only, so setup never asks
-            for admin rights. Once installed, it checks GitHub for new versions
-            and offers to install each one itself, so this is the only download
-            you do by hand. Turn the checks off in Settings > Updates.
+            Windows may say it "protected your PC", because the installer isn't
+            signed yet. Click **More info**, then **Run anyway**.
 
-            The installer is not code-signed yet, so Windows SmartScreen may
-            say it "protected your PC". Click **More info**, then **Run
-            anyway**.
-
-            Third-party license notices are written to the install folder
-            (`THIRD-PARTY-NOTICES.txt`) and `NOTICE.txt` covers the bundled
-            Python runtime.
+            **Already have Skryb?** It finds this version by itself. Click
+            **Restart and update** in Settings.

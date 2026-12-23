@@ -602,7 +602,7 @@ class TestLicenceGateAtStartupLoad:
         )
 
         assert len(received) == 1
-        assert "example-nc" in received[0].error
+        assert "You need to accept the licence for gated-example" in received[0].error
         assert state_machine.state == AppState.IDLE
         use_case.set_engine.assert_not_called()
 

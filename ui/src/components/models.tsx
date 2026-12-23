@@ -22,7 +22,7 @@ export function formatGigabytes(bytes: number): string {
 
 function downloadLine(done: number, total: number): string {
   const share = total ? done / total : 0;
-  return `${Math.round(share * 100)}% · ${formatGigabytes(done)} of ${formatGigabytes(total)}`;
+  return `${Math.round(share * 100)}% (${formatGigabytes(done)} of ${formatGigabytes(total)})`;
 }
 
 /** One speech model: select it when installed, or download, pause, resume, cancel or delete it. */
@@ -44,7 +44,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
       if (verb === "download") {
         await withLicense(() => api.post(`${path}/download`));
       } else if (verb === "delete") {
-        const sure = await confirm(`Delete ${model.name}?`, `This frees ${model.display_size}. You can download it again later.`, "Delete");
+        const sure = await confirm(`Delete ${model.name}?`, `This frees ${model.display_size}. You can download it again any time.`, "Delete");
         if (!sure) return;
         await api.post(`${path}/delete`);
         await client.invalidateQueries({ queryKey: ["models"] });
@@ -86,7 +86,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
             ) : null}
           </div>
           <div className="mt-0.5 text-[12.5px] text-muted-foreground">{model.description}</div>
-          {model.needs ? <div className="mt-0.5 text-[12px] text-muted-foreground">Needs: {model.needs}</div> : null}
+          {model.needs ? <div className="mt-0.5 text-[12px] text-muted-foreground">Needs {model.needs}.</div> : null}
           {blocked ? (
             <div className="mt-1.5 flex items-start gap-1.5 text-[12px]">
               <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0 text-warning" />
@@ -116,7 +116,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
             </Button>
           ) : (
             <Button size="sm" disabled={Boolean(blocked)} onClick={act("download")}>
-              {download?.state === "failed" ? "Retry download" : "Download"}
+              {download?.state === "failed" ? "Try again" : "Download"}
             </Button>
           )}
         </div>
@@ -125,15 +125,15 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
         <div className="mt-3">
           <ProgressBar value={download.bytes_total ? download.bytes_done / download.bytes_total : 0} />
           <div className="mt-1.5 text-[12px] text-muted-foreground">
-            {download.state === "paused" ? "Paused · " : "Downloading "}
+            {download.state === "paused" ? "Paused at " : "Downloading, "}
             {downloadLine(download.bytes_done, download.bytes_total)}
           </div>
         </div>
       ) : null}
       {queued ? (
-        <div className="mt-3 text-[12px] text-muted-foreground">Queued: starts when another download finishes.</div>
+        <div className="mt-3 text-[12px] text-muted-foreground">Waiting for the other download to finish.</div>
       ) : null}
-      {download?.state === "failed" ? <InlineError>Download failed: {download.error || "no reason was given"}</InlineError> : null}
+      {download?.state === "failed" ? <InlineError>The download stopped. {download.error}</InlineError> : null}
       {error ? <InlineError>{error}</InlineError> : null}
     </div>
   );

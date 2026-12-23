@@ -10,17 +10,6 @@ class PasteMethod(Enum):
     # Keystrokes instead of a paste, for apps that block pasting.
     TYPE = "type"
 
-    @property
-    def display_label(self) -> str:
-        return _LABELS[self]
-
-
-_LABELS = {
-    PasteMethod.CTRL_V: "Ctrl+V",
-    PasteMethod.CTRL_SHIFT_V: "Ctrl+Shift+V",
-    PasteMethod.SHIFT_INSERT: "Shift+Insert",
-    PasteMethod.TYPE: "Type the text",
-}
 
 _BY_VALUE = {method.value: method for method in PasteMethod}
 

@@ -47,9 +47,9 @@ class RecoveryNotices:
     def _on_transcription_failed(self, event: DomainEvent) -> None:
         if not isinstance(event, TranscriptionFailedEvent):
             return
-        retry: list[NoticeAction] = [("Retry", self._retry)] if event.recoverable else []
+        retry: list[NoticeAction] = [("Try again", self._retry)] if event.recoverable else []
         self._show(
-            "Transcription failed.", [*retry, ("Open history", self._open_history)],
+            "Skryb couldn't turn that into text.", [*retry, ("Open history", self._open_history)],
             warning=True,
         )
 

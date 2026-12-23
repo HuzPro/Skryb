@@ -23,7 +23,7 @@ class TestCacheAwareStreamingEngine:
             engine.load_model()
 
     def test_should_raise_when_starting_session_before_load(self):
-        with pytest.raises(TranscriptionError, match="not loaded"):
+        with pytest.raises(TranscriptionError, match="isn't loaded"):
             _engine().start_session()
 
     def test_should_load_via_model_factory(self):

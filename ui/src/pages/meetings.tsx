@@ -21,7 +21,7 @@ import { chooseFolder, chooseMediaFile, onFileDrag } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { FileLanguage, LiveMeeting, MeetingLanguage, MeetingModel, MeetingOverview, MeetingSettings, MeetingSummary, MeetingTranscript } from "../lib/types";
-import { cn, formatSaved, versusUsual } from "../lib/utils";
+import { cn, formatSaved } from "../lib/utils";
 import { dayLabel, formatDuration, useDebounced } from "./history";
 import { MeetingPlayer } from "./meeting-player";
 import { applyView, SavedTranscript, Turns, useEnglish, type TranscriptView } from "./meeting-transcript";
@@ -31,13 +31,13 @@ export { Detail, useMeetingEvents };
 const NEAR_BOTTOM_PX = 120;
 const LANGUAGES: { value: MeetingLanguage; label: string }[] = [
   { value: "en", label: "English" },
-  { value: "ur", label: "Urdu, written in Roman Urdu" },
-  { value: "auto", label: "English and Urdu, each sentence as spoken" },
+  { value: "ur", label: "Urdu, in Roman letters" },
+  { value: "auto", label: "English and Urdu, mixed" },
   { value: "ar", label: "Arabic" },
 ];
 const FILE_LANGUAGES: { value: FileLanguage; label: string }[] = [
   { value: "en", label: "English" },
-  { value: "ur", label: "Urdu, written in Roman Urdu" },
+  { value: "ur", label: "Urdu, in Roman letters" },
   { value: "ar", label: "Arabic" },
 ];
 
@@ -101,7 +101,7 @@ export function MeetingHistoryPage() {
   const remove = async (id: string) => {
     const sure = await confirm(
       "Delete this meeting?",
-      `“${meetingName(id)}” goes to the Recycle Bin with its recording.`,
+      `“${meetingName(id)}” and its recording go to the Recycle Bin.`,
       "Delete",
     );
     if (!sure) return;
@@ -130,14 +130,14 @@ export function MeetingHistoryPage() {
 
   // A failed load says so: "Loading…" for ever reads as a window that has hung.
   const failed = useQuery(queries.meetings).isError;
-  const empty = !overview ? (failed ? "Meetings could not be loaded. Quit Skryb from the tray and start it again." : "Loading…") : search ? found.nothing : "Meetings you record or transcribe land here.";
+  const empty = !overview ? (failed ? "Couldn't load your meetings. Quit Skryb from the tray and open it again." : "Loading…") : search ? found.nothing : "No meetings yet. Start one on Home, or drop a recording there.";
 
   return (
     <div className={cn(PAGE_EDGE, "flex h-full flex-col gap-3 pb-3")}>
       <PageTitle title="History">
         <div className="relative w-72">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search meetings" placeholder="Search names and what was said" className="pl-8" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <Input aria-label="Search meetings" placeholder="Search your meetings" className="pl-8" value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
       </PageTitle>
       <div className="relative min-h-0 flex-1">
@@ -163,7 +163,7 @@ export function MeetingHistoryPage() {
                   <div className="px-4 py-2.5">
                     <p className="truncate text-[13.5px] font-medium">{meetingName(meeting.id)}</p>
                     <p className="mt-0.5 truncate text-[12px] text-muted-foreground tabular-nums">
-                      {dayLabel(meeting.started, today)}, {meeting.started.slice(11, 16)} · {meeting.speakers} {meeting.speakers === 1 ? "voice" : "voices"}
+                      {dayLabel(meeting.started, today)}, {meeting.started.slice(11, 16)} · {meeting.speakers} {meeting.speakers === 1 ? "speaker" : "speakers"}
                     </p>
                   </div>
                 </Link>
@@ -544,7 +544,7 @@ function SpeakersCard({
       ) : (
         <p className="text-[12.5px] text-muted-foreground">Speakers appear as they talk.</p>
       )}
-      <p className="mt-3 text-[12px] text-muted-foreground">Click a name to rename that speaker everywhere, saved files included.</p>
+      <p className="mt-3 text-[12px] text-muted-foreground">Click a name to change it everywhere in this meeting.</p>
       {problem ? <InlineError>{problem}</InlineError> : null}
     </Card>
     {/* Outside the card: Glass blurs what is behind a card, which would pin the menu to the card. */}
@@ -632,11 +632,11 @@ const NO_ENTRIES: MeetingTranscript["entries"] = [];
 function modelLine(model: MeetingModel): string {
   const download = model.download;
   if (model.installed) return "Installed";
-  if (!download) return `${model.display_size} to download`;
-  if (download.state === "queued") return "Queued";
-  if (download.state === "failed") return `Download failed: ${download.error || "no reason was given"}`;
+  if (!download) return "Not downloaded yet";
+  if (download.state === "queued") return "Waiting for the other download to finish";
+  if (download.state === "failed") return `The download stopped. ${download.error}`;
   const share = download.bytes_total ? download.bytes_done / download.bytes_total : 0;
-  return `${download.state === "paused" ? "Paused" : "Downloading"} ${Math.round(share * 100)}% · ${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)}`;
+  return `${download.state === "paused" ? "Paused at" : "Downloading,"} ${Math.round(share * 100)}% (${formatGigabytes(download.bytes_done)} of ${formatGigabytes(download.bytes_total)})`;
 }
 
 export function MeetingModels({ overview, compact = false }: { overview: MeetingOverview; compact?: boolean }) {
@@ -657,13 +657,13 @@ export function MeetingModels({ overview, compact = false }: { overview: Meeting
         <div>
           <h2 className="text-[13.5px] font-medium">{overview.models_ready ? "Meeting models" : "Meetings need these models"}</h2>
           <p className="mt-0.5 max-w-[560px] text-[12.5px] text-muted-foreground">
-            One tells the voices apart, the others write down what they say. All run on this PC; nothing leaves it.
+            One tells people apart and the others write down what they say. They all run on this PC.
           </p>
         </div>
         {allInstalled ? null : (
           <Button size="sm" disabled={downloading} onClick={() => void download()}>
             <Download />
-            {downloading ? "Downloading" : "Download meeting models"}
+            {downloading ? "Downloading…" : "Download"}
           </Button>
         )}
       </div>
@@ -723,9 +723,9 @@ function FileDropCard({ ready, meetingLanguage, className }: { ready: boolean; m
       <div className="flex items-start gap-3.5">
         <FileAudio className={cn("mt-0.5 size-5 shrink-0 text-muted-foreground", over && "text-primary")} aria-hidden />
         <div className="min-w-0 flex-1">
-          <p className="text-[14px] font-medium text-foreground">{over ? "Drop it to transcribe it" : "Transcribe a recording"}</p>
+          <p className="text-[14px] font-medium text-foreground">{over ? "Drop it here" : "Transcribe a recording"}</p>
           <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-            Drop a video or audio file on this window, or choose one.
+            Drop a video or sound file anywhere on this window, or choose one.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Select value={language} options={FILE_LANGUAGES} onChange={(value) => setLanguage(value as FileLanguage)} label="Language of the file" className="w-[220px]" />
@@ -796,9 +796,9 @@ export function MeetingHomePage() {
 
   const idle = (
     <div className="max-w-[460px] text-center">
-      <p className="text-[15px] font-medium text-foreground">Ready when your meeting is</p>
+      <p className="text-[15px] font-medium text-foreground">No meeting running</p>
       <p className="mt-1.5">
-        Start here, from the tray or with your shortcut. Skryb records what your PC plays{meetings?.record_microphone === false ? "" : " and your microphone"} and writes it down live, in {language}.
+        Start one here, from the tray or with your shortcut. Skryb records what your PC plays{meetings?.record_microphone === false ? "" : " and your microphone"}, and writes it down as people talk.
       </p>
       <FileDropCard ready={overview?.models_ready !== false} meetingLanguage={meetings?.language} className="mt-6 text-left" />
     </div>
@@ -817,13 +817,13 @@ export function MeetingHomePage() {
           {!live && overview?.meetings.length ? <MeetingNumbers meetings={overview.meetings} recordsMicrophone={meetings?.record_microphone !== false} /> : null}
           {live && !running ? <FileDropCard ready={overview?.models_ready !== false} meetingLanguage={meetings?.language} /> : null}
           {live?.status === "Saved" ? (
-            <SavedTranscript transcript={live} meetingId={live.id} onNameClick={(key) => setFocusKey({ key, at: Date.now() })} empty="Nothing was said in this meeting." startAtEnd />
+            <SavedTranscript transcript={live} meetingId={live.id} onNameClick={(key) => setFocusKey({ key, at: Date.now() })} empty="Skryb didn't hear anyone talk in this meeting." startAtEnd />
           ) : (
             <TranscriptPane
               transcript={transcript}
               meetingId={live?.id}
               onNameClick={(key) => setFocusKey({ key, at: Date.now() })}
-              empty={live ? (running ? (file ? "Lines appear here as the file is transcribed." : "Listening. Lines appear a second or two after someone stops talking.") : "Nothing was said in this meeting.") : idle}
+              empty={live ? (running ? (file ? "The text appears here as Skryb works through the file." : "Listening. What people say appears here a second or two after they stop talking.") : "Skryb didn't hear anyone talk in this meeting.") : idle}
             />
           )}
         </div>
@@ -842,7 +842,7 @@ export function MeetingHomePage() {
           {live ? <SpeakersCard transcript={transcript} meetingId={live.id} focusKey={focusKey} editable={live.status === "Saved"} /> : null}
           {/* Narrow windows leave the transcript the room: the header already says what is recording. */}
           <Card className={cn("px-4 py-4", live && "max-[1199px]:hidden")}>
-            <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Session</h2>
+            <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Details</h2>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
               {live ? <Detail term="Started">{when(live.started)}</Detail> : null}
               {live ? <Detail term="Length">{formatDuration(running && !file ? elapsed : Math.max(0, ...live.entries.map((entry) => entry.end)))}</Detail> : null}
@@ -850,8 +850,8 @@ export function MeetingHomePage() {
                 <Detail term="File">{live?.source}</Detail>
               ) : (
                 <>
-                  <Detail term="Listening to">{running ? live?.device || "Finding the speakers" : "What your PC plays"}</Detail>
-                  <Detail term="Microphone">{meetings?.record_microphone === false ? "Not recorded" : "Recorded as Me"}</Detail>
+                  <Detail term="Listening to">{running ? live?.device || "Connecting…" : "What your PC plays"}</Detail>
+                  <Detail term="Microphone">{meetings?.record_microphone === false ? "Not recorded" : "Recorded, labelled Me"}</Detail>
                   <Detail term="Language">{language}</Detail>
                 </>
               )}
@@ -862,7 +862,7 @@ export function MeetingHomePage() {
             <div className="mt-2 flex flex-wrap gap-x-4">
               <OpenFolderButton path={live ? `/api/meetings/${encodeURIComponent(live.id)}/open` : "/api/meetings/folder/open"} />
               <Link to="/dictionary" draggable={false} className="text-[12.5px] font-medium text-primary hover:underline">
-                Edit names and terms
+                Names and spellings
               </Link>
             </div>
           </Card>
@@ -872,27 +872,26 @@ export function MeetingHomePage() {
   );
 }
 
-/** Home's numbers between meetings: this week against a usual week, every meeting saved, a typical one, and 12 weeks of meeting time. */
+/** Home's numbers between meetings: this week, every meeting saved, a typical one, and 12 weeks of meeting time. */
 function MeetingNumbers({ meetings, recordsMicrophone }: { meetings: MeetingSummary[]; recordsMicrophone: boolean }) {
   const stats = useMemo(() => meetingStats(meetings), [meetings]);
   const plural = (value: number, one: string, many: string) => `${value.toLocaleString()} ${value === 1 ? one : many}`;
-  const compare = versusUsual(stats.week.seconds, stats.usualWeek);
   const bars = weekBars(stats.weeks);
-  const typicalVoices = stats.typicalSpeakers === null ? "" : `usually ${plural(Math.round(stats.typicalSpeakers), "voice", "voices")}`;
+  const typicalSpeakers = stats.typicalSpeakers === null ? undefined : `Usually ${plural(Math.round(stats.typicalSpeakers), "speaker", "speakers")}`;
   return (
     <div className="flex flex-col gap-3">
       <div className={cn("grid grid-cols-2 gap-3", stats.talk && recordsMicrophone ? "min-[1500px]:grid-cols-4" : "min-[1500px]:grid-cols-3")}>
-        <Stat label="This week so far" value={formatSaved(stats.week.seconds)} detail={[plural(stats.week.count, "meeting", "meetings"), compare ?? ""].filter(Boolean).join(" · ")} />
-        <Stat label="Typical meeting" value={stats.typicalSeconds === null ? "–" : formatSaved(stats.typicalSeconds)} detail={typicalVoices || undefined} />
+        <Stat label="This week" value={formatSaved(stats.week.seconds)} detail={plural(stats.week.count, "meeting", "meetings")} />
+        <Stat label="Typical meeting" value={stats.typicalSeconds === null ? "–" : formatSaved(stats.typicalSeconds)} detail={typicalSpeakers} />
         {stats.talk && recordsMicrophone ? (
           <Stat
-            label="Your share of talk"
+            label="How much you talk"
             value={`${Math.round(stats.talk.share * 100)}%`}
-            detail={`An even split is ${Math.round(stats.talk.even * 100)}% · ${plural(stats.talk.meetings, "meeting", "meetings")}, last 30 days`}
-            title="Voices in the room your microphone picks up count as you."
+            detail={`An even share would be ${Math.round(stats.talk.even * 100)}%`}
+            title={`From ${plural(stats.talk.meetings, "meeting", "meetings")} in the last 30 days. Anyone your microphone picks up counts as you.`}
           />
         ) : null}
-        <Stat label="All saved" value={plural(stats.count, "meeting", "meetings")} detail={`${formatSaved(stats.seconds)} recorded`} />
+        <Stat label="All meetings" value={plural(stats.count, "meeting", "meetings")} detail={`${formatSaved(stats.seconds)} recorded`} />
       </div>
       <Bars
         title="Meeting time a week, last 12 weeks"
@@ -905,13 +904,13 @@ function MeetingNumbers({ meetings, recordsMicrophone }: { meetings: MeetingSumm
   );
 }
 
-/** Bars for the last weeks, labelled by their Monday, this one "This week so far". */
+/** Bars for the last weeks, labelled by their Monday. */
 function weekBars(weeks: number[], now: Date = new Date()): Bar[] {
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
   return weeks.map((value, index) => {
     const back = weeks.length - 1 - index;
     const start = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - 7 * back);
-    return { value, label: back ? `Week of ${start.toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : "This week so far" };
+    return { value, label: back ? `Week of ${start.toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : "This week" };
   });
 }
 
@@ -953,14 +952,14 @@ export function SavedMeetingPage() {
     <MeetingLayout
       header={header}
       played={{ id, entries: transcript.entries }}
-      transcript={<SavedTranscript transcript={transcript} meetingId={id} onNameClick={(key) => setFocusKey({ key, at: Date.now() })} empty="Nothing was said in this meeting." />}
+      transcript={<SavedTranscript transcript={transcript} meetingId={id} onNameClick={(key) => setFocusKey({ key, at: Date.now() })} empty="Skryb didn't hear anyone talk in this meeting." />}
       aside={
         <>
           <SavedCoachCard key={`coach-${id}`} meetingId={id} />
           <NotesCard key={`notes-${id}`} meetingId={id} recordingSince={null} withSummary />
           <SpeakersCard transcript={transcript} meetingId={id} focusKey={focusKey} editable />
           <Card className="px-4 py-4 max-[1199px]:hidden">
-            <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Meeting</h2>
+            <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Details</h2>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
               <Detail term="Started">{when(transcript.started)}</Detail>
               <Detail term="Length">{formatDuration(seconds)}</Detail>
@@ -996,9 +995,9 @@ export function MeetingMicrophonePage() {
     <PageBody>
       <PageTitle title="Microphone & sounds" />
       {draft ? (
-        <Section title="Meetings" note="Records what your PC plays, and your voice from the default microphone.">
+        <Section title="Recording" note="Skryb always records what your PC plays.">
           <Rows>
-            <Row title="Record my microphone too" description="Your voice is labelled Me. Off records only what your PC plays.">
+            <Row title="Record my microphone too" description="Skryb uses the same microphone as Windows, and labels what you say as Me.">
               <Switch aria-label="Record my microphone too" checked={draft.record_microphone} onCheckedChange={(on) => edit({ record_microphone: on })} />
             </Row>
           </Rows>
@@ -1012,16 +1011,16 @@ export function MeetingOutputPage() {
   const { draft, edit } = useMeetingDraft();
   const [note, setNote] = useState("");
   const changeFolder = async (current: string) => {
-    const path = await chooseFolder("Choose where meetings are saved", current);
+    const path = await chooseFolder("Choose where to save your meetings", current);
     if (path) edit({ folder: path });
   };
   return (
     <PageBody>
-      <PageTitle title="Output" />
+      <PageTitle title="Meetings folder" />
       {draft ? (
-        <Section title="Meetings folder">
+        <Section title="Where meetings are saved">
           <Rows>
-            <Row title="Saved to" description="Each meeting gets a folder here with its audio and transcript." stacked error={note}>
+            <Row title="Folder" description="Each meeting gets its own folder in here, with the recording and the text." stacked error={note}>
               <Input aria-label="Meetings folder" value={draft.folder} onChange={(event) => edit({ folder: event.target.value })} className="flex-1" />
               <Button variant="outline" onClick={() => void changeFolder(draft.folder)}>
                 Change…
@@ -1047,17 +1046,17 @@ export function MeetingModelPage() {
       {draft ? (
         <Section title="Speech">
           <Rows>
-            <Row title="Language" description="Urdu is written in Roman Urdu.">
+            <Row title="Language">
               <Select label="Meeting language" className="w-72" value={draft.language} options={LANGUAGES} onChange={(language) => edit({ language: language as MeetingLanguage })} />
             </Row>
           </Rows>
         </Section>
       ) : null}
       {settings ? (
-        <Section title="English" note="Arabic lines, in meetings and in History, word by word with the English under each word, and the whole line in English below.">
+        <Section title="Arabic" note="Puts the English under each Arabic word and line, in meetings and in History.">
           <Rows>
-            <Row title="Show English" description={<EnglishStatus on={settings.saved.show_english} />}>
-              <Switch aria-label="Show English" checked={settings.draft.show_english} onCheckedChange={(on) => editSettings((current) => ({ ...current, show_english: on }))} />
+            <Row title="Show English under Arabic" description={<EnglishStatus on={settings.saved.show_english} />}>
+              <Switch aria-label="Show English under Arabic" checked={settings.draft.show_english} onCheckedChange={(on) => editSettings((current) => ({ ...current, show_english: on }))} />
             </Row>
           </Rows>
         </Section>

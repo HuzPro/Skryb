@@ -28,7 +28,7 @@ const MOST_OF_A_STEP = 0.9;
 const LABELS: Record<RunningStep, string> = {
   closing: "Closing Skryb",
   copying: "Copying files",
-  runtime: "Checking the transcription runtime",
+  runtime: "Getting the speech engine ready",
   app: "Installing Skryb",
   notices: "Finishing up",
   starting: "Opening the new version",

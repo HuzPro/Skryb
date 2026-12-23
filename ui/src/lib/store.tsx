@@ -128,19 +128,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const waitForEngine = useCallback((model: string) => {
-    setSaveNote(`Loading ${model}...`);
+    setSaveNote(`Loading ${model}…`);
     const stop = onServerEvent((name, data) => {
       if (name !== "engine") return;
       const event = data as { error?: string | null; model?: string };
       const state = engineState(data as object);
       if (state === "loading") {
-        setSaveNote(`Loading ${event.model ?? model}...`);
+        setSaveNote(`Loading ${event.model ?? model}…`);
         return;
       }
       stop();
       setSavePhase("idle");
       setSaveNote("");
-      if (state === "failed") setSaveError(`Could not load ${event.model ?? model}: ${event.error ?? "no reason was given"}`);
+      if (state === "failed") setSaveError(`${event.model ?? model} didn't load. ${event.error ?? ""}`.trim());
     });
   }, []);
 
@@ -201,7 +201,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } catch (error) {
           const refused = error instanceof ApiError && error.status === 400;
           if (refused) changeDictionary({ type: "discard" });
-          const text = refused ? `Not saved. ${error.detail || error.message}` : `Not saved. ${errorText(error)}`;
+          const text = refused ? `That didn't save. ${error.detail || error.message}` : `That didn't save. ${errorText(error)}`;
           setDictionarySave({ state: "failed", error: text, retry: !refused });
           return text;
         }

@@ -17,7 +17,7 @@ export interface UsageEvent {
 
 /** What keeping usage data means, said the same way wherever it is offered. */
 export const USAGE_DATA_PROMISE =
-  "Which pages, buttons and settings you use, so Skryb can put what you use most within reach. Never what you say, your words, names or folders.";
+  "Counts which pages, buttons and settings you use. It stays on this PC unless you export the file and send it in. What you say, names and folders are never in it.";
 
 /** A batch goes to the core this long after its first event, or as soon as it holds FLUSH_AT. */
 const FLUSH_MS = 5000;

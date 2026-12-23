@@ -94,14 +94,14 @@ def test_the_child_gets_the_model_device_and_loopback_port_but_its_key_only_in_i
 
 def test_a_child_that_exits_while_loading_is_reported_with_the_end_of_its_log(tmp_path: Path) -> None:
     llama, _bound = server(tmp_path, Starts(Child(41, exits_with=1)), healthy=False)
-    with pytest.raises(ServerError, match="stopped while loading. model loading"):
+    with pytest.raises(ServerError, match="stopped while it was loading. model loading"):
         llama.endpoint()
 
 
 def test_a_child_that_never_becomes_healthy_is_stopped_and_reported(tmp_path: Path) -> None:
     child = Child(41)
     llama, _bound = server(tmp_path, Starts(child), healthy=False, timeout=0.05)
-    with pytest.raises(ServerError, match="did not load within"):
+    with pytest.raises(ServerError, match="seconds to load"):
         llama.endpoint()
     assert child.killed
 
@@ -148,9 +148,9 @@ def test_a_grammar_locked_answer_filed_as_reasoning_is_still_the_answer_but_free
 
 def test_a_chat_with_the_wrong_key_or_no_server_is_refused() -> None:
     with FakeLlamaServer() as fake:
-        with pytest.raises(ServerError, match="did not answer"):
+        with pytest.raises(ServerError, match="didn't answer"):
             chat(Endpoint(fake.endpoint.base_url, "wrong"), "hi", 8, None)
-    with pytest.raises(ServerError, match="did not answer"):
+    with pytest.raises(ServerError, match="didn't answer"):
         chat(fake.endpoint, "hi", 8, None, timeout=1.0)
 
 

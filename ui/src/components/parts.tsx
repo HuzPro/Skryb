@@ -554,7 +554,7 @@ export function Bars({
       </div>
       <div
         role="group"
-        aria-label={`${title}. Use left and right arrow keys to inspect bars.`}
+        aria-label={`${title}. The left and right arrow keys read out each bar.`}
         tabIndex={0}
         onKeyDown={onKeys}
         onFocus={() => setFocused((prev) => prev ?? bars.length - 1)}
@@ -590,7 +590,7 @@ export function Bars({
         {usualAt !== null ? (
           <div className="pointer-events-none absolute inset-x-0 border-t border-dashed border-foreground/40" style={{ bottom: `${usualAt}%` }}>
             <span className={cn("absolute right-0 rounded bg-popover px-1 text-[11px] text-muted-foreground tabular-nums", usualAt > 80 ? "top-[2px]" : "-top-[17px]")}>
-              usual {format(usual ?? 0)}
+              usually {format(usual ?? 0)}
             </span>
           </div>
         ) : null}
@@ -610,7 +610,7 @@ export function Bars({
           ))}
           {usual ? (
             <tr>
-              <th scope="row">Usual</th>
+              <th scope="row">Usually</th>
               <td>{format(usual)}</td>
             </tr>
           ) : null}
@@ -641,10 +641,10 @@ export function ActivityHeatmap({ matrix, className }: { matrix: number[][]; cla
     return "bg-primary/25";
   };
   const readout = hovered
-    ? `${WEEKDAYS[hovered.day]} ${formatHour(hovered.hour)} · ${matrix[hovered.day]?.[hovered.hour] ?? 0} ${(matrix[hovered.day]?.[hovered.hour] ?? 0) === 1 ? "dictation" : "dictations"}`
+    ? `${WEEKDAYS[hovered.day]} ${formatHour(hovered.hour)}, ${matrix[hovered.day]?.[hovered.hour] ?? 0} ${(matrix[hovered.day]?.[hovered.hour] ?? 0) === 1 ? "dictation" : "dictations"}`
     : peak > 0
-      ? `Peak ${peak.toLocaleString()} in one hour`
-      : "No activity yet";
+      ? `At most ${peak.toLocaleString()} in an hour`
+      : "No dictations yet";
   return (
     <Card className={cn("flex flex-col px-4 py-4", className)}>
       <div className="flex items-baseline justify-between gap-3">
@@ -700,12 +700,12 @@ export function parseIsoDate(iso?: string): Date {
   return new Date();
 }
 
-/** Bars for the last `values.length` days, today last and labelled "Today so far". */
+/** Bars for the last `values.length` days, today last. */
 export function dayBars(values: number[], now: Date = new Date()): Bar[] {
   return values.map((value, index) => {
     const back = values.length - 1 - index;
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
-    return { value, label: back ? day.toLocaleDateString(undefined, DAY_LABEL) : "Today so far" };
+    return { value, label: back ? day.toLocaleDateString(undefined, DAY_LABEL) : "Today" };
   });
 }
 

@@ -251,7 +251,7 @@ class TestDeleteModel:
             installed={_PARAKEET: True},
         )
 
-        with pytest.raises(ValueError, match="active"):
+        with pytest.raises(ValueError, match="Pick another model"):
             service.delete_model(_PARAKEET)
 
         assert manager.delete_calls == []

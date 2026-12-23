@@ -3,7 +3,7 @@ import { launchPath, restoredPath } from "../app";
 import type { HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
 import { finalText, formatDuration, groupByDay, preview, words } from "./history";
-import { formatSaved, rolled, versusUsual } from "../lib/utils";
+import { formatSaved, partName, rolled } from "../lib/utils";
 import { count, dictationPace, reliability, streakNote, timeSaved } from "./home";
 import { microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
@@ -156,11 +156,11 @@ describe("people and terms", () => {
 
   it("refuses a blank entry, a name twice, and a spelling that would swap one entry for another", () => {
     const term = (written: string, heard_as: string[] = []) => ({ written, note: "", heard_as, phonetic: false });
-    expect(termProblem(people, term(""), -1)).toBe("Write the name or term the way it should appear.");
+    expect(termProblem(people, term(""), -1)).toBe("Fill in the right spelling first.");
     expect(termProblem(people, term("skryb"), -1)).toBe("“skryb” is already in the list.");
-    expect(termProblem(people, term("Scribe", ["skryb"]), -1)).toContain("is an entry of its own");
-    expect(termProblem(people, term("Scryb", ["SKRIBE"]), -1)).toBe("“SKRIBE” is already heard as “Skryb”.");
-    expect(termProblem(people, term("Skribe"), -1)).toContain("is a heard-as spelling of “Skryb”");
+    expect(termProblem(people, term("Scribe", ["skryb"]), -1)).toContain("has its own line in the list");
+    expect(termProblem(people, term("Scryb", ["SKRIBE"]), -1)).toBe("“SKRIBE” already becomes “Skryb”.");
+    expect(termProblem(people, term("Skribe"), -1)).toContain("already becomes “Skryb”");
   });
 
   it("lets an entry be saved over itself, and a thousand distinct entries pass", () => {
@@ -221,7 +221,7 @@ describe("history list", () => {
 
   it("previews one line of text, or says why there is none", () => {
     expect(preview(entry("2026-09-27T10:00:00", "  line one\n\nline   two "))).toBe("line one line two");
-    expect(preview(entry("2026-09-27T10:00:00", "", { status: "Cancelled" }))).toBe("(cancelled - not transcribed)");
+    expect(preview(entry("2026-09-27T10:00:00", "", { status: "Cancelled" }))).toBe("(cancelled)");
     expect(preview(entry("2026-09-27T10:00:00", " ", { status: "Failed", error: "CUDA error 2" }))).toBe("(CUDA error 2)");
     expect(preview(entry("2026-09-27T10:00:00", "", { status: "Empty" }))).toBe("(no text)");
   });
@@ -322,20 +322,14 @@ describe("the numbers on dictation Home", () => {
     expect(timeSaved({ words: 10, seconds: 5, lost_seconds: 900 })).toBe(0);
   });
 
-  it("compares a week so far with a usual one, calling five percent either way about usual", () => {
-    const wednesday = new Date(2026, 10, 4);
-    const weekday = wednesday.toLocaleDateString(undefined, { weekday: "long" });
-    expect(versusUsual(1180, 1000, wednesday)).toBe(`18% more than usual by ${weekday}`);
-    expect(versusUsual(600, 1000, wednesday)).toBe(`40% less than usual by ${weekday}`);
-    expect(versusUsual(1040, 1000, wednesday)).toBe(`About usual by ${weekday}`);
-    expect(versusUsual(500, null, wednesday)).toBeNull();
-    expect(versusUsual(500, 0, wednesday)).toBeNull();
+  it("names the part a model runs on the way people do", () => {
+    expect(["GPU", "CPU", "NPU"].map(partName)).toEqual(["graphics card", "processor", "NPU"]);
   });
 
   it("names the longest streak without nagging, or says how one starts", () => {
-    expect(streakNote(4, 65)).toBe("Longest 65 days");
+    expect(streakNote(4, 65)).toBe("Your longest was 65 days");
     expect(streakNote(65, 65)).toBe("Your longest yet");
-    expect(streakNote(0, 0)).toBe("Starts with your next dictation");
+    expect(streakNote(0, 0)).toBe("Dictate today to start one");
   });
 
   it("gives reliability as recordings that typed, only from ten recordings on", () => {
@@ -375,13 +369,13 @@ describe("updates page", () => {
   const status = (extra: Partial<UpdateStatus>): UpdateStatus => ({ state: "idle", version: "", bytes_done: 0, bytes_total: 0, error: "", ...extra });
 
   it("tells a git checkout that it updates through git", () => {
-    expect(describeUpdate(null, "0.2.0").description).toMatch(/updates through git/);
+    expect(describeUpdate(null, "0.2.0").description).toMatch(/git/);
   });
 
   it("shows whole percents while downloading, never past 100", () => {
     expect(describeUpdate(status({ state: "downloading", version: "0.3.0", bytes_done: 15_486_480, bytes_total: 30_972_960 }), "0.2.0")).toEqual({
       title: "Downloading Skryb 0.3.0",
-      description: "50% downloaded.",
+      description: "50%",
     });
     expect(describeUpdate(status({ state: "downloading", version: "0.3.0", bytes_done: 30_972_959, bytes_total: 30_972_960 }), "0.2.0").description).toMatch(/^99%/);
     expect(describeUpdate(status({ state: "downloading", version: "0.3.0" }), "0.2.0").description).toMatch(/^0%/);
@@ -498,56 +492,56 @@ describe("first-run setup", () => {
   });
 
   it("calls a PC ready when nothing is in the way, a missing NPU included", () => {
-    expect(checkVerdict(fine)).toEqual({ tone: "success", headline: "This PC is ready for Skryb", problems: [] });
+    expect(checkVerdict(fine)).toEqual({ tone: "success", headline: "Your PC is ready", problems: [] });
   });
 
   it("is still checking until every row has an answer, or while there are no rows yet", () => {
-    expect(checkVerdict([]).headline).toBe("Checking this PC...");
+    expect(checkVerdict([]).headline).toBe("Checking your PC…");
     expect(checkVerdict([...fine.slice(2), row("graphics", "pending")]).tone).toBe("muted");
   });
 
   it("counts what must be fixed and lists only those rows, even while other rows are still being checked", () => {
     const low = row("disk", "blocker", "only 1.1 GB is free");
     const none = row("microphone", "blocker", "Plug in a microphone");
-    expect(checkVerdict([low, row("graphics", "warning"), ...fine.slice(4)])).toEqual({ tone: "destructive", headline: "1 thing to fix before you go on", problems: [low] });
-    expect(checkVerdict([row("graphics", "pending"), low, none]).headline).toBe("2 things to fix before you go on");
+    expect(checkVerdict([low, row("graphics", "warning"), ...fine.slice(4)])).toEqual({ tone: "destructive", headline: "One thing to fix first", problems: [low] });
+    expect(checkVerdict([row("graphics", "pending"), low, none]).headline).toBe("2 things to fix first");
   });
 
   it("lets a PC with only notes through, and says how many", () => {
     const verdict = checkVerdict([row("graphics", "warning"), row("memory", "warning"), ...fine.slice(3)]);
-    expect(verdict.headline).toBe("This PC can run Skryb, with 2 notes");
+    expect(verdict.headline).toBe("Your PC can run Skryb. 2 things to know:");
     expect(verdict.problems).toHaveLength(2);
   });
 
   it("stays right over thousands of rows with the same id", () => {
     const many = Array.from({ length: 5000 }, (_, at) => row("disk", at % 1000 === 0 ? "blocker" : "ok"));
-    expect(checkVerdict(many).headline).toBe("5 things to fix before you go on");
+    expect(checkVerdict(many).headline).toBe("5 things to fix first");
   });
 
   it("says a silent microphone heard nothing, with or without a model", () => {
     expect(trialVerdict(take({ problem: "silent", text: null, transcribe_seconds: null, peak_level: 0.04 })).tone).toBe("destructive");
-    expect(trialVerdict(take({ problem: "silent", text: "", peak_level: 0.04 }))).toMatchObject({ tone: "destructive", headline: "Skryb heard nothing from this microphone." });
+    expect(trialVerdict(take({ problem: "silent", text: "", peak_level: 0.04 }))).toMatchObject({ tone: "destructive", headline: "Skryb couldn't hear anything." });
   });
 
   it("says sound without words is not a microphone fault", () => {
-    expect(trialVerdict(take({ problem: "no_words", text: "" })).headline).toBe("The microphone heard sound, but no words came out.");
+    expect(trialVerdict(take({ problem: "no_words", text: "" })).headline).toBe("Skryb heard sound but no words.");
   });
 
   it("gives a slow model's real numbers and sends the user to a smaller one", () => {
     const verdict = trialVerdict(take({ problem: "slow", transcribe_seconds: 9.52 }));
-    expect(verdict.headline).toBe("4.2 s of speech took 9.5 s to write. This model is too slow for this PC.");
-    expect(verdict.detail).toBe("Pick a smaller model, then try again.");
+    expect(verdict.headline).toBe("This model is too slow for your PC.");
+    expect(verdict.detail).toBe("4.2 seconds of talking took 9.5 seconds to write. Pick a smaller model and try again.");
   });
 
   it("says how fast a good take came back", () => {
-    expect(trialVerdict(take())).toMatchObject({ tone: "success", headline: "That worked: 4.2 s of speech came back in 0.4 s." });
-    expect(trialVerdict(take({ audio_seconds: 0, transcribe_seconds: 0 })).headline).toBe("That worked: 0.0 s of speech came back in 0.0 s.");
+    expect(trialVerdict(take())).toMatchObject({ tone: "success", headline: "It works. 4.2 seconds of talking took 0.4 seconds to write." });
+    expect(trialVerdict(take({ audio_seconds: 0, transcribe_seconds: 0 })).headline).toBe("It works. 0.0 seconds of talking took 0.0 seconds to write.");
   });
 
   it("passes the microphone alone when no model is downloaded yet, and says where to get one", () => {
     const verdict = trialVerdict(take({ text: null, transcribe_seconds: null }));
     expect(verdict.headline).toBe("Your microphone works.");
-    expect(verdict.detail).toBe("Download a model on step 2, then try again here to check the words and the speed.");
+    expect(verdict.detail).toBe("Download a model on step 2, then come back to see it write.");
   });
 
   it("marks each step on the rail done, in the way, or still to do", () => {

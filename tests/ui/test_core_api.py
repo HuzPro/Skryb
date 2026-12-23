@@ -212,25 +212,24 @@ def test_an_unknown_licence_cannot_be_accepted(rig: Rig) -> None:
         (
             [{"keys": "ctrl+alt+m", "mode": "toggle", "action": "dictate"},
              {"keys": "ctrl+alt+m", "mode": "hold", "action": "copy_last"}],
-            "Shortcut ctrl+alt+m is used twice. Give each shortcut its own keys.",
+            "You've used Ctrl + Alt + M twice. Pick different keys for one of them.",
         ),
         (
             [{"keys": "ctrl+tab", "mode": "toggle", "action": "dictate"}],
-            "Shortcut 'ctrl+tab' is not valid: Unknown key: tab.",
+            "Ctrl + Tab can't be a shortcut. Unknown key: tab.",
         ),
         (
             [{"keys": "ctrl+é", "mode": "toggle", "action": "dictate"}],
-            "Shortcut 'ctrl+é' is not valid: Unknown key: é.",
+            "Ctrl + É can't be a shortcut. Unknown key: é.",
         ),
         (
             [{"keys": "shift", "mode": "hold", "action": "dictate"}],
-            "Shortcut shift needs another key: a modifier on its own fires with "
-            "every shortcut that uses it.",
+            "Shift needs another key with it. On its own it would go off every time you press it.",
         ),
         (
             [{"keys": "", "mode": "toggle", "action": "dictate"},
              {"keys": "f9", "mode": "toggle", "action": "paste_last"}],
-            "Add at least one dictation shortcut.",
+            "You need at least one shortcut for dictating.",
         ),
     ],
     ids=["twice", "unknown-key", "unicode-key", "modifier-alone", "no-dictation"],
@@ -286,7 +285,7 @@ def test_settings_that_cannot_be_read_are_refused_naming_the_field(rig: Rig, cha
     status, body = rig.call("PUT", "/api/settings", settings)
 
     assert status == 400
-    assert body["error"] == "Those settings could not be read."
+    assert body["error"] == "Skryb couldn't read those settings."
     assert named in body["detail"]
     assert rig.saved == []
 
@@ -460,7 +459,7 @@ def test_a_model_that_is_not_installed_cannot_be_chosen(rig: Rig) -> None:
     settings["model_size"] = QWEN
 
     assert rig.call("PUT", "/api/settings", settings) == (
-        400, {"error": "'qwen3-asr-1.7b' is not installed. Download it first."},
+        400, {"error": "qwen3-asr-1.7b isn't downloaded yet. Download it first."},
     )
 
 
@@ -491,7 +490,7 @@ def test_settings_export_and_import_round_trip_through_a_file_and_apply_at_once(
     broken = tmp_path / "broken.json"
     broken.write_text("{", encoding="utf-8")
     status, body = rig.call("POST", "/api/settings/import", {"path": str(broken)})
-    assert status == 400 and body["error"].startswith("Could not import settings")
+    assert status == 400 and body["error"].startswith("Couldn't import those settings. ")
     assert rig.call("POST", "/api/settings/export", {"path": "  "})[0] == 400
 
 
@@ -531,7 +530,7 @@ def test_first_run_setup_needs_a_model_and_has_no_history_yet(make_rig) -> None:
 
     assert rig.call("GET", "/api/app")[1]["first_run"] is True
     assert rig.call("PUT", "/api/settings", settings) == (
-        400, {"error": "Please download at least one model before saving."},
+        400, {"error": "Download a model first."},
     )
     assert rig.call("GET", "/api/history")[0] == 404
     assert rig.call("POST", "/api/setup/done")[0] == 204
@@ -704,7 +703,7 @@ def test_the_level_meter_streams_the_loudest_level_and_stops_when_asked(rig: Rig
 
     rig.microphones.opens = False
     assert rig.call("POST", "/api/microphones/meter", {"device": "Broken", "on": True}) == (
-        400, {"error": "This microphone could not be opened."},
+        400, {"error": "Couldn't open this microphone."},
     )
 
 
@@ -868,10 +867,10 @@ def test_a_suggestion_that_is_gone_answers_not_found_and_changes_nothing(rig: Ri
       {"written": "mara", "note": "", "heard_as": [], "phonetic": False}], "“mara” is in the list twice."),
     ([{"written": "Mara", "note": "", "heard_as": [], "phonetic": False},
       {"written": "Marra", "note": "", "heard_as": ["Mara"], "phonetic": False}],
-     "“Mara” is an entry of its own, so it can't be swapped for “Marra”."),
+     "“Mara” has its own line in the list, so it can't become “Marra”."),
     ([{"written": "Mara", "note": "", "heard_as": ["Mora"], "phonetic": False},
       {"written": "Marra", "note": "", "heard_as": ["mora"], "phonetic": False}],
-     "“mora” is heard as both “Mara” and “Marra”."),
+     "“mora” can't become both “Mara” and “Marra”."),
     ([{"written": "   ", "note": "", "heard_as": [], "phonetic": False}],
      "Entry 1 needs how it is written, a note, heard-as spellings and sounds-alike."),
 ])
@@ -895,7 +894,7 @@ def test_a_dictionary_with_a_broken_rule_is_refused_and_the_saved_one_is_kept(ri
     status, body = rig.call("PUT", "/api/dictionary", broken)
 
     assert status == 400
-    assert body["detail"] == "Dictionary rule 5 is not valid."
+    assert body["detail"] == "Replacement 5 doesn't work. Check its pattern."
     assert rig.call("GET", "/api/dictionary") == (200, _DICTIONARY)
 
 
@@ -938,7 +937,7 @@ def test_a_git_checkout_says_it_updates_through_git(rig: Rig) -> None:
     status, body = rig.call("POST", "/api/updates/check")
 
     assert status == 404
-    assert "updates through git" in body["error"]
+    assert "update it with git" in body["error"]
     assert rig.call("POST", "/api/updates/install")[0] == 404
 
 
@@ -967,7 +966,7 @@ def test_installing_with_nothing_downloaded_is_refused(make_rig) -> None:
     status, body = rig.call("POST", "/api/updates/install")
 
     assert status == 409
-    assert body["error"] == "There is no downloaded update to install."
+    assert body["error"] == "There's no update to install yet."
     assert updates.installs == 0
 
 
@@ -1002,7 +1001,7 @@ def test_automatic_checks_take_only_true_or_false(rig: Rig, value: object) -> No
 
 
 def test_the_app_info_says_which_device_runs_dictation_and_why_when_it_is_not_the_npu(make_rig) -> None:
-    note = "Preparing the NPU for its first start, so the CPU takes dictation meanwhile."
+    note = "Getting your NPU ready for the first time. Your processor is doing the work until then."
     rig = make_rig(engine_device=lambda: ("CPU", note))
 
     engine = rig.call("GET", "/api/app")[1]["engine"]

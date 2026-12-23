@@ -38,7 +38,7 @@ def test_transcribing_before_loading_is_refused(tmp_path: Path) -> None:
     adapter = NativeQwen3AsrAdapter(tmp_path, dll_path=tmp_path / "missing.dll")
     audio = AudioSegment(data=np.zeros(16000, dtype=np.float32), sample_rate=16000)
 
-    with pytest.raises(TranscriptionError, match="not loaded"):
+    with pytest.raises(TranscriptionError, match="isn't loaded"):
         adapter.transcribe(audio)
 
 

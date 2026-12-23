@@ -157,7 +157,7 @@ class Session:
             self._record_until_stopped()
         except Exception as exc:
             _log.exception("Meeting recording failed")
-            self._set_status(warning=f"Recording stopped: {exc}")
+            self._set_status(warning=f"The recording stopped. {exc}")
         finally:
             self._capture.stop()
             for file in self._files.values():
@@ -199,7 +199,7 @@ class Session:
             self._run_models()
         except Exception as exc:
             _log.exception("Meeting transcription failed")
-            self._set_status(warning=f"Transcription stopped: {exc}. Audio is still being saved.")
+            self._set_status(warning=f"Skryb stopped writing this meeting down, but it's still recording the sound. {exc}")
             self._models_loaded.set()
             self._drain_until_stop()
         finally:

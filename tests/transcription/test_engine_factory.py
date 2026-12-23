@@ -566,7 +566,7 @@ class TestPhonon2OnTheCpuEngine:
         ranked = self._ranked_with_openvino(hardware)
 
         assert [c.engine_id for c in ranked] == ["openvino_parakeet", "phonon2_cpu"]
-        assert ranked[0].reason == "Recommended for your Intel NPU"
+        assert ranked[0].reason == "Best for your Intel NPU."
 
     def test_a_tuned_npu_without_openvino_installed_stays_on_fermions_engine(self) -> None:
         from skryb.transcription.engine_selector import rank_engines
@@ -580,7 +580,7 @@ class TestPhonon2OnTheCpuEngine:
         ranked = rank_engines(get_model_info("phonon-2.5-english"), hardware, descriptors)
 
         assert [c.engine_id for c in ranked] == ["phonon2_cpu"]
-        assert ranked[0].reason == "Recommended for your CPU"
+        assert ranked[0].reason == "Best for your processor."
 
     @pytest.mark.parametrize("hardware", [_CPU, _GPU])
     def test_the_engine_opens_the_pinned_snapshot_on_any_hardware(
@@ -663,7 +663,7 @@ class TestQwen3StartupStaysTorchFreeOnTheRx9060Xt:
 def test_a_named_model_is_built_instead_of_the_configured_one(tmp_path: Path) -> None:
     no_gpu = FakeHardwareDetector(HardwareProfile(kind="cpu", device_name="", gfx_arch=None))
 
-    with pytest.raises(ConfigurationError, match="Phonon-2.5-English is not installed"):
+    with pytest.raises(ConfigurationError, match="Phonon-2.5-English isn't downloaded"):
         create_engine_for_active_model(
             _config(model_size="parakeet-ultra"), _paths(tmp_path), build_engine_registry(), no_gpu,
             license_policy=AllowAllLicensePolicy(), model_name="phonon-2.5-english",

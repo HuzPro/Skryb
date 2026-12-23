@@ -13,8 +13,8 @@ import { cn } from "../lib/utils";
 import { formatDuration } from "./history";
 
 const SKIP_SECONDS = 5;
-const NO_RECORDING = "This meeting has no recording, so it can't be played. Its text can still be edited.";
-const NOT_PLAYABLE = "This meeting's recording could not be played.";
+const NO_RECORDING = "This meeting has no recording to play. You can still edit the text.";
+const NOT_PLAYABLE = "Couldn't play this meeting's recording.";
 
 function remembered(key: string): unknown {
   try {
@@ -470,7 +470,7 @@ export function PlayerBar({
                 <Play className="fill-current" />
                 Play selection
               </Button>
-              <Button variant="ghost" size="icon" aria-label="Clear the selection" title="Clear the selection (Esc)" onClick={onClearSelection}>
+              <Button variant="ghost" size="icon" aria-label="Clear selection" title="Clear selection (Esc)" onClick={onClearSelection}>
                 <X />
               </Button>
             </span>
@@ -490,7 +490,7 @@ export function PlayerBar({
               onChange={(value) => player.setRate(Number(value))}
             />
           </span>
-          <Button variant="outline" size="sm" disabled={!undoable} title="Undo the last change to this meeting (Ctrl+Z)" onClick={onUndo}>
+          <Button variant="outline" size="sm" disabled={!undoable} title="Undo your last change (Ctrl+Z)" onClick={onUndo}>
             <Undo2 />
             Undo
           </Button>

@@ -36,11 +36,11 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "privacy", label: "Privacy" },
 ];
 
-const events = (count: number) => `${count.toLocaleString()} ${count === 1 ? "event" : "events"}`;
+const events = (count: number) => `${count.toLocaleString()} ${count === 1 ? "use" : "uses"}`;
 
-/** The usage data row's title: "Nothing kept yet", "1 event kept", "1,234 events kept". */
+/** The usage data row's title: "Nothing counted yet", "1 use counted", "1,234 uses counted". */
 export function keptTitle(kept: number): string {
-  return kept ? `${events(kept)} kept` : "Nothing kept yet";
+  return kept ? `${events(kept)} counted` : "Nothing counted yet";
 }
 
 /** Usage data: the switch that keeps it, how much is kept, and exporting or deleting all of it. */
@@ -67,19 +67,19 @@ function UsageData() {
     });
   const deleteData = () =>
     act(async () => {
-      if (!(await confirm("Delete usage data", "Everything Skryb has kept about how you use it goes. This can't be undone.", "Delete"))) return "";
+      if (!(await confirm("Delete usage data?", "You can't undo it.", "Delete"))) return "";
       await deleteUsageData();
       return "Deleted.";
     });
   return (
     <Section title="Usage data">
       <Rows>
-        <Row title="Keep usage data" description={USAGE_DATA_PROMISE}>
-          <Switch aria-label="Keep usage data" checked={draft.telemetry} onCheckedChange={(telemetry) => editSettings((current) => ({ ...current, telemetry }))} />
+        <Row title="Count what I use" description={USAGE_DATA_PROMISE}>
+          <Switch aria-label="Count what I use" checked={draft.telemetry} onCheckedChange={(telemetry) => editSettings((current) => ({ ...current, telemetry }))} />
         </Row>
         <Row
           title={keptTitle(kept)}
-          description="It stays on this computer unless you export it."
+          description="It stays on this PC unless you export it."
           error={note.error ? note.text : undefined}
         >
           {!note.error && note.text ? <span className="text-[12.5px] text-muted-foreground">{note.text}</span> : null}
@@ -137,29 +137,29 @@ export function everyTheme(colourway: Colourway): Record<Theme, Colourway> {
 /** What the Updates section says about *update*; null means a git checkout, which updates through git. */
 export function describeUpdate(update: UpdateStatus | null, running: string): { title: string; description: string } {
   if (update === null) {
-    return { title: `Skryb ${running}`, description: "Runs from source and updates through git." };
+    return { title: `Skryb ${running}`, description: "This copy runs from its source code, so update it with git." };
   }
   const percent = update.bytes_total > 0 ? Math.floor((update.bytes_done * 100) / update.bytes_total) : 0;
   switch (update.state) {
     case "checking":
-      return { title: `Skryb ${running}`, description: "Checking GitHub for a newer version..." };
+      return { title: `Skryb ${running}`, description: "Looking for a newer version…" };
     case "up_to_date":
       return { title: `Skryb ${running}`, description: "You have the latest version." };
     case "downloading":
       // Said the same whether a check or "Restart and update" started it.
-      return { title: `Downloading Skryb ${update.version}`, description: `${percent}% downloaded.` };
+      return { title: `Downloading Skryb ${update.version}`, description: `${percent}%` };
     case "ready":
-      return { title: `Skryb ${update.version} is ready`, description: "Skryb restarts to install it, or anything newer, once any dictation finishes." };
+      return { title: `Skryb ${update.version} is ready`, description: "Skryb will close, update and open again. It waits for you to finish a dictation first." };
     case "installing":
-      return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in a minute." };
+      return { title: `Installing Skryb ${update.version}`, description: "Skryb will close and open again in about a minute." };
     case "updated":
-      return { title: `Skryb ${running}`, description: "Updated just now. You have the latest version." };
+      return { title: `Skryb ${running}`, description: "Just updated. You have the latest version." };
     case "failed":
-      return { title: `Skryb ${running}`, description: "The last check didn't work." };
+      return { title: `Skryb ${running}`, description: "Couldn't check for updates." };
     case "off":
-      return { title: `Skryb ${running}`, description: "Automatic checks are off." };
+      return { title: `Skryb ${running}`, description: "Skryb isn't checking for updates by itself." };
     default:
-      return { title: `Skryb ${running}`, description: "Skryb checks shortly after it starts." };
+      return { title: `Skryb ${running}`, description: "Skryb will check for updates in a moment." };
   }
 }
 
@@ -256,7 +256,7 @@ export function SettingsPage() {
       const path = await chooseSavePath("Export settings", "skryb-settings.json", "Settings", "json");
       if (!path) return "";
       await api.post("/api/settings/export", { path });
-      return "Settings exported.";
+      return "Exported.";
     });
   const importSettings = () =>
     fileAction(async () => {
@@ -265,7 +265,7 @@ export function SettingsPage() {
       await api.post("/api/settings/import", { path });
       discardSettings();
       await client.invalidateQueries({ queryKey: ["settings"] });
-      return "Settings imported.";
+      return "Imported.";
     });
 
   if (tab === "privacy") {
@@ -331,11 +331,11 @@ export function SettingsPage() {
             )}
           </Row>
           <Row
-            title="Check for updates automatically"
-            description="Hourly, in the background. Nothing installs until you say so."
+            title="Check for updates every hour"
+            description="Nothing installs until you say so."
           >
             <Switch
-              aria-label="Check for updates automatically"
+              aria-label="Check for updates every hour"
               checked={draft.check_for_updates}
               onCheckedChange={(check_for_updates) => editSettings((current) => ({ ...current, check_for_updates }))}
             />
@@ -343,11 +343,11 @@ export function SettingsPage() {
         </Rows>
       </Section>
 
-      <Section title="Settings and logs">
+      <Section title="Files">
         <Rows>
           <Row
-            title="Settings file"
-            description="Move your settings to another PC."
+            title="Your settings"
+            description="Take them to another PC."
             error={fileNote.error ? fileNote.text : undefined}
           >
             {!fileNote.error && fileNote.text ? <span className="text-[12.5px] text-muted-foreground">{fileNote.text}</span> : null}
@@ -360,7 +360,7 @@ export function SettingsPage() {
               Import
             </Button>
           </Row>
-          <Row title="Logs" description={<span className="selectable">{app.diagnostics_directory}</span>}>
+          <Row title="Your history and Skryb's logs" description={<span className="selectable">{app.diagnostics_directory}</span>}>
             <Button variant="outline" onClick={() => void fileAction(async () => (await api.post("/api/logs/open"), ""))}>
               <FolderOpen />
               Open folder

@@ -13,16 +13,16 @@ import type { Binding, BindingAction, BindingMode, Settings } from "../lib/types
 import { cn } from "../lib/utils";
 
 const MODE_CHOICES = [
-  { value: "toggle", label: "Toggle" },
+  { value: "toggle", label: "Tap" },
   { value: "hold", label: "Hold" },
 ];
 
-const OPTIONAL: { action: BindingAction; title: string; description: string }[] = [
-  { action: "paste_last", title: "Paste last dictation", description: "Paste it again where the cursor is." },
-  { action: "copy_last", title: "Copy last dictation", description: "Put it on the clipboard." },
-  { action: "undo_last", title: "Undo last dictation", description: "Delete the last dictation if the cursor has not moved." },
-  { action: "restore_raw", title: "Restore raw transcript", description: "Replace the last dictation with what the engine heard, before cleanup." },
-  { action: "toggle_meeting", title: "Start or stop a meeting", description: "Starts or stops recording a meeting." },
+const OPTIONAL: { action: BindingAction; title: string; description?: string }[] = [
+  { action: "paste_last", title: "Paste the last dictation again" },
+  { action: "copy_last", title: "Copy the last dictation" },
+  { action: "undo_last", title: "Delete the last dictation", description: "Works until you move the cursor." },
+  { action: "restore_raw", title: "Undo the clean-up", description: "Swaps the last dictation for the exact words Skryb heard." },
+  { action: "toggle_meeting", title: "Start or stop a meeting" },
 ];
 
 export function setBindingKeys(bindings: Binding[], index: number, keys: string): Binding[] {
@@ -124,13 +124,13 @@ export function ShortcutField({
           recording && "border-primary ring-2 ring-primary/20",
         )}
       >
-        {recording ? <span className="text-[12.5px] text-primary">Press the keys or mouse button...</span> : <KeyCaps combo={keys} />}
+        {recording ? <span className="text-[12.5px] text-primary">Press the keys or a mouse button…</span> : <KeyCaps combo={keys} />}
       </button>
       <Button variant="outline" className="w-[76px]" onClick={recording ? onStop : onRecord}>
         {recording ? "Stop" : "Record"}
       </Button>
       {mode && onMode ? (
-        <Select label="How it fires" className="w-[92px]" value={mode} options={MODE_CHOICES} onChange={(value) => onMode(value as BindingMode)} />
+        <Select label="Tap or hold" className="w-[92px]" value={mode} options={MODE_CHOICES} onChange={(value) => onMode(value as BindingMode)} />
       ) : onClear ? (
         <span className="w-[92px]" />
       ) : null}
@@ -174,7 +174,7 @@ export function ShortcutsPage() {
           <Row
             stacked
             title="Dictate"
-            description="Toggle: press to start, again to stop. Hold: talk while held."
+            description="Tap it to start and again to stop, or hold it while you talk."
             error={problem && problem.index === -1 ? problem.message : ""}
           >
             <div className="flex w-full flex-col gap-2">
@@ -207,9 +207,9 @@ export function ShortcutsPage() {
               </Button>
             </div>
           </Row>
-          <Row title="Double-tap to lock" description="Double-press a Hold shortcut to keep recording; press again to stop.">
+          <Row title="Double-tap to keep recording" description="Tap a Hold shortcut twice and let go. Press it again to stop.">
             <Switch
-              aria-label="Double-tap to lock"
+              aria-label="Double-tap to keep recording"
               checked={draft.double_tap_locks_hold}
               onCheckedChange={(on) => editSettings((current) => ({ ...current, double_tap_locks_hold: on }))}
             />
@@ -246,7 +246,7 @@ export function ShortcutsPage() {
           })}
         </Rows>
         <p className={cn(TEXT_INSET, "mt-2.5 text-[12.5px] text-muted-foreground")}>
-          Click Record, then press keys or a mouse button (middle, 4 and 5 work). Clear a shortcut to turn it off.
+          You can use the middle mouse button too, or buttons 4 and 5.
         </p>
       </Section>
       </TwoColumnGrid>

@@ -99,15 +99,15 @@ function keysThatWorkAlone(binding: Binding): number[] {
   try {
     keys = parseCombo(binding.keys);
   } catch (error) {
-    throw new Error(`Shortcut '${binding.keys}' is not valid: ${(error as Error).message}.`);
+    throw new Error(`${formatCombo(binding.keys)} can't be a shortcut. ${(error as Error).message}.`);
   }
   const first = keys[0];
   if (keys.length === 1 && first !== undefined && MODIFIER_VKS.has(first)) {
     throw new Error(
-      `Shortcut ${binding.keys} needs another key: a modifier on its own fires with every shortcut that uses it.`,
+      `${formatCombo(binding.keys)} needs another key with it. On its own it would go off every time you press it.`,
     );
   }
-  if (new Set(keys).size !== keys.length) throw new Error(`Shortcut ${binding.keys} repeats a key.`);
+  if (new Set(keys).size !== keys.length) throw new Error(`${formatCombo(binding.keys)} has the same key in it twice.`);
   return keys;
 }
 
@@ -120,7 +120,7 @@ function sameKeys(a: number[], b: number[]): boolean {
 /** Mirrors `hotkeys.bindings.validate_bindings`, same messages, plus which binding is at fault. */
 export function validateBindings(bindings: Binding[]): BindingProblem | null {
   if (!bindings.some((binding) => binding.action === "dictate")) {
-    return { message: "Add at least one dictation shortcut.", index: -1 };
+    return { message: "You need at least one shortcut for dictating.", index: -1 };
   }
   const parsed: number[][] = [];
   for (const [index, binding] of bindings.entries()) {
@@ -136,11 +136,11 @@ export function validateBindings(bindings: Binding[]): BindingProblem | null {
       const firstKeys = parsed[i] ?? [];
       const secondKeys = parsed[j] ?? [];
       if (sameKeys(firstKeys, secondKeys)) {
-        return { message: `Shortcut ${second.keys} is used twice. Give each shortcut its own keys.`, index: j };
+        return { message: `You've used ${formatCombo(second.keys)} twice. Pick different keys for one of them.`, index: j };
       }
       const matcher = new ComboMatcher(firstKeys);
       if (secondKeys.some((key) => matcher.press(key))) {
-        return { message: `Pressing ${second.keys} would also trigger ${first.keys}. Change one of them.`, index: j };
+        return { message: `Pressing ${formatCombo(second.keys)} would also trigger ${formatCombo(first.keys)}. Change one of them.`, index: j };
       }
     }
   }

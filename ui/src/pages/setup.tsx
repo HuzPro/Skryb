@@ -20,10 +20,10 @@ import { setBindingKeys, ShortcutField, useCapture } from "./shortcuts";
 import { byTier } from "./transcription";
 
 export const STEPS = [
-  { id: "check", label: "System check", note: "What Skryb found on this PC. Everything runs on this computer, and nothing is downloaded until you pick a model." },
-  { id: "model", label: "Speech model", note: "Download one to start. You can change it later in Settings." },
-  { id: "try", label: "Try it", note: "Pick your microphone and shortcut, then say a sentence to check that Skryb hears you." },
-  { id: "privacy", label: "Privacy", note: "Nothing you say or type leaves this computer. This last choice is optional." },
+  { id: "check", label: "Your PC", note: "Skryb runs entirely on your own PC. Here's what it found. Nothing downloads until you pick a model." },
+  { id: "model", label: "Model", note: "This is what turns your speech into text. You can change it later." },
+  { id: "try", label: "Try it", note: "Pick your microphone and a shortcut, then say something." },
+  { id: "privacy", label: "Privacy", note: "What you say and type stays on this PC, unless you later turn on the meeting coach or connect an AI assistant." },
 ] as const;
 export type StepId = (typeof STEPS)[number]["id"];
 export type StepState = "todo" | "done" | "problem";
@@ -44,43 +44,43 @@ export function checkVerdict(checks: SystemCheck[]): { tone: Tone; headline: str
   const blockers = checks.filter((check) => check.status === "blocker");
   const notes = checks.filter((check) => check.status === "warning");
   if (blockers.length) {
-    return { tone: "destructive", headline: blockers.length === 1 ? "1 thing to fix before you go on" : `${blockers.length} things to fix before you go on`, problems: blockers };
+    return { tone: "destructive", headline: blockers.length === 1 ? "One thing to fix first" : `${blockers.length} things to fix first`, problems: blockers };
   }
-  if (!checks.length || checks.some((check) => check.status === "pending")) return { tone: "muted", headline: "Checking this PC...", problems: [] };
-  if (notes.length) return { tone: "warning", headline: notes.length === 1 ? "This PC can run Skryb, with 1 note" : `This PC can run Skryb, with ${notes.length} notes`, problems: notes };
-  return { tone: "success", headline: "This PC is ready for Skryb", problems: [] };
+  if (!checks.length || checks.some((check) => check.status === "pending")) return { tone: "muted", headline: "Checking your PC…", problems: [] };
+  if (notes.length) return { tone: "warning", headline: notes.length === 1 ? "Your PC can run Skryb. One thing to know:" : `Your PC can run Skryb. ${notes.length} things to know:`, problems: notes };
+  return { tone: "success", headline: "Your PC is ready", problems: [] };
 }
 
-const seconds = (value: number) => `${value.toFixed(1)} s`;
+const seconds = (value: number) => `${value.toFixed(1)} seconds`;
 
 /** What a try-it dictation showed, in plain words with its numbers, and what to do next. */
 export function trialVerdict(result: TrialResult): { tone: Tone; headline: string; detail: string } {
-  const spoken = `${seconds(result.audio_seconds)} of speech`;
+  const spoken = `${seconds(result.audio_seconds)} of talking`;
   if (result.problem === "silent") {
     return {
       tone: "destructive",
-      headline: "Skryb heard nothing from this microphone.",
-      detail: "Check that it is not muted and is the one you are speaking into, or pick another microphone, then try again.",
+      headline: "Skryb couldn't hear anything.",
+      detail: "Check the microphone isn't muted, or pick another one, and try again.",
     };
   }
   if (result.problem === "no_words") {
-    return { tone: "warning", headline: "The microphone heard sound, but no words came out.", detail: "Say a full sentence, a little closer to the microphone, then try again." };
+    return { tone: "warning", headline: "Skryb heard sound but no words.", detail: "Say a whole sentence, a bit closer to the microphone." };
   }
   if (result.problem === "slow") {
     return {
       tone: "warning",
-      headline: `${spoken} took ${seconds(result.transcribe_seconds ?? 0)} to write. This model is too slow for this PC.`,
-      detail: "Pick a smaller model, then try again.",
+      headline: "This model is too slow for your PC.",
+      detail: `${spoken} took ${seconds(result.transcribe_seconds ?? 0)} to write. Pick a smaller model and try again.`,
     };
   }
   if (result.text === null || result.transcribe_seconds === null) {
     return {
       tone: "success",
       headline: "Your microphone works.",
-      detail: "Download a model on step 2, then try again here to check the words and the speed.",
+      detail: "Download a model on step 2, then come back to see it write.",
     };
   }
-  return { tone: "success", headline: `That worked: ${spoken} came back in ${seconds(result.transcribe_seconds)}.`, detail: "From now on, dictations are typed where your cursor is." };
+  return { tone: "success", headline: `It works. ${spoken} took ${seconds(result.transcribe_seconds)} to write.`, detail: "When you dictate, the text goes wherever your cursor is." };
 }
 
 /** How each step stands, for the rail: done, something in the way, or still to do. */
@@ -179,10 +179,10 @@ export function SetupRail() {
 }
 
 const STATUS: Record<CheckStatus, { icon: LucideIcon; tone: string; label: string }> = {
-  ok: { icon: Check, tone: "text-success", label: "Fine" },
-  warning: { icon: TriangleAlert, tone: "text-warning", label: "Worth knowing" },
+  ok: { icon: Check, tone: "text-success", label: "OK" },
+  warning: { icon: TriangleAlert, tone: "text-warning", label: "Note" },
   blocker: { icon: CircleX, tone: "text-destructive", label: "Needs fixing" },
-  absent: { icon: Minus, tone: "text-muted-foreground/70", label: "Not there" },
+  absent: { icon: Minus, tone: "text-muted-foreground/70", label: "Not found" },
   pending: { icon: LoaderCircle, tone: "text-muted-foreground", label: "Checking" },
 };
 
@@ -209,8 +209,8 @@ function CheckStep({ checks, models }: { checks: SystemCheck[]; models: Model[] 
   const pick = models.find((model) => model.recommended);
   return (
     <div className={COLUMNS}>
-      <Section title="This PC">
-        <Rows>{checks.length ? checks.map((check) => <CheckRow key={check.id} check={check} />) : <div className="px-4 py-3 text-[12.5px] text-muted-foreground">Checking...</div>}</Rows>
+      <Section title="Your PC">
+        <Rows>{checks.length ? checks.map((check) => <CheckRow key={check.id} check={check} />) : <div className="px-4 py-3 text-[12.5px] text-muted-foreground">Checking…</div>}</Rows>
       </Section>
       <Section title="What it means">
         <Card className="px-4 py-3.5">
@@ -230,7 +230,7 @@ function CheckStep({ checks, models }: { checks: SystemCheck[]; models: Model[] 
           ) : null}
           {pick && verdict.tone !== "destructive" ? (
             <p className="mt-2.5 text-[12.5px] text-muted-foreground">
-              Skryb suggests the {pick.tier ?? ""} model for this PC: {pick.name}, a {pick.display_size} download. You choose on the next step.
+              {pick.name} suits your PC best. It's a {pick.display_size} download, and you can pick a different one on the next step.
             </p>
           ) : null}
         </Card>
@@ -244,13 +244,13 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
   return (
     <div className={COLUMNS}>
       <Section title="Models">
-        <div role="radiogroup" aria-label="Speech model" className="flex flex-col gap-3">
+        <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">
           {byTier(models).map((model) => (
             <ModelCard key={model.name} model={model} selected={model.name === chosenName && model.installed} onSelect={() => onChoose(model.name)} />
           ))}
         </div>
       </Section>
-      <Section title="This PC">
+      <Section title="Your PC">
         <Card className="px-4 py-3.5">
           <dl className={FACTS}>
             {facts.map((check) => (
@@ -260,8 +260,7 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
             ))}
           </dl>
           <p className="mt-2.5 text-[12.5px] text-muted-foreground">
-            Small is the fastest and the lightest, Large the most accurate.
-            {models.some((model) => model.recommended) ? " The one marked for this PC is Skryb's usual pick for the hardware the check found." : null}
+            Small is the fastest. Large makes the fewest mistakes.
           </p>
         </Card>
       </Section>
@@ -343,9 +342,9 @@ function TryCard({ device, model, onSmallerModel, onTake }: { device: string; mo
           ? "Listening. Say a sentence, then press Stop."
           : state === "working"
             ? model && !result
-              ? "Loading the model and writing it out. The first time takes a little longer."
-              : "Writing it out..."
-            : result?.text || "Press Start and say a sentence, for example: Move the review to Thursday at ten."}
+              ? "Loading the model. The first time takes a bit longer."
+              : "Transcribing…"
+            : result?.text || "Press Start and say something like “Move the review to Thursday at ten.”"}
       </div>
       <div aria-hidden className={cn("mt-2 h-1 overflow-hidden rounded-full bg-muted transition-opacity", state !== "listening" && "opacity-0")}>
         <div ref={level} className="h-full origin-left rounded-full bg-primary" style={{ transform: "scaleX(0)" }} />
@@ -449,7 +448,7 @@ export function SetupPage() {
           <Section title="Microphone">
             <MicrophonePicker key={takes} settings={draft} onChoose={(name) => editSettings((settings) => ({ ...settings, input_device: name }))} />
           </Section>
-          <Section title="Dictation shortcut" note="Press it once to start dictating and again to stop.">
+          <Section title="Dictation shortcut" note="Press it to start talking, and again to stop.">
             <ShortcutField
               keys={dictate?.keys ?? ""}
               recording={capture.recordingRow === "setup"}
@@ -478,10 +477,10 @@ export function SetupPage() {
     ),
     privacy: (
       <div className={COLUMNS}>
-        <Section title="Optional: usage data" note="Off unless you turn it on. It stays on this computer, and you can change it in Settings.">
+        <Section title="Usage data" note="This is optional, and you can change it later in Settings.">
           <Rows>
-            <Row title="Keep usage data" description={USAGE_DATA_PROMISE}>
-              <Switch aria-label="Keep usage data" checked={draft.telemetry} onCheckedChange={(telemetry) => editSettings((settings) => ({ ...settings, telemetry }))} />
+            <Row title="Count what I use" description={USAGE_DATA_PROMISE}>
+              <Switch aria-label="Count what I use" checked={draft.telemetry} onCheckedChange={(telemetry) => editSettings((settings) => ({ ...settings, telemetry }))} />
             </Row>
           </Rows>
         </Section>
@@ -506,7 +505,7 @@ export function SetupPage() {
         {current === "check" ? (
           <Button variant="outline" disabled={check.isFetching} onClick={() => void rescan().catch(() => undefined).then(() => check.refetch())}>
             <RefreshCw className={cn("size-3.5", check.isFetching && "motion-safe:animate-spin")} />
-            Re-check
+            Check again
           </Button>
         ) : null}
       </PageTitle>
@@ -531,7 +530,7 @@ export function SetupPage() {
           <Button onClick={() => go(STEPS[at + 1]!.id)}>Continue</Button>
         ) : (
           <Button disabled={!chosen?.installed || finishing} onClick={() => void finish()}>
-            {finishing ? "Finishing..." : "Finish"}
+            {finishing ? "Finishing…" : "Finish"}
           </Button>
         )}
       </div>

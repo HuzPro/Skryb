@@ -446,7 +446,7 @@ export interface MeetingSearch {
   more: boolean;
 }
 
-/** What an agent needs to run Skryb's MCP server; `config_json` is what Copy MCP config copies. */
+/** What an agent needs to run Skryb's MCP server; `config_json` is what its Copy button copies. */
 export interface AgentSetup {
   command: string;
   args: string[];

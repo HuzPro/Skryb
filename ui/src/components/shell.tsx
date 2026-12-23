@@ -8,7 +8,7 @@ import { windowControls } from "../lib/platform";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { AppInfo } from "../lib/types";
-import { cn } from "../lib/utils";
+import { cn, partName } from "../lib/utils";
 import { useInstall } from "./install";
 import { Mark } from "./mark";
 import { StatusDot, type Tone } from "./parts";
@@ -23,6 +23,8 @@ export interface NavItem {
   icon: LucideIcon;
   dictation: string;
   meetings: string;
+  /** What it is called in meetings, where that differs. */
+  inMeetings?: { label: string; icon: LucideIcon };
 }
 
 export function useAppInfo(): AppInfo | undefined {
@@ -45,13 +47,12 @@ export function engineStatus(app: AppInfo | undefined, lost: boolean, updating =
   if (!app) return { tone: "muted", label: "Connecting" };
   if (app.state === "recording") return { tone: "destructive", label: "Recording" };
   if (app.state === "transcribing") return { tone: "primary", label: "Transcribing" };
-  if (app.engine.error) return { tone: "destructive", label: "Failed" };
-  if (app.engine.loading || app.state === "loading") return { tone: "warning", label: "Loading" };
-  if (app.engine.ready && app.engine.device) {
-    return { tone: app.engine.device_note ? "warning" : "success", label: `Ready on ${app.engine.device}` };
+  if (app.engine.error) return { tone: "destructive", label: "The model didn't load" };
+  if (app.engine.loading || app.state === "loading") return { tone: "warning", label: "Loading the model" };
+  if (app.engine.ready) {
+    return { tone: app.engine.device_note ? "warning" : "success", label: app.engine.device ? `Ready on your ${partName(app.engine.device)}` : "Ready" };
   }
-  if (app.engine.ready) return { tone: "success", label: "Ready" };
-  return { tone: "muted", label: "Not loaded" };
+  return { tone: "muted", label: "No model loaded" };
 }
 
 function WindowButton({ label, onClick, danger, children }: { label: string; onClick: () => void; danger?: boolean; children: ReactNode }) {
@@ -394,7 +395,7 @@ export function Sidebar({
       <nav aria-label="Pages" className="flex flex-col gap-0.5 px-2 pt-3">
         {items.map((item) => {
           const active = isActive(item, pathname);
-          const Icon = item.icon;
+          const { label, icon: Icon } = (mode === "meetings" && item.inMeetings) || item;
           return (
             <Link
               key={item.label}
@@ -408,7 +409,7 @@ export function Sidebar({
               )}
             >
               <Icon className="size-4" />
-              <span className="label-centred">{item.label}</span>
+              <span className="label-centred">{label}</span>
             </Link>
           );
         })}
@@ -459,7 +460,7 @@ export function SaveBar() {
       >
         {busy ? <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" /> : saveError ? <CircleAlert className="size-4 shrink-0 text-destructive" /> : null}
         <span className={cn("min-w-0 flex-1 text-[13px]", saveError && !busy && "text-destructive")}>
-          {savePhase === "saving" ? "Saving..." : savePhase === "applying" ? `Applying... ${saveNote}` : saveError || "You have unsaved changes"}
+          {savePhase === "saving" ? "Saving…" : savePhase === "applying" ? saveNote || "Applying your changes…" : saveError || "You have unsaved changes"}
         </span>
         {dirty && !busy ? (
           <>
@@ -470,7 +471,7 @@ export function SaveBar() {
           </>
         ) : !busy ? (
           <Button variant="ghost" onClick={dismissSaveError}>
-            Dismiss
+            Close
           </Button>
         ) : null}
       </div>
@@ -482,10 +483,10 @@ export function ConnectionBanner({ onQuit }: { onQuit: () => void }) {
   return (
     <div role="alert" className="surface-float enter-fade relative z-10 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-popover px-4 py-2.5 shadow-md">
       <CircleAlert className="size-4 shrink-0 text-destructive" />
-      <span className="flex-1 text-[13px] font-medium">Skryb is not running</span>
-      <span className="text-[12.5px] text-muted-foreground">Start it from the Start menu, then this window reconnects.</span>
+      <span className="flex-1 text-[13px] font-medium">Skryb isn't running</span>
+      <span className="text-[12.5px] text-muted-foreground">Open it from the Start menu and this window will reconnect.</span>
       <Button variant="outline" onClick={onQuit}>
-        Quit
+        Close window
       </Button>
     </div>
   );
@@ -509,7 +510,7 @@ export function Prompts() {
       <Dialog open={open} onOpenChange={() => answer(shown.resolve, false)}>
         <DialogContent className="w-[min(560px,calc(100vw-48px))]">
           <DialogTitle>{shown.license.title}</DialogTitle>
-          <DialogDescription>Read and accept the licence to download and use this model.</DialogDescription>
+          <DialogDescription>You need to accept this licence before you can download the model.</DialogDescription>
           <pre className="selectable max-h-[46vh] overflow-y-auto rounded-lg border bg-muted/50 p-3 font-sans text-[12.5px] whitespace-pre-wrap">{shown.license.text}</pre>
           {shown.license.url ? <p className="selectable -mt-2 truncate text-[12px] text-muted-foreground">Source: {shown.license.url}</p> : null}
           <DialogFooter>
@@ -544,7 +545,7 @@ export function Prompts() {
     <Dialog open={open} onOpenChange={() => answer(shown.resolve, "cancel")}>
       <DialogContent>
         <DialogTitle>Save your changes?</DialogTitle>
-        <DialogDescription>You have unsaved changes. Save them before closing, or discard them.</DialogDescription>
+        <DialogDescription>You changed some settings but haven't saved them.</DialogDescription>
         <DialogFooter>
           <Button variant="ghost" onClick={() => answer(shown.resolve, "cancel")}>
             Cancel

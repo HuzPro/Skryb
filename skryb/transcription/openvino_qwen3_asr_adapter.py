@@ -127,7 +127,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             self._embedding = embedding.result()
             self._tokenizer, self._eos = tokenizer.result()
         if encoder_device != self._device:
-            self._note = self._note or f"{self.name}'s audio encoder runs on the {encoder_device}."
+            self._note = self._note or f"Part of {self.name} runs on your {'processor' if encoder_device == 'CPU' else encoder_device}."
         self._decoder = _Decoder(compiled, on_npu=self._device == "NPU")
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
 
@@ -141,7 +141,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self, audio: AudioSegment, context: str | None, language: str | None,
     ) -> TranscriptionResult:
         if self._decoder is None:
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         if audio.sample_rate != _SAMPLE_RATE:
             raise TranscriptionError(f"{self.name} needs {_SAMPLE_RATE} Hz audio, got {audio.sample_rate}")
         started_at = time.monotonic()
@@ -291,7 +291,7 @@ def _compile_decoder(core: object, path: Path, cache: dict, name: str) -> tuple[
         return core.compile_model(str(path), "NPU", {**cache, **_NPU_DECODER_CONFIG}), "NPU", None
     except RuntimeError as error:
         _logger.warning("The NPU refused %s's decoder; it runs on the CPU", name, exc_info=True)
-        return _compile_on_cpu(core, path), "CPU", f"{name} runs on the CPU: the NPU refused it ({error})."[:300]
+        return _compile_on_cpu(core, path), "CPU", f"{name} runs on your processor, because your NPU couldn't run it. {error}"[:300]
 
 
 def _compile_on_cpu(core: object, path: Path) -> object:

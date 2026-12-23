@@ -139,7 +139,7 @@ class MeetingRecorder:
             settings = self._settings()
             missing = self._missing_models(settings.language)
             if missing:
-                raise MeetingError(f"Download the meeting models first: {', '.join(missing)}.")
+                raise MeetingError(f"Download the meeting models first. You still need {' and '.join(missing)}.")
             from skryb.meetings.session import Session
 
             started = self._clock()
@@ -156,7 +156,7 @@ class MeetingRecorder:
                 session.start()
             except Exception as exc:
                 _logger.exception("Could not start a meeting recording")
-                raise MeetingError(f"Could not start recording: {exc}") from exc
+                raise MeetingError(f"Couldn't start recording. {exc}") from exc
             self._current = session
             _logger.info("Meeting recording started in %s", session.folder)
         self._on_session_started(session.folder.name, session.folder, False)
@@ -173,7 +173,7 @@ class MeetingRecorder:
                                    "A meeting is being recorded. Stop it before transcribing a file.")
             missing = self._missing_models(language)
             if missing:
-                raise MeetingError(f"Download the meeting models first: {', '.join(missing)}.")
+                raise MeetingError(f"Download the meeting models first. You still need {' and '.join(missing)}.")
             from skryb.meetings.file_session import FileSession
             from skryb.meetings.media_file import MediaFileError, check, decode_audio
             from skryb.meetings.thumbnail import grab_shell_thumbnail
@@ -201,7 +201,7 @@ class MeetingRecorder:
             try:
                 session.start()
             except OSError as exc:
-                raise MeetingError(f"Could not create the meeting folder: {exc}") from exc
+                raise MeetingError(f"Couldn't make a folder for this meeting. {exc}") from exc
             self._current = session
             _logger.info("Transcribing %s into %s", path, session.folder)
         self._on_session_started(session.folder.name, session.folder, True)

@@ -7,14 +7,14 @@ import { Button } from "../components/ui/button";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { BindingMode, HistoryUsage, Usage } from "../lib/types";
-import { cn, formatSaved, versusUsual } from "../lib/utils";
+import { cn, formatSaved, partName } from "../lib/utils";
 import { LevelMeter, useMicrophones } from "./microphone";
 
 /** The typing speed time saved is measured against, in words a minute. */
 export const TYPING_WPM = 40;
 
 const HOW_IT_FIRES: Record<BindingMode, string> = {
-  toggle: "Press to start, press again to stop",
+  toggle: "Press to start, and again to stop",
   hold: "Hold while you talk",
   press: "Press once",
 };
@@ -45,10 +45,10 @@ function EngineCard() {
       </p>
       <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
         <Detail term="Model">{engine?.model || saved?.model_size || "No model"}</Detail>
-        <Detail term="Runs on">{engine?.device ?? (engine?.ready ? "Not reported by this engine" : "Not loaded yet")}</Detail>
+        <Detail term="Runs on">{engine?.device ? `Your ${partName(engine.device)}` : engine?.ready ? "Unknown" : "Not loaded yet"}</Detail>
       </dl>
       {engine?.device_note ? <p className="mt-2 text-[12.5px] text-warning">{engine.device_note}</p> : null}
-      <MoreLink to="/transcription">Change the model</MoreLink>
+      <MoreLink to="/transcription">Change model</MoreLink>
     </Card>
   );
 }
@@ -74,7 +74,7 @@ function DictateCard() {
           ))}
         </ul>
       ) : (
-        <p className="text-[12.5px] text-muted-foreground">{saved ? "No dictation shortcut is set." : "Loading…"}</p>
+        <p className="text-[12.5px] text-muted-foreground">{saved ? "You haven't set a shortcut yet." : "Loading…"}</p>
       )}
       <div className="mt-4 border-t pt-3">
         <div className="flex items-center gap-3">
@@ -83,7 +83,7 @@ function DictateCard() {
             {microphone}
           </span>
           <Button variant="outline" size="sm" onClick={() => setTesting((on) => !on)} disabled={!saved}>
-            {testing ? "Stop the test" : "Test the microphone"}
+            {testing ? "Stop test" : "Test microphone"}
           </Button>
         </div>
         {testing ? (
@@ -92,7 +92,7 @@ function DictateCard() {
           </div>
         ) : null}
       </div>
-      <MoreLink to="/shortcuts">Change the shortcuts</MoreLink>
+      <MoreLink to="/shortcuts">Change shortcuts</MoreLink>
     </Card>
   );
 }
@@ -110,8 +110,8 @@ export function dictationPace(usage: Pick<Usage, "words" | "seconds">): number |
 
 /** The line under the streak: the longest run, or how one starts. */
 export function streakNote(streak: number, longest: number): string {
-  if (!longest) return "Starts with your next dictation";
-  return longest > streak ? `Longest ${count(longest, "day", "days")}` : "Your longest yet";
+  if (!longest) return "Dictate today to start one";
+  return longest > streak ? `Your longest was ${count(longest, "day", "days")}` : "Your longest yet";
 }
 
 /** Recordings that typed something, as a whole percentage; null below ten recordings. */
@@ -126,7 +126,7 @@ type ChartRange = "30d" | "12w" | "1y";
 const METRIC_OPTIONS: { value: ChartMetric; label: string }[] = [
   { value: "words", label: "Words" },
   { value: "saved", label: "Time saved" },
-  { value: "pace", label: "Pace" },
+  { value: "pace", label: "Speed" },
 ];
 
 const RANGE_OPTIONS: { value: ChartRange; label: string }[] = [
@@ -178,7 +178,7 @@ function UsageSection() {
   const retention = saved?.history_retention_days ?? 0;
   const anchor = parseIsoDate(usage.today_date);
   const words = (value: number) => count(value, "word", "words");
-  const losses = [empty ? `${empty} empty` : "", failed ? `${failed} failed` : ""].filter(Boolean).join(", ");
+  const losses = [empty ? `${empty} had no words` : "", failed ? `${failed} failed` : ""].filter(Boolean).join(", ");
 
   const daysSeconds = usage.days_seconds ?? usage.days.map(() => 0);
   const weeksWords = usage.weeks_words ?? [];
@@ -197,40 +197,27 @@ function UsageSection() {
   if (range === "12w" && weeksWords.length) {
     bars = weekBars(weeksWords, weeksSeconds, metric, anchor);
     axis = [bars[0]?.label.replace(/^Week of /, "") ?? "", "This week"];
-    chartTitle = metric === "words" ? "Words a week, last 12 weeks" : metric === "saved" ? "Time saved a week, last 12 weeks" : "Dictation pace, last 12 weeks";
+    chartTitle = metric === "words" ? "Words a week, last 12 weeks" : metric === "saved" ? "Time saved a week, last 12 weeks" : "Speaking speed, last 12 weeks";
   } else if (range === "1y" && monthsWords.length) {
     bars = monthBars(monthsWords, monthsSeconds, monthLabels, metric);
     axis = [monthLabels[0] ?? "", monthLabels[monthLabels.length - 1] ?? "This month"];
-    chartTitle = metric === "words" ? "Words a month, last 12 months" : metric === "saved" ? "Time saved a month, last 12 months" : "Dictation pace, last 12 months";
+    chartTitle = metric === "words" ? "Words a month, last 12 months" : metric === "saved" ? "Time saved a month, last 12 months" : "Speaking speed, last 12 months";
   } else {
     const dayValues = usage.days.map((w, i) => metricValue(metric, w, daysSeconds[i] ?? 0));
     bars = dayBars(dayValues, anchor);
     axis = [firstDayLabel(usage.days.length, anchor), "Today"];
-    chartTitle = metric === "words" ? "Words a day, last 30 days" : metric === "saved" ? "Time saved a day, last 30 days" : "Dictation pace, last 30 days";
+    chartTitle = metric === "words" ? "Words a day, last 30 days" : metric === "saved" ? "Time saved a day, last 30 days" : "Speaking speed, last 30 days";
     usual = metric === "words" ? usage.usual_day : null;
   }
 
-  const todayDetail = [
-    count(today.dictations, "dictation", "dictations"),
-    today.words === 0 && (today.not_saved ?? 0) > 0 ? "text not kept" : "",
-    usage.usual_day ? `usual day ${count(usage.usual_day, "word", "words")}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const dictations = (span: Usage) => count(span.dictations, "dictation", "dictations") + (span.words === 0 && (span.not_saved ?? 0) > 0 ? ", text not saved" : "");
 
   return (
     <Section title="Your dictation">
       <div className="grid grid-cols-2 gap-3 @min-[860px]:grid-cols-4">
-        <Stat label="Today so far" value={words(today.words)} detail={todayDetail} rolls={{ to: today.words, format: words }} />
-        <Stat
-          label="This week so far"
-          value={words(week.words)}
-          detail={
-            versusUsual(week.words, usage.usual_week) ??
-            [count(week.dictations, "dictation", "dictations"), week.words === 0 && (week.not_saved ?? 0) > 0 ? "text not kept" : ""].filter(Boolean).join(" · ")
-          }
-        />
-        <Stat label={retention ? `Last ${retention} days` : "All time"} value={words(all.words)} detail={`≈${formatSaved(timeSaved(all))} saved vs typing`} />
+        <Stat label="Today" value={words(today.words)} detail={dictations(today)} rolls={{ to: today.words, format: words }} />
+        <Stat label="This week" value={words(week.words)} detail={dictations(week)} />
+        <Stat label={retention ? `Last ${retention} days` : "All time"} value={words(all.words)} detail={`About ${formatSaved(timeSaved(all))} faster than typing`} />
         <Stat label="Streak" value={count(usage.streak, "day", "days")} detail={streakNote(usage.streak, usage.longest_streak)} />
       </div>
       {/* The same four columns as the row above, the chart across three: every card edge here meets one up there. */}
@@ -252,27 +239,32 @@ function UsageSection() {
           }
         />
         <div className="grid grid-cols-2 gap-3 @min-[860px]:grid-cols-1">
-          <Stat label="Dictation pace" value={pace === null ? "–" : `${pace} wpm`} detail={`Pauses included · typing ≈${TYPING_WPM}`} />
+          <Stat label="Speaking speed" value={pace === null ? "–" : `${pace} wpm`} detail={`Most people type about ${TYPING_WPM}`} />
           <Stat
             label="Typical dictation"
             value={usage.typical_words === null ? "–" : words(usage.typical_words)}
-            detail={usage.typical_seconds === null ? undefined : `about ${Math.round(usage.typical_seconds)} s recorded`}
+            detail={usage.typical_seconds === null ? undefined : `About ${Math.round(usage.typical_seconds)} seconds`}
           />
           <Stat
             className="col-span-2 @min-[860px]:col-span-1"
-            label="Recordings that typed"
+            label="Recordings that worked"
             value={reliable === null ? "–" : `${reliable}%`}
-            detail={reliable === null ? "Needs 10 recordings in 30 days" : losses ? `Last 30 days · ${losses}` : "None empty or failed"}
+            detail={reliable === null ? "Shown after 10 recordings" : losses ? `${losses} in 30 days` : "Last 30 days"}
           />
         </div>
       </div>
       {usage.heatmap?.length === 7 ? <ActivityHeatmap matrix={usage.heatmap} className="mt-3" /> : null}
       <p className={cn(TEXT_INSET, "mt-2.5 text-[12.5px] text-muted-foreground")}>
-        Time saved is an estimate: the same words typed at {TYPING_WPM} a minute, less all time spent recording. From{" "}
-        <Link to="/history" draggable={false} className="font-medium text-primary hover:underline">
-          History
-        </Link>
-        {saved?.capture_content === false ? ", which isn't saving new dictations." : "."}
+        Time saved assumes you type {TYPING_WPM} words a minute.
+        {saved?.capture_content === false ? (
+          <>
+            {" "}New words aren't counted, because your{" "}
+            <Link to="/history" draggable={false} className="font-medium text-primary hover:underline">
+              History
+            </Link>{" "}
+            is off.
+          </>
+        ) : null}
       </p>
     </Section>
   );

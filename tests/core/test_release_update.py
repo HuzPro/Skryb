@@ -643,7 +643,7 @@ class TestInstallingTheNewest:
         status = rig.updater.status()
         assert (status.state, status.version) == ("installing", "0.18.1")
         assert status.error.startswith("Couldn't check for updates. ")
-        assert status.error.endswith(" Installing Skryb 0.18.1, downloaded earlier, instead.")
+        assert status.error.endswith(" Installing Skryb 0.18.1 instead, which was already downloaded.")
 
     @pytest.mark.parametrize("why", ["wrong bytes", "connection reset"])
     def test_installs_the_ready_one_when_the_newer_download_fails_or_does_not_match(self, tmp_path, why):
@@ -790,7 +790,7 @@ class TestAfterAnUpdate:
 
         assert rig.updater.status() == UpdateStatus(
             state="failed", version="0.2.0",
-            error="The update to 0.2.0 didn't finish. The installer's log is C:\\Users\\Hüz\\install-0.2.0.log.",
+            error="Skryb 0.2.0 didn't finish installing. What went wrong is in C:\\Users\\Hüz\\install-0.2.0.log.",
         )
 
     @pytest.mark.parametrize("text", ["", "   ", "not json", "[]", "null", '{"version": ""}', '{"version": "ünïcode"}', "\x00\x01"])

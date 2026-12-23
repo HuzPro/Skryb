@@ -86,11 +86,11 @@ class TestStateLabel:
         )
 
         assert app._current_state_label() == (
-            "Idle - ready  ·  main fe502a2, restart for main 1a2b3c4"
+            "Ready  ·  main fe502a2, restart for main 1a2b3c4"
         )
 
     def test_the_state_stands_alone_when_the_build_is_unknown(self):
-        assert _build_app()._current_state_label() == "Idle - ready"
+        assert _build_app()._current_state_label() == "Ready"
 
 
 class TestStateChangeForwarding:
@@ -111,7 +111,7 @@ class TestStateChangeForwarding:
             )
         )
 
-        icon.update_state.assert_called_with(AppState.RECORDING, "Recording...")
+        icon.update_state.assert_called_with(AppState.RECORDING, "Recording…")
 
     def test_should_label_loading_state_for_user_facing_display(self):
         # Without a label, the tray would render "Unknown" while the
@@ -520,7 +520,7 @@ class TestEngineLoadFailureNotification:
             EngineLoadFailedEvent(model_name="parakeet-ultra", error="missing")
         )
 
-        icon.update_state.assert_any_call(AppState.ERROR, "Error")
+        icon.update_state.assert_any_call(AppState.ERROR, "Something went wrong")
 
     def test_should_replay_failure_that_arrived_before_icon_attachment(self):
         icon = MagicMock()
@@ -536,8 +536,8 @@ class TestEngineLoadFailureNotification:
 
         app.run()
 
-        icon.notify.assert_called_once_with("Skryb", "load failed early")
-        icon.update_state.assert_called_with(AppState.ERROR, "Error")
+        icon.notify.assert_called_once_with("Skryb", "The model didn't load. load failed early")
+        icon.update_state.assert_called_with(AppState.ERROR, "Something went wrong")
 
     def test_should_replay_ready_state_that_arrived_before_icon_attachment(self):
         icon = MagicMock()
@@ -553,12 +553,12 @@ class TestEngineLoadFailureNotification:
 
         app.run()
 
-        icon.update_state.assert_called_with(AppState.IDLE, "Idle - ready")
+        icon.update_state.assert_called_with(AppState.IDLE, "Ready")
 
 
 class TestTranscriptionEmptyNotification:
     """An empty transcription is the symptom the friend reported. The
-    tray must surface "No speech detected" so the user sees a reason
+    tray must say that no words were heard, so the user sees a reason
     for the empty clipboard rather than silence.
     """
 
@@ -584,7 +584,7 @@ class TestTranscriptionEmptyNotification:
         args = icon.notify.call_args.args
         assert args[0] == "Skryb"
         message = args[1].lower()
-        assert "speech" in message or "empty" in message
+        assert "didn't hear any words" in message
 
     def test_should_not_flip_icon_to_error_on_empty_transcription(self):
         # Empty audio / no speech is not a hard error - the engine
@@ -631,7 +631,7 @@ class TestErrorIconStickiness:
 
         app._event_bus.publish(ErrorOccurredEvent(error="boom"))
 
-        icon.update_state.assert_any_call(AppState.ERROR, "Error")
+        icon.update_state.assert_any_call(AppState.ERROR, "Something went wrong")
 
     def test_should_keep_error_icon_after_state_reverts_to_idle(self):
         # ``_report_error`` runs ERROR → IDLE back-to-back; without
@@ -672,7 +672,7 @@ class TestErrorIconStickiness:
             )
         )
 
-        icon.update_state.assert_called_with(AppState.RECORDING, "Recording...")
+        icon.update_state.assert_called_with(AppState.RECORDING, "Recording…")
 
     def test_should_still_update_elapsed_provider_while_sticky(self):
         # The icon is decoupled from the state machine while sticky,
@@ -696,7 +696,7 @@ class TestErrorIconStickiness:
 
 
 class TestMicrophoneMissingNotification:
-    def test_names_the_missing_microphone_and_says_the_default_is_in_use(self):
+    def test_names_the_missing_microphone_and_says_which_one_is_in_use(self):
         icon = MagicMock()
 
         def factory(**kwargs):
@@ -710,7 +710,7 @@ class TestMicrophoneMissingNotification:
 
         message = icon.notify.call_args.args[1]
         assert "Maono PD300X" in message
-        assert "default" in message.lower()
+        assert "using the same microphone as Windows" in message
         for update_call in icon.update_state.call_args_list:
             assert update_call.args[0] != AppState.ERROR
 
@@ -741,8 +741,8 @@ class TestMicrophoneNotices:
 
         icon.notify.assert_called_once_with(
             "Skryb",
-            "No audio from Microphone (Maono PD300X Microphone). Check it is "
-            "unmuted or pick another microphone from the tray menu.",
+            "No sound from Microphone (Maono PD300X Microphone). Check it isn't "
+            "muted, or pick another microphone in the tray menu.",
         )
 
     def test_the_next_recording_can_warn_again(self):
@@ -765,7 +765,7 @@ class TestMicrophoneNotices:
 
         icon.notify.assert_called_once_with(
             "Skryb",
-            "Using Headset (Jabra Evolve 20 MS Stereo) for the next dictation.",
+            "Your next dictation will use Headset (Jabra Evolve 20 MS Stereo).",
         )
 
     def test_any_other_new_microphone_points_at_the_tray_menu(self):
@@ -775,8 +775,8 @@ class TestMicrophoneNotices:
 
         icon.notify.assert_called_once_with(
             "Skryb",
-            "New microphone: Mikrofon (Gerät für Café ✓). Choose it from the tray "
-            "Microphone menu.",
+            "Found Mikrofon (Gerät für Café ✓). To use it, pick it under Microphone "
+            "in the tray menu.",
         )
 
     def test_nothing_is_shown_before_the_tray_icon_exists(self):
@@ -802,7 +802,7 @@ class TestNoLastDictation:
 
         app._event_bus.publish(NoLastDictationEvent())
 
-        icon.notify.assert_called_once_with("Skryb", "No dictation yet.")
+        icon.notify.assert_called_once_with("Skryb", "You haven't dictated anything yet.")
 
 
 class TestRestart:

@@ -60,41 +60,41 @@ describe("shortcut validation mirrors the core", () => {
   });
 
   it("needs at least one dictation shortcut", () => {
-    expect(validateBindings([bind("ctrl+alt+v", "paste_last", "press")])).toEqual({ message: "Add at least one dictation shortcut.", index: -1 });
-    expect(validateBindings([])).toEqual({ message: "Add at least one dictation shortcut.", index: -1 });
+    expect(validateBindings([bind("ctrl+alt+v", "paste_last", "press")])).toEqual({ message: "You need at least one shortcut for dictating.", index: -1 });
+    expect(validateBindings([])).toEqual({ message: "You need at least one shortcut for dictating.", index: -1 });
   });
 
   it("refuses a modifier on its own", () => {
     expect(validateBindings([bind("ctrl+alt+m"), bind("shift")])).toEqual({
-      message: "Shortcut shift needs another key: a modifier on its own fires with every shortcut that uses it.",
+      message: "Shift needs another key with it. On its own it would go off every time you press it.",
       index: 1,
     });
   });
 
   it("refuses a key typed twice in one shortcut, even written two ways", () => {
-    expect(validateBindings([bind("ctrl+ctrl_l+m")])?.message).toBe("Shortcut ctrl+ctrl_l+m repeats a key.");
+    expect(validateBindings([bind("ctrl+ctrl_l+m")])?.message).toBe("Ctrl + Left Ctrl + M has the same key in it twice.");
   });
 
   it("names an unknown key the way the core does", () => {
-    expect(validateBindings([bind("ctrl+ä")])).toEqual({ message: "Shortcut 'ctrl+ä' is not valid: Unknown key: ä.", index: 0 });
-    expect(validateBindings([bind("ctrl+")])?.message).toBe("Shortcut 'ctrl+' is not valid: Unknown key: .");
+    expect(validateBindings([bind("ctrl+ä")])).toEqual({ message: "Ctrl + Ä can't be a shortcut. Unknown key: ä.", index: 0 });
+    expect(validateBindings([bind("ctrl+")])?.message).toBe("Ctrl can't be a shortcut. Unknown key: .");
   });
 
   it("accepts punctuation keys by name and refuses the character they print, like the core", () => {
     expect(validateBindings([bind("cmd+shift+f23+quote"), bind("ctrl+alt+bracket_left", "copy_last", "press")])).toBeNull();
-    expect(validateBindings([bind("ctrl+'")])).toEqual({ message: "Shortcut 'ctrl+'' is not valid: Unknown key: '.", index: 0 });
+    expect(validateBindings([bind("ctrl+'")])).toEqual({ message: "Ctrl + ' can't be a shortcut. Unknown key: '.", index: 0 });
   });
 
   it("refuses the same keys used twice in any order", () => {
     expect(validateBindings([bind("ctrl+alt+m"), bind("alt+ctrl+m", "copy_last", "press")])).toEqual({
-      message: "Shortcut alt+ctrl+m is used twice. Give each shortcut its own keys.",
+      message: "You've used Alt + Ctrl + M twice. Pick different keys for one of them.",
       index: 1,
     });
   });
 
   it("refuses a shortcut that would also fire a shorter one", () => {
     expect(validateBindings([bind("ctrl+m"), bind("ctrl+m+x", "copy_last", "press")])).toEqual({
-      message: "Pressing ctrl+m+x would also trigger ctrl+m. Change one of them.",
+      message: "Pressing Ctrl + M + X would also trigger Ctrl + M. Change one of them.",
       index: 1,
     });
   });
@@ -105,7 +105,7 @@ describe("shortcut validation mirrors the core", () => {
 
   it("refuses a longer shortcut that ends with a shorter one", () => {
     expect(validateBindings([bind("alt+a"), bind("ctrl+alt+a", "copy_last", "press")])?.message).toBe(
-      "Pressing ctrl+alt+a would also trigger alt+a. Change one of them.",
+      "Pressing Ctrl + Alt + A would also trigger Alt + A. Change one of them.",
     );
   });
 
@@ -116,7 +116,7 @@ describe("shortcut validation mirrors the core", () => {
     expect(bindings).toHaveLength(1200);
     expect(validateBindings(bindings)).toBeNull();
     expect(validateBindings([...bindings, bind("b+ctrl+a", "copy_last", "press")])).toEqual({
-      message: "Shortcut b+ctrl+a is used twice. Give each shortcut its own keys.",
+      message: "You've used B + Ctrl + A twice. Pick different keys for one of them.",
       index: 1200,
     });
   });

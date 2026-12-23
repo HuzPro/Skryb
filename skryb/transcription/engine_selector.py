@@ -111,15 +111,12 @@ def _to_candidates(
 
 def _reason_for(hardware: HardwareProfile, engine_id: str) -> str:
     if hardware.npu and engine_id in ("openvino_parakeet", "openvino_qwen3_asr", "openvino_jais_asr"):
-        return "Recommended for your Intel NPU"
-    label = _HARDWARE_LABELS[hardware.kind]
-    if hardware.gfx_arch:
-        return f"Recommended for your {label} ({hardware.gfx_arch})"
-    return f"Recommended for your {label}"
+        return "Best for your Intel NPU."
+    return f"Best for your {_HARDWARE_LABELS[hardware.kind]}."
 
 
 _HARDWARE_LABELS: dict[HardwareKind, str] = {
-    "nvidia_cuda": "NVIDIA CUDA GPU",
-    "amd_rocm": "AMD ROCm GPU",
-    "cpu": "CPU",
+    "nvidia_cuda": "NVIDIA graphics card",
+    "amd_rocm": "AMD graphics card",
+    "cpu": "processor",
 }

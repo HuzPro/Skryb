@@ -68,7 +68,7 @@ class WindowsDpapiCipher:
             ctypes.byref(out_blob),
         )
         if not ok:
-            raise OSError("Windows DPAPI could not protect the secret.")
+            raise OSError("Windows couldn't encrypt the key.")
         try:
             return _copy_blob_bytes(out_blob)
         finally:
@@ -89,7 +89,7 @@ class WindowsDpapiCipher:
             ctypes.byref(out_blob),
         )
         if not ok:
-            raise OSError("Windows DPAPI could not unlock the saved secret.")
+            raise OSError("Windows couldn't unlock the saved key. Enter it again.")
         try:
             return _copy_blob_bytes(out_blob)
         finally:
@@ -207,7 +207,7 @@ class SecretStore:
         try:
             self._encrypt_and_write(secrets)
         except OSError as exc:
-            raise SecretError(f"Could not save the API key: {exc}") from exc
+            raise SecretError(f"Couldn't save the API key. {exc}") from exc
 
     def _encrypt_and_write(self, secrets: dict[str, str]) -> None:
         plaintext = json.dumps(secrets, ensure_ascii=False).encode("utf-8")

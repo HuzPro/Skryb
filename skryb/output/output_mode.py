@@ -9,13 +9,6 @@ _LEGACY_RENAMES: dict[str, str] = {
 }
 
 
-_DISPLAY_LABELS: dict[str, str] = {
-    "direct_paste": "Paste only (does not modify your clipboard)",
-    "paste_and_clipboard": "Paste and copy to clipboard",
-    "clipboard_only": "Clipboard only (no paste)",
-}
-
-
 class OutputMode(Enum):
     """How transcribed text is delivered to the focused window.
 
@@ -44,7 +37,3 @@ class OutputMode(Enum):
             return cls(canonical)
         except ValueError:
             return cls.DIRECT_PASTE
-
-    @property
-    def display_label(self) -> str:
-        return _DISPLAY_LABELS[self.value]

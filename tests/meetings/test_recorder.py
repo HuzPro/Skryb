@@ -93,7 +93,7 @@ def test_a_saved_meeting_leaves_the_live_page_ready_for_the_next_one(tmp_path: P
 def test_without_the_models_a_meeting_does_not_start_and_says_which_to_download(tmp_path: Path) -> None:
     rig = Rig(tmp_path, missing=["Speaker labels", "Qwen3-ASR speech-to-text"])
 
-    with pytest.raises(MeetingError, match="Download the meeting models first: Speaker labels, Qwen3-ASR speech-to-text."):
+    with pytest.raises(MeetingError, match="Download the meeting models first. You still need Speaker labels and Qwen3-ASR speech-to-text."):
         rig.recorder.start()
 
     assert not rig.recorder.is_recording()
@@ -104,7 +104,7 @@ def test_without_the_models_a_meeting_does_not_start_and_says_which_to_download(
 def test_when_the_speakers_cannot_be_opened_the_reason_is_given_and_nothing_records(tmp_path: Path) -> None:
     rig = Rig(tmp_path, capture_fails=RuntimeError("No speaker output found to record."))
 
-    with pytest.raises(MeetingError, match="Could not start recording: No speaker output found to record."):
+    with pytest.raises(MeetingError, match="Couldn't start recording. No speaker output found to record."):
         rig.recorder.start()
 
     assert not rig.recorder.is_recording()
@@ -241,7 +241,7 @@ def test_cancelling_a_file_saves_it_without_touching_the_tray(tmp_path: Path) ->
     ("fr", None, None, "Pick English, Urdu or Arabic for the file."),
     ("auto", None, None, "Pick English, Urdu or Arabic for the file."),
     ("en", "Skryb can't read .ogg files yet.", None, "Skryb can't read .ogg files yet."),
-    ("en", None, ["Speaker labels"], "Download the meeting models first: Speaker labels."),
+    ("en", None, ["Speaker labels"], "Download the meeting models first. You still need Speaker labels."),
 ])
 def test_a_file_that_cant_start_says_why_and_leaves_no_folder(
     tmp_path: Path, language: str, unreadable: str | None, missing: list[str] | None, message: str,
@@ -268,7 +268,7 @@ def test_a_file_checks_the_models_the_files_language_needs_not_the_meeting_setti
     rig = FileRig(tmp_path, missing=["Roman Urdu speech-to-text"])
     rig.settings = MeetingSettings(rig.root, record_microphone=True, language="en")
 
-    with pytest.raises(MeetingError, match="Download the meeting models first: Roman Urdu speech-to-text."):
+    with pytest.raises(MeetingError, match="Download the meeting models first. You still need Roman Urdu speech-to-text."):
         rig.recorder.transcribe_file(rig.video_ok, "ur")
 
     assert rig.models_checked_for == ["ur"]

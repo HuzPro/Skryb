@@ -14,7 +14,7 @@ from skryb.hotkeys.bindings import (
     parse_bindings,
     validate_bindings,
 )
-from skryb.hotkeys.key_parser import parse_hotkey_combo
+from skryb.hotkeys.key_parser import parse_hotkey_combo, shown_combination
 
 _TOGGLE = BindingMode.TOGGLE
 _HOLD = BindingMode.HOLD
@@ -23,6 +23,24 @@ _DICTATE = BindingAction.DICTATE
 
 def _dictate(combo: str, mode: BindingMode = _TOGGLE) -> Binding:
     return Binding(combo, mode, _DICTATE)
+
+
+class TestShowingAShortcut:
+    @pytest.mark.parametrize(("combo", "shown"), [
+        ("ctrl+alt+m", "Ctrl + Alt + M"),
+        ("cmd+shift+f23", "Win + Shift + F23"),
+        ("ctrl_r", "Right Ctrl"),
+        ("alt_l+space", "Left Alt + Space"),
+        ("ctrl+bracket_left", "Ctrl + ["),
+        ("shift+backslash", "Shift + \\"),
+        ("mouse_middle", "Middle mouse"),
+        ("ctrl+mouse4", "Ctrl + Mouse 4"),
+        ("Ctrl + É", "Ctrl + É"),
+        ("ctrl+", "Ctrl"),
+        ("", ""),
+    ])
+    def test_a_shortcut_reads_like_the_keys_on_the_keyboard(self, combo: str, shown: str) -> None:
+        assert shown_combination(combo) == shown
 
 
 class TestNewKeysParse:
@@ -87,14 +105,14 @@ class TestValidation:
         validate_bindings([_dictate("cmd+shift+f23+quote")])
 
     def test_the_same_keys_in_another_order_are_rejected_as_a_duplicate(self):
-        with pytest.raises(BindingError, match="used twice"):
+        with pytest.raises(BindingError, match=re.escape("Ctrl + M twice")):
             validate_bindings([
                 _dictate("ctrl+alt+m"),
                 Binding("alt+ctrl+m", BindingMode.PRESS, BindingAction.PASTE_LAST),
             ])
 
     def test_an_identical_shortcut_for_two_actions_is_rejected(self):
-        with pytest.raises(BindingError, match="mouse4 is used twice"):
+        with pytest.raises(BindingError, match="You've used Mouse 4 twice"):
             validate_bindings([
                 _dictate("mouse4", _HOLD),
                 Binding("mouse4", BindingMode.PRESS, BindingAction.COPY_LAST),
@@ -102,7 +120,7 @@ class TestValidation:
 
     def test_a_shortcut_that_is_the_start_of_another_is_rejected(self):
         with pytest.raises(
-            BindingError, match="Pressing ctrl\\+alt\\+m would also trigger ctrl\\+alt",
+            BindingError, match=re.escape("Pressing Ctrl + Alt + M would also trigger Ctrl + Alt."),
         ):
             validate_bindings([_dictate("ctrl+alt+m"), _dictate("ctrl+alt", _HOLD)])
 
@@ -112,7 +130,7 @@ class TestValidation:
         ("f13", "shift+f13"),
     ])
     def test_a_shortcut_that_fires_inside_another_is_rejected(self, inner, outer):
-        with pytest.raises(BindingError, match=re.escape(f"would also trigger {inner}.")):
+        with pytest.raises(BindingError, match=re.escape(f"would also trigger {shown_combination(inner)}.")):
             validate_bindings([_dictate(outer), _dictate(inner, _HOLD)])
 
     def test_shortcuts_sharing_modifiers_but_not_their_last_key_are_fine(self):
@@ -126,11 +144,11 @@ class TestValidation:
         ])
 
     def test_a_key_repeated_inside_one_shortcut_is_rejected(self):
-        with pytest.raises(BindingError, match="repeats a key"):
+        with pytest.raises(BindingError, match="same key in it twice"):
             validate_bindings([_dictate("ctrl+m+ctrl")])
 
     def test_only_optional_shortcuts_are_rejected(self):
-        with pytest.raises(BindingError, match="at least one dictation shortcut"):
+        with pytest.raises(BindingError, match="at least one shortcut for dictating"):
             validate_bindings([
                 Binding("f13", BindingMode.PRESS, BindingAction.PASTE_LAST),
             ])

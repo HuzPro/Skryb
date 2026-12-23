@@ -74,7 +74,7 @@ class NanoParakeetAdapter(TranscriptionEngine):
 
     def _raise_if_not_loaded(self) -> None:
         if not self.is_model_loaded():
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
 
     def _transcribe_chunked(self, audio: AudioSegment) -> str:
         chunks = self._split_into_chunks(audio)

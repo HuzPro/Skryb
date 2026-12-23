@@ -40,40 +40,38 @@ class ModelFit:
 def graphics_check(hardware: HardwareProfile | None) -> Check:
     title = "Graphics card"
     if hardware is None:
-        return Check("graphics", title, "Checking...", "pending")
+        return Check("graphics", title, "Checking…", "pending")
     if hardware.kind == "cpu":
         return Check(
-            "graphics", title, "None that Skryb can use", "absent",
-            "Dictation runs on the processor. The Small model is built for that.",
+            "graphics", title, "None Skryb can use", "absent",
+            "Skryb will use your processor instead. The Small model is made for that.",
         )
     if native_engine_supports(hardware):
-        return Check("graphics", title, hardware.device_name, "ok", "The fast native engine supports this card.")
-    family = f" ({hardware.gfx_arch})" if hardware.gfx_arch else ""
+        return Check("graphics", title, hardware.device_name, "ok", "Skryb is at its fastest on this card.")
     return Check(
         "graphics", title, hardware.device_name, "warning",
-        f"The fast native engine is not built for this card's family{family}. "
-        "Skryb uses its standard graphics engine instead.",
+        "Skryb works on this card, but it isn't tuned for it yet, so it'll be slower.",
     )
 
 
 def npu_check(hardware: HardwareProfile | None) -> Check:
     title = "Intel NPU"
     if hardware is None:
-        return Check("npu", title, "Checking...", "pending")
+        return Check("npu", title, "Checking…", "pending")
     if hardware.npu:
-        return Check("npu", title, f"Found (device {hardware.npu})", "ok", "Skryb can run a model on it.")
-    return Check("npu", title, "Not found", "absent", "Not needed: it is one more place a model can run.")
+        return Check("npu", title, "Found", "ok", "Skryb can run on it.")
+    return Check("npu", title, "Not found", "absent", "That's fine. Skryb doesn't need one.")
 
 
 def memory_check(total_bytes: int | None) -> Check:
     title = "Memory"
     if total_bytes is None:
-        return Check("memory", title, "Could not be read", "absent")
+        return Check("memory", title, "Couldn't check", "absent")
     value = f"{total_bytes / GB:.1f} GB"
     if total_bytes < LOW_MEMORY_BYTES:
         return Check(
             "memory", title, value, "warning",
-            f"Under {LOW_MEMORY_BYTES // GB} GB. Use the Small model, which needs under 1 GB.",
+            "That's not much. Pick the Small model, which needs under 1 GB.",
         )
     return Check("memory", title, value, "ok")
 
@@ -81,16 +79,15 @@ def memory_check(total_bytes: int | None) -> Check:
 def disk_check(models_dir: Path | None, free_bytes: int | None, smallest_download_bytes: int) -> Check:
     title = "Free disk space"
     if models_dir is None or free_bytes is None:
-        return Check("disk", title, "Could not be read", "absent")
+        return Check("disk", title, "Couldn't check", "absent")
     value = f"{free_bytes / GB:.1f} GB free at {models_dir}"
     if free_bytes < smallest_download_bytes + RESERVE_BYTES:
         return Check(
             "disk", title, value, "blocker",
-            f"The smallest model downloads {smallest_download_bytes / GB:.1f} GB and Skryb keeps "
-            f"{RESERVE_BYTES // GB} GB free afterwards, but only {free_bytes / GB:.1f} GB is free. "
-            "Free up space on that drive first.",
+            f"You need {(smallest_download_bytes + RESERVE_BYTES) / GB:.1f} GB free for the smallest model. "
+            "Free up some space on that drive first.",
         )
-    return Check("disk", title, value, "ok", "Models are stored here.")
+    return Check("disk", title, value, "ok", "Skryb keeps its models here.")
 
 
 def microphone_check(names: list[str], chosen_label: str) -> Check:
@@ -98,7 +95,7 @@ def microphone_check(names: list[str], chosen_label: str) -> Check:
     if not names:
         return Check(
             "microphone", title, "None found", "blocker",
-            "Plug in a microphone or headset, then press Re-check.",
+            "Plug in a microphone or headset, then press Check again.",
         )
     return Check("microphone", title, f"{len(names)} found", "ok", f"Using {chosen_label}.")
 
@@ -107,7 +104,7 @@ def shortcut_check(shown: str, problem: str) -> Check:
     title = "Dictation shortcut"
     if problem:
         return Check("shortcut", title, shown or "Not set", "blocker", problem)
-    return Check("shortcut", title, shown, "ok", "Free: none of Skryb's other shortcuts uses these keys.")
+    return Check("shortcut", title, shown, "ok")
 
 
 def model_fit(
@@ -123,19 +120,14 @@ def model_fit(
         return ModelFit()
     pick = default_model_for(hardware.kind)
     if not runs_here:
-        where = hardware.device_name or "the processor alone"
-        needs = f" It needs: {model.needs[:1].lower()}{model.needs[1:]}." if model.needs else ""
-        return ModelFit(
-            reason=f"No engine for this model runs on {where}.{needs}",
-            fix=f"Use {pick}, which runs on this PC.",
-        )
+        return ModelFit(reason="This model won't run on your PC.", fix=f"Use {pick} instead.")
     download = model.size_mb * 1_000_000
     if models_dir is not None and free_bytes is not None and free_bytes < download + RESERVE_BYTES:
         return ModelFit(
             reason=(
-                f"Downloads {download / GB:.1f} GB and Skryb keeps {RESERVE_BYTES // GB} GB free afterwards, "
-                f"but only {free_bytes / GB:.1f} GB is free at {models_dir}."
+                f"You need {(download + RESERVE_BYTES) / GB:.1f} GB free for this, "
+                f"and there's {free_bytes / GB:.1f} GB at {models_dir}."
             ),
-            fix="Free up space on that drive, or pick a smaller model.",
+            fix="Free up some space, or pick a smaller model.",
         )
     return ModelFit(recommended=model.name == pick)

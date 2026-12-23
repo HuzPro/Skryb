@@ -126,7 +126,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             self._start_stand_in(wait=False)
         self._wait_until(lambda: self.is_model_loaded() or (self._npu_settled and self._stand_in_settled))
         if not self.is_model_loaded():
-            raise self._failure or TranscriptionError("The NPU engine did not load")
+            raise self._failure or TranscriptionError("The model didn't load on your NPU.")
         _logger.info(
             "[load_model openvino] taking dictation on %s after %.2fs",
             self.encoder_device, time.monotonic() - started_at,
@@ -241,7 +241,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         """The first length on the NPU, or the CPU's any-length encoder when there is no NPU or it refuses."""
         if npu_problem is not None:
             _logger.warning("No working NPU: %s", npu_problem)
-            self._note = "No working NPU found, so the CPU runs the model."
+            self._note = "Skryb couldn't use an NPU, so your processor is doing the work."
             return self._cpu_encoder(core, model, cache_dir)
         first = FIRST_BUCKET_FRAMES
         try:
@@ -254,7 +254,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         self, core: object, model: object, cache_dir: Path, refusal: Exception,
     ) -> "CompiledEncoder":
         _logger.warning("OpenVINO could not run the encoder on the NPU: %s", refusal)
-        self._note = f"The NPU could not run the model ({refusal}), so the CPU took over."
+        self._note = f"Your NPU couldn't run the model, so your processor took over. {refusal}"
         return self._cpu_encoder(core, model, cache_dir)
 
     def _cpu_encoder(self, core: object, model: object, cache_dir: Path) -> "CompiledEncoder":
@@ -300,7 +300,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         _logger.warning("The NPU engine could not load: %s", failure, exc_info=True)
         self._failure = failure
         if not self.is_model_loaded() or self._stand_in is not None:
-            self._note = f"The NPU engine could not load ({failure}), so the CPU took over."
+            self._note = f"The model didn't load on your NPU, so your processor took over. {failure}"
 
     def _export(self, openvino: object, ir_path: Path, decoder_path: Path) -> None:
         from functools import partial
@@ -341,7 +341,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
     def device_note(self) -> str | None:
         """Why dictation is not on the NPU, when it isn't."""
         if self._stand_in is not None:
-            return self._note or "Preparing the NPU for its first start, so the CPU takes dictation meanwhile."
+            return self._note or "Getting your NPU ready for the first time. Your processor is doing the work until then."
         return self._note
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
@@ -349,7 +349,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             if self._stand_in is not None:
                 return self._stand_in.transcribe(audio)
             if self._model is None:
-                raise TranscriptionError("Model not loaded")
+                raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
             start = time.monotonic()
             try:
                 text = _text_of(self._model, audio)
@@ -368,7 +368,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             raise failure
         _logger.warning("The NPU stopped working, moving to the CPU: %s", failure)
         self._npu_failed = True
-        self._note = f"The NPU stopped working ({failure}), so the CPU took over."
+        self._note = f"Your NPU stopped working, so your processor took over. {failure}"
         core, model, cache_dir = self._cpu_parts
         self._model = self._model.with_encoder(self._cpu_encoder(core, model, cache_dir))
         return _text_of(self._model, audio)

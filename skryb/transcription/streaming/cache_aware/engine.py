@@ -78,7 +78,7 @@ class CacheAwareStreamingEngine(StreamingTranscriptionEngine):
 
     def start_session(self) -> StreamingTranscriptionSession:
         if not self.is_model_loaded():
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         return CacheAwareStreamingSession(self._model)
 
     def dispose(self) -> None:

@@ -40,11 +40,11 @@ describe("Show English in the shell", () => {
   it("says what turning it on downloads, then how far the download has got, then where the model runs", () => {
     expect(englishStatusLine(status({ installed: false }), false)).toBe("Turning this on downloads Jais-3 3.7B, 3.4 GB.");
     expect(englishStatusLine(status({ installed: false, download: { state: "failed", bytes_done: 0, bytes_total: 1, error: "offline" } }), true)).toBe(
-      "The download of Jais-3 3.7B failed: offline",
+      "Jais-3 3.7B didn't download. offline",
     );
-    expect(englishStatusLine(status(), true)).toBe("Jais-3 3.7B is downloaded and loads the first time a line needs it.");
-    expect(englishStatusLine(status({ device: "GPU", device_name: "AMD Radeon RX 9060 XT" }), true)).toBe("Jais-3 3.7B runs on the GPU (AMD Radeon RX 9060 XT).");
-    expect(englishStatusLine(status({ device: "CPU" }), true)).toBe("Jais-3 3.7B runs on the processor.");
-    expect(englishStatusLine(status({ error: "llama.cpp found no NVIDIA graphics card, so translation can't run on it." }), true)).toContain("couldn't start");
+    expect(englishStatusLine(status(), true)).toBe("Jais-3 3.7B is ready, and loads when there's Arabic to translate.");
+    expect(englishStatusLine(status({ device: "GPU", device_name: "AMD Radeon RX 9060 XT" }), true)).toBe("Jais-3 3.7B runs on AMD Radeon RX 9060 XT.");
+    expect(englishStatusLine(status({ device: "CPU" }), true)).toBe("Jais-3 3.7B runs on your processor.");
+    expect(englishStatusLine(status({ error: "llama.cpp found no NVIDIA graphics card, so translation can't run on it." }), true)).toContain("didn't start");
   });
 });

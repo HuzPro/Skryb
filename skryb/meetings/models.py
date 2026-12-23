@@ -22,7 +22,7 @@ RATE = 16000
 DIARIZER = ModelInfo(
     name="nemotron-3-diarization",
     size_mb=397,
-    description="Tells up to 8 speakers apart as they talk (NVIDIA Nemotron 3 Diarization)",
+    description="Tells up to 8 people apart as they talk.",
     repo_id="nvidia/Nemotron-3-Diarization",
     revision="f667ed73aee57d40cc39428eb768b4fd87a0a29e",
 )
@@ -30,8 +30,7 @@ DIARIZER = ModelInfo(
 ROMAN_URDU = ModelInfo(
     name="whisper-hindi2hinglish-apex",
     size_mb=1624,
-    description="Writes spoken Urdu in Roman Urdu, English words in English. For Urdu and Auto meetings"
-                " (Oriserve Whisper Hindi2Hinglish Apex)",
+    description="Writes spoken Urdu in Roman letters, and keeps English words in English.",
     repo_id="Oriserve/Whisper-Hindi2Hinglish-Apex",
     revision="f3214eed20b4e4d4144e739982d911f87b9cb223",
 )

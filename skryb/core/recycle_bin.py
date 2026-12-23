@@ -39,6 +39,6 @@ def move_to_recycle_bin(path: Path) -> None:
     )
     code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
     if operation.fAnyOperationsAborted:
-        raise OSError(f"{path.name} was kept: deleting it was cancelled.")
+        raise OSError(f"{path.name} wasn't deleted, because you cancelled it.")
     if code or path.exists():
-        raise OSError(f"Windows couldn't move {path.name} to the Recycle Bin (code {code:#x}). Close anything using its files and try again.")
+        raise OSError(f"Windows couldn't move {path.name} to the Recycle Bin, error {code:#x}. Close anything that's using it and try again.")

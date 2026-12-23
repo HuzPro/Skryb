@@ -31,7 +31,7 @@ export function useMicrophones(): { microphones: Microphone[]; rescan: () => Pro
 }
 
 type MeterState = "listening" | "failed" | "silent";
-const COULD_NOT_OPEN = "This microphone could not be opened.";
+const COULD_NOT_OPEN = "Couldn't open this microphone.";
 
 let meterRequests: Promise<unknown> = Promise.resolve();
 
@@ -81,7 +81,7 @@ export function LevelMeter({ device }: { device: string }) {
   return (
     <div className="flex items-center gap-4">
       <span className={cn("text-[12.5px]", state === "failed" ? "text-destructive" : "text-primary")}>
-        {state === "failed" ? failure : "Speak to test the microphone."}
+        {state === "failed" ? failure : "Say something."}
       </span>
       {state === "listening" ? (
         <div ref={bars} aria-hidden className="ml-auto flex h-5 items-center gap-[3px]">
@@ -90,7 +90,7 @@ export function LevelMeter({ device }: { device: string }) {
           ))}
         </div>
       ) : (
-        <span className="ml-auto text-[12.5px] text-muted-foreground">No signal</span>
+        <span className="ml-auto text-[12.5px] text-muted-foreground">No sound</span>
       )}
     </div>
   );
@@ -108,16 +108,16 @@ function microphoneChoices(microphones: Microphone[], chosen: string): MicChoice
     {
       name: "",
       label: "Windows default",
-      note: windowsDefault ? `Uses the microphone Windows is set to, now ${windowsDefault.label}.` : "Uses the microphone Windows is set to.",
+      note: windowsDefault ? `Whichever one Windows uses. Right now that's ${windowsDefault.label}.` : "Whichever one Windows uses.",
     },
     ...microphones.map((microphone) => ({
       name: microphone.name,
       label: microphone.label,
-      note: microphone.connected ? "" : "Not connected right now.",
+      note: microphone.connected ? "" : "Not connected.",
     })),
   ];
   if (chosen && !microphones.some((microphone) => microphone.name === chosen)) {
-    choices.push({ name: chosen, label: `${chosen} (not connected)`, note: "Not connected right now." });
+    choices.push({ name: chosen, label: `${chosen} (not connected)`, note: "Not connected." });
   }
   return choices;
 }
@@ -256,15 +256,15 @@ export function MicrophonePage() {
               onChange={(name) => editSettings((current) => ({ ...current, input_device: name }))}
             />
           </Row>
-          <Row title="Input level" description={testing ? <LevelMeter device={chosen} /> : "Test your microphone without leaving it open."}>
+          <Row title="Test" description={testing ? <LevelMeter device={chosen} /> : "See whether Skryb can hear you."}>
             <Button variant="outline" size="sm" onClick={() => setTesting((on) => !on)}>
-              {testing ? "Stop the test" : "Test the microphone"}
+              {testing ? "Stop test" : "Test microphone"}
             </Button>
           </Row>
-          <Row title="Preferred microphones" description="When one of these is plugged in, the first in the list is used.">
+          <Row title="Preferred microphones" description="Skryb uses the first one in the list that's plugged in.">
             <Button variant="outline" disabled={!canAdd} onClick={() => editRecording({ preferred_devices: [...preferred, chosenFullName] })}>
               <Plus />
-              Add the chosen one
+              Add this one
             </Button>
           </Row>
           {preferred.map((name, index) => (
@@ -295,13 +295,13 @@ export function MicrophonePage() {
 
       <Section title="Recording">
         <Rows>
-          <Row title="Boost quiet speech" description="Raises quiet speech up to 10x, for when you're far from the mic.">
+          <Row title="Boost quiet speech" description="Turns you up when you talk softly or sit far from the microphone.">
             <Switch aria-label="Boost quiet speech" checked={draft.boost_quiet_speech} onCheckedChange={(on) => editSettings((current) => ({ ...current, boost_quiet_speech: on }))} />
           </Row>
           <Row title="Warn when the microphone goes silent">
             <Switch aria-label="Warn when the microphone goes silent" checked={recording.warn_when_silent} onCheckedChange={(on) => editRecording({ warn_when_silent: on })} />
           </Row>
-          <Row title="Stop recording after">
+          <Row title="Longest recording">
             <NumberField
               label="Minutes"
               value={Math.round((recording.max_duration_seconds / 60) * 100) / 100}
@@ -317,11 +317,11 @@ export function MicrophonePage() {
               min={0}
               max={300}
               step={5}
-              suffix="s warning"
+              suffix="s heads-up"
               onChange={(seconds) => editRecording({ warn_before_cap_seconds: seconds })}
             />
           </Row>
-          <Row title="Play sounds" description="When recording starts and stops, and when Skryb is ready.">
+          <Row title="Play sounds" description="When a recording starts and stops, and when Skryb is ready.">
             <VolumeSlider
               value={recording.cue_volume}
               disabled={!recording.cues_enabled}

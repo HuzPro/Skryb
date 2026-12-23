@@ -249,25 +249,25 @@ class CoachCoordinator:
     def dismiss_suggestion(self, meeting_id: str, suggestion_id: str) -> dict[str, object]:
         live = self._live_for(meeting_id)
         if live is None:
-            raise ValueError("Suggestions can only be dismissed while a meeting is live.")
+            raise ValueError("You can only do that while the meeting is running.")
         return self._with_summary_flags(live.dismiss_suggestion(suggestion_id), meeting_id)
 
     def nudge(self, meeting_id: str) -> dict[str, object]:
         live = self._live_for(meeting_id)
         if live is None:
-            raise ValueError("Nudge is only available while a meeting is being recorded.")
+            raise ValueError("You can only do that while the meeting is running.")
         return self._with_summary_flags(live.request_nudge(), meeting_id)
 
     def pause(self, meeting_id: str) -> dict[str, object]:
         live = self._live_for(meeting_id)
         if live is None:
-            raise ValueError("Pause is only available while a meeting is being recorded.")
+            raise ValueError("You can only do that while the meeting is running.")
         return self._with_summary_flags(live.pause(), meeting_id)
 
     def resume(self, meeting_id: str) -> dict[str, object]:
         live = self._live_for(meeting_id)
         if live is None:
-            raise ValueError("Resume is only available while a meeting is being recorded.")
+            raise ValueError("You can only do that while the meeting is running.")
         return self._with_summary_flags(live.resume(), meeting_id)
 
     # ------------------------------------------------------------------
@@ -294,13 +294,13 @@ class CoachCoordinator:
         """Generate and write ``summary.md`` synchronously; raises CoachProviderError or ValueError on failure."""
         target_folder = folder or meeting_folder(self._meetings_folder(), meeting_id)
         if target_folder is None or not target_folder.is_dir():
-            raise FileNotFoundError("That meeting is no longer in the meetings folder.")
+            raise FileNotFoundError("That meeting isn't in your meetings folder any more.")
         provider = self._make_provider()
         if provider is None:
-            raise CoachProviderError("Add your Claude API key in Settings -> General first.", auth_failed=True)
+            raise CoachProviderError("Add your Claude API key in Settings first.", auth_failed=True)
         transcript = Transcript.load(target_folder)
         if not transcript.entries:
-            raise ValueError("This meeting has no transcribed lines to summarize yet.")
+            raise ValueError("This meeting has no text to summarise yet.")
         lines = [
             TranscriptLine(
                 id=entry.id,
@@ -348,7 +348,7 @@ class CoachCoordinator:
             self._handle_summary_failure(meeting_id, str(exc))
         except Exception as exc:
             _logger.exception("Unexpected error generating summary for %s", meeting_id)
-            self._handle_summary_failure(meeting_id, f"Summary failed: {exc}")
+            self._handle_summary_failure(meeting_id, f"Couldn't write the summary. {exc}")
         finally:
             self._finish_summary_job(meeting_id)
 

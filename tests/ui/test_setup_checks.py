@@ -47,7 +47,7 @@ def test_every_row_states_its_real_value_on_a_pc_where_nothing_is_wrong(make_rig
 
     assert list(checks) == ["graphics", "npu", "memory", "disk", "microphone", "shortcut"]
     assert (checks["graphics"]["value"], checks["graphics"]["status"]) == ("Fake GPU", "ok")
-    assert "fast native engine supports" in checks["graphics"]["detail"]
+    assert "at its fastest on this card" in checks["graphics"]["detail"]
     assert (checks["npu"]["value"], checks["npu"]["status"]) == ("Not found", "absent")
     assert checks["memory"]["value"] == "32.0 GB"
     assert checks["disk"]["value"] == f"86.4 GB free at {tmp_path / 'models'}"
@@ -56,13 +56,13 @@ def test_every_row_states_its_real_value_on_a_pc_where_nothing_is_wrong(make_rig
     assert not [check for check in checks.values() if check["status"] == "blocker"]
 
 
-def test_a_card_the_native_engine_was_not_built_for_is_named_with_its_family(make_rig) -> None:
+def test_a_card_the_native_engine_was_not_built_for_is_said_to_be_slower(make_rig) -> None:
     rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(OLDER_RADEON))
 
     graphics = _checks(rig)["graphics"]
 
     assert (graphics["value"], graphics["status"]) == ("AMD Radeon RX 7800 XT", "warning")
-    assert "not built for this card's family (gfx1101)" in graphics["detail"]
+    assert "isn't tuned for it yet, so it'll be slower" in graphics["detail"]
 
 
 def test_a_pc_with_an_intel_npu_and_no_graphics_card_says_so_on_both_rows(make_rig) -> None:
@@ -71,7 +71,7 @@ def test_a_pc_with_an_intel_npu_and_no_graphics_card_says_so_on_both_rows(make_r
     checks = _checks(rig)
 
     assert checks["graphics"]["status"] == "absent"
-    assert (checks["npu"]["value"], checks["npu"]["status"]) == ("Found (device FD3E)", "ok")
+    assert (checks["npu"]["value"], checks["npu"]["status"]) == ("Found", "ok")
 
 
 def test_the_rows_wait_for_the_hardware_probe_and_the_shell_is_told_when_it_lands(make_rig) -> None:
@@ -90,13 +90,13 @@ def test_too_little_disk_for_even_the_smallest_model_is_a_blocker_with_its_numbe
     disk = _checks(rig)["disk"]
 
     assert disk["status"] == "blocker"
-    assert "downloads 0.2 GB and Skryb keeps 2 GB free afterwards, but only 1.1 GB is free" in disk["detail"]
+    assert disk["value"].startswith("1.1 GB free at ") and "You need 2.2 GB free for the smallest model" in disk["detail"]
 
 
 def test_low_memory_points_at_the_small_model_and_unreadable_memory_is_not_a_fault(make_rig) -> None:
     assert _checks(make_rig(first_run=True, installed=(), memory_bytes=4 * GB))["memory"]["status"] == "warning"
     unknown = _checks(make_rig(first_run=True, installed=(), memory_bytes=None))["memory"]
-    assert (unknown["value"], unknown["status"]) == ("Could not be read", "absent")
+    assert (unknown["value"], unknown["status"]) == ("Couldn't check", "absent")
 
 
 def test_the_microphone_row_names_the_one_chosen_by_its_full_label(make_rig) -> None:
@@ -117,7 +117,7 @@ def test_a_shortcut_that_clashes_with_another_of_skrybs_is_a_blocker_in_its_own_
     shortcut = _checks(rig, bindings=twice)["shortcut"]
 
     assert (shortcut["value"], shortcut["status"]) == ("Ctrl + Shift + M", "blocker")
-    assert "used twice" in shortcut["detail"]
+    assert "Ctrl + Shift + M twice" in shortcut["detail"]
 
 
 def test_choices_the_core_cannot_read_are_refused(make_rig) -> None:
@@ -137,11 +137,7 @@ def test_setup_marks_the_model_picked_for_this_pc_and_only_that_one(make_rig, tm
 def test_a_model_no_engine_can_run_here_says_why_and_what_to_use_instead(tmp_path) -> None:
     fit = model_fit(ALL_MODELS[LARGE], NO_GPU, runs_here=False, models_dir=tmp_path, free_bytes=500 * GB)
 
-    assert fit.reason == (
-        "No engine for this model runs on the processor alone. "
-        "It needs: a GPU with about 4 GB of VRAM free; an Intel NPU runs it more slowly."
-    )
-    assert (fit.fix, fit.recommended) == (f"Use {SMALL}, which runs on this PC.", False)
+    assert (fit.reason, fit.fix, fit.recommended) == ("This model won't run on your PC.", f"Use {SMALL} instead.", False)
 
 
 def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tmp_path) -> None:
@@ -150,8 +146,8 @@ def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tm
     assert models[SMALL]["blocked"] is None
     assert models[PARAKEET]["recommended"] is False
     assert models[LARGE]["blocked"] == {
-        "reason": f"Downloads 4.1 GB and Skryb keeps 2 GB free afterwards, but only 3.2 GB is free at {tmp_path}.",
-        "fix": "Free up space on that drive, or pick a smaller model.",
+        "reason": f"You need 6.1 GB free for this, and there's 3.2 GB at {tmp_path}.",
+        "fix": "Free up some space, or pick a smaller model.",
     }
 
 
@@ -171,7 +167,7 @@ def test_a_download_with_no_internet_says_so_in_plain_words_and_what_to_do(make_
     rig.manager.download = _no_internet
 
     assert rig.call("POST", f"/api/models/{SMALL}/download") == (400, {
-        "error": f"Skryb could not reach the internet, so the download of '{SMALL}' did not start. Check the connection, then try again.",
+        "error": f"Skryb couldn't reach the internet to download '{SMALL}'. Check your connection and try again.",
         "detail": "[Errno 11001] getaddrinfo failed",
     })
 
@@ -186,7 +182,7 @@ def test_a_download_that_fails_for_another_reason_still_gives_that_reason(make_r
     status, answer = rig.call("POST", f"/api/models/{SMALL}/download")
 
     assert status == 400
-    assert answer["error"].startswith(f"Could not start the download of '{SMALL}': ") and "Access is denied" in answer["error"]
+    assert answer["error"].startswith(f"Couldn't start downloading '{SMALL}'. ") and "Access is denied" in answer["error"]
 
 
 @pytest.mark.parametrize(
@@ -327,7 +323,7 @@ def test_a_microphone_that_will_not_open_fails_the_try_at_once(make_rig) -> None
     take.recorder.will_fail_start(OSError("Error opening InputStream: Invalid device [PaErrorCode -9996]"))
     rig = make_rig(first_run=True, trial=take.trial)
 
-    assert _try(rig, on=True) == (400, {"error": "This microphone could not be opened."})
+    assert _try(rig, on=True) == (400, {"error": "Couldn't open this microphone."})
     assert take.recorder.dispose_called
 
 
@@ -347,7 +343,7 @@ def test_a_model_that_cannot_run_on_this_pc_is_named_with_what_to_do_next(make_r
     status, answer = _try(rig)
 
     assert status == 500
-    assert answer["error"] == f"{PARAKEET} could not be run on this PC. Pick another model on step 2, then try again."
+    assert answer["error"] == f"{PARAKEET} didn't run on this PC. Pick another model on step 2 and try again."
     assert take.engines[0].dispose_called
 
 

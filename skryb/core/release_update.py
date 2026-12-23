@@ -399,7 +399,7 @@ class ReleaseUpdater:
             with self._lock:
                 newest = self._ready or ready
             if error:
-                error = f"{error} Installing Skryb {newest.version}, downloaded earlier, instead."
+                error = f"{error} Installing Skryb {newest.version} instead, which was already downloaded."
                 _logger.warning(error)
             self._install_when_idle(newest, error)
 
@@ -414,7 +414,7 @@ class ReleaseUpdater:
                 self._installing = False
             self._set(UpdateStatus(
                 state="failed", version=release.version,
-                error="The downloaded installer changed on disk, so it wasn't run. Check again to fetch it fresh.",
+                error="The downloaded update has been changed on this PC, so Skryb didn't run it. Check for updates to download it again.",
             ))
             return
         _logger.info("Installing Skryb %s.", release.version)
@@ -458,7 +458,7 @@ class ReleaseUpdater:
             log = pending.get("log", "") if isinstance(pending, dict) else ""
             self._set(UpdateStatus(
                 state="failed", version=version,
-                error=f"The update to {version} didn't finish. The installer's log is {log}.",
+                error=f"Skryb {version} didn't finish installing. What went wrong is in {log}.",
             ))
 
     # -- status ----------------------------------------------------------------------------

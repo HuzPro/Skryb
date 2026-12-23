@@ -59,7 +59,7 @@ export function useMeetingSearch(search: string, recording: LiveMeeting | null |
     more: active && answer.data?.more ? (limit < MOST ? "ask" : "most") : null,
     showMore: () => setAsked({ needle, limit: MOST }),
     problem,
-    nothing: !active ? "No meetings match." : problem ? "" : searching ? "Looking through what was said…" : "Nothing matches. Search looks in meeting names, what was said and your notes.",
+    nothing: !active ? "No meetings match." : problem ? "" : searching ? "Searching…" : "Nothing found in your meetings' names, text or notes.",
     liveId,
   };
 }
@@ -126,7 +126,7 @@ function HitCard({ group, meeting, live }: { group: HitGroup; meeting: MeetingSu
       </ul>
       {count > BEST ? (
         <Button variant="link" aria-expanded={all} className="mt-1 self-start text-[12.5px]" onClick={() => setAll(!all)}>
-          {all ? `Show the best ${BEST}` : `Show all ${count}`}
+          {all ? "Show fewer" : `Show all ${count}`}
         </Button>
       ) : null}
     </Card>
@@ -148,7 +148,7 @@ export function MeetingSearchResults({ found, meetings, spaced }: { found: Found
       </div>
       {found.more ? (
         <p className={cn(TEXT_INSET, "mt-3 flex items-baseline gap-2 text-[12.5px] text-muted-foreground")}>
-          {found.more === "ask" ? `These are the best ${FIRST} matches.` : `These are the best ${MOST} matches. Add a word to narrow them down.`}
+          {found.more === "ask" ? `These are the ${FIRST} best matches.` : `These are the ${MOST} best matches. Add a word to find fewer.`}
           {found.more === "ask" ? (
             <Button variant="link" className="text-[12.5px]" onClick={found.showMore}>
               Show more

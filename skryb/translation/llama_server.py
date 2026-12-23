@@ -115,7 +115,7 @@ def list_devices(runtime: Path, env: Mapping[str, str]) -> list[tuple[str, str, 
     try:
         finished = _run_listing(runtime, env)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ServerError(f"llama.cpp could not list its devices: {exc}") from exc
+        raise ServerError(f"Skryb couldn't check your graphics card. {exc}") from exc
     return [(key, name, int(mib)) for key, name, mib in _DEVICE_LINE.findall(finished.stdout + finished.stderr)]
 
 
@@ -225,12 +225,12 @@ class LlamaServer:
         deadline = time.monotonic() + self._readiness_timeout
         while time.monotonic() < deadline:
             if child.poll() is not None:
-                raise ServerError(f"The translation model stopped while loading. {_last_line(log_tail(self.log_path))}")
+                raise ServerError(f"The translation model stopped while it was loading. {_last_line(log_tail(self.log_path))}")
             if self._is_healthy(endpoint):
                 return
             time.sleep(self._poll_seconds)
         _kill(child)
-        raise ServerError(f"The translation model did not load within {self._readiness_timeout:g} seconds.")
+        raise ServerError(f"The translation model took more than {self._readiness_timeout:g} seconds to load.")
 
 
 def _last_line(text: str) -> str:
@@ -262,7 +262,7 @@ def chat(
     try:
         body = _read_answer(request, timeout)
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise ServerError(f"The translation model did not answer: {exc}") from exc
+        raise ServerError(f"The translation model didn't answer. {exc}") from exc
     return _content_of(body, locked=grammar is not None)
 
 
@@ -270,7 +270,7 @@ def _read_answer(request: urllib.request.Request, timeout: float) -> bytes:
     with loopback_opener().open(request, timeout=timeout) as response:
         body = cast(bytes, response.read(_MAX_ANSWER_BYTES + 1))
     if len(body) > _MAX_ANSWER_BYTES:
-        raise ValueError("the answer was too large")
+        raise ValueError("Its answer was too long.")
     return body
 
 
@@ -278,13 +278,13 @@ def _content_of(body: bytes, *, locked: bool) -> str:
     try:
         finish_reason, content, reasoning = _first_choice(body)
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise ServerError("The translation model's answer could not be read.") from exc
+        raise ServerError("Skryb couldn't read the translation model's answer.") from exc
     # Jais-3's template opens a thinking block before every answer. A grammar-locked answer can't
     # close it first, so llama.cpp files the whole answer as reasoning.
     if locked and not content:
         content = reasoning
     if finish_reason != "stop" or not isinstance(content, str):
-        raise ServerError(f"The translation model's answer was cut short ({finish_reason}).")
+        raise ServerError(f"The translation model's answer was cut short. ({finish_reason})")
     return content
 
 

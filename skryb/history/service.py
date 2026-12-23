@@ -141,7 +141,7 @@ class HistoryService:
 
     def play(self, entry: HistoryEntry) -> None:
         if entry.audio_path is None or not entry.audio_path.is_file():
-            raise FileNotFoundError("No recording was saved for this entry.")
+            raise FileNotFoundError("The sound wasn't saved for this dictation.")
         self._play(entry.audio_path)
 
     def stop(self) -> None:
@@ -150,5 +150,5 @@ class HistoryService:
     def retry(self, entry: HistoryEntry, on_done: Callable[[RetryOutcome], None]) -> None:
         """Transcribe the recording again on a worker; the text is not saved to history."""
         if entry.audio_path is None or not entry.audio_path.is_file():
-            raise FileNotFoundError("No recording was saved for this entry.")
+            raise FileNotFoundError("The sound wasn't saved for this dictation.")
         self._retranscribe(entry.audio_path, on_done)

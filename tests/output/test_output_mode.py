@@ -33,10 +33,3 @@ class TestOutputModePersistedValuesContract:
 
     def test_clipboard_only_value_is_clipboard_only(self):
         assert OutputMode.CLIPBOARD_ONLY.value == "clipboard_only"
-
-
-class TestOutputModeDisplayLabels:
-    def test_every_member_has_a_non_empty_display_label(self):
-        for mode in OutputMode:
-            assert mode.display_label
-            assert isinstance(mode.display_label, str)

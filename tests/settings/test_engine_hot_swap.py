@@ -191,7 +191,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
         )
         coord.start_swap("nemotron-speech-streaming-en-0.6b")
 
-        with pytest.raises(EngineSwapError, match="already in progress"):
+        with pytest.raises(EngineSwapError, match="still loading a model"):
             coord.start_swap("nemotron-speech-streaming-en-0.6b")
 
     def test_should_allow_new_swap_after_previous_finishes(self):
@@ -217,7 +217,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
     def test_null_hot_swap_raises_when_start_called(self):
         null = NullEngineHotSwap()
 
-        with pytest.raises(EngineSwapError, match="first-run"):
+        with pytest.raises(EngineSwapError, match="Finish setting up Skryb first"):
             null.start_swap("parakeet-ultra")
 
     def test_should_publish_failed_event_when_loader_exceeds_timeout(self):
@@ -243,7 +243,7 @@ class TestEngineHotSwapCoordinatorStartSwap:
 
         assert len(failed) == 1
         assert failed[0].model_name == "nemotron-speech-streaming-en-0.6b"
-        assert "timed out" in failed[0].error.lower()
+        assert "stopped waiting" in failed[0].error
 
     def test_should_not_install_engine_when_loader_times_out(self):
         use_case = MagicMock()

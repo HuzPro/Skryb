@@ -61,7 +61,7 @@ def test_reading_stops_once_cancelled_and_keeps_what_was_read(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(("content", "message"), [
-    (b"this is not a video at all", "Skryb can't read .mp4 files yet. It reads MP4, MOV, MKV, WebM"),
+    (b"this is not a video at all", "Skryb can't read .mp4 files yet. MP4, MOV, MKV, WebM"),
     (None, "isn't there any more."),
 ])
 def test_a_file_windows_cant_read_is_refused_with_a_sentence(tmp_path: Path, content: bytes | None, message: str) -> None:

@@ -110,7 +110,7 @@ def test_an_older_native_engine_still_transcribes_the_clip_and_says_once_how_to_
 def test_the_transformers_engine_refuses_to_transcribe_before_loading() -> None:
     from skryb.core.exceptions import TranscriptionError
 
-    with pytest.raises(TranscriptionError, match="not loaded"):
+    with pytest.raises(TranscriptionError, match="isn't loaded"):
         Qwen3AsrAdapter(Path("."), "cpu", "en").transcribe(_CLIP)
 
 

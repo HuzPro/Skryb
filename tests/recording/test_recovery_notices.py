@@ -51,14 +51,14 @@ class Setup:
         self.scheduled.clear()
 
 
-def test_a_failed_transcription_offers_retry_and_history() -> None:
+def test_a_failed_transcription_offers_another_try_and_history() -> None:
     setup = Setup()
 
     setup.publish_on_worker(TranscriptionFailedEvent(error="CUDA OOM", recoverable=True))
-    setup.notice.press("Retry")
+    setup.notice.press("Try again")
 
-    assert setup.notice.shown[0][0] == "Transcription failed."
-    assert setup.notice.labels() == ["Retry", "Open history"]
+    assert setup.notice.shown[0][0] == "Skryb couldn't turn that into text."
+    assert setup.notice.labels() == ["Try again", "Open history"]
     assert setup.calls == ["retry"]
 
 

@@ -94,7 +94,7 @@ describe("server events", () => {
     const failed = reduceEvent({ app }, "engine", { state: "failed", error: "CUDA out of memory" }).snapshot.app?.engine;
     expect(failed).toEqual({ ready: false, loading: false, error: "CUDA out of memory", model: "parakeet-tdt-0.6b-v3" });
     const failedWithoutReason = reduceEvent({ app }, "engine", { state: "failed", error: "" }).snapshot.app?.engine;
-    expect(failedWithoutReason?.error).toBe("The model could not be loaded.");
+    expect(failedWithoutReason?.error).toBe("The model didn't load.");
   });
 
   it("asks for the app info when an engine event arrives before it", () => {

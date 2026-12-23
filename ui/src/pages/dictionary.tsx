@@ -14,16 +14,16 @@ import { cn } from "../lib/utils";
 
 // The master switch above these turns them all off together. A row each of words, then punctuation, then commands.
 const OPTIONS: { key: keyof Dictionary["options"]; title: string; description: string }[] = [
-  { key: "remove_fillers", title: "Remove fillers", description: "Drops um, uh, erm and accidental repeats like “the the”." },
-  { key: "numbers", title: "Format numbers", description: "Writes “twenty five” as 25." },
-  { key: "texting_shortcuts", title: "Texting shortcuts", description: "No full stops around idk, lmk or asap: “It broke, idk”." },
-  { key: "trailing_off", title: "Trailing off", description: "Types “take the... I mean” when you break off mid-sentence." },
-  { key: "spoken_commands", title: "Spoken commands", description: "Say “new line” or “period” to type them." },
+  { key: "remove_fillers", title: "Remove ums and uhs", description: "Repeats like “the the” go too." },
+  { key: "numbers", title: "Numbers as digits", description: "“Twenty five” becomes 25." },
+  { key: "texting_shortcuts", title: "Texting words", description: "No full stop before or after idk, lmk or asap." },
+  { key: "trailing_off", title: "Dots when you trail off", description: "Like “take the... I mean”." },
+  { key: "spoken_commands", title: "Spoken punctuation", description: "Say “new line” or “period” and Skryb types it." },
 ];
 
 const KINDS = [
   { value: "literal", label: "Words" },
-  { value: "regex", label: "Regex" },
+  { value: "regex", label: "Pattern" },
 ];
 
 function edgeWhitespace(text: string): [string, string] {
@@ -78,10 +78,10 @@ function editorFor(rule: DictionaryRule): Editor {
 }
 
 function ruleFrom(editor: Editor, original: DictionaryRule | undefined): DictionaryRule | string {
-  if (!editor.spoken.trim()) return "At least one spoken alias or regex pattern is required.";
+  if (!editor.spoken.trim()) return "Fill in what you say first.";
   if (editor.kind === "regex") return { kind: "regex", pattern: editor.spoken, replacement: editor.replacement, enabled: original?.enabled ?? true };
   const spoken = splitAliases(editor.spoken);
-  if (!spoken.length) return "At least one spoken alias or regex pattern is required.";
+  if (!spoken.length) return "Fill in what you say first.";
   const rule: LiteralRule = {
     kind: "literal",
     spoken,
@@ -136,17 +136,17 @@ export function applyAcceptedSuggestion(people: Term[], suggestion: Suggestion):
 
 /** Why *candidate* can't join *terms* (ignoring the one at *ignoredIndex*), or "" when it can. The core checks the same on save. */
 export function termProblem(terms: Term[], candidate: Term, ignoredIndex: number): string {
-  if (!candidate.written) return "Write the name or term the way it should appear.";
+  if (!candidate.written) return "Fill in the right spelling first.";
   const others = terms.filter((_, index) => index !== ignoredIndex);
   const key = (text: string) => text.toLowerCase();
   if (others.some((term) => key(term.written) === key(candidate.written))) return `“${candidate.written}” is already in the list.`;
   for (const spelling of candidate.heard_as) {
-    if (others.some((term) => key(term.written) === key(spelling))) return `“${spelling}” is an entry of its own, so it can't be swapped for “${candidate.written}”.`;
+    if (others.some((term) => key(term.written) === key(spelling))) return `“${spelling}” has its own line in the list, so it can't become “${candidate.written}”.`;
     const owner = others.find((term) => term.heard_as.some((other) => key(other) === key(spelling)));
-    if (owner) return `“${spelling}” is already heard as “${owner.written}”.`;
+    if (owner) return `“${spelling}” already becomes “${owner.written}”.`;
   }
   const taken = others.find((term) => term.heard_as.some((spelling) => key(spelling) === key(candidate.written)));
-  return taken ? `“${candidate.written}” is a heard-as spelling of “${taken.written}”. Remove it there first.` : "";
+  return taken ? `“${candidate.written}” already becomes “${taken.written}”. Take it off that line first.` : "";
 }
 
 function Check({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
@@ -165,18 +165,18 @@ function RuleEditor({ editor, onChange, children }: { editor: Editor; onChange: 
       <div className="grid grid-cols-[minmax(0,1fr)_16px_minmax(0,1fr)_108px] items-center gap-2">
         <Input
           aria-label="When I say"
-          placeholder={literal ? "When I say, e.g. jason, jayson" : "Pattern, e.g. \\bteh\\b"}
+          placeholder={literal ? "When I say, e.g. my email" : "Pattern, e.g. \\bteh\\b"}
           value={editor.spoken}
           onChange={(event) => onChange({ ...editor, spoken: event.target.value })}
         />
         <ArrowRight className="size-3.5 text-muted-foreground" />
-        <Input aria-label="Replace with" placeholder="Replace with" value={editor.replacement} onChange={(event) => onChange({ ...editor, replacement: event.target.value })} />
-        <Select label="Rule type" value={editor.kind} options={KINDS} onChange={(kind) => onChange({ ...editor, kind: kind as Editor["kind"] })} />
+        <Input aria-label="Type this" placeholder="Type this, e.g. sam@example.com" value={editor.replacement} onChange={(event) => onChange({ ...editor, replacement: event.target.value })} />
+        <Select label="Words or pattern" value={editor.kind} options={KINDS} onChange={(kind) => onChange({ ...editor, kind: kind as Editor["kind"] })} />
       </div>
       <div className="flex items-center gap-4">
-        <Check label="Case sensitive" checked={literal && editor.case_sensitive} disabled={!literal} onChange={(case_sensitive) => onChange({ ...editor, case_sensitive })} />
-        <Check label="Whole words" checked={literal && editor.whole_words} disabled={!literal} onChange={(whole_words) => onChange({ ...editor, whole_words })} />
-        <Check label="Sounds alike" checked={literal && editor.phonetic} disabled={!literal} onChange={(phonetic) => onChange({ ...editor, phonetic })} />
+        <Check label="Match capitals" checked={literal && editor.case_sensitive} disabled={!literal} onChange={(case_sensitive) => onChange({ ...editor, case_sensitive })} />
+        <Check label="Whole words only" checked={literal && editor.whole_words} disabled={!literal} onChange={(whole_words) => onChange({ ...editor, whole_words })} />
+        <Check label="Words that sound like it too" checked={literal && editor.phonetic} disabled={!literal} onChange={(phonetic) => onChange({ ...editor, phonetic })} />
         <span className="ml-auto flex gap-2">{children}</span>
       </div>
     </div>
@@ -187,12 +187,12 @@ function TermFields({ editor, onChange, children }: { editor: TermEditor; onChan
   return (
     <div className="flex flex-col gap-2">
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2">
-        <Input aria-label="Written as" placeholder="Written as, e.g. Skryb" value={editor.written} onChange={(event) => onChange({ ...editor, written: event.target.value })} />
-        <Input aria-label="Note" placeholder="Note, e.g. the app I'm building" value={editor.note} onChange={(event) => onChange({ ...editor, note: event.target.value })} />
-        <Input aria-label="Heard as" placeholder="Heard as, e.g. skribe, scryb" value={editor.heard} onChange={(event) => onChange({ ...editor, heard: event.target.value })} />
+        <Input aria-label="Right spelling" placeholder="Right spelling, e.g. Skryb" value={editor.written} onChange={(event) => onChange({ ...editor, written: event.target.value })} />
+        <Input aria-label="What it is" placeholder="What it is, e.g. the app I'm building" value={editor.note} onChange={(event) => onChange({ ...editor, note: event.target.value })} />
+        <Input aria-label="Comes out as" placeholder="Comes out as, e.g. scribe, scrib" value={editor.heard} onChange={(event) => onChange({ ...editor, heard: event.target.value })} />
       </div>
       <div className="flex items-center gap-4">
-        <Check label="Sounds alike" checked={editor.phonetic} onChange={(phonetic) => onChange({ ...editor, phonetic })} />
+        <Check label="Fix words that sound like it too" checked={editor.phonetic} onChange={(phonetic) => onChange({ ...editor, phonetic })} />
         <span className="ml-auto flex gap-2">{children}</span>
       </div>
     </div>
@@ -203,14 +203,14 @@ function SuggestionRow({ suggestion, onAccept, onDismiss }: { suggestion: Sugges
   return (
     <div className="flex items-center gap-2 border-b bg-primary/5 px-4 py-2">
       <span className="min-w-0 flex-1 truncate text-[13px]">
-        Swap “{suggestion.heard}” for <span className="font-medium">{suggestion.written}</span>
+        Always write “{suggestion.heard}” as <span className="font-medium">{suggestion.written}</span>?
       </span>
-      <span className="text-[12px] text-muted-foreground">{suggestion.times === 1 ? "re-dictated once" : `re-dictated ${suggestion.times} times`}</span>
+      <span className="text-[12px] text-muted-foreground">{suggestion.times === 1 ? "You fixed this once" : `You fixed this ${suggestion.times} times`}</span>
       <Button size="sm" onClick={onAccept}>
         <CheckIcon />
-        Accept
+        Yes
       </Button>
-      <Button variant="ghost" size="icon" aria-label="Dismiss suggestion" title="Dismiss suggestion" onClick={onDismiss}>
+      <Button variant="ghost" size="icon" aria-label="No" title="No" onClick={onDismiss}>
         <X />
       </Button>
     </div>
@@ -223,7 +223,7 @@ export function SaveCue({ save, onRetry }: { save: DictionarySave; onRetry: () =
     return (
       <span className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
         <LoaderCircle className="size-3.5 animate-spin" />
-        Saving...
+        Saving…
       </span>
     );
   }
@@ -241,7 +241,7 @@ export function SaveCue({ save, onRetry }: { save: DictionarySave; onRetry: () =
         <span className="min-w-0">{save.error}</span>
         {save.retry ? (
           <Button size="sm" variant="outline" onClick={onRetry}>
-            Retry
+            Try again
           </Button>
         ) : null}
       </span>
@@ -338,7 +338,7 @@ export function DictionaryPage() {
   const ruleRows = useFoldingRows<DictionaryRule>(dictionary?.draft.rules ?? EMPTY);
 
   const draft = dictionary?.draft;
-  if (!draft) return <PageBody><PageTitle title="Dictionary" />{failed ? <InlineError>The dictionary could not be loaded.</InlineError> : null}</PageBody>;
+  if (!draft) return <PageBody><PageTitle title="Dictionary" />{failed ? <InlineError>Couldn't load your dictionary.</InlineError> : null}</PageBody>;
 
   const cleanupOn = draft.options.cleanup;
   const setOption = (key: keyof Dictionary["options"], on: boolean) =>
@@ -357,7 +357,7 @@ export function DictionaryPage() {
   const place = async (editor: Editor, index: number): Promise<boolean> => {
     const rule = ruleFrom(editor, draft.rules[index]);
     if (typeof rule === "string") return setError(rule), false;
-    if (duplicateAlias(draft.rules, rule, index)) return setError("Another word rule already uses one of those aliases."), false;
+    if (duplicateAlias(draft.rules, rule, index)) return setError("You already have a replacement for one of those words."), false;
     const problem = await saveNow(() =>
       editRules((rules) => (index < rules.length ? rules.map((other, at) => (at === index ? rule : other)) : [...rules, rule])),
     );
@@ -466,12 +466,12 @@ export function DictionaryPage() {
           <SaveCue save={dictionarySave} onRetry={() => void flushDictionary()} />
         </div>
       </PageTitle>
-      <Section title="Cleanup">
+      <Section title="Clean-up">
         <Card className="grid @min-[960px]:grid-cols-2">
           <div className="@min-[960px]:col-span-2">
             <Row
               title="Clean up dictation"
-              description="Fixes up what Skryb heard so it reads the way you'd type it. Off types the words as heard; your dictionary still applies."
+              description="Makes what you say read the way you'd type it. Your own words below always apply."
             >
               <Switch aria-label="Clean up dictation" checked={cleanupOn} onCheckedChange={(on) => setOption("cleanup", on)} />
             </Row>
@@ -498,8 +498,8 @@ export function DictionaryPage() {
 
       <TwoColumnGrid>
       <Section
-        title="People and terms"
-        note="Names and words to spell right in dictation and meetings. Heard-as spellings are swapped for the entry. Dictate over a selected name to switch spellings."
+        title="Names and spellings"
+        note="Names and words Skryb should spell right. If one comes out wrong in your text, select it and say it again."
       >
         {/* Clipped, so a tinted first or last row keeps the card's round corners. Each row draws its own line above it, so the line folds away with the row. */}
         <Card className="overflow-hidden">
@@ -556,11 +556,11 @@ export function DictionaryPage() {
                     ))}
                   </span>
                   <span className="flex items-center justify-end gap-1">
-                    {term.phonetic ? <Badge>Sounds alike</Badge> : null}
-                    <Button variant="ghost" size="icon-sm" aria-label="Edit entry" onClick={() => setEditingTerm({ target: term, editor: termEditorFor(term) })}>
+                    {term.phonetic ? <Badge>And soundalikes</Badge> : null}
+                    <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => setEditingTerm({ target: term, editor: termEditorFor(term) })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label="Delete entry" onClick={() => deleteTerm(term)}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => deleteTerm(term)}>
                       <Trash2 />
                     </Button>
                   </span>
@@ -570,15 +570,15 @@ export function DictionaryPage() {
               </div>
             ))
           ) : (
-            <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">No names yet. Add the people, products and terms you say most.</p>
+            <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">Nothing here yet. Add the people and products you talk about most.</p>
           )}
         </Card>
         {termError ? <InlineError>{termError}</InlineError> : null}
       </Section>
 
       <Section
-        title="Words and replacements"
-        note="Swap spoken words for typed text. Separate aliases with commas. A space at an alias's edge stays part of it."
+        title="Replacements"
+        note="Say one thing and have another typed. Put commas between different ways of saying it."
       >
         <Card className="overflow-hidden">
           <form
@@ -633,20 +633,20 @@ export function DictionaryPage() {
                   <ArrowRight className="size-3.5 text-muted-foreground" />
                   <span className="truncate text-[13px]">{rule.replacement || <span className="text-muted-foreground">(nothing)</span>}</span>
                   <span className="flex items-center justify-end gap-1">
-                    <span className="text-[11.5px] text-muted-foreground tabular-nums" title="Times this rule has changed a dictation">
+                    <span className="text-[11.5px] text-muted-foreground tabular-nums" title="How many times this was used">
                       {rule.fired ? `${rule.fired}×` : "never"}
                     </span>
-                    {rule.kind === "regex" ? <Badge>Regex</Badge> : null}
+                    {rule.kind === "regex" ? <Badge>Pattern</Badge> : null}
                     <Switch
-                      aria-label="Rule on"
+                      aria-label="Use this"
                       className="mx-1"
                       checked={rule.enabled}
                       onCheckedChange={(enabled) => editRules((rules) => rules.map((other) => (other === rule ? { ...other, enabled } : other)))}
                     />
-                    <Button variant="ghost" size="icon-sm" aria-label="Edit rule" onClick={() => setEditing({ target: rule, editor: editorFor(rule) })}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => setEditing({ target: rule, editor: editorFor(rule) })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label="Delete rule" onClick={() => deleteRule(rule)}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => deleteRule(rule)}>
                       <Trash2 />
                     </Button>
                   </span>
@@ -656,7 +656,7 @@ export function DictionaryPage() {
               </div>
             ))
           ) : (
-            <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">No words yet. Add one above.</p>
+            <p className="border-t px-4 py-6 text-center text-[12.5px] text-muted-foreground">Nothing here yet.</p>
           )}
         </Card>
         {error ? <InlineError>{error}</InlineError> : null}

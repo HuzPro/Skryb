@@ -9,11 +9,11 @@ function ready(device?: string | null, device_note?: string | null): AppInfo {
 
 describe("the engine status", () => {
   it("says the NPU is doing the work when it is", () => {
-    expect(engineStatus(ready("NPU", null), false)).toEqual({ tone: "success", label: "Ready on NPU" });
+    expect(engineStatus(ready("NPU", null), false)).toEqual({ tone: "success", label: "Ready on your NPU" });
   });
 
   it("warns when the CPU has taken over from the NPU", () => {
-    expect(engineStatus(ready("CPU", "The NPU stopped working, so the CPU took over."), false)).toEqual({ tone: "warning", label: "Ready on CPU" });
+    expect(engineStatus(ready("CPU", "The NPU stopped working, so the CPU took over."), false)).toEqual({ tone: "warning", label: "Ready on your processor" });
   });
 
   it("stays a plain Ready for engines that don't say where they run", () => {

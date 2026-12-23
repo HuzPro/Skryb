@@ -268,7 +268,7 @@ class SettingsService:
 
     def _reject_if_active(self, name: str) -> None:
         if name == self.selected_model():
-            raise ValueError(f"cannot delete active model '{name}'")
+            raise ValueError(f"Skryb is using {name}. Pick another model before you delete it.")
 
     # ------------------------------------------------------------------
     # Draft lifecycle

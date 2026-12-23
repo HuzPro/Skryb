@@ -136,7 +136,7 @@ def test_notes_of_up_to_1_mb_are_kept_and_more_is_refused_leaving_the_old_ones(r
 
     status, body = rig.call("PUT", path, {"text": "ب" * (512 * 1024 + 1)})
 
-    assert (status, body["error"]) == (400, "Notes can be at most 1 MB.")
+    assert (status, body["error"]) == (400, "Notes can't be longer than 1 MB.")
     assert (rig.root / PLANNING / "notes.md").stat().st_size == 1024 * 1024
 
 
@@ -170,7 +170,7 @@ def test_notes_and_summary_of_a_meeting_that_is_not_there_are_a_404_and_nothing_
     answers = [rig.call("GET", f"{path}/notes"), rig.call("PUT", f"{path}/notes", {"text": "x"}), rig.call("GET", f"{path}/summary")]
 
     assert [status for status, _body in answers] == [404, 404, 404]
-    assert answers[0][1]["error"] == "That meeting is no longer in the meetings folder."
+    assert answers[0][1]["error"] == "That meeting isn't in your meetings folder any more."
     assert list(tmp_path.rglob("notes.md")) == []
 
 

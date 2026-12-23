@@ -171,9 +171,9 @@ class Capture:
             self._open_first_loopback()
         except Exception as exc:
             self._pa.terminate()
-            raise RuntimeError("No speaker output found to record.") from exc
+            raise RuntimeError("Skryb couldn't find any sound output to record. Check your sound settings in Windows.") from exc
         if self._record_microphone and not self._open_mic():
-            self.warning = "No microphone found: recording the speakers only."
+            self.warning = "Skryb couldn't find a microphone, so it's only recording what your PC plays."
         self._thread = threading.Thread(target=self._watch, name="meeting-capture-watch", daemon=True)
         self._thread.start()
 
@@ -270,7 +270,7 @@ class Capture:
             return
         self._candidate = None
         if self._is_stalled():
-            self.warning = f"No sound captured from {self.output_name} while it is playing; reconnected."
+            self.warning = f"The sound from {self.output_name} stopped coming through, so Skryb reconnected to it."
             _log.warning(self.warning)
             self._open_loopback(self.output_name)
 

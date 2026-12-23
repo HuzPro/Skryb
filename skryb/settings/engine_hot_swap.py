@@ -60,7 +60,7 @@ class NullEngineHotSwap(EngineHotSwap):
 
     def start_swap(self, model_name: str) -> None:
         raise EngineSwapError(
-            "engine hot-swap is unavailable during first-run setup"
+            "Finish setting up Skryb first. Then you can change the model."
         )
 
 
@@ -103,7 +103,7 @@ class EngineHotSwapCoordinator(EngineHotSwap):
     def start_swap(self, model_name: str) -> None:
         with self._lock:
             if self._busy:
-                raise EngineSwapError("engine swap already in progress")
+                raise EngineSwapError("Skryb is still loading a model. Try again in a moment.")
             self._busy = True
         self._dispatcher.dispatch(lambda: self._run_swap(model_name))
 
@@ -146,7 +146,7 @@ class EngineHotSwapCoordinator(EngineHotSwap):
                 return future.result(timeout=self._timeout_seconds)
             except concurrent.futures.TimeoutError:
                 raise TimeoutError(
-                    f"engine load timed out after {self._timeout_seconds:.0f}s"
+                    f"It took longer than {self._timeout_seconds:.0f} seconds, so Skryb stopped waiting."
                 ) from None
         finally:
             executor.shutdown(wait=False, cancel_futures=True)

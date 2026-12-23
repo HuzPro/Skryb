@@ -69,7 +69,7 @@ def loadable_snapshot_dir(
     repo_dir = models_dir / f"models--{repo_id.replace('/', '--')}"
     commit_sha = _resolved_main_revision(repo_dir)
     if commit_sha is None or (revision and commit_sha != revision):
-        raise ConfigurationError(f"{repo_id} is not installed")
+        raise ConfigurationError(f"{repo_id} isn't downloaded. Download it on the Model page.")
     return repo_dir / "snapshots" / commit_sha
 
 

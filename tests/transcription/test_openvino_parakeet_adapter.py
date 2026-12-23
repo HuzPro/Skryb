@@ -477,7 +477,7 @@ class TestStartingUp:
 
         engine.load_model()
 
-        assert engine.encoder_device == "CPU" and "Preparing the NPU" in engine.device_note
+        assert engine.encoder_device == "CPU" and "Getting your NPU ready" in engine.device_note
         assert engine.transcribe(_speech(3)).text == "from the cpu engine"
         _eventually(lambda: engine.encoder_device == "NPU")
         assert len(core.compiled) == len(BUCKET_FRAMES), "the NPU takes over only once every length is up"
@@ -572,7 +572,7 @@ class TestWhenTheNpuWillNotRunIt:
         engine.load_model()
 
         assert engine.encoder_device == "CPU"
-        assert "The NPU could not run the model" in engine.device_note
+        assert "Your NPU couldn't run the model" in engine.device_note
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
     def test_an_npu_that_overflows_to_nan_hands_the_model_to_the_cpu(self, engine_on) -> None:
@@ -589,7 +589,7 @@ class TestWhenTheNpuWillNotRunIt:
 
         engine.load_model()
 
-        assert engine.encoder_device == "CPU" and engine.device_note == "No working NPU found, so the CPU runs the model."
+        assert engine.encoder_device == "CPU" and engine.device_note == "Skryb couldn't use an NPU, so your processor is doing the work."
 
     def test_a_length_the_npu_refuses_is_left_out_and_longer_audio_is_cut_to_fit_the_rest(self, engine_on) -> None:
         core = _FakeCore({"NPU": f"refuse {max(BUCKET_FRAMES)}", "CPU": "ok"})
@@ -619,7 +619,7 @@ class TestWhenTheNpuWillNotRunIt:
 
         assert result.text == "from openvino"
         assert engine.encoder_device == "CPU"
-        assert "The NPU stopped working (ZE_RESULT_ERROR_DEVICE_LOST)" in engine.device_note
+        assert "Your NPU stopped working, so your processor took over. ZE_RESULT_ERROR_DEVICE_LOST" in engine.device_note
 
     def test_a_background_npu_finish_never_reverts_a_mid_session_cpu_fallback(self, engine_on) -> None:
         gate = threading.Event()

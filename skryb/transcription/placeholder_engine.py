@@ -18,7 +18,7 @@ class PlaceholderEngine(TranscriptionEngine):
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         raise TranscriptionError(
-            "Transcription engine is still loading"
+            "The model is still loading. Try again in a moment."
         )
 
     def load_model(self) -> None:

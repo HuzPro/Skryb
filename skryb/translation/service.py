@@ -170,7 +170,7 @@ class TranslationService:
             return {}
         folders = [folder for folder in self._rocm_libraries() if folder.is_dir()]
         if not folders:
-            raise ServerError("Translation on an AMD graphics card needs the ROCm libraries Skryb's AMD install comes with.")
+            raise ServerError("Translating on an AMD graphics card needs files from Skryb's AMD install. Install Skryb again to get them.")
         return {"PATH": os.pathsep.join([*map(str, folders), os.environ.get("PATH", "")])}
 
     def _device_for(self, path: TranslationPath, runtime: Path, env: Mapping[str, str]) -> tuple[tuple[str, ...], Device]:
@@ -180,9 +180,9 @@ class TranslationService:
         if path.name == "openvino":
             npu = next(((key, name) for key, name, _mib in listed if "GGML_OPENVINO_DEVICE=NPU" in name), None)
             if npu is None:
-                raise ServerError("OpenVINO found no NPU on this computer, so translation can't run on it.")
+                raise ServerError("Skryb couldn't find an NPU to translate on.")
             return ("--device", npu[0]), Device("NPU", npu[1].split(" - ", 1)[-1].strip())
         if not listed:
-            raise ServerError(f"llama.cpp found no {_GPU_MAKERS[path.name]} graphics card, so translation can't run on it.")
+            raise ServerError(f"Skryb couldn't find an {_GPU_MAKERS[path.name]} graphics card to translate on.")
         key, name, _mib = max(listed, key=lambda device: device[2])
         return ("--device", key), Device("GPU", name)

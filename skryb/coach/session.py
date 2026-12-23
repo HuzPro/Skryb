@@ -255,9 +255,9 @@ class LiveCoachSession:
     def resume(self) -> dict[str, object]:
         with self._lock:
             if not self._settings().enabled:
-                raise ValueError("Turn on Meeting coach in Settings -> General first.")
+                raise ValueError("Turn on the coach in Settings first.")
             if self._provider_factory() is None:
-                raise ValueError("Add your Claude API key in Settings -> General first.")
+                raise ValueError("Add your Claude API key in Settings first.")
             self.state.active = True
             self.state.status = "watching"
             self.state.error = ""
@@ -273,11 +273,11 @@ class LiveCoachSession:
         """Trigger an immediate check right now, bypassing interval and word thresholds."""
         with self._lock:
             if not self._settings().enabled:
-                raise ValueError("Turn on Meeting coach in Settings -> General first.")
+                raise ValueError("Turn on the coach in Settings first.")
             if self._provider_factory() is None:
-                raise ValueError("Add your Claude API key in Settings -> General first.")
+                raise ValueError("Add your Claude API key in Settings first.")
             if self.state.status == "cap_reached":
-                raise ValueError("This meeting hit its spend cap. Raise the cap in Settings to continue.")
+                raise ValueError("This meeting reached your spending limit. Raise it in Settings to carry on.")
             self.state.active = True
             if self.state.status != "thinking":
                 self.state.status = "watching"
@@ -303,7 +303,7 @@ class LiveCoachSession:
             return False
         except Exception as exc:
             _logger.exception("Unexpected error during meeting coach check")
-            self._record_provider_error(CoachProviderError(f"Coach error: {exc}", retryable=True))
+            self._record_provider_error(CoachProviderError(f"The coach had a problem. {exc}", retryable=True))
             return False
         self._apply_reply(reply, highest_id=highest_id, is_first=is_first, user_turn=delta_turn, manual=manual)
         return True
@@ -352,7 +352,7 @@ class LiveCoachSession:
             if cfg.max_cost_usd > 0 and self.state.usage.estimated_cost_usd >= cfg.max_cost_usd:
                 self.state.active = False
                 self.state.status = "cap_reached"
-                self.state.error = f"Reached the ${cfg.max_cost_usd:.2f} safety spend cap for this meeting."
+                self.state.error = f"This meeting reached your ${cfg.max_cost_usd:.2f} spending limit. Raise it in Settings to carry on."
                 self._persist_locked()
                 self._publish_state(self.state.json())
                 return None
@@ -382,7 +382,7 @@ class LiveCoachSession:
                 self._manual_requested = False
                 self.state.active = False
                 self.state.status = "error"
-                self.state.error = "Add your Claude API key in Settings -> General."
+                self.state.error = "Add your Claude API key in Settings."
                 self._persist_locked()
                 self._publish_state(self.state.json())
                 return None
@@ -499,7 +499,7 @@ class LiveCoachSession:
             if cap > 0 and self.state.usage.estimated_cost_usd >= cap:
                 self.state.active = False
                 self.state.status = "cap_reached"
-                self.state.error = f"Reached the ${cap:.2f} safety spend cap for this meeting."
+                self.state.error = f"This meeting reached your ${cap:.2f} spending limit. Raise it in Settings to carry on."
             else:
                 self.state.status = "watching" if self.state.active else "paused"
             self._persist_locked()

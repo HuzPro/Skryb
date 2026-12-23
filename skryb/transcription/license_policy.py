@@ -75,9 +75,8 @@ class LicensePolicy:
         if not self.requires_acceptance(model_info):
             return
         raise LicenseNotAcceptedError(
-            f"'{model_info.name}' is licensed under {model_info.license_id} "
-            "and its terms have not been accepted. Open Settings, select "
-            f"the model, and accept the licence at {model_info.license_url}"
+            f"You need to accept the licence for {model_info.name} before you can use it. "
+            f"Pick it on the Model page to read it, or see {model_info.license_url}"
         )
 
     def terms(self, model_info: ModelInfo) -> LicenseTerms:

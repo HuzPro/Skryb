@@ -90,7 +90,7 @@ def export_audio(diagnostics_dir: Path, entry: HistoryEntry, destination: Path) 
     """
     source = _owned_file(diagnostics_dir / entry.key[0], entry.audio_path)
     if source is None:
-        raise ValueError("The recording is not inside its session folder.")
+        raise ValueError("The recording isn't in the history folder.")
     shutil.copyfile(source, destination)
 
 

@@ -75,10 +75,10 @@ export function TranscriptionPage() {
 
   const hardware = engines?.hardware;
   const liveReason = !hardware || hardware.probe_pending
-    ? "Checking for a GPU..."
+    ? "Checking your graphics card…"
     : hardware.streaming_supported
       ? ""
-      : "Needs a CUDA or ROCm GPU, and none was detected.";
+      : "Needs an NVIDIA or AMD graphics card.";
   const shown = byTier(models.filter((model) => fitsMode(model, draft.transcription_mode)));
   const arabicReady = models.some((model) => ARABIC_MODELS.includes(model.name) && model.installed);
   const languages = LANGUAGES.map((language) => (language.value === "ar" && !arabicReady ? { ...language, disabled: true } : language));
@@ -94,17 +94,17 @@ export function TranscriptionPage() {
       <PageTitle title="Model" />
       <TwoColumnGrid>
       <div>
-      <Section title="Mode">
+      <Section title="When the text appears">
         <ChoiceCards
-          label="Mode"
+          label="When the text appears"
           value={draft.transcription_mode}
           onChange={(mode) => editSettings((current) => fitLanguageToModel(withMode(current, mode, models)))}
           choices={[
-            { value: "batch", title: "Batch", description: "Transcribes when you stop. Works on any PC." },
+            { value: "batch", title: "When you stop", description: "Works on every PC." },
             {
               value: "streaming",
-              title: "Live",
-              description: liveReason || "Types live while you speak (GPU only). Lists only streaming models.",
+              title: "While you talk",
+              description: liveReason || "Fewer models can do this.",
               disabled: Boolean(liveReason) && draft.transcription_mode !== "streaming",
             },
           ]}
@@ -114,9 +114,7 @@ export function TranscriptionPage() {
         <Rows>
           <Row
             title="Language"
-            description={arabicReady
-              ? "The language you speak in. Arabic runs on Jais-ASR when it is downloaded, else on the Large model."
-              : "The language you speak in. Arabic needs Jais-ASR or the Large model: download one above."}
+            description={arabicReady ? undefined : "For Arabic, download the Large model or jais-asr first."}
           >
             <Select
               label="Language"
@@ -127,17 +125,17 @@ export function TranscriptionPage() {
             />
           </Row>
           <Row
-            title="Hear questions"
-            description="Adds a question mark when Qwen3-ASR almost chose one. Native Qwen3-ASR only."
+            title="More question marks"
+            description="Adds one when it sounds like you asked something. Only the Large model on a graphics card can do this."
           >
-            <Switch aria-label="Hear questions" checked={draft.question_marks} onCheckedChange={(on) => editSettings((current) => ({ ...current, question_marks: on }))} />
+            <Switch aria-label="More question marks" checked={draft.question_marks} onCheckedChange={(on) => editSettings((current) => ({ ...current, question_marks: on }))} />
           </Row>
         </Rows>
         <Disclosure label="Advanced" defaultOpen={draft.engine !== "auto"}>
           <Rows>
-            <Row title="Engine" description={candidates[0]?.reason ?? ""}>
+            <Row title="Runs on" description={candidates[0]?.reason ?? ""}>
               <Select
-                label="Engine"
+                label="Runs on"
                 className="w-56"
                 value={draft.engine}
                 options={engineOptions}
@@ -148,7 +146,7 @@ export function TranscriptionPage() {
         </Disclosure>
       </Section>
       </div>
-      <Section title="Models" note={draft.transcription_mode === "batch" ? "Small, Medium and Large: the larger the model, the fewer mistakes, and the more it needs." : undefined}>
+      <Section title="Models" note={draft.transcription_mode === "batch" ? "Bigger models make fewer mistakes, but need more from your PC." : undefined}>
         <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">
           {shown.map((model) => (
             <ModelCard
@@ -158,7 +156,7 @@ export function TranscriptionPage() {
               onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }))}
             />
           ))}
-          {models.length && !shown.length ? <p className={cn(TEXT_INSET, "text-[12.5px] text-muted-foreground")}>No models for this mode.</p> : null}
+          {models.length && !shown.length ? <p className={cn(TEXT_INSET, "text-[12.5px] text-muted-foreground")}>No model can do this yet.</p> : null}
         </div>
       </Section>
       </TwoColumnGrid>

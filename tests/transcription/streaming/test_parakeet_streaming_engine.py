@@ -140,7 +140,7 @@ class TestStreamingNanoParakeetEngine:
             model_factory=lambda device: _RampFakeModel(),
         )
 
-        with pytest.raises(TranscriptionError, match="not loaded"):
+        with pytest.raises(TranscriptionError, match="isn't loaded"):
             engine.start_session()
 
     def test_should_start_a_session_after_loading(self):

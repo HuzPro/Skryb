@@ -38,15 +38,6 @@ Json = dict[str, object]
 _T = TypeVar("_T")
 
 
-def shown_combination(combo: str) -> str:
-    """``"ctrl+shift+m"`` as the key caps read: ``"Ctrl + Shift + M"``."""
-    return " + ".join(
-        part.upper() if len(part) == 1 else part[:1].upper() + part[1:]
-        for part in combo.split("+")
-        if part
-    )
-
-
 def entry_id(entry: HistoryEntry) -> str:
     """Session folder and log line, which stay put when other entries are deleted."""
     return f"{entry.key[0]}.{entry.key[1]}"

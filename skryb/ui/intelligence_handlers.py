@@ -78,12 +78,12 @@ class IntelligenceApi:
         except ValueError as exc:
             raise ApiError(400, "Send the notes as text.", str(exc)) from exc
         if len(text.encode("utf-8", "replace")) > _NOTES_MAX_BYTES:
-            raise ApiError(400, "Notes can be at most 1 MB.")
+            raise ApiError(400, "Notes can't be longer than 1 MB.")
         folder = self._meeting_folder(request)
         try:
             write_atomic(folder / NOTES_MD, text)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't save the notes: {exc.strerror or exc}") from exc
+            raise ApiError(400, f"Couldn't save your notes. {exc.strerror or exc}") from exc
         return _NO_CONTENT
 
     def _summary(self, request: ApiRequest) -> ApiResponse:
@@ -103,7 +103,7 @@ class IntelligenceApi:
         meeting_id = request.params["id"]
         folder = self._live_folder(meeting_id) or meeting_folder(self._folder(), meeting_id)
         if folder is None:
-            raise ApiError(404, "That meeting is no longer in the meetings folder.")
+            raise ApiError(404, "That meeting isn't in your meetings folder any more.")
         return folder
 
 

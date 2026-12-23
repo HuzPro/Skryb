@@ -285,7 +285,7 @@ def test_long_audio_is_cut_at_pauses_and_each_piece_drafted_on_its_own(engine, m
 def test_transcribing_before_loading_or_at_the_wrong_rate_is_refused(models_dir, engine) -> None:
     from skryb.core.exceptions import TranscriptionError
 
-    with pytest.raises(TranscriptionError, match="not loaded"):
+    with pytest.raises(TranscriptionError, match="isn't loaded"):
         OpenVinoQwen3AsrAdapter(models_dir, _REPO).transcribe(AudioSegment(np.zeros(16000, np.float32), 16000))
     with pytest.raises(TranscriptionError, match="16000 Hz"):
         engine.transcribe(AudioSegment(np.zeros(8000, np.float32), 8000))

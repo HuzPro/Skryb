@@ -615,7 +615,7 @@ static LRESULT CALLBACK early_tray_wndproc(HWND hwnd, UINT msg, WPARAM wparam, L
             if (menu) {
                 POINT pt;
                 UINT cmd;
-                AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_EARLY_STATUS, L"Starting Skryb...");
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_EARLY_STATUS, L"Starting Skryb\x2026");
                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
                 AppendMenuW(menu, MF_STRING, ID_EARLY_QUIT, L"Quit");
                 GetCursorPos(&pt);
@@ -705,7 +705,7 @@ static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
             g_early_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             g_early_nid.uCallbackMessage = WM_EARLY_TRAY;
             g_early_nid.hIcon = g_early_icon;
-            wcsncpy(g_early_nid.szTip, L"Skryb - Loading model...", 127);
+            wcsncpy(g_early_nid.szTip, L"Skryb - Loading the model\x2026", 127);
             if (Shell_NotifyIconW(NIM_ADD, &g_early_nid)) {
                 g_early_tray_added = 1;
                 QueryPerformanceCounter(&g_early_tray_qpc);

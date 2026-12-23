@@ -43,7 +43,7 @@ from skryb.transcription.native_engine_dll import (
 
 _NANO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="nano_parakeet",
-    display_name="nano-parakeet (PyTorch)",
+    display_name="PyTorch (slower)",
     supported_hardware=("nvidia_cuda", "amd_rocm", "cpu"),
     base_priority=90,
     supports_streaming=True,
@@ -51,7 +51,7 @@ _NANO_PARAKEET_DESCRIPTOR = EngineDescriptor(
 
 _NEMOTRON_STREAMING_DESCRIPTOR = EngineDescriptor(
     engine_id="nemotron_streaming",
-    display_name="Nemotron Streaming (cache-aware, GPU)",
+    display_name="Graphics card",
     supported_hardware=("nvidia_cuda", "amd_rocm"),
     base_priority=85,
     supports_streaming=True,
@@ -61,7 +61,7 @@ _NEMOTRON_STREAMING_DESCRIPTOR = EngineDescriptor(
 # Runs on the CPU whatever the hardware, so every hardware kind can select it.
 _PHONON2_CPU_DESCRIPTOR = EngineDescriptor(
     engine_id="phonon2_cpu",
-    display_name="Phonon-2 (Fermion CPU engine)",
+    display_name="Processor",
     supported_hardware=("nvidia_cuda", "amd_rocm", "cpu"),
     base_priority=80,
 )
@@ -70,7 +70,7 @@ _PHONON2_CPU_DESCRIPTOR = EngineDescriptor(
 # RX 9060 XT (gfx1200), with an experimental NVIDIA build for the RTX 30-50 series.
 _NATIVE_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="native_qwen3_asr",
-    display_name="Qwen3-ASR (native GPU engine)",
+    display_name="Graphics card",
     supported_hardware=("amd_rocm", "nvidia_cuda"),
     base_priority=95,
     requires_torch=False,
@@ -82,7 +82,7 @@ _NATIVE_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
 # second where nano-parakeet takes ten, and no torch import.
 _NATIVE_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="native_parakeet",
-    display_name="Parakeet (native GPU engine)",
+    display_name="Graphics card",
     supported_hardware=("amd_rocm", "nvidia_cuda"),
     base_priority=95,
     requires_torch=False,
@@ -93,7 +93,7 @@ _NATIVE_PARAKEET_DESCRIPTOR = EngineDescriptor(
 # Qwen3-ASR through transformers, for every machine the native engine can't serve.
 _QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="qwen3_asr",
-    display_name="Qwen3-ASR (Transformers)",
+    display_name="PyTorch (slower)",
     supported_hardware=("nvidia_cuda", "amd_rocm", "cpu"),
     base_priority=50,
 )
@@ -106,7 +106,7 @@ _QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
 # no NPU it runs the encoder on OpenVINO's CPU device.
 _OPENVINO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_parakeet",
-    display_name="Parakeet on the NPU (OpenVINO)",
+    display_name="NPU or processor",
     supported_hardware=("cpu",),
     base_priority=95,
     requires_torch=False,
@@ -118,7 +118,7 @@ _OPENVINO_PARAKEET_DESCRIPTOR = EngineDescriptor(
 # about 3x faster than transformers there.
 _OPENVINO_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_qwen3_asr",
-    display_name="Qwen3-ASR on the NPU (OpenVINO)",
+    display_name="NPU or processor",
     supported_hardware=("cpu",),
     base_priority=90,
     requires_torch=False,
@@ -128,7 +128,7 @@ _OPENVINO_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
 # Jais-ASR on the same DLL as Qwen3-ASR, from a pack with its decoder in 4 bits.
 _NATIVE_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="native_jais_asr",
-    display_name="Jais-ASR (native GPU engine)",
+    display_name="Graphics card",
     supported_hardware=("amd_rocm", "nvidia_cuda"),
     base_priority=95,
     requires_torch=False,
@@ -140,7 +140,7 @@ _NATIVE_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
 # device without one.
 _OPENVINO_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
     engine_id="openvino_jais_asr",
-    display_name="Jais-ASR on the NPU (OpenVINO)",
+    display_name="NPU or processor",
     supported_hardware=("cpu",),
     base_priority=90,
     requires_torch=False,
@@ -524,8 +524,7 @@ def _ranking_for_detected_hardware(
     )
     if not candidates:
         raise ConfigurationError(
-            f"No engine compatible with model "
-            f"'{model_info.name}' on hardware '{hardware.kind}'"
+            f"{model_info.name} can't run on this PC. Pick another model on the Model page."
         )
     return tuple(candidate.engine_id for candidate in candidates)
 

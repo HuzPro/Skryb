@@ -267,9 +267,9 @@ def _first_conflict(terms: list[Term]) -> str | None:
     for term in terms:
         for spelling in term.heard_as:
             if spelling.casefold() in names:
-                return f"“{spelling}” is an entry of its own, so it can't be swapped for “{term.written}”."
+                return f"“{spelling}” has its own line in the list, so it can't become “{term.written}”."
             if spelling.casefold() in owners:
-                return f"“{spelling}” is heard as both “{owners[spelling.casefold()]}” and “{term.written}”."
+                return f"“{spelling}” can't become both “{owners[spelling.casefold()]}” and “{term.written}”."
             owners[spelling.casefold()] = term.written
     return None
 

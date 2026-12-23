@@ -37,14 +37,14 @@ class TelemetryApi:
         try:
             events = self._store.export(path, self._context())
         except OSError as exc:
-            raise ApiError(400, f"Could not export the usage data: {exc}") from exc
+            raise ApiError(400, f"Couldn't export your usage data. {exc}") from exc
         return ApiResponse(200, {"events": events})
 
     def _clear(self, _request: ApiRequest) -> ApiResponse:
         try:
             self._store.clear()
         except OSError as exc:
-            raise ApiError(400, f"Could not delete the usage data: {exc}") from exc
+            raise ApiError(400, f"Couldn't delete your usage data. {exc}") from exc
         return ApiResponse(204)
 
 

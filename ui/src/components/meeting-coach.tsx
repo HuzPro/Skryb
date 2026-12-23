@@ -31,26 +31,26 @@ const SAVE_DELAY_MS = 500;
 
 const SUGGESTION_META: Record<CoachSuggestionKind, { label: string; variant: "primary" | "warning" | "destructive" }> = {
   ask: { label: "Ask", variant: "primary" },
-  steer: { label: "Steer", variant: "warning" },
-  watch: { label: "Watch", variant: "destructive" },
+  steer: { label: "Say", variant: "warning" },
+  watch: { label: "Careful", variant: "destructive" },
 };
 
 function runStatusMeta(status: CoachRunStatus): { label: string; variant: "default" | "success" | "primary" | "warning" | "destructive" } {
   switch (status) {
     case "watching":
-      return { label: "Watching", variant: "success" };
+      return { label: "Following", variant: "success" };
     case "thinking":
       return { label: "Thinking…", variant: "primary" };
     case "paused":
       return { label: "Paused", variant: "default" };
     case "cap_reached":
-      return { label: "Cap reached", variant: "warning" };
+      return { label: "Limit reached", variant: "warning" };
     case "error":
       return { label: "Stopped", variant: "destructive" };
     case "saved":
       return { label: "Saved", variant: "default" };
     default:
-      return { label: "Idle", variant: "default" };
+      return { label: "Off", variant: "default" };
   }
 }
 
@@ -110,21 +110,21 @@ function BriefFields({
     <div className="flex flex-col gap-3">
       <div>
         <label htmlFor={compact ? "live-brief-context" : "idle-brief-context"} className="mb-1 block text-[12px] font-medium text-muted-foreground">
-          Goal & context
+          What do you want from this meeting?
         </label>
         <textarea
           id={compact ? "live-brief-context" : "idle-brief-context"}
           rows={compact ? 2 : 3}
           value={context}
           onChange={(event) => onContextChange(event.target.value)}
-          placeholder="Who you're talking to and what outcome you want from this meeting"
+          placeholder="Who you're talking to, and how you'd like it to go"
           className="block w-full resize-y rounded-lg border border-input bg-card px-3 py-2 text-[13px] leading-snug text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35"
         />
       </div>
 
       <div>
         <div className="mb-1 flex items-center justify-between">
-          <span className="text-[12px] font-medium text-muted-foreground">Points to hit</span>
+          <span className="text-[12px] font-medium text-muted-foreground">Things to bring up</span>
           {points.length > 0 ? <span className="text-[11.5px] text-muted-foreground tabular-nums">{points.length}</span> : null}
         </div>
         {points.length > 0 ? (
@@ -154,15 +154,15 @@ function BriefFields({
 
         <div className="flex items-center gap-1.5">
           <Input
-            aria-label="Add a point to hit"
-            placeholder="Add a point (Enter, or paste a list)"
+            aria-label="Add something to bring up"
+            placeholder="Add one, or paste a list"
             value={draftPoint}
             onChange={(event) => setDraftPoint(event.target.value)}
             onKeyDown={onInputKeyDown}
             onPaste={onInputPaste}
             className="h-8 flex-1 text-[13px]"
           />
-          <Button size="icon-sm" variant="outline" aria-label="Add point" disabled={!draftPoint.trim()} onClick={commitDraftPoint}>
+          <Button size="icon-sm" variant="outline" aria-label="Add" disabled={!draftPoint.trim()} onClick={commitDraftPoint}>
             <Plus />
           </Button>
         </div>
@@ -233,7 +233,7 @@ export function BriefEditorCard() {
     <Card className="px-4 py-4">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 className="text-[13px] font-semibold text-muted-foreground">Meeting brief</h2>
+          <h2 className="text-[13px] font-semibold text-muted-foreground">Before you start</h2>
           {status?.ready && hasContent ? <Badge variant="success">Coach ready</Badge> : null}
         </div>
         <div className="flex items-center gap-2">
@@ -267,20 +267,20 @@ export function BriefEditorCard() {
             <Link to="/updates" draggable={false} className="font-medium text-primary hover:underline">
               Settings
             </Link>{" "}
-            to enable live coaching.
+            to have Claude help you during the meeting.
           </span>
         ) : !status.enabled ? (
           <span>
-            Meeting coach is off. Turn it on in{" "}
+            The coach is off. You can turn it on in{" "}
             <Link to="/updates" draggable={false} className="font-medium text-primary hover:underline">
               Settings
             </Link>
             .
           </span>
         ) : hasContent ? (
-          <span>Attaches automatically when you start recording.</span>
+          <span>The coach uses this as soon as the meeting starts.</span>
         ) : (
-          <span>Optional. Leave empty to record with no AI calls.</span>
+          <span>Leave this empty and Claude stays out of the meeting.</span>
         )}
       </div>
     </Card>
@@ -387,10 +387,10 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
             variant="outline"
             disabled={!ready || thinking || busyAction !== null}
             onClick={nudgeNow}
-            title="Check the transcript and suggest a nudge right now"
+            title="Have Claude read the meeting now"
           >
             <Sparkles />
-            Nudge now
+            Ask now
           </Button>
           {active ? (
             <Button size="icon-sm" variant="ghost" aria-label="Pause coach" title="Pause coach" disabled={busyAction !== null} onClick={pause}>
@@ -411,8 +411,8 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label={editingBrief ? "Close brief editor" : "Edit brief"}
-            title={editingBrief ? "Close brief editor" : "Edit brief"}
+            aria-label={editingBrief ? "Close" : "Change what you want from this meeting"}
+            title={editingBrief ? "Close" : "Change what you want from this meeting"}
             onClick={() => (editingBrief ? setEditingBrief(false) : openEditor())}
           >
             <PencilLine />
@@ -434,7 +434,7 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
               Cancel
             </Button>
             <Button size="sm" disabled={busyAction === "brief"} onClick={() => void saveEditedBrief()}>
-              Save brief
+              Save
             </Button>
           </div>
         </div>
@@ -476,9 +476,9 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
             {counts.total > 0 ? (
               <>
                 <div className="mb-1.5 flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
-                  <span>Points to hit</span>
+                  <span>Things to bring up</span>
                   <span className="tabular-nums">
-                    {counts.covered}/{counts.total} covered
+                    {counts.covered} of {counts.total} done
                   </span>
                 </div>
                 <ul className="flex flex-col gap-1">
@@ -487,7 +487,7 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
                       <button
                         type="button"
                         onClick={() => togglePoint(point)}
-                        aria-label={`Mark "${point.text}" as ${togglePointStatus(point.status)}`}
+                        aria-label={`Mark “${point.text}” as ${togglePointStatus(point.status) === "covered" ? "done" : "not done"}`}
                         className="flex min-w-0 flex-1 items-start gap-2 text-left outline-none"
                       >
                         <PointIcon status={point.status} />
@@ -507,7 +507,7 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
                         <button
                           type="button"
                           onClick={() => transcript?.showMoment(point.entry_time!)}
-                          title="Jump to this moment in the transcript"
+                          title="Show this moment"
                           className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] text-primary tabular-nums transition-colors hover:bg-accent"
                         >
                           {formatDuration(point.entry_time)}
@@ -520,15 +520,15 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
             ) : !coach?.context && !coach?.suggestions.length ? (
               <p className="text-[12.5px] text-muted-foreground">
                 {ready
-                  ? "Add a point below or edit the brief so the coach knows what to watch for."
-                  : "Configure your Claude API key in Settings to use live coaching."}
+                  ? "Add something you want to bring up, and Claude will keep track of it."
+                  : "Set up the coach in Settings and Claude can help you here."}
               </p>
             ) : null}
 
             <div className="mt-2.5 flex items-center gap-1.5">
               <Input
-                aria-label="Add a point during the meeting"
-                placeholder="+ Add point to hit"
+                aria-label="Add something to bring up"
+                placeholder="Add something to bring up"
                 value={quickPoint}
                 onChange={(event) => setQuickPoint(event.target.value)}
                 onKeyDown={(event) => {
@@ -539,7 +539,7 @@ export function LiveCoachCard({ meetingId }: { meetingId: string }) {
                 }}
                 className="h-7 flex-1 text-[12.5px]"
               />
-              <Button size="icon-sm" variant="ghost" aria-label="Add point" disabled={!quickPoint.trim()} onClick={() => void addQuickPoint()}>
+              <Button size="icon-sm" variant="ghost" aria-label="Add" disabled={!quickPoint.trim()} onClick={() => void addQuickPoint()}>
                 <Plus />
               </Button>
             </div>
@@ -593,10 +593,10 @@ export function SavedCoachCard({ meetingId }: { meetingId: string }) {
   return (
     <Card className="shrink-0 px-4 py-4 @max-[959px]:col-span-2">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-[13px] font-semibold text-muted-foreground">Brief & checklist</h2>
+        <h2 className="text-[13px] font-semibold text-muted-foreground">What you wanted from it</h2>
         {counts.total > 0 ? (
           <Badge variant={counts.covered === counts.total ? "success" : "default"}>
-            {counts.covered}/{counts.total} covered
+            {counts.covered} of {counts.total} done
           </Badge>
         ) : null}
       </div>
@@ -610,7 +610,7 @@ export function SavedCoachCard({ meetingId }: { meetingId: string }) {
               <button
                 type="button"
                 onClick={() => void togglePoint(point)}
-                aria-label={`Mark "${point.text}" as ${togglePointStatus(point.status)}`}
+                aria-label={`Mark “${point.text}” as ${togglePointStatus(point.status) === "covered" ? "done" : "not done"}`}
                 className="flex min-w-0 flex-1 items-start gap-2 text-left outline-none"
               >
                 <PointIcon status={point.status} />
@@ -633,7 +633,7 @@ export function SavedCoachCard({ meetingId }: { meetingId: string }) {
                     transcript?.showMoment(point.entry_time!);
                     if (playable) player?.playFrom(point.entry_time!);
                   }}
-                  title={playable ? "Play from this moment" : "Show in transcript"}
+                  title={playable ? "Play from here" : "Show this moment"}
                   className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] text-primary tabular-nums transition-colors hover:bg-accent"
                 >
                   {formatDuration(point.entry_time)}

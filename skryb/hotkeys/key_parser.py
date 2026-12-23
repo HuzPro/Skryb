@@ -43,6 +43,25 @@ _MODIFIER_MAP: dict[str, HotkeyKey] = {
 
 _SINGLE_CHARACTER_KEYS = frozenset(ascii_lowercase + digits)
 
+# What a key cap reads where that isn't the key's own name.
+_CAPS = {
+    "cmd": "Win", "mouse_middle": "Middle mouse", "mouse4": "Mouse 4", "mouse5": "Mouse 5",
+    "semicolon": ";", "equals": "=", "comma": ",", "minus": "-", "period": ".", "slash": "/",
+    "backtick": "`", "bracket_left": "[", "backslash": "\\", "bracket_right": "]", "quote": "'",
+}
+
+
+def shown_combination(combo: str) -> str:
+    """``"ctrl_r+shift+m"`` as the key caps read: ``"Right Ctrl + Shift + M"``; the window's ``keyCaps`` says the same."""
+    return " + ".join(_cap(part.strip().lower()) for part in combo.split("+") if part.strip())
+
+
+def _cap(key: str) -> str:
+    name, _, side = key.rpartition("_")
+    if name in ("ctrl", "alt", "shift") and side in ("l", "r"):
+        return f"{'Left' if side == 'l' else 'Right'} {name.capitalize()}"
+    return _CAPS.get(key) or key.capitalize()
+
 
 def parse_hotkey_combo(combo_string: str) -> tuple[HotkeyKey, ...]:
     parsed: list[HotkeyKey] = []

@@ -83,11 +83,11 @@ def download_refusal(what: str, exc: Exception) -> "ApiError":
     if could_not_connect(exc):
         return ApiError(
             400,
-            f"Skryb could not reach the internet, so the download of {what} did not start. "
-            "Check the connection, then try again.",
+            f"Skryb couldn't reach the internet to download {what}. "
+            "Check your connection and try again.",
             str(exc),
         )
-    return ApiError(400, f"Could not start the download of {what}: {exc}")
+    return ApiError(400, f"Couldn't start downloading {what}. {exc}")
 
 
 class ApiError(Exception):

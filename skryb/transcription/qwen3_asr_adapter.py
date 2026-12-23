@@ -72,7 +72,7 @@ class Qwen3AsrAdapter(TranscriptionEngine):
         self, audio: AudioSegment, context: str | None, language: str | None,
     ) -> TranscriptionResult:
         if self._model is None:
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         import torch
 
         started_at = time.monotonic()

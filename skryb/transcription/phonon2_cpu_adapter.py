@@ -76,7 +76,7 @@ class Phonon2CpuAdapter(TranscriptionEngine):
         except SystemExit as refusal:
             # Fermion refuses with SystemExit, which would otherwise end the
             # engine-load thread without a word.
-            raise TranscriptionError(f"Phonon could not load: {refusal}") from refusal
+            raise TranscriptionError(f"Phonon didn't start. {refusal}") from refusal
         _logger.info(
             "[load_model phonon] %s complete in %.2fs on %s threads", artifact["profile"],
             time.monotonic() - started_at, os.environ.get(_THREADS_ENV, "default"),
@@ -94,7 +94,7 @@ class Phonon2CpuAdapter(TranscriptionEngine):
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         if self._model is None:
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         start = time.monotonic()
         # Fermion cuts audio over 35 s into windows at pauses itself.
         text, _decode_seconds, _audio_seconds = self._model.transcribe_array(audio.data)

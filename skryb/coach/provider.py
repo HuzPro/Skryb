@@ -107,7 +107,7 @@ class AnthropicApiProvider:
         data = self._send(payload, timeout=_CHECK_TIMEOUT_SECONDS)
         if data.get("stop_reason") == "refusal":
             raise CoachProviderError(
-                "Claude declined to respond to this check.",
+                "Claude refused to answer this time.",
                 retryable=False,
             )
         raw_text = _extract_text(data)
@@ -117,11 +117,11 @@ class AnthropicApiProvider:
         except (ValueError, KeyError) as exc:
             if data.get("stop_reason") == "max_tokens":
                 raise CoachProviderError(
-                    "Claude's coach response was cut off. Will retry on the next check.",
+                    "Claude's answer was cut off. Skryb will ask again at the next check.",
                     retryable=True,
                 ) from exc
             raise CoachProviderError(
-                "Claude returned an unexpected coach response. Will retry on the next check.",
+                "Skryb couldn't read Claude's answer. It will ask again at the next check.",
                 retryable=True,
             ) from exc
         return CoachReply(
@@ -148,10 +148,10 @@ class AnthropicApiProvider:
         }
         data = self._send(payload, timeout=_SUMMARY_TIMEOUT_SECONDS)
         if data.get("stop_reason") == "refusal":
-            raise CoachProviderError("Claude declined to summarize this meeting.", retryable=False)
+            raise CoachProviderError("Claude refused to summarise this meeting.", retryable=False)
         markdown = _extract_text(data).strip()
         if not markdown:
-            raise CoachProviderError("Claude returned an empty summary.", retryable=True)
+            raise CoachProviderError("Claude sent back an empty summary. Try again.", retryable=True)
         return SummaryReply(
             markdown=markdown,
             usage=_extract_usage(data),
@@ -166,7 +166,7 @@ class AnthropicApiProvider:
             "output_config": {"effort": "low"},
         }
         self._send(payload, timeout=_TEST_TIMEOUT_SECONDS)
-        return f"Connected to Claude ({model})."
+        return "It works. Skryb can reach Claude."
 
     def close(self) -> None:
         if self._session is not None:
@@ -182,12 +182,12 @@ class AnthropicApiProvider:
             response = self._post_request(headers, payload, timeout)
         except requests.Timeout as exc:
             raise CoachProviderError(
-                "Claude took too long to respond.",
+                "Claude took too long to answer. Try again in a moment.",
                 retryable=True,
             ) from exc
         except requests.RequestException as exc:
             raise CoachProviderError(
-                f"Couldn't reach Claude: {exc.__class__.__name__}.",
+                "Couldn't reach Claude. Check your internet connection.",
                 retryable=True,
             ) from exc
         return _decode_response(response)
@@ -239,31 +239,31 @@ def _decode_response(response: Any) -> dict[str, object]:
     detail = _error_message(body)
     if status in (401, 403):
         raise CoachProviderError(
-            "Claude rejected the API key. Check your key in Settings.",
+            "Claude didn't accept your API key. Check it in Settings.",
             retryable=False,
             auth_failed=True,
             status_code=status,
         )
     if status == 429:
         raise CoachProviderError(
-            "Claude rate limit reached. Retrying automatically.",
+            "Claude is asking Skryb to slow down. It will try again by itself.",
             retryable=True,
             status_code=status,
         )
     if status in (500, 502, 503, 529):
         raise CoachProviderError(
-            "Claude is temporarily overloaded. Retrying automatically.",
+            "Claude is busy. Skryb will try again by itself.",
             retryable=True,
             status_code=status,
         )
     if status == 400 and "credit" in detail.casefold():
         raise CoachProviderError(
-            "Your Claude API credit balance is empty.",
+            "Your Anthropic account has run out of credit. Add some there to carry on.",
             retryable=False,
             auth_failed=True,
             status_code=status,
         )
-    message = detail or f"Claude returned HTTP {status}."
+    message = detail or f"Claude answered with error {status}. Try again in a moment."
     raise CoachProviderError(message, retryable=False, status_code=status)
 
 

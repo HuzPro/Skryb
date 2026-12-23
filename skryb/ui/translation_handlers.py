@@ -41,13 +41,13 @@ class TranslationApi:
         """``{"lines": [...]}``, one per line of the text: its English and gloss, or null for a line with no Arabic."""
         text = _text_of(request.body)
         if not self._enabled():
-            raise ApiError(409, "Show English is off.")
+            raise ApiError(409, "Show English under Arabic is off.")
         if not self._service.installed():
             raise ApiError(409, "The translation model is still downloading.")
         try:
             lines = self._annotated_lines(text)
         except (ServerError, ValueError) as exc:
-            raise ApiError(503, f"Couldn't translate it: {exc}") from exc
+            raise ApiError(503, f"Couldn't translate this. {exc}") from exc
         return ApiResponse(200, {"lines": lines})
 
     def _annotated_lines(self, text: str) -> list[dict[str, object] | None]:

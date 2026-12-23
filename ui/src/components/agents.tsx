@@ -30,7 +30,7 @@ export function AgentAccess() {
   const edit = (change: Partial<AgentSettings>) => editSettings((current) => ({ ...current, agents: { ...(current.agents ?? OFF), ...change } }));
   const copy = async () => {
     try {
-      if (!setup.data) throw new Error(setup.isError ? errorText(setup.error) : "Skryb hasn't said how to connect yet. Try again in a moment.");
+      if (!setup.data) throw new Error(setup.isError ? errorText(setup.error) : "Skryb is still starting. Try again in a moment.");
       await copyText(setup.data.config_json);
       setNote({ text: "Copied.", error: false });
     } catch (error) {
@@ -39,15 +39,15 @@ export function AgentAccess() {
   };
   const copied = Boolean(note.text) && !note.error;
   return (
-    <Section title="Agents">
+    <Section title="AI assistants">
       <Rows>
         <Row
-          title="Let agents read my meetings"
-          description="Coding agents you connect can read and search your meeting transcripts and notes, and save a summary into a meeting's folder."
+          title="Let them read my meetings"
+          description="Assistants you connect can read and search your transcripts and notes, and save a summary next to them. Anything they read goes to whoever runs the assistant."
         >
-          <Switch aria-label="Let agents read my meetings" checked={draft.enabled} onCheckedChange={(enabled) => edit({ enabled })} />
+          <Switch aria-label="Let them read my meetings" checked={draft.enabled} onCheckedChange={(enabled) => edit({ enabled })} />
         </Row>
-        <Row title="Let them read my dictations too" description="Your dictation history as well. Needs the switch above.">
+        <Row title="Let them read my dictations too">
           <Switch
             aria-label="Let them read my dictations too"
             disabled={!draft.enabled}
@@ -56,10 +56,10 @@ export function AgentAccess() {
           />
         </Row>
         <Row
-          title="Connect an agent"
+          title="Connect one"
           description={
             <>
-              {allowed ? "Paste this into your agent's MCP settings. It runs:" : "Turn on the first switch and save, then paste this into your agent's MCP settings. It runs:"}
+              {allowed ? "Paste this into the assistant's MCP settings. It runs:" : "Turn on the first switch and save. Then paste this into the assistant's MCP settings. It runs:"}
               <code className="selectable mt-1 block font-mono text-[12px] break-all text-foreground">{setup.data?.command_line ?? (setup.isError ? errorText(setup.error) : "…")}</code>
             </>
           }
@@ -68,7 +68,7 @@ export function AgentAccess() {
           {copied ? <span role="status" className="text-[12.5px] text-muted-foreground">{note.text}</span> : null}
           <Button variant="outline" data-track="copy-mcp-config" onClick={() => void copy()}>
             <IconSwap idle={Copy} done={Check} on={copied} />
-            Copy MCP config
+            Copy
           </Button>
         </Row>
       </Rows>

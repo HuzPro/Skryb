@@ -303,7 +303,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         error = ctypes.create_string_buffer(_ERROR_BUFFER_BYTES)
         handle = self._lib.qasr_load(str(packed).encode(), error, _ERROR_BUFFER_BYTES)
         if not handle:
-            raise GpuEngineError(f"Native Qwen3-ASR failed to load: {error.value.decode(errors='replace')}")
+            raise GpuEngineError(f"Qwen3-ASR didn't start on your graphics card. {error.value.decode(errors='replace')}")
         self._handle = handle
         _logger.info(
             "[load_model native qwen3-asr] complete in %.2fs | %s",
@@ -408,7 +408,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 
     def _ready(self, audio: AudioSegment) -> tuple[ctypes.CDLL, int, np.ndarray]:
         if self._handle is None or self._lib is None:
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         if audio.sample_rate != _SAMPLE_RATE:
             raise TranscriptionError(f"Native Qwen3-ASR needs {_SAMPLE_RATE} Hz audio, got {audio.sample_rate}")
         import numpy as np
@@ -419,7 +419,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
         started_at = time.perf_counter()
         length = run()
         if length < 0:
-            raise TranscriptionError(f"Native Qwen3-ASR failed: {self._text.value.decode(errors='replace')}")
+            raise TranscriptionError(f"Qwen3-ASR stopped with an error. {self._text.value.decode(errors='replace')}")
         _logger.debug("native qwen3-asr %s", self._stats())
         raw_text = _decode_utf8_clean(self._text.raw[:length])
         self._last_question_probability = None
@@ -557,7 +557,7 @@ class NativeQwen3AsrAdapter(TranscriptionEngine):
 def _open_library(dll_path: Path) -> ctypes.CDLL:
     if not dll_path.exists():
         raise GpuEngineError(
-            f"The native Qwen3-ASR engine isn't installed ({dll_path} is missing). "
+            f"Part of Skryb is missing ({dll_path}). "
             "Reinstall Skryb, or in a source checkout run native/engine/build.sh (native/cuda/build.py for NVIDIA)."
         )
     hip_bin = _rocm_runtime_dir()

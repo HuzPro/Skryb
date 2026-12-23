@@ -21,10 +21,6 @@ class TestTranscriptionModeValues:
         assert TranscriptionMode.BATCH.value == "batch"
         assert TranscriptionMode.STREAMING.value == "streaming"
 
-    def test_each_mode_has_a_display_label(self):
-        for mode in TranscriptionMode:
-            assert mode.display_label
-
 
 class TestConfigDefault:
     def test_fresh_config_defaults_mode_to_batch(self, tmp_path):

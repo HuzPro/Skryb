@@ -66,7 +66,7 @@ class NativeParakeetAdapter(TranscriptionEngine):
         error = ctypes.create_string_buffer(_ERROR_BUFFER_BYTES)
         handle = self._lib.npk_load(str(packed).encode(), error, _ERROR_BUFFER_BYTES)
         if not handle:
-            raise GpuEngineError(f"Native Parakeet failed to load: {error.value.decode(errors='replace')}")
+            raise GpuEngineError(f"Parakeet didn't start on your graphics card. {error.value.decode(errors='replace')}")
         self._handle = handle
         _logger.info(
             "[load_model native parakeet] complete in %.2fs | %s", time.perf_counter() - started_at, self._stats(),
@@ -82,7 +82,7 @@ class NativeParakeetAdapter(TranscriptionEngine):
             return packed
         snapshot = _phonon_snapshot(self._model_dir, self._repo_id)
         if snapshot is None:
-            raise TranscriptionError(f"{self._repo_id} isn't downloaded, or isn't in transformers' layout")
+            raise TranscriptionError(f"{self._repo_id} isn't completely downloaded. Download it again on the Model page.")
         packed = snapshot / _PACK_DIRECTORY_NAME / _PACK_FILENAME
         if not packed.exists():
             _pack_snapshot(packed, lambda: _phonon_state(snapshot))
@@ -93,7 +93,7 @@ class NativeParakeetAdapter(TranscriptionEngine):
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         if self._handle is None or self._lib is None:
-            raise TranscriptionError("Model not loaded")
+            raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         if audio.sample_rate != _SAMPLE_RATE:
             raise TranscriptionError(f"Native Parakeet needs {_SAMPLE_RATE} Hz audio, got {audio.sample_rate}")
         started_at = time.perf_counter()
@@ -121,7 +121,7 @@ class NativeParakeetAdapter(TranscriptionEngine):
             self._text, _TEXT_BUFFER_BYTES,
         )
         if length < 0:
-            raise TranscriptionError(f"Native Parakeet failed: {self._text.value.decode(errors='replace')}")
+            raise TranscriptionError(f"Parakeet stopped with an error. {self._text.value.decode(errors='replace')}")
         _logger.debug("native parakeet %s", self._stats())
         return self._text.raw[:length].decode("utf-8", errors="replace").strip()
 
@@ -165,7 +165,7 @@ def _pack_snapshot(packed: Path, state: Callable[[], dict[str, np.ndarray]]) -> 
 def _open_library(dll_path: Path) -> ctypes.CDLL:
     if not dll_path.exists():
         raise GpuEngineError(
-            f"The native Parakeet engine isn't installed ({dll_path} is missing). "
+            f"Part of Skryb is missing ({dll_path}). "
             "Reinstall Skryb, or in a source checkout run native/parakeet/build.sh (native/cuda/build.py for NVIDIA)."
         )
     hip_bin = _rocm_runtime_dir()

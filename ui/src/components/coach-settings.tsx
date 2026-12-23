@@ -21,9 +21,9 @@ const DEFAULT_COACH: CoachSettings = {
 };
 
 const MODELS: { value: CoachModel; label: string }[] = [
-  { value: "claude-sonnet-5-5", label: "Sonnet 5.5 (Cheapest)" },
-  { value: "claude-opus-5-5", label: "Opus 5.5 (Balanced)" },
-  { value: "claude-fable-5-2", label: "Fable 5.2 (Best)" },
+  { value: "claude-sonnet-5-5", label: "Sonnet 5.5, cheapest" },
+  { value: "claude-opus-5-5", label: "Opus 5.5" },
+  { value: "claude-fable-5-2", label: "Fable 5.2, best" },
 ];
 
 const INTERVALS: { value: string; label: string }[] = [
@@ -38,7 +38,7 @@ const CAPS: { value: string; label: string }[] = [
   { value: "1", label: "$1.00 per meeting" },
   { value: "2.5", label: "$2.50 per meeting" },
   { value: "5", label: "$5.00 per meeting" },
-  { value: "0", label: "Unlimited" },
+  { value: "0", label: "No limit" },
 ];
 
 function capOptionValue(cap: number): string {
@@ -140,15 +140,15 @@ export function MeetingCoachSettings() {
   return (
     <Section
       title="Meeting coach"
-      note="Optional Claude assistance during live meetings and post-meeting summaries. Transcript text is sent to Anthropic when live coaching runs with a brief, or when you generate or auto-summarize a meeting."
+      note="Claude can help during a meeting and write a summary afterwards. It uses your own Claude account, so you pay for it, and the meeting's text is sent to Anthropic. Nothing is sent until you turn this on or ask for a summary."
     >
       <Rows>
         <Row
-          title="Enable meeting coach"
-          description="Tracks your pre-meeting points and surfaces short steering nudges while recording."
+          title="Coach me during meetings"
+          description="You write down what you want from the meeting. Claude follows along and tells you what to ask or bring up."
         >
           <Switch
-            aria-label="Enable meeting coach"
+            aria-label="Coach me during meetings"
             checked={draft.enabled}
             onCheckedChange={(enabled) => edit({ enabled })}
           />
@@ -158,7 +158,7 @@ export function MeetingCoachSettings() {
           title="Claude API key"
           description={
             <>
-              Encrypted to your Windows account only. Never included in settings exports.
+              Kept encrypted on this PC, and left out when you export your settings.
               {!note.error && note.text ? (
                 <span role="status" className="mt-1 block text-[12px] text-success">
                   {note.text}
@@ -231,7 +231,7 @@ export function MeetingCoachSettings() {
 
         <Row
           title="Model"
-          description="Sonnet (~$0.60/hr) is cheapest, Opus (~$1.20/hr) is balanced, Fable (~$1.65/hr) gives the sharpest nudges."
+          description="An hour costs about $0.60 with Sonnet, $1.20 with Opus and $1.65 with Fable."
         >
           <Select
             label="Coach model"
@@ -242,9 +242,9 @@ export function MeetingCoachSettings() {
           />
         </Row>
 
-        <Row title="Check cadence" description="How often the coach checks new speech while recording.">
+        <Row title="Read the meeting">
           <Select
-            label="Check cadence"
+            label="Read the meeting"
             className="w-[224px]"
             value={intervalOptionValue(draft.interval_seconds)}
             options={INTERVALS}
@@ -252,9 +252,9 @@ export function MeetingCoachSettings() {
           />
         </Row>
 
-        <Row title="Spend cap" description="Pauses live coaching automatically if a meeting reaches this estimate.">
+        <Row title="Spending limit" description="The coach stops when a meeting has cost about this much.">
           <Select
-            label="Spend cap per meeting"
+            label="Spending limit"
             className="w-[224px]"
             value={capOptionValue(draft.max_cost_usd)}
             options={CAPS}
@@ -263,11 +263,11 @@ export function MeetingCoachSettings() {
         </Row>
 
         <Row
-          title="Summarize meetings automatically"
-          description="Generates a summary when a live recording ends. Off means summaries run only when you click Generate."
+          title="Summarise every meeting"
+          description="Claude writes a summary when the meeting ends."
         >
           <Switch
-            aria-label="Summarize meetings automatically"
+            aria-label="Summarise every meeting"
             checked={draft.auto_summarize}
             onCheckedChange={(auto_summarize) => edit({ auto_summarize })}
           />

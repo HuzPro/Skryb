@@ -47,7 +47,7 @@ function engineInfo(data: EngineEvent, previous: EngineInfo | undefined): Engine
   return {
     ready: state === "ready",
     loading: state === "loading",
-    error: state === "failed" ? data.error || "The model could not be loaded." : null,
+    error: state === "failed" ? data.error || "The model didn't load." : null,
     model: data.model ?? previous?.model ?? "",
   };
 }

@@ -540,17 +540,17 @@ class Win32TrayBackend:
         self._append_meeting_items(menu)
         if self._on_paste_last_clicked is not None:
             _user32.AppendMenuW(
-                menu, _MF_STRING, _ID_PASTE_LAST, "Paste last dictation",
+                menu, _MF_STRING, _ID_PASTE_LAST, "Paste the last dictation again",
             )
         if self._on_copy_last_clicked is not None:
             _user32.AppendMenuW(
-                menu, _MF_STRING, _ID_COPY_LAST, "Copy last dictation",
+                menu, _MF_STRING, _ID_COPY_LAST, "Copy the last dictation",
             )
         if self._on_history_clicked is not None:
-            _user32.AppendMenuW(menu, _MF_STRING, _ID_HISTORY, "History...")
+            _user32.AppendMenuW(menu, _MF_STRING, _ID_HISTORY, "History")
         self._append_microphone_menu(menu)
         if self._on_settings_clicked is not None:
-            _user32.AppendMenuW(menu, _MF_STRING, _ID_SETTINGS, "Settings...")
+            _user32.AppendMenuW(menu, _MF_STRING, _ID_SETTINGS, "Settings")
             _user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
         _user32.AppendMenuW(menu, _MF_STRING, _ID_QUIT, "Quit")
 
@@ -571,10 +571,10 @@ class Win32TrayBackend:
         recording = self._meeting_recording is not None and self._meeting_recording()
         _user32.AppendMenuW(
             menu, _MF_STRING, _ID_MEETING,
-            "Stop meeting recording" if recording else "Start meeting recording",
+            "Stop recording the meeting" if recording else "Start meeting",
         )
         if self._on_meetings_clicked is not None:
-            _user32.AppendMenuW(menu, _MF_STRING, _ID_MEETINGS, "Meetings...")
+            _user32.AppendMenuW(menu, _MF_STRING, _ID_MEETINGS, "Meetings")
         _user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
 
     def _append_microphone_menu(self, menu: int) -> None:

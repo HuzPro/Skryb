@@ -48,7 +48,7 @@ _URDU_WORDS = re.compile(
     r"\b(hai|hain|nahin|nahi|kya|ke|ki|ka|aur|main|mein|tha|thi|hum|ham|aap|aapka|yah|vah|yeh|woh|kar|raha|rahi|rahe"
     r"|bhi|se|ko|par)\b", re.IGNORECASE)
 _LOOP = re.compile(r"\b(\w+)( \1\b){5,}")
-NO_GPU_WARNING = "No GPU or NPU found, so speakers are not told apart: everyone on the call is Speaker 1."
+NO_GPU_WARNING = "Skryb can't tell people apart without a graphics card or an NPU, so everyone on the call is Speaker 1."
 
 _logger = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ def diarizer_snapshot(models_dir: Path) -> Path:
 def roman_urdu_snapshot(models_dir: Path) -> Path:
     repo_dir = models_dir / f"models--{ROMAN_URDU.repo_id.replace('/', '--')}"
     if not repo_has_loadable_snapshot(repo_dir, ROMAN_URDU.revision):
-        raise ConfigurationError(f"{ROMAN_URDU.repo_id} is not installed")
+        raise ConfigurationError("The Urdu model isn't downloaded yet. You can download it on the Model page.")
     return loadable_snapshot_dir(models_dir, ROMAN_URDU.repo_id, ROMAN_URDU.revision)
 
 

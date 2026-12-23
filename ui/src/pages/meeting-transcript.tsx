@@ -82,7 +82,7 @@ function EditBox({ line, editing, editor }: { line: MeetingEntry; editing: Editi
       spellCheck={false}
       aria-label="Line text"
       defaultValue={editing.text ?? line.text}
-      placeholder="Left empty, this line is deleted. Undo brings it back."
+      placeholder="Leave this empty to delete the line. You can undo it."
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape") editor.close(line.id, null);
@@ -127,7 +127,7 @@ const Line = memo(function Line({
       type="button"
       data-find-skip
       aria-expanded={heardShown}
-      title="See what was heard"
+      title="See what Skryb heard"
       onClick={() => setHeardShown(!heardShown)}
       className={cn("align-baseline text-[11.5px] text-muted-foreground hover:text-foreground hover:underline", !english && "ms-1.5")}
     >
@@ -173,10 +173,10 @@ const Line = memo(function Line({
         {edited && heardShown && !editing ? (
           <div dir="ltr" data-find-skip className="flex flex-wrap items-baseline gap-x-3 pb-0.5 text-[12.5px] text-muted-foreground">
             <span className="min-w-0">
-              Heard: <bdi>{line.heard}</bdi>
+              Skryb heard “<bdi>{line.heard}</bdi>”
             </span>
             <Button variant="link" data-action="revert" className="text-[12.5px]">
-              Revert to what was heard
+              Put it back
             </Button>
           </div>
         ) : null}
@@ -186,8 +186,8 @@ const Line = memo(function Line({
             type="button"
             data-action="edit"
             tabIndex={-1}
-            aria-label="Edit this line"
-            title="Edit this line (Enter)"
+            aria-label="Edit line"
+            title="Edit line (Enter)"
             className="absolute top-px right-1 grid size-5 place-items-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/line:opacity-100 group-focus-visible/line:opacity-100"
           >
             <Pencil className="size-3" />
@@ -288,15 +288,15 @@ function FixOffer({ offer, onFix, onAddTerm, onDismiss }: { offer: Offer; onFix:
           <span>
             Changed in {(offer.changed ?? 0).toLocaleString()} {offer.changed === 1 ? "line" : "lines"}.
           </span>
-          <Button variant="link" className="text-[12.5px]" title="Dictation and meetings then write it this way" onClick={onAddTerm}>
+          <Button variant="link" className="text-[12.5px]" title="Skryb will spell it this way from now on" onClick={onAddTerm}>
             <span>
-              Add “<bdi>{offer.replace}</bdi>” to People and terms
+              Always write “<bdi>{offer.find}</bdi>” as “<bdi>{offer.replace}</bdi>”
             </span>
           </Button>
         </>
       ) : (
         <span>
-          Added to People and terms: “<bdi>{offer.find}</bdi>” is written “<bdi>{offer.replace}</bdi>” from now on.
+          Skryb will write “<bdi>{offer.find}</bdi>” as “<bdi>{offer.replace}</bdi>” from now on. You can change that in the Dictionary.
         </span>
       )}
       <button type="button" aria-label="Dismiss" title="Dismiss" onClick={onDismiss} className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground">
@@ -306,7 +306,7 @@ function FixOffer({ offer, onFix, onAddTerm, onDismiss }: { offer: Offer; onFix:
   );
 }
 
-const EDITING_KEYS = "Enter saves · Ctrl+Enter saves and opens the next line · Ctrl+Space plays the line again · Esc cancels";
+const EDITING_KEYS = "Enter to save, Ctrl+Enter to save and go to the next line, Ctrl+Space to hear it again, Esc to cancel";
 // Scrolling the playing line back into view takes about this long; scrolling within it is not the reader's.
 const OWN_SCROLL_MS = 700;
 
@@ -570,8 +570,8 @@ export function SavedTranscript({
           { label: "Edit", icon: PencilLine, shortcut: "Enter", onSelect: () => edit(menu.id) },
           { label: "Play from here", icon: Play, onSelect: () => play(menu.id) },
           { label: "Change speaker…", icon: UsersRound, onSelect: () => setMenu({ ...menu, speakers: true }) },
-          ...(lines[0]?.id === menu.id ? [] : [{ label: "Join with the line above", icon: ArrowUpToLine, onSelect: () => void change(`/lines/${menu.id}/join`) }]),
-          ...(menuLine.edited ? [{ label: "Revert to what was heard", icon: Undo2, onSelect: () => void change(`/lines/${menu.id}/revert`) }] : []),
+          ...(lines[0]?.id === menu.id ? [] : [{ label: "Join with line above", icon: ArrowUpToLine, onSelect: () => void change(`/lines/${menu.id}/join`) }]),
+          ...(menuLine.edited ? [{ label: "Put back what Skryb heard", icon: Undo2, onSelect: () => void change(`/lines/${menu.id}/revert`) }] : []),
           { label: "Delete", icon: Trash2, danger: true, onSelect: () => (setOffer(null), void send(api.del<TranscriptView>(`${path}/lines/${menu.id}`))) },
         ];
 

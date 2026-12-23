@@ -205,7 +205,7 @@ def dictionary_from_json(document: dict[object, object]) -> DictionaryConfig:
     for index, raw_rule in enumerate(cast(list[object], raw_rules)):
         rule = _load_rule(raw_rule, index)
         if rule is None:
-            raise ValueError(f"Dictionary rule {index + 1} is not valid.")
+            raise ValueError(f"Replacement {index + 1} doesn't work. Check its pattern.")
         rules.append(rule)
     return DictionaryConfig(options=options, rules=tuple(rules))
 

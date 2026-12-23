@@ -275,7 +275,7 @@ class Transcript:
             entry = self._line(entry_id)
             index = self.entries.index(entry)
             if index == 0:
-                raise EditRefused("The first line has no line above it to join.")
+                raise EditRefused("This is the first line, so there's nothing above it to join.")
             above = self.entries[index - 1]
             above.heard = f"{above.heard or above.text} {entry.heard or entry.text}"
             above.text = f"{above.text} {entry.text}"
@@ -451,7 +451,7 @@ def _stamp(folder: Path) -> tuple[int, int]:
 def _read(folder: Path) -> tuple[datetime, list[Entry], dict[str, str]]:
     data = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"{folder / TRANSCRIPT_JSON} is not a transcript.")
+        raise ValueError("The file is damaged.")
     entries = sorted(
         (entry for entry in map(_entry, data.get("entries") or []) if entry is not None),
         key=lambda entry: entry.start,

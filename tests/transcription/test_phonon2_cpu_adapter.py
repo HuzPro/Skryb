@@ -228,7 +228,7 @@ class TestTranscribing:
         assert fermion.speech.heard[0].shape == (1,)
 
     def test_transcribing_before_loading_is_refused(self, tmp_path: Path) -> None:
-        with pytest.raises(TranscriptionError, match="not loaded"):
+        with pytest.raises(TranscriptionError, match="isn't loaded"):
             Phonon2CpuAdapter(_snapshot(tmp_path)).transcribe(_speech(1))
 
     def test_disposing_lets_go_of_the_model(

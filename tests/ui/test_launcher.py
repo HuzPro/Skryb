@@ -190,7 +190,7 @@ def test_with_no_shell_built_the_tray_says_how_to_build_it_and_nothing_starts(tm
 
     icon.notify.assert_called_once_with("Skryb", SHELL_NOT_BUILT)
     assert spawn.commands == []
-    assert SHELL_NOT_BUILT == "The settings window is not built. Run scripts\\build_ui.ps1."
+    assert SHELL_NOT_BUILT == "The settings window isn't built yet. Run scripts\\build_ui.ps1."
 
 
 def test_a_shell_that_will_not_start_is_reported_and_leaves_nothing_running(tmp_path: Path) -> None:

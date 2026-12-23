@@ -5,92 +5,92 @@
   </picture>
 </h1>
 
-*Said like "scribe".* Local, offline speech-to-text dictation for Windows. Press a hotkey, speak,
-and the transcription is typed straight into whatever window has focus. All
-transcription runs on your own machine. There's no cloud and no account, and
-your audio never leaves the computer.
+*Said like "scribe".* Skryb turns what you say into text on Windows. Press a
+shortcut, talk, press it again, and the text appears wherever your cursor is.
+Everything runs on your own PC. There's no account, and your voice never leaves
+the computer.
 
 ## Download
 
 Get `Skryb-Setup-<version>.exe` from the
-[latest release](https://github.com/HuzPro/Skryb/releases/latest) and
-run it. The installer detects your GPU, lets you pick NVIDIA (CUDA), AMD
-(ROCm) or CPU, and downloads the matching PyTorch build during setup. On a GPU
-machine that download is several GB. It installs for your Windows account
-only, so it never asks for admin rights.
+[latest release](https://github.com/HuzPro/Skryb/releases/latest) and run it.
+Setup looks at your graphics card and suggests what to install for it. It then
+downloads about 2 GB for an AMD or NVIDIA card, or about 330 MB if Skryb will
+run on your processor. It installs for your Windows account only, so it never
+asks for admin rights.
 
-Skryb checks GitHub for a new version once an hour and downloads it in the
-background. When one is ready, it asks you; click **Restart and update** and
-it installs and opens again. Turn the checks off in Settings > Updates.
+Windows may say it "protected your PC", because the installer isn't signed yet.
+Click **More info**, then **Run anyway**.
 
-The installer isn't code-signed yet, so Windows SmartScreen may say it
-protected your PC. Click **More info**, then **Run anyway**.
+Skryb looks for a new version every hour and downloads it in the background.
+When one is ready, click **Restart and update** in Settings. You can turn this
+off there too.
 
-You need 64-bit Windows 11, or Windows 10 with the Microsoft Edge WebView2
-Runtime, which most Windows 10 PCs already have. A GPU is recommended but not
-required. On AMD, the ROCm runtime needs Adrenalin driver 26.2.2 or newer.
+You need 64-bit Windows 11, or Windows 10 with Microsoft Edge WebView2, which
+most Windows 10 PCs already have. A graphics card makes Skryb faster, but you
+don't need one. An AMD card needs driver 26.2.2 or newer.
 
-To run from source instead, follow
+To run Skryb from its source code, follow
 [INSTALL.md](https://github.com/HuzPro/Skryb/blob/main/INSTALL.md).
 
 ## Getting started
 
-Launch Skryb from the Start Menu, or run `skryb` in a terminal.
-The first run opens a setup window where you pick a model, download it and
-set your hotkey. Then dictate anywhere. Press the hotkey, talk, press it
-again, and the text is typed into the active window.
+Open Skryb from the Start menu. The first time, it helps you pick a model,
+downloads it and lets you try it. After that, press `Ctrl+Alt+M` in any app,
+talk, and press it again. You can change the shortcut whenever you like.
 
-If something misbehaves, run `skryb --doctor` and read the report. It
-covers Python, PyTorch, the GPU and the model cache in one go, and it's the
-first thing to include in a bug report.
+If something goes wrong, run `skryb --doctor` in a terminal and put what it
+prints in your bug report.
 
-## Features
+## What it does
 
-- **Dictate into any app.** Set up as many toggle or hold shortcuts as you
-  like, on keys (punctuation and the Copilot key included) or mouse buttons 3
-  to 5. The default is `Ctrl+Alt+M`. Double-tap a hold shortcut to go
-  hands-free. The shortcut's last key never reaches the focused app, and your
-  clipboard is preserved.
-- **Local models, in three sizes.** Small is Phonon-2.5 English (CPU or Intel
-  NPU, no GPU), Medium is Parakeet Ultra (`parakeet-ultra`, the default on a
-  GPU) and Large is Qwen3-ASR 1.7B, the most accurate.
-- **Live streaming mode (experimental).** Text appears while you speak, using
-  Parakeet or the cache-aware `nemotron-speech-streaming-en-0.6b`. GPU only.
-- **GPU first, CPU works too.** CUDA and ROCm, Windows ROCm included, are
-  first-class. On a computer with no GPU the default is `phonon-2.5-english`, Parakeet
-  v3 shrunk to 164 MB (English only). It runs on Fermion Research's CPU engine
-  at roughly 15 to 30 times faster than real time.
-- **Spells your names right.** List the people, products and terms you say on
-  the Dictionary page, with a note such as "the app I'm building". Dictation and
-  meetings tell the model about them. Select a name it got wrong and say it
-  again to get the other spelling; Skryb then offers to swap that spelling
-  every time.
-- **Small footprint.** A tray icon, plus a pill on screen while you dictate.
-  Settings and History open in a separate 3.5 MB window only when you ask for
-  them, and it closes completely when you close it.
+- **Types into any app.** Use as many shortcuts as you like, on any key or on
+  mouse buttons 3 to 5. Press one to start and stop, or hold it while you talk.
+  Double-tap a hold shortcut to keep recording with your hands free. What you
+  had copied is still on the clipboard afterwards.
+- **Three sizes of model.** Small is Phonon-2.5 (164 MB, English only), and it's
+  fast on any PC. Medium is Parakeet Ultra, in 25 languages. Large is Qwen3-ASR
+  1.7B, which makes the fewest mistakes.
+- **Uses what your PC has.** That can be an NVIDIA or AMD graphics card, an Intel
+  NPU, or only the processor. With no graphics card, Skryb picks Phonon, which
+  writes 15 to 30 times faster than you talk.
+- **Spells your names right.** List the people, products and words you use, with
+  a note like "the app I'm building", and Skryb tells the model about them. If it
+  still gets one wrong, select it and say it again. Skryb then offers to fix that
+  spelling every time.
+- **Meetings.** It records your microphone and what your PC plays, writes down
+  who said what, and keeps the recording next to the text. It reads audio and
+  video files too.
+- **Text while you talk (experimental).** This needs a graphics card, and fewer
+  models can do it.
+- **Stays out of the way.** There's an icon by the clock, and a small pill on the
+  screen while you dictate. The window is only running while it's open.
 
-## Meetings from a terminal or a coding agent
+## Meetings from a terminal or an AI assistant
 
-Saved meetings can be read without opening Skryb's window:
+You can read saved meetings without opening Skryb:
 
-- `skryb meetings list` lists them, newest first, each with an id that stays
-  the same when you rename the meeting. `skryb meetings search <text>` finds
-  words in every meeting's lines and your notes, inside words too (`0.21`,
-  part of an Urdu or Arabic word). `skryb meetings show <id>` prints one, with
-  `--format md`, `json`, `srt` or `vtt`, and `--speaker`, `--from` and `--to`
-  (seconds) to print part of it. Add `--json` to `list` or `search` for scripts.
-- `skryb transcribe <file>` hands an audio or video file to the running Skryb,
-  waits, and prints the transcript (`-o <file>` saves it instead). It becomes a
-  meeting like any other. `--lang en`, `ur` or `ar` picks the language; the
-  default is the one in Meetings settings. Skryb has to be running.
-- `skryb mcp` serves your meetings to coding agents such as Claude Code, Codex
-  or Cursor over MCP (stdio). It is off until you turn on agent access in
-  Settings, and your dictation history is shared only if you turn that on
-  too. Agents can read meetings and your notes, and the only thing they can
-  write is a meeting's `summary.md`.
+- `skryb meetings list` lists them, newest first. Each has an id that stays the
+  same when you rename the meeting.
+- `skryb meetings search <text>` finds words in every meeting and in your notes,
+  inside longer words too.
+- `skryb meetings show <id>` prints one. `--format` can be `md`, `json`, `srt` or
+  `vtt`. `--speaker`, `--from` and `--to` (in seconds) print part of it.
+- `skryb transcribe <file>` sends an audio or video file to Skryb, waits, and
+  prints the text. `-o <file>` saves it instead. `--lang` can be `en`, `ur` or
+  `ar`, and is the language in your meeting settings if you leave it out. Skryb
+  has to be running.
+- Add `--json` to `list` or `search` to use them in scripts.
+- `skryb mcp` lets AI assistants such as Claude Code, Codex or Cursor read your
+  meetings over MCP (stdio).
 
-The **Copy MCP config** button next to the switch copies the entry for your
-agent's MCP settings, with the right path. It looks like this:
+Assistants can't read anything until you turn that on in Settings, and there's a
+separate switch for your dictation history. They can read meetings and your
+notes, and the only file they can write is a meeting's `summary.md`. What they
+read goes to the company that runs them.
+
+To connect one, press **Copy** under **AI assistants** in Settings and paste it
+into the assistant's MCP settings. It looks like this:
 
 ```json
 {
@@ -103,34 +103,28 @@ agent's MCP settings, with the right path. It looks like this:
 }
 ```
 
-`integrations/skryb-meetings/SKILL.md` is a short skill telling an agent how
-to use these tools.
+`integrations/skryb-meetings/SKILL.md` tells an assistant how to use these tools.
 
 ## Privacy
 
-Audio and transcripts aren't saved by default. The **Save history** switch in
-History settings, behind the sliders button on the History page, lets you opt
-in, and saved sessions go to the logs folder. Ordinary logs hold timing and
-status information, never transcript text.
+Skryb doesn't save what you say until you turn on **Save my dictations** in
+History settings. The text and the sound then go to the folder shown there,
+which is `%APPDATA%\Skryb\diagnostics` unless you change it. Pick a folder that
+isn't synced or shared. If you turn it off again, what's already saved stays
+until you delete it. The ordinary logs never contain what you said.
 
-Usage data is off by default too. **Keep usage data** in Settings records which
-pages, buttons and settings you use, and nothing you say or type: no dictated
-text, audio, names or folders. It stays in `telemetry.jsonl` in the logs folder
-and is never sent anywhere. Skryb uses it to put the History action you use
-most first. Settings can export it as one file, to read yourself or send to
-the developers if you choose, and can delete it.
+**Record my corrections** is a separate switch, off by default. It saves how you
+change the text after dictating, along with the titles of the windows you do it
+in.
 
-The default folder is `%APPDATA%\Skryb\diagnostics`. Use a local folder
-that isn't synced or shared. Turning history off keeps the files already
-saved, so delete them yourself if you no longer want them. Automatic cleanup
-keeps the last 50 marked sessions. Older, unmarked folders stay until you
-remove them.
+**Count what I use** is off by default too. It counts which pages, buttons and
+settings you use, in a file called `telemetry.jsonl` next to the logs. What you
+say, names and folders are never in it, and Skryb never sends it anywhere. You
+can export it or delete it in Settings.
 
-Edit capture is also off by default. It needs history turned on and the
-separate **Capture my edits** switch in History settings, and it starts the
-next time Skryb starts. It saves your edits to dictated text along with window
-titles, so only turn it on deliberately. Turning it or history off stops edit
-capture writing at once.
+Two things send text to another company, and only if you turn them on. The
+meeting coach and meeting summaries send the meeting's text to Anthropic with
+your own API key. AI assistants read your meetings, as described above.
 
 ## License
 

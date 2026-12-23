@@ -84,7 +84,7 @@ _BAR_MIN_HEIGHT = 3.0
 
 _LABEL_TEXT = "Transcribing"
 _LABEL_SIZE = 12
-_NOTICE_TEXT = "No audio from"
+_NOTICE_TEXT = "No sound from"
 _NOTICE_SIZE = 11
 _NOTICE_LINE_OFFSET = 7.0
 _TEXT_MARGIN = 6.0

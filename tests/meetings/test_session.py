@@ -128,7 +128,7 @@ def test_when_speech_to_text_fails_the_audio_is_still_saved_and_the_window_is_to
 
     assert (session.folder / "them.flac").is_file()
     warnings = [e["warning"] for e in events if e["type"] == "status" and e["warning"]]
-    assert warnings and "out of GPU memory" in str(warnings[-1]) and "Audio is still being saved" in str(warnings[-1])
+    assert warnings and "out of GPU memory" in str(warnings[-1]) and "it's still recording the sound" in str(warnings[-1])
     assert models.released == 1
     assert session.transcript.entries == []
 

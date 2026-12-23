@@ -87,7 +87,7 @@ class CoachApi:
         try:
             saved = self._save_draft_brief(brief)
         except OSError as exc:
-            raise ApiError(400, f"Could not save the meeting brief: {exc}") from exc
+            raise ApiError(400, f"Couldn't save what you wrote. {exc}") from exc
         return ApiResponse(200, saved)
 
     def _save_draft_brief(self, brief: CoachBrief) -> dict[str, object]:
@@ -105,9 +105,9 @@ class CoachApi:
         try:
             state = self._apply_brief_update(meeting_id, folder, brief)
         except FileNotFoundError as exc:
-            raise ApiError(404, "That meeting is no longer in the meetings folder.") from exc
+            raise ApiError(404, "That meeting isn't in your meetings folder any more.") from exc
         except OSError as exc:
-            raise ApiError(400, f"Could not save the meeting brief: {exc}") from exc
+            raise ApiError(400, f"Couldn't save what you wrote. {exc}") from exc
         return ApiResponse(200, state)
 
     def _apply_brief_update(
@@ -126,7 +126,7 @@ class CoachApi:
         try:
             state = self._apply_point_status(meeting_id, folder, point_id, status)
         except KeyError as exc:
-            raise ApiError(404, "That checklist point was not found.") from exc
+            raise ApiError(404, "That isn't on this meeting's list any more.") from exc
         except (ValueError, FileNotFoundError) as exc:
             raise ApiError(400, str(exc)) from exc
         return ApiResponse(200, state)
@@ -188,17 +188,17 @@ class CoachApi:
     def _generate_summary(self, request: ApiRequest) -> ApiResponse:
         meeting_id = request.params["id"]
         if self._is_recording(meeting_id):
-            raise ApiError(400, "Stop the meeting before generating its summary.")
+            raise ApiError(400, "Stop the meeting first, then summarise it.")
         folder = self._resolve_folder(meeting_id)
         if not self._coordinator.status()["configured"]:
-            raise ApiError(400, "Add your Claude API key in Settings -> General first.")
+            raise ApiError(400, "Add your Claude API key in Settings first.")
         started = self._coordinator.start_summary_in_background(meeting_id, folder)
         return ApiResponse(202, {"started": started})
 
     def _resolve_folder(self, meeting_id: str) -> Path:
         folder = self._live_folder(meeting_id) or meeting_folder(self._folder(), meeting_id)
         if folder is None:
-            raise ApiError(404, "That meeting is no longer in the meetings folder.")
+            raise ApiError(404, "That meeting isn't in your meetings folder any more.")
         return folder
 
 

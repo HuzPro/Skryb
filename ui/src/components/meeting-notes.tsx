@@ -57,7 +57,7 @@ function useNotes(meetingId: string) {
           now.saved = text;
           setSave({ state: "saved", error: "", retry: false });
         } catch (error) {
-          setSave({ state: "failed", error: `Not saved. ${errorText(error)}`, retry: true });
+          setSave({ state: "failed", error: `That didn't save. ${errorText(error)}`, retry: true });
         }
       }),
     [],
@@ -262,9 +262,9 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
 
   const playable = Boolean(player && !player.problem);
   const hint = recordingSince
-    ? "Each line takes the meeting time when you start it. Click a time to see what was being said."
+    ? "Each note gets the time you started it. Click the time to see what was being said."
     : playable
-      ? "Click a time to play from that moment. A new line takes the time the playhead is at."
+      ? "Click a time to play from there. A new note gets the time the player is at."
       : "Click a time to see what was being said.";
   return (
     <Card className={cn("notes-card flex flex-col overflow-hidden", className)}>
@@ -302,7 +302,7 @@ export function NotesCard({ meetingId, recordingSince, withSummary = false, clas
               className="h-6 px-2 text-[11.5px]"
             >
               {summarizing ? <LoaderCircle className="animate-spin" /> : summary ? <RefreshCw /> : <Sparkles />}
-              {summarizing ? "Summarizing…" : summary ? "Regenerate" : "Generate summary"}
+              {summarizing ? "Summarising…" : summary ? "Summarise again" : "Summarise"}
             </Button>
           ) : null}
         </div>

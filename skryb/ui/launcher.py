@@ -28,8 +28,8 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 UI_EXE_ENV = "SKRYB_UI_EXE"
-SHELL_NOT_BUILT = "The settings window is not built. Run scripts\\build_ui.ps1."
-SHELL_WOULD_NOT_START = "The settings window could not be opened. See the log for details."
+SHELL_NOT_BUILT = "The settings window isn't built yet. Run scripts\\build_ui.ps1."
+SHELL_WOULD_NOT_START = "Skryb couldn't open its window. The log says why."
 SETTINGS_WINDOW_FLAG = "--settings-window"
 _EXE_NAME = "skryb-ui.exe"
 _DLL_NAME = "skryb_ui.dll"

@@ -119,7 +119,7 @@ def test_cancelling_keeps_the_lines_so_far_and_says_so(tmp_path: Path) -> None:
     lines = Transcript.load(rig.session.folder).entries
     assert 5 <= len(lines) < 400
     assert rig.session.status == "Saved"
-    assert rig.session.warning == "Cancelled: the lines so far are saved."
+    assert rig.session.warning == "You cancelled this. Everything written so far is saved."
     assert rig.models.released == 1
 
 
@@ -158,7 +158,7 @@ def test_a_model_that_fails_to_load_is_reported_and_the_sound_is_still_saved(tmp
 
     rig.run()
 
-    assert rig.session.warning == "Transcription stopped: hipMalloc: out of memory"
+    assert rig.session.warning == "Skryb stopped partway through the file. hipMalloc: out of memory"
     assert (rig.session.folder / "them.flac").exists()
 
 

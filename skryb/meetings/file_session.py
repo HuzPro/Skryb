@@ -115,12 +115,12 @@ class FileSession:
             self.warning = str(exc)
         except Exception as exc:
             _log.exception("Transcribing %s failed", self.source)
-            self.warning = f"Transcription stopped: {exc}"
+            self.warning = f"Skryb stopped partway through the file. {exc}"
         finally:
             self._models.release()
             self._thumbnail.join(_THUMBNAIL_WAIT_SECONDS)
             if self._cancel.is_set() and not self.warning:
-                self.warning = "Cancelled: the lines so far are saved."
+                self.warning = "You cancelled this. Everything written so far is saved."
             self._set_status("Saved")
             self._on_done(self)
 

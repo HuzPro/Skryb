@@ -25,7 +25,7 @@ def test_a_bark_model_packs_beside_its_unpacked_weights_not_inside_them(tmp_path
 def test_loading_a_model_that_is_not_downloaded_says_so(tmp_path: Path) -> None:
     adapter = NativeParakeetAdapter(tmp_path, "moondream/parakeet-ultra", dll_path=tmp_path / "npk.dll")
 
-    with pytest.raises(TranscriptionError, match="moondream/parakeet-ultra isn't downloaded"):
+    with pytest.raises(TranscriptionError, match="moondream/parakeet-ultra isn't completely downloaded"):
         adapter.load_model()
     assert adapter.is_model_loaded() is False
 
@@ -45,7 +45,7 @@ def test_on_nvidia_it_looks_for_the_nvidia_build(tmp_path: Path, monkeypatch: py
 def test_transcribing_before_loading_is_refused(tmp_path: Path) -> None:
     adapter = NativeParakeetAdapter(tmp_path, "moondream/parakeet-ultra")
 
-    with pytest.raises(TranscriptionError, match="not loaded"):
+    with pytest.raises(TranscriptionError, match="isn't loaded"):
         adapter.transcribe(object())
 
 
@@ -99,7 +99,7 @@ class TestPhononOnTheNativeEngine:
         (snapshot / "config.json").write_text("{}", encoding="utf-8")
         adapter = NativeParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English", dll_path=tmp_path / "npk.dll")
 
-        with pytest.raises(TranscriptionError, match="isn't downloaded"):
+        with pytest.raises(TranscriptionError, match="isn't completely downloaded"):
             adapter.load_model()
         assert packs == []
 

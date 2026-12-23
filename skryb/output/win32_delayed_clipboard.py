@@ -134,7 +134,7 @@ class _Transaction:
         self._hwnd = hwnd
         self._preserver.save()
         if not open_clipboard_with_retry(_user32, self._sleeper, hwnd):
-            raise ClipboardWriteError("Could not open clipboard to promise the text.")
+            raise ClipboardWriteError("Another app is using the clipboard, so Skryb couldn't put your text there.")
         try:
             promised = self._empty_and_promise()
         finally:

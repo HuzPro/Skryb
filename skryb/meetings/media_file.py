@@ -139,10 +139,10 @@ def _open(path: Path, reader: c_void_p) -> None:
     except OSError as error:
         code = (error.winerror or 0) & 0xFFFFFFFF
         if code in _NOT_FOUND:
-            raise MediaFileError(f"{path.name} isn't there any more.") from error
+            raise MediaFileError(f"{path.name} isn't there any more. It may have been moved or deleted.") from error
         if code in _UNSUPPORTED:
             raise MediaFileError(_unsupported(path)) from error
-        raise MediaFileError(f"Windows couldn't open {path.name} (error 0x{code:08X}).") from error
+        raise MediaFileError(f"Windows couldn't open {path.name}, error 0x{code:08X}.") from error
 
 
 def _select_float_audio(reader: c_void_p, path: Path) -> tuple[int, int]:
@@ -163,8 +163,8 @@ def _select_float_audio(reader: c_void_p, path: Path) -> tuple[int, int]:
         if code == _NO_SOUND:
             raise MediaFileError(f"{path.name} has no sound to transcribe.") from error
         if code in _NO_DECODER:
-            raise MediaFileError(f"Windows can't decode the sound in {path.name}. {_tip()}") from error
-        raise MediaFileError(f"Windows couldn't read the sound in {path.name} (error 0x{code:08X}).") from error
+            raise MediaFileError(f"Windows can't play the sound in {path.name}. {_tip()}") from error
+        raise MediaFileError(f"Windows couldn't read the sound in {path.name}, error 0x{code:08X}.") from error
     finally:
         _release(media_type)
 
@@ -207,7 +207,7 @@ def _read_all(
               (POINTER(c_uint32), byref(flags)), (POINTER(c_int64), byref(timestamp)), (POINTER(c_void_p), byref(sample)))
         try:
             if flags.value & _STREAM_ERROR:
-                raise MediaFileError("Windows stopped partway through reading the sound.")
+                raise MediaFileError("Windows stopped partway through the file. It may be damaged.")
             if flags.value & _TYPE_CHANGED:
                 pieces.append(resampler.flush())
                 rate, channels = _current_format(reader)
@@ -250,4 +250,4 @@ def _unsupported(path: Path) -> str:
 
 
 def _tip() -> str:
-    return "It reads MP4, MOV, MKV, WebM, M4A, WMV, AVI, MP3, AAC, FLAC and WAV."
+    return "MP4, MOV, MKV, WebM, M4A, WMV, AVI, MP3, AAC, FLAC and WAV files work."

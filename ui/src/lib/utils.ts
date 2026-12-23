@@ -1,6 +1,11 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
+/** What people call the part a model runs on; the core says "GPU", "CPU" or "NPU". */
+export function partName(device: string): string {
+  return device === "GPU" ? "graphics card" : device === "CPU" ? "processor" : device;
+}
+
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
@@ -22,13 +27,4 @@ export function formatSaved(seconds: number): string {
 export function rolled(from: number, to: number, progress: number): number {
   const t = Math.min(Math.max(progress, 0), 1);
   return t === 1 ? to : from + (to - from) * (1 - (1 - t) ** 3);
-}
-
-/** "18% more than usual by Wednesday", "about usual by Wednesday"; null with nothing usual to compare with. */
-export function versusUsual(now: number, usual: number | null, by: Date = new Date()): string | null {
-  if (!usual) return null;
-  const weekday = by.toLocaleDateString(undefined, { weekday: "long" });
-  const change = Math.round(((now - usual) / usual) * 100);
-  if (Math.abs(change) <= 5) return `About usual by ${weekday}`;
-  return `${Math.abs(change)}% ${change > 0 ? "more" : "less"} than usual by ${weekday}`;
 }

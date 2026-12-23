@@ -109,7 +109,7 @@ def test_an_export_to_a_folder_that_is_not_there_is_refused_and_says_why(rig: Ri
 
     status, body = rig.call("POST", "/api/telemetry/export", {"path": str(tmp_path / "missing" / "out.json")})
 
-    assert status == 400 and body["error"].startswith("Could not export the usage data:")
+    assert status == 400 and body["error"].startswith("Couldn't export your usage data. ")
     for blank in ({}, {"path": ""}, {"path": "   "}, {"path": 7}):
         assert rig.call("POST", "/api/telemetry/export", blank)[0] == 400
 

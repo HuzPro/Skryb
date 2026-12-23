@@ -228,13 +228,13 @@ def test_the_tray_icon_leaves_the_error_colour_after_a_successful_retry() -> Non
     ).run()
     app.dictate(_audio(4.0), RuntimeError("CUDA failed with error out of memory"))
     app.use_case.retry_last_recording()
-    assert icon.update_state.call_args.args == (AppState.ERROR, "Error")
+    assert icon.update_state.call_args.args == (AppState.ERROR, "Something went wrong")
 
     app.engine.will_return(_result("worked the third time"))
     app.use_case.retry_last_recording()
 
     assert app.pasted.outputs == ["worked the third time"]
-    assert icon.update_state.call_args.args == (AppState.IDLE, "Idle - ready")
+    assert icon.update_state.call_args.args == (AppState.IDLE, "Ready")
 
 
 def test_a_retry_failure_never_disturbs_a_recording_in_progress() -> None:

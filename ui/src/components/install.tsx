@@ -91,8 +91,8 @@ export function installTitle(view: InstallView): string {
 
 export function installDescription(view: InstallView): string {
   if (view.progress.step === "failed") {
-    const log = view.progress.log ? ` The installer's log is ${view.progress.log}.` : "";
-    return `Skryb ${view.progress.version} couldn't be installed. Start Skryb from the Start menu to keep using this version.${log}`;
+    const log = view.progress.log ? ` What went wrong is in ${view.progress.log}.` : "";
+    return `Skryb ${view.progress.version} didn't install. Open Skryb from the Start menu to carry on with this version.${log}`;
   }
   return `${view.estimate.label} · ${timeLeft(view.estimate.secondsLeft)}`;
 }

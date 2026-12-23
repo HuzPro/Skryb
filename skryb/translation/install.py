@@ -104,7 +104,7 @@ class InstallJob:
             advance(archive.size)
         if _sha256_of(staged) != archive.sha256:
             staged.unlink(missing_ok=True)
-            raise InstallError(f"The download of {archive.file_name} was corrupted; try again.")
+            raise InstallError("The download was damaged. Try again.")
         return staged
 
 
@@ -118,7 +118,7 @@ def _unpack(archives: list[Path], target: Path) -> None:
             bundle.extractall(partial)
     if not (partial / "llama-server.exe").is_file():
         shutil.rmtree(partial, ignore_errors=True)
-        raise InstallError("The llama.cpp download has no llama-server.exe in it.")
+        raise InstallError("The download was incomplete. Try again.")
     shutil.rmtree(target, ignore_errors=True)
     partial.rename(target)
     for archive in archives:

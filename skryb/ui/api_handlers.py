@@ -38,6 +38,7 @@ from skryb.diagnostics.system_check import (
 from skryb.history.entries import HistoryEntry
 from skryb.history.service import HistoryService, RetryOutcome
 from skryb.hotkeys.bindings import Binding, BindingAction, BindingError, validate_bindings
+from skryb.hotkeys.key_parser import shown_combination
 from skryb.output.dictionary_config import DictionaryRule
 from skryb.output.rule_counts import RuleCounts
 from skryb.people.terms import (
@@ -72,7 +73,6 @@ from skryb.ui.shapes import (
     entry_id,
     history_entry_json,
     settings_json,
-    shown_combination,
     telemetry_settings_json,
     usage_report_json,
 )
@@ -446,13 +446,13 @@ class CoreApi:
         saved = self._service.current_draft()
         draft = _read(
             lambda body: draft_from_json(body, saved), request.body,
-            "Those settings could not be read.",
+            "Skryb couldn't read those settings.",
         )
         if self._first_run and not self._service.any_model_installed():
-            raise ApiError(400, "Please download at least one model before saving.")
+            raise ApiError(400, "Download a model first.")
         _check_shortcuts(draft.hotkey_bindings)
         if not self._service.is_installed(draft.model_size):
-            raise ApiError(400, f"'{draft.model_size}' is not installed. Download it first.")
+            raise ApiError(400, f"{draft.model_size} isn't downloaded yet. Download it first.")
         self._refuse_until_licensed(draft.model_size)
         self._refuse_while_busy()
         changes = self._service.apply_draft(draft)
@@ -464,11 +464,10 @@ class CoreApi:
         if not self._service.can_apply_now():
             raise ApiError(
                 409,
-                "Settings cannot be applied while recording or transcribing. "
-                "Try again in a moment.",
+                "Skryb is busy recording or writing. Save again when it's done.",
             )
         if self._service.is_engine_swapping():
-            raise ApiError(409, "A model is still loading. Save again once it has finished.")
+            raise ApiError(409, "A model is still loading. Save again when it's done.")
 
     def _put_into_effect(self, changes: ChangeSet) -> bool:
         """Apply saved settings live, as Save & Apply did; True when a model reload started."""
@@ -485,7 +484,7 @@ class CoreApi:
         terms = self._service.license_terms(model_name)
         raise ApiError(
             409,
-            f"'{model_name}' needs its licence accepted before it can be used. "
+            f"You need to accept the licence for {model_name} before you can use it. "
             "Nothing was changed.",
             extra={"license": {
                 "id": terms.license_id,
@@ -522,7 +521,7 @@ class CoreApi:
         try:
             self._service.export_settings(path)
         except OSError as exc:
-            raise ApiError(400, f"Could not export settings: {exc}") from exc
+            raise ApiError(400, f"Couldn't export your settings. {exc}") from exc
         return _NO_CONTENT
 
     def _import_settings(self, request: ApiRequest) -> ApiResponse:
@@ -532,7 +531,7 @@ class CoreApi:
         try:
             self._service.import_settings(path)
         except (OSError, ValueError) as exc:
-            raise ApiError(400, f"Could not import settings: {exc}") from exc
+            raise ApiError(400, f"Couldn't import those settings. {exc}") from exc
         self._put_into_effect(ChangeSet.between(before, self._service.current_draft()))
         self._publish_settings()
         return _NO_CONTENT
@@ -548,11 +547,11 @@ class CoreApi:
     def _set_logs_directory(self, request: ApiRequest) -> ApiResponse:
         folder = _path_from(request)
         if not folder.is_absolute() or not folder.is_dir():
-            raise ApiError(400, f"'{folder}' is not a folder on this PC.")
+            raise ApiError(400, f"{folder} isn't a folder on this PC.")
         try:
             self._service.set_diagnostics_directory(str(folder))
         except OSError as exc:
-            raise ApiError(400, f"Could not save the logs folder: {exc}") from exc
+            raise ApiError(400, f"Couldn't change the folder. {exc}") from exc
         return _NO_CONTENT
 
     def _setup_done(self, _request: ApiRequest) -> ApiResponse:
@@ -561,7 +560,7 @@ class CoreApi:
 
     def _system_check(self, request: ApiRequest) -> ApiResponse:
         """One row per thing setup depends on, for the shortcuts and microphone chosen so far."""
-        bindings, chosen = _read(_check_request, request.body, "Those choices could not be read.")
+        bindings, chosen = _read(_check_request, request.body, "Skryb couldn't read those choices.")
         hardware = self._service.detected_hardware()
         if hardware is None:
             self._service.request_hardware_probe(
@@ -600,14 +599,14 @@ class CoreApi:
             self._microphones.stop_meter()
             level = _LevelThrottle(lambda peak: self._hub.publish("meter", {"level": peak}))
             if not trial.start(device, level):
-                raise ApiError(400, "This microphone could not be opened.")
+                raise ApiError(400, "Couldn't open this microphone.")
             return _NO_CONTENT
         try:
             take = trial.stop(model if model in ALL_MODELS and self._service.is_installed(model) else "")
         except Exception as exc:  # whatever a model that cannot run here raises
             _logger.exception("Setup's try-it take failed with %s.", model)
             raise ApiError(
-                500, f"{model} could not be run on this PC. Pick another model on step 2, then try again.", str(exc),
+                500, f"{model} didn't run on this PC. Pick another model on step 2 and try again.", str(exc),
             ) from exc
         return ApiResponse(200, {
             "text": take.text,
@@ -699,7 +698,7 @@ class CoreApi:
             self._service.delete_model(name)
         except ValueError as exc:
             raise ApiError(
-                409, f"'{name}' is the model in use. Choose another model before deleting it.",
+                409, f"You're using {name}. Switch to another model before you delete it.",
             ) from exc
         return _ACCEPTED
 
@@ -768,7 +767,7 @@ class CoreApi:
             return _NO_CONTENT
         level = _LevelThrottle(lambda peak: self._hub.publish("meter", {"level": peak}))
         if not self._microphones.start_meter(device, level):
-            raise ApiError(400, "This microphone could not be opened.")
+            raise ApiError(400, "Couldn't open this microphone.")
         return _NO_CONTENT
 
     def _preview_cue(self, request: ApiRequest) -> ApiResponse:
@@ -785,13 +784,13 @@ class CoreApi:
             self._capture.start()
         except Exception as exc:
             _logger.exception("Could not start recording a shortcut")
-            raise ApiError(500, "Could not start recording the shortcut.", str(exc)) from exc
+            raise ApiError(500, "Couldn't record a shortcut. Try again.", str(exc)) from exc
         return _NO_CONTENT
 
     def _validate_shortcuts(self, request: ApiRequest) -> ApiResponse:
         bindings = _read(
             lambda body: bindings_from_json(Fields(body, "body").items("bindings")),
-            request.body, "Those shortcuts could not be read.",
+            request.body, "Skryb couldn't read those shortcuts.",
         )
         _check_shortcuts(bindings)
         return ApiResponse(200, {"ok": True})
@@ -800,7 +799,7 @@ class CoreApi:
 
     def _put_dictionary(self, request: ApiRequest) -> ApiResponse:
         dictionary, terms = _read(
-            dictionary_from_contract, request.body, "That dictionary could not be read.",
+            dictionary_from_contract, request.body, "Skryb couldn't read that dictionary.",
         )
         self._service.save_dictionary_rules(dictionary)
         if self._people_path is not None:
@@ -821,7 +820,7 @@ class CoreApi:
         try:
             update_people(self._people_path, change)
         except KeyError as exc:
-            raise ApiError(404, "That suggestion is no longer there.") from exc
+            raise ApiError(404, "That suggestion is gone.") from exc
         self._on_save(_OUTPUT_ONLY)
         return _NO_CONTENT
 
@@ -829,7 +828,7 @@ class CoreApi:
 
     def _require_updates(self) -> ReleaseUpdater:
         if self._updates is None:
-            raise ApiError(404, "This copy runs from a source folder and updates through git.")
+            raise ApiError(404, "This copy runs from its source code, so update it with git.")
         return self._updates
 
     def _check_for_updates(self, _request: ApiRequest) -> ApiResponse:
@@ -839,7 +838,7 @@ class CoreApi:
     def _install_update(self, _request: ApiRequest) -> ApiResponse:
         updates = self._require_updates()
         if not updates.offered_version():
-            raise ApiError(409, "There is no downloaded update to install.")
+            raise ApiError(409, "There's no update to install yet.")
         updates.install()
         return _ACCEPTED
 
@@ -847,13 +846,13 @@ class CoreApi:
 
     def _require_history(self) -> HistoryService:
         if self._history is None:
-            raise ApiError(404, "History is not available until setup has finished.")
+            raise ApiError(404, "You can open History once setup is done.")
         return self._history
 
     def _find_entry(self, request: ApiRequest) -> HistoryEntry:
         entry = self._require_history().find(request.params["id"])
         if entry is None:
-            raise ApiError(404, "That dictation is no longer in history.")
+            raise ApiError(404, "That dictation isn't in your history any more.")
         return entry
 
     def _list_history(self, request: ApiRequest) -> ApiResponse:
@@ -884,7 +883,7 @@ class CoreApi:
             self._hub.publish("history", {"event": "deleted_all"})
         else:
             self._hub.publish(
-                "history", {"event": "changed", "error": "Could not delete all history."},
+                "history", {"event": "changed", "error": "Something may be using the files. Try again in a moment."},
             )
 
     def _play_recording(self, request: ApiRequest) -> ApiResponse:
@@ -896,7 +895,7 @@ class CoreApi:
         except OSError as exc:
             raise ApiError(
                 500,
-                "The recording could not be played. Check that speakers or headphones are connected.",
+                "Couldn't play the recording. Check that your speakers or headphones are connected.",
                 str(exc),
             ) from exc
         return _NO_CONTENT
@@ -921,7 +920,7 @@ class CoreApi:
         try:
             self._require_history().export(entry, destination)
         except (OSError, ValueError) as exc:
-            raise ApiError(400, f"Could not save the audio: {exc}") from exc
+            raise ApiError(400, f"Couldn't save the recording. {exc}") from exc
         return _NO_CONTENT
 
     def _export_history_csv(self, request: ApiRequest) -> ApiResponse:
@@ -929,7 +928,7 @@ class CoreApi:
         try:
             rows = self._require_history().export_csv(request.query.get("query", ""), destination)
         except OSError as exc:
-            raise ApiError(400, f"Could not save the history: {exc}") from exc
+            raise ApiError(400, f"Couldn't export your history. {exc}") from exc
         return ApiResponse(200, {"rows": rows})
 
     def _report_retry(self, entry: str, outcome: RetryOutcome) -> None:

@@ -1,5 +1,5 @@
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { AudioLines, BookA, ClipboardPaste, History, House, Keyboard, Mic } from "lucide-react";
+import { AudioLines, BookA, ClipboardPaste, FolderOpen, History, House, Keyboard, Mic } from "lucide-react";
 import { Suspense, createContext, lazy, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from "react-router";
 import { InstallBanner, InstallContext, useInstallWatch, useRestoredScroll } from "./components/install";
@@ -30,14 +30,14 @@ const ShortcutsPage = lazy(() => import("./pages/shortcuts").then((m) => ({ defa
 const TranscriptionPage = lazy(() => import("./pages/transcription").then((m) => ({ default: m.TranscriptionPage })));
 const SettingsPage = lazy(() => import("./pages/updates").then((m) => ({ default: m.SettingsPage })));
 
-/** The same items in the same order in both modes; only the page behind each changes with the mode. */
+/** The same items in the same order in both modes; the page behind each changes with the mode, and so does the name of the one about where things go. */
 export const NAV: NavItem[] = [
   { label: "Home", icon: House, dictation: "/home", meetings: "/meeting-home" },
   { label: "History", icon: History, dictation: "/history", meetings: "/meetings" },
   { label: "Dictionary", icon: BookA, dictation: "/dictionary", meetings: "/dictionary" },
   { label: "Shortcuts", icon: Keyboard, dictation: "/shortcuts", meetings: "/shortcuts" },
   { label: "Microphone & sounds", icon: Mic, dictation: "/microphone", meetings: "/meeting-microphone" },
-  { label: "Output", icon: ClipboardPaste, dictation: "/output", meetings: "/meeting-output" },
+  { label: "Pasting", icon: ClipboardPaste, dictation: "/output", meetings: "/meeting-output", inMeetings: { label: "Meetings folder", icon: FolderOpen } },
   { label: "Model", icon: AudioLines, dictation: "/transcription", meetings: "/meeting-model" },
 ];
 

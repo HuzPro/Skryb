@@ -1,12 +1,6 @@
 from enum import Enum
 
 
-_DISPLAY_LABELS: dict[str, str] = {
-    "batch": "Batch",
-    "streaming": "Streaming",
-}
-
-
 class TranscriptionMode(Enum):
     """Whether transcription runs after recording (batch) or live (streaming).
 
@@ -26,7 +20,3 @@ class TranscriptionMode(Enum):
             return cls(raw)
         except ValueError:
             return cls.BATCH
-
-    @property
-    def display_label(self) -> str:
-        return _DISPLAY_LABELS[self.value]

@@ -7,7 +7,7 @@ from enum import StrEnum
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import HotkeyError
 from skryb.core.json_config_adapter import DEFAULT_CONFIG
-from skryb.hotkeys.key_parser import parse_hotkey_combo
+from skryb.hotkeys.key_parser import parse_hotkey_combo, shown_combination
 from skryb.hotkeys.keys import MODIFIER_VKS, MOUSE_BUTTON_VKS, HotkeyKey
 from skryb.hotkeys.strategy import ComboMatcher
 
@@ -117,16 +117,16 @@ def bindings_to_config(bindings: Sequence[Binding]) -> list[object]:
 def validate_bindings(bindings: Sequence[Binding]) -> None:
     """Raise :class:`BindingError` unless every shortcut can fire on its own."""
     if not any(binding.action is BindingAction.DICTATE for binding in bindings):
-        raise BindingError("Add at least one dictation shortcut.")
+        raise BindingError("You need at least one shortcut for dictating.")
     parsed = [(binding, _keys_that_work_alone(binding)) for binding in bindings]
     for (first, first_keys), (second, second_keys) in itertools.permutations(parsed, 2):
         if frozenset(first_keys) == frozenset(second_keys):
             raise BindingError(
-                f"Shortcut {second.combo} is used twice. Give each shortcut its own keys.",
+                f"You've used {shown_combination(second.combo)} twice. Pick different keys for one of them.",
             )
         if _fires_while_pressing(first_keys, second_keys):
             raise BindingError(
-                f"Pressing {second.combo} would also trigger {first.combo}. "
+                f"Pressing {shown_combination(second.combo)} would also trigger {shown_combination(first.combo)}. "
                 "Change one of them.",
             )
 
@@ -135,11 +135,11 @@ def _keys_that_work_alone(binding: Binding) -> tuple[HotkeyKey, ...]:
     keys = _parsed_keys(binding)
     if len(keys) == 1 and keys[0].vk in MODIFIER_VKS:
         raise BindingError(
-            f"Shortcut {binding.combo} needs another key: a modifier on its "
-            "own fires with every shortcut that uses it.",
+            f"{shown_combination(binding.combo)} needs another key with it. "
+            "On its own it would go off every time you press it.",
         )
     if len(set(keys)) != len(keys):
-        raise BindingError(f"Shortcut {binding.combo} repeats a key.")
+        raise BindingError(f"{shown_combination(binding.combo)} has the same key in it twice.")
     return keys
 
 
@@ -147,7 +147,7 @@ def _parsed_keys(binding: Binding) -> tuple[HotkeyKey, ...]:
     try:
         return binding.keys
     except ValueError as exc:
-        raise BindingError(f"Shortcut {binding.combo!r} is not valid: {exc}.") from exc
+        raise BindingError(f"{shown_combination(binding.combo)} can't be a shortcut. {exc}.") from exc
 
 
 def _fires_while_pressing(

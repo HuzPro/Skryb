@@ -193,7 +193,7 @@ def test_starting_without_the_models_says_what_to_download_and_the_download_butt
     rig.installed["nemotron-3-diarization"] = False
 
     status, body = rig.call("POST", "/api/meetings/start")
-    assert status == 400 and body["error"] == "Download the meeting models first: Speaker labels."
+    assert status == 400 and body["error"] == "Download the meeting models first. You still need Speaker labels."
 
     assert rig.call("POST", "/api/meetings/models/download")[0] == 202
     assert rig.downloads == ["nemotron-3-diarization"]
@@ -272,7 +272,7 @@ def test_a_saved_transcript_that_cannot_be_read_is_explained(rig: MeetingRig) ->
 
     status, body = rig.call("GET", "/api/meetings/Dana call")
 
-    assert status == 400 and body["error"].startswith("That meeting's transcript could not be read")
+    assert status == 400 and body["error"].startswith("Couldn't read this meeting's text. ")
 
 
 def test_open_folder_opens_a_saved_meetings_folder(rig: MeetingRig) -> None:
@@ -369,7 +369,7 @@ def test_a_delete_windows_refuses_keeps_the_meeting_and_says_why(rig: MeetingRig
 
     status, body = rig.call("DELETE", "/api/meetings/2026-10-16 20-20 Ops Onboarding")
 
-    assert status == 400 and body["error"].startswith("Couldn't delete it: Windows couldn't move")
+    assert status == 400 and body["error"].startswith("Couldn't delete this meeting. Windows couldn't move")
     assert _ids(rig) == ["2026-10-16 20-20 Ops Onboarding"]
 
 
@@ -695,7 +695,7 @@ def test_a_meeting_whose_recording_is_gone_or_unreadable_says_it_cant_be_played(
 
     status, _headers, body = rig.sound(_PLAYED)
 
-    assert status == 404 and json.loads(body)["error"] == "This meeting's recording can't be played."
+    assert status == 404 and json.loads(body)["error"] == "Couldn't play this meeting's recording."
 
 
 @pytest.mark.parametrize("meeting_id", ["..", "missing", "vocabulary.txt"])

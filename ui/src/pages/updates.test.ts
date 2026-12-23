@@ -16,7 +16,7 @@ describe("the Updates page with a version ready", () => {
 
     expect(describeUpdate(failedCheck, "0.18.0")).toEqual({
       title: "Skryb 0.18.1 is ready",
-      description: "Skryb restarts to install it, or anything newer, once any dictation finishes.",
+      description: "Skryb will close, update and open again. It waits for you to finish a dictation first.",
     });
     expect(updateControls(failedCheck)).toEqual(["check", "install"]);
   });
@@ -35,8 +35,8 @@ describe("the Updates page while Restart and update fetches a newer version firs
     const downloading = status({ state: "downloading", version: "0.19.1", bytes_done: 13_938_000, bytes_total: 30_972_960 });
     const installing = status({ state: "installing", version: "0.19.1" });
 
-    expect(describeUpdate(checking, "0.18.0")).toEqual({ title: "Skryb 0.18.0", description: "Checking GitHub for a newer version..." });
-    expect(describeUpdate(downloading, "0.18.0")).toEqual({ title: "Downloading Skryb 0.19.1", description: "45% downloaded." });
+    expect(describeUpdate(checking, "0.18.0")).toEqual({ title: "Skryb 0.18.0", description: "Looking for a newer version…" });
+    expect(describeUpdate(downloading, "0.18.0")).toEqual({ title: "Downloading Skryb 0.19.1", description: "45%" });
     expect(describeUpdate(installing, "0.18.0").title).toBe("Installing Skryb 0.19.1");
     expect(updateControls(checking)).toEqual(["check"]);
     expect(updateControls(downloading)).toEqual(["progress"]);
@@ -44,19 +44,19 @@ describe("the Updates page while Restart and update fetches a newer version firs
   });
 
   it("names the version it falls back to when the newer one couldn't be fetched", () => {
-    const fallback = status({ state: "installing", version: "0.18.1", error: "Couldn't check for updates. Timed out. Installing Skryb 0.18.1, downloaded earlier, instead." });
+    const fallback = status({ state: "installing", version: "0.18.1", error: "Couldn't check for updates. Timed out. Installing Skryb 0.18.1 instead, which was already downloaded." });
 
     expect(describeUpdate(fallback, "0.18.0").title).toBe("Installing Skryb 0.18.1");
   });
 });
 
 describe("how much usage data is kept", () => {
-  it("reads nothing, one event, or a count with its thousands separated", () => {
-    expect(keptTitle(0)).toBe("Nothing kept yet");
-    expect(keptTitle(1)).toBe("1 event kept");
-    expect(keptTitle(2)).toBe("2 events kept");
-    expect(keptTitle(1234)).toBe(`${(1234).toLocaleString()} events kept`);
-    expect(keptTitle(100_000)).toBe(`${(100_000).toLocaleString()} events kept`);
+  it("reads nothing, one use, or a count with its thousands separated", () => {
+    expect(keptTitle(0)).toBe("Nothing counted yet");
+    expect(keptTitle(1)).toBe("1 use counted");
+    expect(keptTitle(2)).toBe("2 uses counted");
+    expect(keptTitle(1234)).toBe(`${(1234).toLocaleString()} uses counted`);
+    expect(keptTitle(100_000)).toBe(`${(100_000).toLocaleString()} uses counted`);
   });
 });
 
@@ -64,7 +64,7 @@ describe("the Updates page after an update", () => {
   it("says the new version was installed just now", () => {
     expect(describeUpdate(status({ state: "updated", version: "0.4.0" }), "0.4.0")).toEqual({
       title: "Skryb 0.4.0",
-      description: "Updated just now. You have the latest version.",
+      description: "Just updated. You have the latest version.",
     });
   });
 });
@@ -83,7 +83,7 @@ describe("the update installing while Skryb is closed", () => {
 
     expect(installTitle(view)).toBe("The update didn't finish");
     expect(installDescription(view)).toBe(
-      `Skryb 0.4.0 couldn't be installed. Start Skryb from the Start menu to keep using this version. The installer's log is ${log}.`,
+      `Skryb 0.4.0 didn't install. Open Skryb from the Start menu to carry on with this version. What went wrong is in ${log}.`,
     );
   });
 });

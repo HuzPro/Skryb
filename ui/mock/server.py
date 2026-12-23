@@ -44,24 +44,24 @@ LICENSE = {
 
 MODELS = [
     {"name": "phonon-2.5-english", "display_size": "164 MB", "size": 164_000_000,
-     "description": "Parakeet v3 shrunk to 164 MB by Fermion Research: fast on CPU, English only", "installed": True,
+     "description": "Fast on any PC. English only.", "installed": True,
      "supports_batch": True, "supports_streaming": False, "license_id": None,
-     "tier": "Small", "needs": "No GPU: the CPU or an Intel NPU, with under 1 GB of RAM"},
+     "tier": "Small", "needs": "under 1 GB of memory, and no graphics card"},
     {"name": "parakeet-ultra", "display_size": "1.3 GB", "size": 1_260_000_000,
-     "description": "Parakeet v3 retrained by Moondream: fewer errors, same 25 languages", "installed": True,
+     "description": "Fast and accurate, in 25 languages.", "installed": True,
      "supports_batch": True, "supports_streaming": True, "license_id": None,
-     "tier": "Medium", "needs": "A GPU with about 2 GB of VRAM, or an Intel NPU"},
+     "tier": "Medium", "needs": "a graphics card with 2 GB free, or an Intel NPU"},
     {"name": "qwen3-asr-1.7b", "display_size": "4.1 GB", "size": 4_080_000_000,
-     "description": "Qwen3-ASR 1.7B: most accurate. Native engine on the RX 9060 XT, the NPU on Intel, PyTorch elsewhere",
+     "description": "Makes the fewest mistakes, in English and Arabic.",
      "installed": False, "supports_batch": True, "supports_streaming": False, "license_id": None,
-     "tier": "Large", "needs": "A GPU with about 4 GB of VRAM free; an Intel NPU runs it more slowly"},
+     "tier": "Large", "needs": "a graphics card with 4 GB free, or an Intel NPU, which is slower"},
     {"name": "nemotron-speech-streaming-en-0.6b", "display_size": "2.5 GB", "size": 2_470_000_000,
-     "description": "NVIDIA cache-aware streaming (English, low-latency, GPU)", "installed": False,
+     "description": "Writes while you talk. English only.", "installed": False,
      "supports_batch": False, "supports_streaming": True, "license_id": None, "tier": None, "needs": None},
     {"name": "jais-asr", "display_size": "11.5 GB", "size": 11_460_000_000,
-     "description": "Jais-ASR: Arabic in every dialect, Gulf best, English words kept in English", "installed": False,
+     "description": "Arabic in every dialect, and best at Gulf Arabic. English words stay in English.", "installed": False,
      "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
-     "needs": "A GPU with about 6 GB of VRAM free, or an Intel NPU; Arabic only"},
+     "needs": "a graphics card with 6 GB free, or an Intel NPU"},
 ]
 
 BROKEN_MICROPHONE = "Microphone Array (Realtek(R) A"
@@ -89,14 +89,13 @@ VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".3gp", ".3g2", ".w
 MEETING_LINE_SECONDS = 1.6
 MEETING_MODELS = [
     {"name": "nemotron-3-diarization", "label": "Speaker labels", "display_size": "397 MB", "size": 397_000_000,
-     "description": "Tells up to 8 speakers apart as they talk (NVIDIA Nemotron 3 Diarization)"},
+     "description": "Tells up to 8 people apart as they talk."},
     {"name": "qwen3-asr-1.7b", "label": "Qwen3-ASR speech-to-text", "display_size": "4.1 GB", "size": 4_080_000_000,
-     "description": "Qwen3-ASR 1.7B: most accurate. Native engine on the RX 9060 XT, PyTorch elsewhere"},
+     "description": "Makes the fewest mistakes, in English and Arabic."},
     {"name": "whisper-hindi2hinglish-apex", "label": "Roman Urdu speech-to-text", "display_size": "1.6 GB",
-     "size": 1_624_000_000, "description": "Writes spoken Urdu in Roman Urdu, English words in English. For Urdu and"
-     " Auto meetings (Oriserve Whisper Hindi2Hinglish Apex)", "urdu_only": True},
+     "size": 1_624_000_000, "description": "Writes spoken Urdu in Roman letters, and keeps English words in English.", "urdu_only": True},
     {"name": "jais-asr", "label": "Jais-ASR Arabic speech-to-text", "display_size": "11.5 GB", "size": 11_460_000_000,
-     "description": "Jais-ASR: Arabic in every dialect, Gulf best, English words kept in English", "arabic_only": True},
+     "description": "Arabic in every dialect, and best at Gulf Arabic. English words stay in English.", "arabic_only": True},
 ]
 MEETING_LINES = [
     ("them:0", "All right, let's jump in. Bake Board first, then the seed swap."),
@@ -172,16 +171,16 @@ def _english_of(text: str) -> dict | None:
     return {"english": english, "words": [list(pair) for pair in words]}
 
 ENGINES = {
-    "phonon-2.5-english": [("phonon2_cpu", "Phonon-2 (Fermion CPU engine)", "Runs on the CPU; no GPU needed.")],
+    "phonon-2.5-english": [("phonon2_cpu", "Processor", "Best for your processor.")],
     "parakeet-ultra": [
-        ("native_parakeet", "Parakeet (native GPU engine)", "Fastest on this computer: no torch needed."),
-        ("nano_parakeet", "nano-parakeet (PyTorch)", "Uses torch; slower to start."),
+        ("native_parakeet", "Graphics card", "Best for your NVIDIA graphics card."),
+        ("nano_parakeet", "PyTorch (slower)", ""),
     ],
     "qwen3-asr-1.7b": [
-        ("native_qwen3_asr", "Qwen3-ASR (native GPU engine)", "Recommended for your AMD GPU (gfx1200)"),
-        ("qwen3_asr", "Qwen3-ASR (Transformers)", "Uses torch; slower to start."),
+        ("native_qwen3_asr", "Graphics card", "Best for your NVIDIA graphics card."),
+        ("qwen3_asr", "PyTorch (slower)", ""),
     ],
-    "nemotron-speech-streaming-en-0.6b": [("nemotron_streaming", "Nemotron streaming (NeMo)", "Needs a CUDA GPU.")],
+    "nemotron-speech-streaming-en-0.6b": [("nemotron_streaming", "Graphics card", "Best for your NVIDIA graphics card.")],
 }
 
 SAMPLE_TEXTS = [
@@ -556,7 +555,7 @@ def _meeting_view(meeting: dict) -> dict:
 
 
 STILL_GOING = "This meeting is still being recorded or transcribed. Stop it first."
-NO_MEETING = "That meeting is no longer in the meetings folder."
+NO_MEETING = "That meeting isn't in your meetings folder any more."
 NO_LINE = "That line isn't in this meeting any more."
 SPEAKER_KEY = re.compile(r"(?:me|them):[0-9]+")
 LINE_ID = re.compile(r"[0-9]{1,15}")
@@ -692,7 +691,7 @@ class Core:
         }
         self.coaches = self._initial_coaches()
         # Show English's model, as GET /api/translation reports it; downloaded already unless --first-run.
-        self.translation = {"name": "translation", "label": "Jais-3 3.7B", "description": "Inception's Arabic model, run on the graphics card",
+        self.translation = {"name": "translation", "label": "Jais-3 3.7B", "description": "Translates Arabic into English on your graphics card.",
                             "display_size": "3.4 GB", "size": TRANSLATION_BYTES, "installed": not first_run,
                             "device": None if first_run else "GPU", "device_name": None if first_run else "AMD Radeon RX 9060 XT",
                             "error": None, "download": None}
@@ -729,9 +728,9 @@ class Core:
         if not self.first_run or self.hardware["probe_pending"]:
             return {}
         if self.free_bytes < model["size"] + RESERVE_BYTES:
-            reason = (f"Downloads {model['size'] / GB:.1f} GB and Skryb keeps 2 GB free afterwards, "
-                      f"but only {self.free_bytes / GB:.1f} GB is free at {MODELS_FOLDER}.")
-            return {"recommended": False, "blocked": {"reason": reason, "fix": "Free up space on that drive, or pick a smaller model."}}
+            reason = (f"You need {(model['size'] + RESERVE_BYTES) / GB:.1f} GB free for this, "
+                      f"and there's {self.free_bytes / GB:.1f} GB at {MODELS_FOLDER}.")
+            return {"recommended": False, "blocked": {"reason": reason, "fix": "Free up some space, or pick a smaller model."}}
         return {"recommended": model["name"] == ("parakeet-ultra" if self.gpu else "phonon-2.5-english"), "blocked": None}
 
     def probe_hardware(self) -> None:
@@ -753,21 +752,20 @@ class Core:
         dictate = next((binding["keys"] for binding in bindings if binding["action"] == "dictate"), "")
         shown = " + ".join(part.upper() if len(part) == 1 else part.capitalize() for part in dictate.split("+") if part)
         return [
-            row("graphics", "Graphics card", "Checking...", "pending") if pending
-            else row("graphics", "Graphics card", self.hardware["device_name"], "ok", "The fast native engine supports this card.") if self.gpu
-            else row("graphics", "Graphics card", "None that Skryb can use", "absent",
-                     "Dictation runs on the processor. The Small model is built for that."),
-            row("npu", "Intel NPU", "Checking...", "pending") if pending
-            else row("npu", "Intel NPU", "Not found", "absent", "Not needed: it is one more place a model can run."),
+            row("graphics", "Graphics card", "Checking…", "pending") if pending
+            else row("graphics", "Graphics card", self.hardware["device_name"], "ok", "Skryb is at its fastest on this card.") if self.gpu
+            else row("graphics", "Graphics card", "None Skryb can use", "absent",
+                     "Skryb will use your processor instead. The Small model is made for that."),
+            row("npu", "Intel NPU", "Checking…", "pending") if pending
+            else row("npu", "Intel NPU", "Not found", "absent", "That's fine. Skryb doesn't need one."),
             row("memory", "Memory", "32.0 GB", "ok"),
             row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "blocker",
-                f"The smallest model downloads 0.2 GB and Skryb keeps 2 GB free afterwards, but only {free:.1f} GB is free. "
-                "Free up space on that drive first.") if self.free_bytes < 164_000_000 + RESERVE_BYTES
-            else row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "ok", "Models are stored here."),
+                "You need 2.2 GB free for the smallest model. Free up some space on that drive first.") if self.free_bytes < 164_000_000 + RESERVE_BYTES
+            else row("disk", "Free disk space", f"{free:.1f} GB free at {MODELS_FOLDER}", "ok", "Skryb keeps its models here."),
             row("microphone", "Microphone", f"{len(self.microphones)} found", "ok", f"Using {label}.") if self.microphones
-            else row("microphone", "Microphone", "None found", "blocker", "Plug in a microphone or headset, then press Re-check."),
-            row("shortcut", "Dictation shortcut", shown, "ok", "Free: none of Skryb's other shortcuts uses these keys.") if dictate
-            else row("shortcut", "Dictation shortcut", "Not set", "blocker", "Add at least one dictation shortcut."),
+            else row("microphone", "Microphone", "None found", "blocker", "Plug in a microphone or headset, then press Check again."),
+            row("shortcut", "Dictation shortcut", shown, "ok") if dictate
+            else row("shortcut", "Dictation shortcut", "Not set", "blocker", "You need at least one shortcut for dictating."),
         ]
 
     # -- engine -----------------------------------------------------------
@@ -1186,7 +1184,7 @@ class Core:
         live = self.live_meeting
         if live.get("source"):
             live["recording"] = False
-            live["warning"] = "Cancelled: the lines so far are saved."
+            live["warning"] = "You cancelled this. Everything written so far is saved."
             self.app["meeting_recording"] = False
             self.emit("app", self.app)
             self.meeting_status("Saved")
@@ -1339,17 +1337,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         draft = self._body()
         if not any(binding["action"] == "dictate" for binding in draft["hotkey_bindings"]):
-            self._error(400, "Add at least one dictation shortcut.")
+            self._error(400, "You need at least one shortcut for dictating.")
             return
         model = core.model(draft["model_size"])
         if model is None or not model["installed"]:
-            self._error(400, f"'{draft['model_size']}' is not installed. Download it first.")
+            self._error(400, f"{draft['model_size']} isn't downloaded yet. Download it first.")
             return
         if model["license_id"] and model["license_id"] not in core.accepted:
             self._error(409, "This model needs its licence accepted.", license=LICENSE)
             return
         if core.app["state"] in ("recording", "transcribing"):
-            self._error(409, "Settings can be saved once the current dictation finishes.")
+            self._error(409, "Skryb is busy recording or writing. Save again when it's done.")
             return
         before = core.settings
         reload = any(before[key] != draft[key] for key in ("model_size", "engine", "device", "transcription_mode"))
@@ -1396,7 +1394,7 @@ class Handler(BaseHTTPRequestHandler):
             core.emit("download", {"name": model["name"], "state": "cancelled", "bytes_done": 0, "bytes_total": 0, "error": ""})
         elif verb == "delete":
             if model["name"] == core.settings["model_size"]:
-                self._error(409, "This model is in use. Pick another model and save first.")
+                self._error(409, f"You're using {model['name']}. Switch to another model before you delete it.")
                 return
             model["installed"] = False
             core.emit("download", {"name": model["name"], "state": "deleted", "bytes_done": 0, "bytes_total": 0, "error": ""})
@@ -1419,7 +1417,7 @@ class Handler(BaseHTTPRequestHandler):
         if rest == ["meter"]:
             body = self._body()
             if body["on"] and body["device"] == BROKEN_MICROPHONE:
-                self._error(400, "This microphone could not be opened.")
+                self._error(400, "Couldn't open this microphone.")
                 return
             core.meter_on = bool(body["on"])
             self._send(204)
@@ -1433,7 +1431,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if rest == ["validate"]:
             ok = any(binding["action"] == "dictate" for binding in body["bindings"])
-            self._send(200, {"ok": True}) if ok else self._error(400, "Add at least one dictation shortcut.")
+            self._send(200, {"ok": True}) if ok else self._error(400, "You need at least one shortcut for dictating.")
             return
         core.capturing = bool(body["on"])
         if core.capturing:
@@ -1452,7 +1450,7 @@ class Handler(BaseHTTPRequestHandler):
                     if rule["kind"] == "regex":
                         re.compile(rule["pattern"]).sub(rule["replacement"], "")
                 except re.error:
-                    self._error(400, "That dictionary could not be read.", detail=f"Dictionary rule {index + 1} is not valid.")
+                    self._error(400, "Skryb couldn't read that dictionary.", detail=f"Replacement {index + 1} doesn't work. Check its pattern.")
                     return
             core.dictionary = {**body, "suggestions": core.dictionary["suggestions"]}
             self._send(204)
@@ -1464,7 +1462,7 @@ class Handler(BaseHTTPRequestHandler):
         heard = rest[1].strip().casefold() if rest[:1] == ["suggestions"] and len(rest) >= 2 else ""
         found = next((s for s in dictionary["suggestions"] if s["heard"].casefold() == heard), None)
         if found is None:
-            self._error(404, "That suggestion is no longer there.")
+            self._error(404, "That suggestion is gone.")
             return
         dictionary["suggestions"] = [s for s in dictionary["suggestions"] if s is not found]
         if method == "POST" and rest[2:] == ["accept"]:
@@ -1486,7 +1484,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and len(rest) == 1:
             entry = next((e for e in core.history if e["id"] == rest[0]), None)
             if entry is None:
-                self._error(404, "That dictation is gone.")
+                self._error(404, "That dictation isn't in your history any more.")
                 return
             self._send(200, entry)
             return
@@ -1509,7 +1507,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         entry = next((entry for entry in core.history if entry["id"] == rest[0]), None)
         if entry is None:
-            self._error(404, "That dictation is gone.")
+            self._error(404, "That dictation isn't in your history any more.")
             return
         verb = rest[1] if len(rest) > 1 else ""
         if method == "DELETE":
@@ -1564,7 +1562,7 @@ class Handler(BaseHTTPRequestHandler):
         if rest == ["try"]:
             body = self._body()
             if body["on"] and body["device"] == BROKEN_MICROPHONE:
-                self._error(400, "This microphone could not be opened.")
+                self._error(400, "Couldn't open this microphone.")
                 return
             core.meter_on = bool(body["on"])
             if body["on"]:
@@ -1597,7 +1595,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"meeting": None if live is None or live["status"] == "Saved" else live})
         elif rest == ["start"]:
             if not all(model["installed"] for model in core.meeting_models):
-                self._error(400, "Download the meeting models first: Speaker labels, Qwen3-ASR speech-to-text.")
+                self._error(400, "Download the meeting models first. You still need Speaker labels and Qwen3-ASR speech-to-text.")
                 return
             if not core.app["meeting_recording"]:
                 core.start_meeting()
@@ -1629,7 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
         elif len(rest) == 1 and method == "GET":
             meeting = live if live and live["id"] == rest[0] else core.meetings.get(rest[0])
             if meeting is None:
-                self._error(404, "That meeting is no longer in the meetings folder.")
+                self._error(404, "That meeting isn't in your meetings folder any more.")
                 return
             self._send(200, _meeting_view(meeting))
         elif len(rest) == 2 and rest[1] == "thumbnail" and method == "GET":
@@ -1652,7 +1650,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204)
         elif len(rest) == 1 and method == "DELETE":
             if core.meetings.pop(rest[0], None) is None:
-                self._error(404, "That meeting is no longer in the meetings folder.")
+                self._error(404, "That meeting isn't in your meetings folder any more.")
                 return
             core.notes.pop(rest[0], None)
             core.summaries.pop(rest[0], None)
@@ -1664,7 +1662,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"id": rest[0], "later": True})
                 return
             if rest[0] not in core.meetings:
-                self._error(404, "That meeting is no longer in the meetings folder.")
+                self._error(404, "That meeting isn't in your meetings folder any more.")
                 return
             renamed = _new_meeting_id(core.meetings, rest[0], raw)
             core.meetings[renamed] = core.meetings.pop(rest[0])
@@ -1678,13 +1676,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204)
         elif len(rest) == 2 and rest[1] in ("notes", "summary"):
             if rest[0] not in core.meetings and not (live and live["id"] == rest[0]):
-                self._error(404, "That meeting is no longer in the meetings folder.")
+                self._error(404, "That meeting isn't in your meetings folder any more.")
             elif rest[1] == "summary":
                 self._send(200, {"text": core.summaries.get(rest[0], "")})
             elif method == "PUT":
                 text = str((self._body() or {}).get("text", ""))
                 if len(text.encode()) > 1_000_000:
-                    self._error(400, "These notes are over 1 MB. Shorten them and they will save.")
+                    self._error(400, "Notes can't be longer than 1 MB.")
                     return
                 core.notes[rest[0]] = text
                 self._send(204)
@@ -1695,10 +1693,10 @@ class Handler(BaseHTTPRequestHandler):
         elif len(rest) == 2 and rest[1] == "english":
             meeting = live if live and live["id"] == rest[0] else core.meetings.get(rest[0])
             if meeting is None:
-                self._error(404, "That meeting is no longer in the meetings folder.")
+                self._error(404, "That meeting isn't in your meetings folder any more.")
                 return
             if not core.settings["show_english"] or not core.translation["installed"]:
-                self._error(409, "Show English is off, or its model hasn't finished downloading.")
+                self._error(409, "Show English under Arabic is off, or its model is still downloading.")
                 return
             waiting = [entry for entry in meeting["entries"] if not entry.get("english") and _english_of(entry["text"])]
             for order, entry in enumerate(waiting):
@@ -1740,7 +1738,7 @@ class Handler(BaseHTTPRequestHandler):
             if not core.coach_api_key:
                 self._error(400, "Save your Claude API key first.")
                 return
-            self._send(200, {"message": f"Connected to Claude ({core.coach_status()['model']})."})
+            self._send(200, {"message": "It works. Skryb can reach Claude."})
         elif rest == ["draft"] and method == "GET":
             self._send(200, core.coach_draft)
         elif rest == ["draft"] and method == "PUT":
@@ -1756,7 +1754,7 @@ class Handler(BaseHTTPRequestHandler):
         live = core.live_meeting
         exists = meeting_id in core.meetings or (live and live["id"] == meeting_id)
         if not exists:
-            self._error(404, "That meeting is no longer in the meetings folder.")
+            self._error(404, "That meeting isn't in your meetings folder any more.")
             return
         state = core.coaches.setdefault(meeting_id, core.empty_coach(meeting_id))
         if not sub and method == "GET":
@@ -1809,10 +1807,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, state)
         elif sub == ["summary"] and method == "POST":
             if self._busy(meeting_id):
-                self._error(400, "Stop the meeting before generating its summary.")
+                self._error(400, "Stop the meeting first, then summarise it.")
                 return
             if not core.coach_status()["configured"]:
-                self._error(400, "Add your Claude API key in Settings -> General first.")
+                self._error(400, "Add your Claude API key in Settings first.")
                 return
             core.mock_generate_summary(meeting_id)
             self._send(202, {"started": True})
@@ -1833,7 +1831,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, NO_MEETING)
             return
         if not meeting.get("has_audio", True):
-            self._error(404, "This meeting's recording can't be played.", detail=f"{meeting['folder']} has no recording.")
+            self._error(404, "Couldn't play this meeting's recording.", detail=f"{meeting['folder']} has no recording.")
             return
         samples = _meeting_samples(meeting["entries"])
         size = WAV_HEADER_BYTES + samples * 2
@@ -1970,7 +1968,7 @@ class Handler(BaseHTTPRequestHandler):
             core.translation["download"] = {"state": "downloading", "bytes_done": 0, "bytes_total": TRANSLATION_BYTES, "error": ""}
             self._send(202)
         elif not core.settings["show_english"]:
-            self._error(409, "Show English is off.")
+            self._error(409, "Show English under Arabic is off.")
         elif not core.translation["installed"]:
             self._error(409, "The translation model is still downloading.")
         else:

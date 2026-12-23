@@ -160,7 +160,7 @@ class MeetingApi:
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise ApiError(400, f"Could not create {folder}: {exc}") from exc
+            raise ApiError(400, f"Couldn't create {folder}. {exc}") from exc
         self._open_path(folder)
         return _NO_CONTENT
 
@@ -204,24 +204,24 @@ class MeetingApi:
         try:
             return recording(folder)
         except (OSError, RuntimeError, ValueError) as exc:  # soundfile's errors are RuntimeErrors
-            raise ApiError(404, "This meeting's recording can't be played.", str(exc)) from exc
+            raise ApiError(404, "Couldn't play this meeting's recording.", str(exc)) from exc
 
     def _rename(self, request: ApiRequest) -> ApiResponse:
         key, name = _rename_request(request.body)
         if not is_speaker_key(key):
-            raise ApiError(400, "That is not a speaker in this meeting.")
+            raise ApiError(400, "That speaker isn't in this meeting.")
         transcript = self._transcript(request)
         try:
             transcript.rename(key, name)
         except OSError as exc:
-            raise ApiError(400, f"Could not save the new name: {exc}") from exc
+            raise ApiError(400, f"Couldn't save the new name. {exc}") from exc
         return _NO_CONTENT
 
     def _request_english(self, request: ApiRequest) -> ApiResponse:
         """English for the meeting's Arabic lines that have none yet; each line comes back as an ``entry`` event."""
         english = self._english()
         if english is None:
-            raise ApiError(409, "Show English is off, or its model hasn't finished downloading.")
+            raise ApiError(409, "Show English under Arabic is off, or its model is still downloading.")
         return ApiResponse(200, {"lines": self._transcript(request).request_english(english)})
 
     def _edit_line(self, request: ApiRequest) -> ApiResponse:
@@ -237,7 +237,7 @@ class MeetingApi:
     def _move_line(self, request: ApiRequest) -> ApiResponse:
         (key,) = _text_fields(request.body, ("key",), "Say who said the line.")
         if key != "new" and not is_speaker_key(key):
-            raise ApiError(400, "That is not a speaker in this meeting.")
+            raise ApiError(400, "That speaker isn't in this meeting.")
         return self._change(request, lambda transcript: transcript.move(_line_id(request), key))
 
     def _join_line(self, request: ApiRequest) -> ApiResponse:
@@ -266,7 +266,7 @@ class MeetingApi:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         except OSError as exc:
-            raise ApiError(400, f"Could not save the change: {exc}") from exc
+            raise ApiError(400, f"Couldn't save that change. {exc}") from exc
         return ApiResponse(200, {**transcript.view(), **(extra or {})})
 
     def _editable(self, request: ApiRequest) -> Transcript:
@@ -292,7 +292,7 @@ class MeetingApi:
             try:
                 transcript = self._up_to_date(folder, self._kept.get(os.path.normcase(folder)))
             except (OSError, ValueError) as exc:
-                raise ApiError(400, f"That meeting's transcript could not be read: {exc}") from exc
+                raise ApiError(400, f"Couldn't read this meeting's text. {exc}") from exc
             self._kept[os.path.normcase(folder)] = transcript
         return transcript
 
@@ -312,7 +312,7 @@ class MeetingApi:
         try:
             renamed = rename_meeting(folder, name)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't rename it: {exc.strerror or exc}. Close anything using its files and try again.") from exc
+            raise ApiError(400, f"Couldn't rename this meeting. {exc.strerror or exc}. Close anything that's using its files and try again.") from exc
         return ApiResponse(200, {"id": renamed.name})
 
     def _delete_meeting(self, request: ApiRequest) -> ApiResponse:
@@ -320,7 +320,7 @@ class MeetingApi:
         try:
             self._recycle(folder)
         except OSError as exc:
-            raise ApiError(400, f"Couldn't delete it: {exc}") from exc
+            raise ApiError(400, f"Couldn't delete this meeting. {exc}") from exc
         return _NO_CONTENT
 
     def _released_folder(self, request: ApiRequest) -> Path:
@@ -341,7 +341,7 @@ class MeetingApi:
     def _meeting_folder(self, request: ApiRequest) -> Path:
         folder = meeting_folder(self._folder(), request.params["id"])
         if folder is None:
-            raise ApiError(404, "That meeting is no longer in the meetings folder.")
+            raise ApiError(404, "That meeting isn't in your meetings folder any more.")
         return folder
 
 

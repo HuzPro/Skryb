@@ -193,7 +193,7 @@ def read_meeting(folder: Path) -> Meeting:
     """
     data: object = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"{folder / TRANSCRIPT_JSON} is not a transcript.")
+        raise ValueError(f"{folder / TRANSCRIPT_JSON} isn't a transcript.")
     names = _names(data.get("names"))
     raw_entries = data.get("entries") or []
     entries = [line for raw in (raw_entries if isinstance(raw_entries, list) else []) if (line := _entry(raw, names))]
@@ -615,7 +615,7 @@ def _real_meeting_folder(folder: Path, root: Path) -> Path:
     except OSError:
         inside = False
     if not inside:
-        raise MeetingNotFound(f"{folder.name} is not a meeting folder in {root}.")
+        raise MeetingNotFound(f"There's no meeting called {folder.name} in {root}.")
     return real
 
 

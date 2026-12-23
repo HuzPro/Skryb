@@ -24,8 +24,7 @@ EMPTY = "Empty"
 NOT_SAVED = "Not saved"
 
 _CAPTURE_HINT = (
-    "Dictations are listed here when \"Save history\" is on in "
-    "Settings > History."
+    "To see them here, turn on “Save my dictations” in History settings."
 )
 _DELETED_EVENT = "history_deleted"
 
@@ -114,7 +113,7 @@ def preview(entry: HistoryEntry) -> str:
     if not text:
         if entry.error:
             return f"({entry.error})"
-        return "(cancelled - not transcribed)" if entry.status == CANCELLED else ""
+        return "(cancelled)" if entry.status == CANCELLED else ""
     if len(text) <= _PREVIEW_CHARS:
         return text
     return text[: _PREVIEW_CHARS - 1] + "…"
@@ -135,11 +134,11 @@ def empty_state_message(
     if not entries:
         where = (
             "No dictations yet." if diagnostics_dir.is_dir()
-            else f"The logs folder {diagnostics_dir} does not exist yet."
+            else f"The folder {diagnostics_dir} doesn't exist yet."
         )
         return f"{where}{hint}"
     if entries[0].status == NOT_SAVED:
-        return f"Recent dictations were not saved.{hint}"
+        return f"Your recent dictations weren't saved.{hint}"
     return ""
 
 
