@@ -129,11 +129,12 @@ class _Int8Reference:
         return tokens
 
     def _best_name(self, enc, t, pred, state, spellings, pieces, row, top) -> tuple | None:
-        best, cost = None, 8.0
+        best, cost = None, np.inf
         for cut in spellings:
             if row[cut[0]] < top - 5:
                 continue
-            tried = self._spell(enc, t, pred, state, cut, pieces, cost)
+            letters = sum(len(pieces[token]) for token in cut)
+            tried = self._spell(enc, t, pred, state, cut, pieces, min(cost, max(letters, 8), 20))
             if tried is not None:
                 best, cost = tried[1:], tried[0]
         return best if best is not None and cost > 0 else None
@@ -280,7 +281,7 @@ def test_names_are_tried_and_kept_exactly_as_the_numpy_walk_does(seed: int) -> N
     # The same tokens as the greedy tests get, with closer scores, so that some names pass and some don't.
     for part in ("weight", "bias"):
         tensors[f"joint.joint_net.2.{part}"] = tensors[f"joint.joint_net.2.{part}"] * _F(0.3)
-    names, pieces = ["ngozi", "qwerty", "ab", "zoe"], _vocabulary()
+    names, pieces = ["ngozi", "qwerty", "ab", "zoe", "ngozi okonjo", "transactions"], _vocabulary()
 
     expected = _Int8Reference(tensors).decode_with_names(encoded, names, pieces)
     decoder = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
@@ -291,6 +292,28 @@ def test_names_are_tried_and_kept_exactly_as_the_numpy_walk_does(seed: int) -> N
     assert decoder.decode(encoded) == expected
     assert expected != plain and decoder.names_heard > 0
     assert any(name in "".join(pieces[token] for token in expected) for name in names)
+
+
+@pytest.mark.parametrize(("name", "limit"), [
+    ("ngozi", 8), ("ngoziok", 8), ("ngoziokonjo", 12), ("ngozi okonjo iweala", 20), ("ngozi okonjo iweala adaeze", 20),
+])
+def test_a_name_may_cost_one_for_each_of_its_letters_but_eight_at_least_and_twenty_at_most(name: str, limit: int) -> None:
+    encoded, tensors = _parts(0, frames=60)
+    pieces = _vocabulary()
+    cut = _cut("".join(_WORD_MARK + word for word in name.split()), pieces)
+
+    def is_written(cost: float) -> bool:
+        """With a model that wants to write another word in every frame, whatever it hears, and minds the name's pieces equally."""
+        weight, bias = (np.zeros_like(tensors[f"joint.joint_net.2.{part}"]) for part in ("weight", "bias"))
+        bias[:_TOKENS] = -30
+        bias[cut] = -cost / len(cut)
+        bias[pieces.index(f"{_WORD_MARK}filler0")] = 0
+        bias[_TOKENS + 1] = 9  # one frame a token
+        decoder = NativeTdtDecoder(DEV_BUILD_TDT_DLL, {**tensors, "joint.joint_net.2.weight": weight, "joint.joint_net.2.bias": bias})
+        decoder.set_names([name], pieces)
+        return name.replace(" ", "") in "".join(pieces[token] for token in decoder.decode(encoded)).replace(_WORD_MARK, "")
+
+    assert is_written(limit - 0.1) and not is_written(limit + 0.1)
 
 
 @pytest.mark.parametrize("seed", [4, 5])

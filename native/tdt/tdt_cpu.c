@@ -63,10 +63,12 @@
 #define FIRST_WINDOW 1
 #define MAX_THREADS 16
 /* A listed name is tried where its first token scores within NAME_START of the best one, and kept when everything the model
-   would rather have written adds up to less than NAME_LIMIT. Inside a name the model may wait, for NAME_WAIT_FRAMES at most,
-   where it prefers waiting to spelling on by more than NAME_WAIT. */
+   would rather have written adds up to less than the name's limit: one for each of its letters, from NAME_LEAST to NAME_MOST,
+   for a long name is hardly ever near by chance. Inside a name the model may wait, for NAME_WAIT_FRAMES at most, where it
+   prefers waiting to spelling on by more than NAME_WAIT. */
 #define NAME_START 5.f
-#define NAME_LIMIT 8.f
+#define NAME_LEAST 8.f
+#define NAME_MOST 20.f
 #define NAME_WAIT 2.5f
 #define NAME_WAIT_FRAMES 10
 #define MAX_NAME_TOKENS 64
@@ -737,14 +739,17 @@ static int spell(Tdt* m, const float* enc, int frames, int n, int from, const fl
    A name it is about to write by itself costs nothing and is left to it. */
 static int best_name(Tdt* m, const float* enc, int frames, int t, int f, const float* pred, const State* state, Spelled* tried) {
     Names* names = m->names;
-    float logit, limit = NAME_LIMIT;
+    float logit, cheapest = INFINITY;
     for (int n = 0; n < names->count; n++) {
         const int o = names->at[names->first[n]];
         names->likely[n] = best_of(m, f, names->token + o, names->at[names->first[n] + 1] - o, &logit) >= 0 && logit >= m->work->top[f] - NAME_START;
     }
-    for (int n = 0; n < names->count; n++)
-        if (names->likely[n] && spell(m, enc, frames, n, t, pred, state, limit, tried + 1)) tried[0] = tried[1], limit = tried[1].cost;
-    return limit > 0.f && limit < NAME_LIMIT;
+    for (int n = 0; n < names->count; n++) {
+        const float letters = (float)(names->first[n + 1] - names->first[n]);
+        const float limit = fminf(cheapest, fminf(NAME_MOST, fmaxf(NAME_LEAST, letters)));
+        if (names->likely[n] && spell(m, enc, frames, n, t, pred, state, limit, tried + 1)) tried[0] = tried[1], cheapest = tried[1].cost;
+    }
+    return cheapest > 0.f && cheapest < INFINITY;
 }
 
 
