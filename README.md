@@ -14,10 +14,8 @@ the computer.
 
 Get `Skryb-Setup-<version>.exe` from the
 [latest release](https://github.com/HuzPro/Skryb/releases/latest) and run it.
-Setup looks at your graphics card and suggests what to install for it. It then
-downloads about 2 GB for an AMD or NVIDIA card, or about 330 MB if Skryb will
-run on your processor. It installs for your Windows account only, so it never
-asks for admin rights.
+It's about 50 MB and the same file for every PC. It installs for your Windows
+account only, so it never asks for admin rights.
 
 Windows may say it "protected your PC", because the installer isn't signed yet.
 Click **More info**, then **Run anyway**.

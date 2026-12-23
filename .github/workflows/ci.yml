@@ -506,10 +506,9 @@ jobs:
 
       # Bundle a relocatable CPython 3.12 (python-build-standalone). AMD's
       # Windows ROCm wheels are cp312-only, so the bundled runtime is 3.12.
-      # One fixed build, checked against its SHA-256: while it stays the same,
-      # an update leaves the user's copy of Python alone, which is most of the
-      # time an update takes. Move to a newer one for its security fixes, not
-      # with every release. "stripped" is the build without debug symbols.
+      # One fixed build, checked against its SHA-256, so nothing changes in a
+      # release that nobody has tried. Move to a newer one for its security
+      # fixes. "stripped" is the build without debug symbols.
       - name: Fetch standalone CPython 3.12
         id: cpython
         shell: pwsh
@@ -705,10 +704,9 @@ jobs:
           body: |
             Skryb v${{ needs.gate.outputs.version }} for Windows x64.
 
-            **New here?** Run `Skryb-Setup-${{ needs.gate.outputs.version }}.exe`. It looks at your
-            graphics card and downloads what Skryb needs for it, about 2 GB for an
-            AMD or NVIDIA card or 330 MB for the processor. Then open Skryb from the
-            Start menu, and it helps you pick a model.
+            **New here?** Run `Skryb-Setup-${{ needs.gate.outputs.version }}.exe`. It's about 50 MB and
+            has everything in it but the model. Then open Skryb from the Start menu,
+            and it helps you pick one.
 
             Windows may say it "protected your PC", because the installer isn't
             signed yet. Click **More info**, then **Run anyway**.

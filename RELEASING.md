@@ -1,10 +1,10 @@
 # Releasing Skryb
 
-The release artifact is a Windows installer (`Skryb-Setup-<version>.exe`).
-It does **not** bundle PyTorch: it ships a standalone CPython 3.12 plus the
-app, detects the user's GPU at install time, and pip-installs the matching
-runtime (NVIDIA CUDA / AMD ROCm / CPU) on their machine. That keeps the
-published download small instead of a multi-GB per-target bundle.
+The release artifact is a Windows installer, `Skryb-Setup-<version>.exe`, of
+about 50 MB. It is the same for every PC and downloads nothing: it holds a
+standalone CPython 3.12, every package Skryb needs and Skryb's own engines for
+AMD and NVIDIA cards and for the processor. PyTorch isn't in it. The few models
+that run on PyTorch download it with their own files.
 
 ## Pick the version
 
@@ -56,19 +56,15 @@ a manual run only builds and tests.
 
 ## Build the installer locally
 
-Requires [Inno Setup 6](https://jrsoftware.org/isdl.php), a relocatable
-CPython 3.12 (a [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
-`install_only` build), and the settings window and the native Qwen3-ASR
-engine built first. The build stops if `ui\src-tauri\target\release\skryb_ui.dll`
-or `native\engine\build\qasr.dll` is missing, because both ship inside the
-app wheel. The engine needs AMD's `rocm-sdk-core` 7.2.1 wheel in the Python
-that runs `build.sh` (see `native/README.md`); CI installs it on the runner.
-The build also compiles `Skryb.exe` and `skryb-cli.exe` (below), which needs
-Visual Studio's C++ tools:
+Requires Windows, [Inno Setup 6](https://jrsoftware.org/isdl.php), Visual
+Studio's C++ tools, and a relocatable CPython 3.12 (a
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone)
+`install_only` build). Build the settings window and the native engines first.
+[native/README.md](native/README.md) says what the engines need, and the build
+stops with the name of the script to run when one is missing.
 
 ```powershell
 .\scripts\build_ui.ps1
-bash native/engine/build.sh
 python build_installer.py --python-dir C:\path\to\standalone\python
 python build_installer.py --python-dir ... --version 0.2.0 --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
@@ -76,68 +72,94 @@ python build_installer.py --python-dir ... --version 0.2.0 --iscc "C:\Program Fi
 Output: `dist/Skryb-Setup-<version>.exe`. The `--iscc` path is
 auto-detected from the default install location when omitted.
 
+The build (`release/installer.py`) copies the CPython, installs the packages
+into it, compiles everything, and starts Skryb's parts once to see that nothing
+is missing. Three lists say which files a Skryb is made of, each with its
+SHA-256:
+
+| List | What it holds |
+|---|---|
+| `installer/packages.txt` | What the installer brings |
+| `skryb/transcription/pytorch_files.json` | PyTorch and what goes with it, for the models that run on it |
+| `skryb/transcription/openvino_files.json` | Intel's OpenVINO, for the models that run on an NPU or on Intel graphics |
+
+`python scripts/list_packages.py` writes them anew. Run it after a change to the
+requirements files, and now and then for the packages' own repairs.
+
 ## What the installer does on the user's machine
 
-1. Detects the GPU (`Win32_VideoController`) and pre-selects a runtime on a
-   radio page: NVIDIA (CUDA) / AMD (ROCm) / CPU.
-2. `pip install`s the chosen `requirements-*.txt` plus the app wheel into the
-   bundled Python (this is the multi-GB download).
-3. Adds `skryb` to the user's PATH (runnable from any terminal) and
-   creates Start-Menu / optional desktop shortcuts (windowless). It
-   installs per user, in `%LOCALAPPDATA%\Programs\Skryb`, with no admin
-   prompt. The shortcuts start `python\Skryb.exe` and the `skryb` command
-   starts `python\skryb-cli.exe`: two small programs of Skryb's own
-   (`native/host/skryb_host.c`, built by `release/app_exe.py`) that run the
-   bundled Python in their own process, so Task Manager lists the app as
-   "Skryb" and not "Python". The settings window is the same `Skryb.exe`
-   started with `--settings-window` (it loads `skryb_ui.dll` from the app's
-   wheel), so both show as one row. On an update Setup renames the running
-   `Skryb.exe` to `Skryb.exe.old` before copying the new one, which lets the
-   open window stay up to show progress, and removes the old file once the
-   window has closed. Shortcuts an earlier version left pointing at
-   `pythonw.exe -m skryb` (a taskbar pin, a copy on the desktop or in
-   Startup) are pointed at `Skryb.exe` on install.
-4. Writes `skryb\modules.bin`, the one file Skryb starts from
-   (`release/startup_file.py`), on every install and update. A start uses it
-   only while every source it was made from is still the one on disk
-   (`skryb/_bundle.py`), so changing a file of an installed Skryb by hand
-   takes effect at once and only makes the next starts slower.
-5. Writes `THIRD-PARTY-NOTICES.txt` for the installed packages; uninstall
-   removes everything, including the pip-installed files.
+It installs per user, in `%LOCALAPPDATA%\Programs\Skryb`, with no admin prompt.
+Every version has a folder of its own there:
+
+```
+python\Skryb.exe, skryb-cli.exe   what shortcuts, the taskbar and agents start
+bin\skryb.cmd                     puts `skryb` on the user's PATH
+starts.txt                        the version those run, and the one before it
+0.36.0\                           one version, whole, with its own Python
+```
+
+1. Setup unpacks the new version into a new folder. It changes no file of a
+   Skryb that is already there.
+2. The new version's own Python reads all of itself (`check` in
+   `skryb/core/installed_versions.py`). If it can't, setup deletes the folder
+   and the old version stays.
+3. The new version takes over (`take-over` in the same file): `starts.txt` names
+   it, and the two small programs are put in place if they have changed.
+4. Setup adds `skryb` to the PATH and makes the Start menu entry and, if asked,
+   one on the desktop.
+
+`Skryb.exe` and `skryb-cli.exe` (`native/host/skryb.c`) only run the folder that
+`starts.txt` names, in their own process, so Task Manager lists the app as
+"Skryb" and not "Python". The settings window is the same `Skryb.exe`, started
+with `--settings-window`.
+
+The first start of a new version leaves the file `tried` in its folder, and
+Skryb writes `works` there once it is up. With the first and without the second,
+the version before it starts instead, and says so. About two minutes after a new
+version has come up, it deletes the one before it.
+
+Up to 0.35 all of Skryb was in `python\`, with PyTorch beside it. The update
+away from it leaves that folder until the new version has come up, and then
+keeps only what a model of the user still needs from it.
+
+Skryb starts from one file, `skryb\modules.bin` (`release/startup_file.py`),
+which the build makes. A start uses it only while every source it was made from
+is still the one on disk (`skryb/_bundle.py`), so changing a file of an installed
+Skryb by hand takes effect at once and only makes the next starts slower.
+
+Uninstalling removes the whole folder. Settings, history and models stay.
 
 ## Silent / unattended install
 
 ```
-Skryb-Setup-<version>.exe /VERYSILENT /TARGET=cpu
+Skryb-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
-`/TARGET=cpu|cuda|rocm` overrides hardware detection (handy for IT
-deployment). Without it, a reinstall keeps the runtime chosen last time. The installer's pip runs `--isolated`, so a machine's global
-`pip.ini` or `PIP_*` environment variables cannot break the dependency
-install.
+`/TARGET=`, which chose the graphics card up to 0.35, is ignored.
 
 ## In-app updates
 
-An installed copy (one with `unins000.exe` next to its bundled Python) asks
-`GET /repos/HuzPro/Skryb/releases/latest` 15 s after start and then hourly,
-unless Settings > Updates turns that off. A newer `Skryb-Setup-<version>.exe`
-is downloaded to `%LOCALAPPDATA%\Skryb\updates` and checked against the
-SHA-256 GitHub records for the asset; only then is it offered, in a notice,
-the tray menu and Settings > Updates. **Restart and update** waits for any
-dictation to finish, then Skryb starts:
+An installed copy (one with `unins000.exe` beside its folder) reads
+`releases/latest/download/latest.json` 15 s after start and then hourly, unless
+Settings > Updates turns that off. A newer `Skryb-Setup-<version>.exe` is
+downloaded to `%LOCALAPPDATA%\Skryb\updates` and checked against its SHA-256.
+Only then is it offered, in a notice, the tray menu and Settings > Updates.
+**Restart and update** starts
 
 ```
-Skryb-Setup-<version>.exe /SILENT /NORESTART /FORCECLOSEAPPLICATIONS /WAITPID=<skryb pid> /LOG=<updates>\install-<version>.log
+Skryb-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS /KEEPSRUNNING /WAITPID=<skryb pid> /LOG=<updates>\install-<version>.log /PROGRESSFILE=<updates>\install-progress.json
 ```
 
-and quits. Setup waits up to a minute for that process to exit, force-closes
-anything still holding its files after that (a stuck copy), installs over it
-with the same runtime, and its `[Run]` entry starts Skryb again. If
-the new copy doesn't start, the next launch of the old one says the update
-didn't finish and names the log. A copy running from a git checkout keeps
-updating through git instead.
+and Skryb goes on working while setup unpacks. Once setup writes that the new
+version is ready, Skryb waits for a dictation or a meeting to end and quits.
+Setup then has the new version take over and starts it, which takes about half a
+second. If setup has to stop, it starts the old version again, which says that
+the update didn't finish.
 
-The first release with the updater has to be installed by hand once.
+Up to 0.35 Skryb quits first and doesn't send `/KEEPSRUNNING`. Setup still does
+all of the above for it, but nobody can dictate until it has unpacked.
+
+A copy running from a git checkout keeps updating through git instead.
 
 ## Licensing
 
@@ -146,12 +168,14 @@ copyright statement in `NOTICE`). Python packages and downloaded model weights
 have separate licenses. The application's license does not grant rights to
 use a model or its outputs.
 
-Because PyTorch and the other Python packages are downloaded from their
-official indices at install time, the installer does not redistribute them,
-and model weights are downloaded separately. The installer ships:
+The installer redistributes CPython and the packages in
+`installer/packages.txt`, all under licences that allow it. PyTorch, OpenVINO,
+AMD's runtime and the model weights come from their makers, at the moment a user
+needs them, and are not redistributed. The installer ships:
 
 - `LICENSE.txt` - the Apache License 2.0 covering Skryb itself.
 - `NOTICE.txt` - covers the bundled CPython runtime (PSF license) and
   states the app's own license and copyright.
-- `THIRD-PARTY-NOTICES.txt` - generated post-install from the actual
-  installed environment by `release/notices.py`.
+- `PYTHON-LICENSE.txt` - CPython's own license and those of what is inside it.
+- `THIRD-PARTY-NOTICES.txt` - the licenses of all bundled packages, generated
+  at the build by `release/notices.py`.
