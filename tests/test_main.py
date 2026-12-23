@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.fakes.config import FakeConfig
+from tests.fakes.installs import without_openvino
 from skryb.core.paths import AppPaths
 from skryb.transcription import load_mark
 from skryb.transcription.engine_factory import build_engine_registry
@@ -225,6 +226,7 @@ class TestReadingTheSettingsAtTheStart:
         assert startup.config.get("transcription.engine") == "auto"
 
     def test_the_model_somebody_picked_is_the_one_that_starts(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
         startup = self._started_with(tmp_path, monkeypatch, {"model_size": "jais-asr", "engine": "native_jais_asr"})
 
         assert startup.model_was_configured is True
@@ -608,6 +610,21 @@ def test_the_first_start_on_a_pc_without_a_graphics_card_doesnt_wait_for_pytorch
 
     assert not startup.model_was_configured
     assert _hardware_without_pytorch(startup.config).kind == "cpu"
+
+
+@pytest.mark.parametrize(("picked", "after"), [("openvino_parakeet", "auto"), ("nemotron_streaming", "nemotron_streaming"), ("auto", "auto")])
+def test_a_way_to_run_that_a_new_install_no_longer_has_goes_back_to_automatic_for_good(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, picked: str, after: str,
+) -> None:
+    monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: None)
+    paths = SimpleNamespace(config_path=tmp_path / "config.json", models_dir=tmp_path / "models")
+    paths.config_path.write_text(json.dumps({"transcription": {"engine": picked, "model_size": DEFAULT_MODEL}}), encoding="utf-8")
+
+    with without_openvino(), patch("skryb.core.torch_prewarm.start_torch_prewarm", return_value=_resolved_prewarm()):
+        startup = _prepare_startup(paths)
+
+    assert startup.config.get("transcription.engine") == after
+    assert json.loads(paths.config_path.read_text(encoding="utf-8"))["transcription"]["engine"] == after
 
 
 @windows_startup_only

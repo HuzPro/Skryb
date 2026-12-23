@@ -8,6 +8,7 @@ import pytest
 
 from tests.fakes.dispatcher import DeferredActionDispatcher, InlineActionDispatcher
 from tests.fakes.hardware import FakeHardwareDetector
+from tests.fakes.installs import gpu_install_registry
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.locked_files import lock
 from tests.settings.fakes import FakeConfig, FakeModelManager
@@ -560,6 +561,17 @@ class TestSettingsTransfer:
         saved = JsonConfigAdapter(tmp_path / "config.json")
         saved.load()
         assert saved.get_all() == config.get_all()
+
+    def test_a_way_to_run_from_another_pc_that_this_one_doesnt_have_becomes_automatic(self, tmp_path: Path) -> None:
+        config = JsonConfigAdapter(tmp_path / "config.json")
+        config.load()
+        service, *_ = _build_service(config_store=config, registry=gpu_install_registry())
+        file = tmp_path / "laptop.json"
+        file.write_text(json.dumps({"transcription": {"model_size": _PARAKEET, "engine": "openvino_parakeet"}}), encoding="utf-8")
+
+        service.import_settings(file)
+
+        assert (service.current_draft().model_size, service.current_draft().engine) == (_PARAKEET, "auto")
 
     def test_names_and_words_move_to_another_pc_and_the_ones_already_there_stay(self, tmp_path: Path) -> None:
         old_pc, new_pc, file = tmp_path / "old", tmp_path / "new", tmp_path / "Einstellungen für Zuhause.json"

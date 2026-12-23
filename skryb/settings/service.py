@@ -60,6 +60,7 @@ from skryb.settings.settings_draft import UI_THEMES, ChangeSet, SettingsDraft
 from skryb.settings.transcription_mode import TranscriptionMode
 from skryb.transcription.engine_factory import (
     engine_candidates_ignoring_hardware,
+    forget_missing_engine,
 )
 from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_selector import (
@@ -469,6 +470,8 @@ class SettingsService:
         colourway, in_use = active_colourway(self._config), self.selected_model()
         self._config.replace_all(deep_merge_config(DEFAULT_CONFIG, imported))
         bring_up_to_date(self._config, lambda: in_use)
+        if self._registry is not None:
+            forget_missing_engine(self._config, self._registry)
         self._config.save()
         self._repaint_app_icon_if_changed(colourway)
 

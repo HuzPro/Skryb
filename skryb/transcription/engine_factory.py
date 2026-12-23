@@ -229,6 +229,14 @@ def build_engine_registry() -> EngineRegistry:
     )
 
 
+def forget_missing_engine(config: ConfigurationStore, registry: EngineRegistry) -> None:
+    """Go back to automatic when the engine picked under "Runs on" isn't installed any more."""
+    picked = config.get("transcription.engine")
+    if any(d.engine_id == picked and not d.available for d in registry.all_descriptors()):
+        config.set("transcription.engine", "auto")
+        config.save()
+
+
 def _either_build(find: Callable[..., Path | None]) -> bool:
     """Whether the AMD or the NVIDIA build of a native engine is installed."""
     return find() is not None or find(cuda=True) is not None

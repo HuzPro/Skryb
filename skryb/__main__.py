@@ -354,7 +354,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     """
     from skryb.core.json_config_adapter import JsonConfigAdapter
     from skryb.core.startup_log import milestone
-    from skryb.transcription.engine_factory import build_engine_registry
+    from skryb.transcription.engine_factory import build_engine_registry, forget_missing_engine
     from skryb.transcription.model_info import (
         migrate_engine_field,
         migrate_removed_models,
@@ -367,6 +367,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     migrate_removed_models(config, lambda: _best_model_left(config, paths.models_dir))
     migrate_engine_field(config)
     registry = build_engine_registry()
+    forget_missing_engine(config, registry)
     return _Startup(
         config=config,
         model_was_configured=model_was_configured,
