@@ -148,6 +148,20 @@ def test_meeting_summary_cache_persists_and_invalidates_when_files_change(tmp_pa
     assert second == list_meetings(meetings_root)
 
 
+def test_a_meeting_cut_short_by_a_crash_is_listed_with_every_line_after_a_restart(tmp_path: Path) -> None:
+    folder = tmp_path / "2026-12-01 10-00"
+    folder.mkdir()
+    running = Transcript(folder, datetime(2026, 12, 1, 10, 0), running=True)
+    cache = MeetingSummaryCache()
+
+    for said in range(1, 5):
+        running.add("them", Segment(said * 5.0, said * 5.0 + 1, said % 2), "Same words every time.")
+        assert [meeting.lines for meeting in cache.list_meetings(tmp_path)] == [said]
+
+    assert cache.list_meetings(tmp_path) == list_meetings(tmp_path) == MeetingSummaryCache().list_meetings(tmp_path)
+    assert (list_meetings(tmp_path)[0].speakers, list_meetings(tmp_path)[0].seconds) == (2, 21.0)
+
+
 @pytest.mark.parametrize("meeting_id", ["", ".", "..", "../Windows", "a/b", "a\\b", "C:", "vocabulary.txt", "missing"])
 def test_only_a_meeting_folder_directly_inside_the_meetings_folder_can_be_opened(tmp_path: Path, meeting_id: str) -> None:
     (tmp_path / "vocabulary.txt").write_text("Northwind\n", encoding="utf-8")

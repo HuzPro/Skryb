@@ -332,7 +332,9 @@ class MeetingApi:
             kept.reload_if_changed()
             return kept
         meeting_id = folder.name
-        return Transcript.load(folder, lambda event: self.publish({**event, "id": meeting_id}))
+        transcript = Transcript.load(folder, lambda event: self.publish({**event, "id": meeting_id}))
+        transcript.finish()
+        return transcript
 
     def _rename_meeting(self, request: ApiRequest) -> ApiResponse:
         name = _name_request(request.body)

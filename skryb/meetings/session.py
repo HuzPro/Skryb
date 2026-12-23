@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from skryb.core.exceptions import ModelReloadError
+from skryb.meetings import journal
 from skryb.meetings.capture import RATE
 from skryb.meetings.models import Labeller
 from skryb.meetings.segmenter import Segment, Segmenter
@@ -128,7 +129,7 @@ class Session:
     ) -> None:
         self.folder = folder
         self._publish: Publish = lambda event: publish({**event, "id": folder.name})
-        self.transcript = Transcript(folder, started, self._publish)
+        self.transcript = Transcript(folder, started, self._publish, running=True)
         self.status = "Starting"
         self.device: str | None = None
         self.warning: str | None = None
@@ -169,6 +170,7 @@ class Session:
         self._stopping.set()
         for thread in self._threads:
             thread.join()
+        self.transcript.finish()
         self._set_status("Saved")
 
     def close_quickly(self) -> None:
@@ -176,6 +178,7 @@ class Session:
         self._stopping.set()
         if self._threads:
             self._threads[0].join(_QUIT_WAIT_SECONDS)
+        self.transcript.finish()
 
     def state(self) -> dict[str, object]:
         return {
@@ -288,6 +291,7 @@ class Session:
                     jobs += self._jobs("them", theirs.flush(), theirs)
             if jobs:
                 self._lines.write(*jobs.pop(0))
+                journal.flush(self.folder)
         self._lines.finish()
 
     def _drain(self, block: bool) -> list[tuple[str, object]]:

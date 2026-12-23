@@ -1,8 +1,10 @@
 """The growing transcript of one meeting: its lines, speaker names and saved files.
 
-``transcript.json`` and ``transcript.md`` are rewritten whole on every line,
+``transcript.json`` and ``transcript.md`` are written whole on every change,
 in the layout the standalone meeting transcriber wrote, so meetings it saved
-open here unchanged. With Show English on, an Arabic line gets its English
+open here unchanged. While a meeting runs, each line goes into its journal
+instead (see ``journal.py``), and the two files follow every few minutes and
+when it ends. With Show English on, an Arabic line gets its English
 and a gloss under each word a moment later, and is published again under the
 same id. A saved meeting's lines can be corrected by hand: each corrected line
 keeps the words first heard, and the last changes can be undone.
@@ -16,6 +18,7 @@ import logging
 import os
 import re
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,6 +27,9 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from skryb.core.text_file import put_on_disk, replace_patiently
+from skryb.meetings import journal
+from skryb.meetings.journal import TRANSCRIPT_JSON, read_transcript
 from skryb.meetings.segmenter import Segment
 from skryb.people.hints import hint_text
 from skryb.people.terms import load_terms
@@ -34,8 +40,9 @@ Publish = Callable[[Event], None]
 # Hands an Arabic line to the translation thread, which calls back with its English.
 English = Callable[[str, Callable[[Translation], None]], None]
 
-TRANSCRIPT_JSON = "transcript.json"
 TRANSCRIPT_MD = "transcript.md"
+# While a meeting runs, programs other than Skryb that read its two files are at most this far behind.
+_FILES_EVERY_SECONDS = 300.0
 _ECHO_SHARE = 0.6
 _MERGE_GAP_SECONDS = 2.0
 _MERGE_MAX_SECONDS = 30.0
@@ -116,7 +123,7 @@ def _ignore(_event: Event) -> None:
 class Transcript:
     """One meeting's lines, names and files; every change is saved before it is published."""
 
-    def __init__(self, folder: Path, started: datetime, publish: Publish = _ignore) -> None:
+    def __init__(self, folder: Path, started: datetime, publish: Publish = _ignore, *, running: bool = False) -> None:
         self.folder = folder
         self.started = started
         self.entries: list[Entry] = []
@@ -131,6 +138,9 @@ class Transcript:
         self._undo: deque[tuple[list[Entry], dict[str, str]]] = deque(maxlen=_UNDO_STEPS)
         # transcript.json as this last read or wrote it, to notice another writer.
         self._written: tuple[int, int] | None = None
+        # Until ``finish``, lines go into the journal once there is a transcript.json for it to belong to.
+        self._running = running
+        self._files_written_at: float | None = None
 
     @classmethod
     def load(cls, folder: Path, publish: Publish = _ignore) -> "Transcript":
@@ -174,7 +184,7 @@ class Transcript:
             # A step to undo holds every line, so one taken before this line would take it away again.
             self._undo.clear()
             published = self._insert_or_merge(entry)
-            self._save()
+            self._save(*({"id": echo.id} for echo in echoes), asdict(published))
             published_view = self.entry_view(published)
             english = self.english
             arabic_job = (
@@ -231,7 +241,7 @@ class Transcript:
             if entry is None or entry.text != source:
                 return
             entry.english, entry.words = translation.english, list(translation.words)
-            self._save()
+            self._save(asdict(entry))
         self._publish({"type": "entry", "entry": self.entry_view(entry)})
 
     def rename(self, key: str, name: str) -> None:
@@ -389,15 +399,47 @@ class Transcript:
         with self._lock:
             self._save()
 
-    def _save(self) -> None:
-        data = {
+    def finish(self) -> None:
+        """The meeting is over, or was cut short earlier: what only its journal holds goes into both files."""
+        with self._lock:
+            self._running = False
+            if journal.exists(self.folder):
+                self._bring_files_up_to_date()
+
+    def _save(self, *changes: Event) -> None:
+        """Both files whole; but *changes*, made while the meeting runs, go into its journal and the files follow
+        later. A change is a line as it now stands, or only the id of one taken out."""
+        if not self._running or not changes or self._files_written_at is None:
+            self._write_files()
+            return
+        journal.add(self.folder, changes)
+        if time.monotonic() - self._files_written_at >= _FILES_EVERY_SECONDS:
+            self._bring_files_up_to_date()
+
+    def _bring_files_up_to_date(self) -> None:
+        """Every line is in the journal already, so a file that can't be written now is written another time."""
+        try:
+            self._write_files()
+        except OSError:
+            _logger.exception("Could not bring a meeting's files up to date; its journal keeps the lines")
+
+    def _write_files(self) -> None:
+        data: Event = {
             "started": self.started.isoformat(timespec="seconds"),
             "names": self.name_view(),
             "entries": [asdict(e) for e in self.entries],
         }
-        write_atomic(self.folder / TRANSCRIPT_JSON, json.dumps(data, indent=1, ensure_ascii=False))
-        self._written = _stamp(self.folder)
-        write_atomic(self.folder / TRANSCRIPT_MD, self.markdown())
+        # A journal is read only as this transcript.json says, so a power cut must not take that.
+        journaled = self._running or journal.exists(self.folder)
+        if self._running:
+            data["journal"] = journal.length(self.folder)
+        # A file in use holds up no line, as the next one tries again. There is no next one at the end.
+        swap = os.replace if self._running else replace_patiently
+        write_atomic(self.folder / TRANSCRIPT_JSON, json.dumps(data, indent=1, ensure_ascii=False), swap, on_disk=journaled)
+        self._written, self._files_written_at = _stamp(self.folder), time.monotonic()
+        write_atomic(self.folder / TRANSCRIPT_MD, self.markdown(), swap, on_disk=journaled)
+        if journaled and not self._running:
+            journal.remove(self.folder)
 
 
 def _retext(entry: Entry, text: str) -> None:
@@ -436,10 +478,14 @@ def _clock(seconds: float) -> str:
     return f"{s // 3600:02}:{s // 60 % 60:02}:{s % 60:02}"
 
 
-def write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str, swap: Callable[[Path, Path], None], *, on_disk: bool) -> None:
+    """*path* holds *text* in full or keeps what it had; with *on_disk* that is so even after a power cut."""
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    with tmp.open("w", encoding="utf-8", errors="replace") as file:
+        file.write(text)
+        if on_disk:
+            put_on_disk(file)
+    swap(tmp, path)
 
 
 def _stamp(folder: Path) -> tuple[int, int]:
@@ -449,7 +495,7 @@ def _stamp(folder: Path) -> tuple[int, int]:
 
 
 def _read(folder: Path) -> tuple[datetime, list[Entry], dict[str, str]]:
-    data = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
+    data = read_transcript(folder)
     if not isinstance(data, dict):
         raise ValueError("The file is damaged.")
     entries = sorted(

@@ -1,8 +1,8 @@
 """Where meetings are kept: one folder per meeting under the meetings folder.
 
 Each meeting folder holds ``them.flac`` (what the PC played), ``me.flac``
-(the microphone), ``transcript.json`` and ``transcript.md``; a meeting made
-from a video also keeps the video's ``thumbnail.jpg``.
+(the microphone), ``transcript.json`` and ``transcript.md``, and while it runs
+its journal; a meeting made from a video also keeps the video's ``thumbnail.jpg``.
 """
 
 import json
@@ -15,7 +15,8 @@ from datetime import datetime
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
-from skryb.meetings.transcript import TRANSCRIPT_JSON, Transcript
+from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON
+from skryb.meetings.transcript import Transcript
 
 THUMBNAIL_JPG = "thumbnail.jpg"
 
@@ -166,26 +167,26 @@ _MEETINGS_CACHE_VERSION = 1
 
 
 def _probe_meeting_folder(folder: Path) -> tuple[int, int, bool, bool] | None:
-    """One scandir per meeting folder: transcript stat + audio/thumbnail flags."""
+    """One scandir per meeting folder: transcript stat (with its journal's) + audio/thumbnail flags."""
     try:
         with os.scandir(folder) as scan:
-            transcript_stat: tuple[int, int] | None = None
+            written: dict[str, os.stat_result] = {}
             has_audio = False
             has_thumbnail = False
             for child in scan:
                 name = child.name.lower()
-                if name == TRANSCRIPT_JSON and child.is_file():
-                    st = child.stat()
-                    transcript_stat = (st.st_mtime_ns, st.st_size)
+                if name in (TRANSCRIPT_JSON, JOURNAL) and child.is_file():
+                    written[name] = child.stat()
                 elif name in ("them.flac", "me.flac") and child.is_file():
                     has_audio = True
                 elif name == THUMBNAIL_JPG and child.is_file():
                     has_thumbnail = True
     except OSError:
         return None
-    if transcript_stat is None:
+    if TRANSCRIPT_JSON not in written:
         return None
-    return transcript_stat[0], transcript_stat[1], has_audio, has_thumbnail
+    stats = written.values()
+    return max(st.st_mtime_ns for st in stats), sum(st.st_size for st in stats), has_audio, has_thumbnail
 
 
 def _encode_meeting_summary(summary: MeetingSummary) -> list[object]:

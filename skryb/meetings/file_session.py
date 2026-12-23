@@ -50,7 +50,7 @@ class FileSession:
         self.folder = folder
         self.source = source
         self._publish: Publish = lambda event: publish({**event, "id": folder.name})
-        self.transcript = Transcript(folder, started, self._publish)
+        self.transcript = Transcript(folder, started, self._publish, running=True)
         self.status = "Starting"
         self.device: str | None = None
         self.warning: str | None = None
@@ -90,6 +90,7 @@ class FileSession:
     def close_quickly(self) -> None:
         self._cancel.set()
         self._thread.join(_QUIT_WAIT_SECONDS)
+        self.transcript.finish()
 
     def state(self) -> dict[str, object]:
         return {
@@ -121,6 +122,7 @@ class FileSession:
             _log.exception("Transcribing %s failed", self.source)
             self.warning = f"Skryb stopped partway through the file. {exc}"
         finally:
+            self.transcript.finish()
             self._models.release()
             self._thumbnail.join(_THUMBNAIL_WAIT_SECONDS)
             if self._cancel.is_set() and not self.warning:
