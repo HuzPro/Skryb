@@ -596,7 +596,7 @@ class TestTheProcessorEngine:
         )
 
     @staticmethod
-    def _picked(model: str, hardware: HardwareProfile, override: str | None = None) -> str:
+    def _picked(model: str, hardware: HardwareProfile, override: str | None = None, engine: str = "auto") -> str:
         built: list[str] = []
         registry = build_engine_registry()
         recording = EngineRegistry(
@@ -606,7 +606,7 @@ class TestTheProcessorEngine:
             builders={d.engine_id: lambda spec, name=d.engine_id: built.append(name) for d in registry.all_descriptors()},
         )
         create_engine_for_active_model(
-            _config(model_size=model), _paths(Path("no models")), recording, FakeHardwareDetector(hardware),
+            _config(model_size=model, engine=engine), _paths(Path("no models")), recording, FakeHardwareDetector(hardware),
             license_policy=AllowAllLicensePolicy(), device_override=override,
         )
         return built[0]
@@ -660,6 +660,19 @@ class TestTheProcessorEngine:
         self, model: str, next_best: str,
     ) -> None:
         assert self._picked(model, self._CPU_ONLY, override="cpu") == next_best
+
+    @pytest.mark.parametrize(("model", "chosen", "next_best"), [
+        ("phonon-2.5-english", "cpu_parakeet", "phonon2_cpu"), ("parakeet-ultra", "cpu_parakeet", "openvino_parakeet"),
+        ("qwen3-asr-1.7b", "cpu_qwen3_asr", "openvino_qwen3_asr"),
+    ])
+    def test_so_it_is_when_it_was_chosen_on_a_computer_with_a_gpu(
+        self, monkeypatch: pytest.MonkeyPatch, model: str, chosen: str, next_best: str,
+    ) -> None:
+        for dll in ("native_parakeet_dll", "native_engine_dll"):
+            monkeypatch.setattr(f"skryb.transcription.engine_factory.{dll}", lambda cuda=False: Path("there.dll"))
+        rx_9060_xt = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 9060 XT", gfx_arch="gfx1200")
+
+        assert self._picked(model, rx_9060_xt, override="cpu", engine=chosen) == next_best
 
     def test_a_gpu_only_engine_that_does_not_load_hands_over_to_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("skryb.transcription.engine_factory.native_parakeet_dll", lambda cuda=False: Path("npk.dll"))

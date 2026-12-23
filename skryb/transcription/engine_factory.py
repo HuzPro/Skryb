@@ -644,8 +644,9 @@ def create_engine_for_active_model(
         installed_engines=installed,
     )
     if device_override == "cpu" and registry.descriptor(engine_id).supported_hardware == ("cpu",):
-        # It has just failed there, so the retry gets the next one.
-        engine_id = _cpu_engine_for(model_info, registry, installed, hardware_detector.detect(), engine_id) or engine_id
+        # It has just failed there, so the retry gets the next one that runs there.
+        processor = replace(hardware_detector.detect(), kind="cpu", gfx_arch=None)
+        engine_id = _cpu_engine_for(model_info, registry, installed, processor, engine_id) or engine_id
     if device_override == "cpu" and "cpu" not in registry.descriptor(engine_id).supported_hardware:
         engine_id = _cpu_engine_for(model_info, registry, installed) or engine_id
     elif device_override == "cuda" and registry.descriptor(engine_id).supported_gfx:
