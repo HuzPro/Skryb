@@ -186,6 +186,24 @@ class TestErrors:
         assert controller.is_active() is False
 
 
+    def test_a_microphone_that_would_not_open_once_does_not_block_the_next_start(self):
+        controller, recorder, out = _controller(_FakeSession(["hello"], "hello Zoë"))
+        recorder.will_fail_start(OSError("Device unavailable"))
+        completions: list = []
+
+        with pytest.raises(OSError):
+            controller.start(lambda *finished: completions.append(finished))
+        assert controller.is_active() is False
+
+        recorder.will_fail_start(None)
+        controller.start(lambda *finished: completions.append(finished))
+        recorder.captured_on_frame(_frame())
+        controller.stop()
+
+        assert "".join(out.outputs) == "hello Zoë"
+        assert len(completions) == 1
+
+
 class TestEngineSlot:
     def test_set_engine_disposes_the_previous_engine(self):
         controller, recorder, out = _controller()

@@ -76,12 +76,13 @@ class LiveStreamingController:
             self._writer.reset()
             self._queue = queue.Queue()
             self._audio = None
+            # First, so a microphone that won't open leaves nothing running.
+            self._recorder.start_recording(on_frame=self._queue.put)
             self._worker = threading.Thread(
                 target=self._run, name="stream-worker", daemon=True,
             )
             self._active = True
             self._worker.start()
-        self._recorder.start_recording(on_frame=self._queue.put)
 
     def stop(self) -> None:
         """Stop capture and finalize. Blocks until the worker is done."""
