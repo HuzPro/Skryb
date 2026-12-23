@@ -108,8 +108,8 @@ def test_a_pc_that_sleeps_before_the_first_read_loses_nothing_said_before() -> N
     assert np.abs(audio[:RATE]).max() > 0.4
 
 
-@pytest.mark.parametrize("broken", [np.nan, np.inf, -np.inf])
-def test_a_sample_from_the_driver_that_is_not_a_number_leaves_the_rest_of_the_meeting_as_it_was(broken: float) -> None:
+@pytest.mark.parametrize("broken", [np.nan, np.inf, -np.inf, 1e20, -3e38, 5e4])
+def test_a_sample_from_the_driver_that_is_no_sound_leaves_the_rest_of_the_meeting_as_it_was(broken: float) -> None:
     recorded = []
     for sample in (0.0, broken):
         clock = FakeClock()

@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import AudioRecorderError
-from skryb.recording.audio_segment import AudioSegment
+from skryb.recording.audio_segment import AudioSegment, without_broken_samples
 from skryb.recording.input_devices import (
     SYSTEM_DEFAULT,
     close_stream,
@@ -243,14 +243,12 @@ class SoundDeviceAdapter(AudioRecorder):
         # ``torch.stft`` reflect-padded the size-1 trailing axis and crashed.
         if self._paused:
             return
-        chunk = indata.reshape(-1).copy()
+        chunk = without_broken_samples(indata.reshape(-1))
         np_mod = self._np
         if np_mod is None:
             import numpy as np_mod
 
             self._np = np_mod
-        # One sample like that from a driver would leave the whole dictation without words.
-        np_mod.nan_to_num(chunk, copy=False, posinf=0.0, neginf=0.0)
         self.current_rms = float(np_mod.sqrt(np_mod.mean(np_mod.square(chunk))))
         self._chunks.append(chunk)
         on_frame = self._on_frame

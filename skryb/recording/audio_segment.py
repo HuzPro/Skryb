@@ -31,6 +31,18 @@ class AudioSegment:
         return self.data.shape[0]
 
 
+# Full volume is 1, and a sound can go a little past it.
+_NO_SOUND_IS_LOUDER = 10
+
+
+def without_broken_samples(samples: np.ndarray) -> np.ndarray:
+    """Silence for each sample that is no sound: not a number, infinite or absurdly large. One of them from a driver
+    would leave the whole dictation without words."""
+    import numpy as np
+
+    return np.where(np.abs(samples) <= _NO_SOUND_IS_LOUDER, samples, np.float32(0))
+
+
 def load_wav(path: Path) -> AudioSegment:
     """Read a 16-bit PCM recording, as the diagnostics logs save them, as mono."""
     import numpy as np
