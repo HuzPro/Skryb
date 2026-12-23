@@ -35,6 +35,8 @@ _DEFAULT_ALIASES = frozenset({
     "Microsoft Sound Mapper - Input",
     "Primary Sound Capture Driver",
 })
+# Windows translates that name ("Mappeur de sons Microsoft"); PortAudio lists it first and adds this.
+_MAPPER_SUFFIX = " - Input"
 
 _WAVE_MAPPER = ctypes.c_void_p(0xFFFFFFFF)
 _DRVM_MAPPER_PREFERRED_GET = 0x2015
@@ -191,18 +193,14 @@ def microphones_changed() -> bool:
 
 
 def _input_names_from(devices: Sequence[dict[str, Any]], host_api: int) -> list[str]:
-    names: list[str] = []
-    for device in devices:
-        name = str(device.get("name", "")).strip()
-        if (
-            name
-            and name not in _DEFAULT_ALIASES
-            and device.get("hostapi") == host_api
-            and device.get("max_input_channels", 0) > 0
-            and name not in names
-        ):
-            names.append(name)
-    return names
+    names = [
+        str(device.get("name", "")).strip()
+        for device in devices
+        if device.get("hostapi") == host_api and device.get("max_input_channels", 0) > 0
+    ]
+    if names and names[0].endswith(_MAPPER_SUFFIX):
+        del names[0]
+    return [name for name in dict.fromkeys(names) if name and name not in _DEFAULT_ALIASES]
 
 
 def _full_names_from(names: Sequence[str], devices: Sequence[dict[str, Any]]) -> dict[str, str]:

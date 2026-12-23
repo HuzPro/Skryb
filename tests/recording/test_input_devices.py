@@ -72,6 +72,16 @@ class TestListing:
         assert "Microsoft Sound Mapper - Input" not in names
         assert all(name.strip() for name in names)
 
+    @pytest.mark.parametrize("mapper", [
+        "Microsoft Soundmapper - Input", "Mappeur de sons Microsoft - Input", "Microsoft サウンド マッパー - Input",
+    ])
+    def test_leaves_out_the_default_alias_in_every_language_of_windows(self, mapper):
+        devices = [_device(mapper), *_DEVICES[1:], _device("Studio desk - Input")]
+
+        names = input_device_names(lambda: (devices, _MME))
+
+        assert names == [*input_device_names(_query), "Studio desk - Input"]
+
     def test_lists_only_the_default_host_api(self):
         assert "Microphone (Maono PD300X Microphone)" not in input_device_names(_query)
 
