@@ -41,7 +41,7 @@ from tests.fakes import (
 )
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.state_machine import AppStateMachine
-from skryb.transcription import driver_hardware_detector, load_mark
+from skryb.transcription import cached_hardware_detector, driver_hardware_detector, load_mark
 
 
 # Test modules dropped from collection off-Windows because they fail to
@@ -90,6 +90,8 @@ def _no_native_engines(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest
     its graphics card, which no test may run anything on; a test that wants one says so."""
     monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command, _environment: (["started", "passed"], 0))
     monkeypatch.setattr(driver_hardware_detector, "gpu_pytorch_installed", lambda: True)
+    monkeypatch.setattr(driver_hardware_detector, "radeon_here", lambda: None)
+    monkeypatch.setattr(cached_hardware_detector, "hip_runtimes", dict)
     driver_hardware_detector.checked_card.cache_clear()
     monkeypatch.setattr(load_mark, "_file", lambda: tmp_path_factory.getbasetemp() / "model-loading")
     for variable in (

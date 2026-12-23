@@ -29,7 +29,7 @@
 #define QASR_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr.dll"
 #define QASR_CUDA_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr_cuda.dll"
 #define ROCM_CORE_BIN L"Lib\\site-packages\\_rocm_sdk_core\\bin" /* in the folder of Skryb.exe, from an install before 0.36 */
-#define AMD_RUNTIME L"amd-runtime" /* among the models: skryb/transcription/amd_runtime.py */
+#define AMD_RUNTIME L"amd-runtime\\bin" /* among the models: skryb/transcription/amd_runtime.py */
 #define QWEN3_PACKED_REL L"models--Qwen--Qwen3-ASR-1.7B-hf\\snapshots\\bcd2b5b7f32b480ab5790554cfa8347f246a14f3\\.qasr\\qwen3-asr.bin"
 #define QASR_PACK_MAGIC "QASR0002"
 #ifndef SKRYB_VERSION

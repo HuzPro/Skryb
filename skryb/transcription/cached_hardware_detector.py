@@ -13,6 +13,7 @@ from skryb.transcription.engine_types import (
     HardwareProfile,
 )
 from skryb.transcription.hardware_detector import HardwareDetector
+from skryb.transcription.native_engine_dll import hip_runtimes
 
 _logger = logging.getLogger(__name__)
 
@@ -24,6 +25,7 @@ _PYTORCH_KEY = "hardware.probe.pytorch"
 _PROBLEM_KEY = "hardware.probe.problem"
 _HIP_RUNTIME_KEY = "hardware.probe.hip_runtime"
 _HIP_DEVICE_KEY = "hardware.probe.hip_device"
+_HIP_RUNTIMES_KEY = "hardware.probe.hip_runtimes"  # the copies there were to try the card with
 # The Skryb that last tried the card, None once an engine failed on it. Skryb.exe loads early only where this is its own version.
 _CHECKED_BY_KEY = "hardware.probe.checked_by"
 
@@ -74,6 +76,12 @@ class CachedHardwareDetector(HardwareDetector):
     def forget_trial(self) -> None:
         self._config.set(_CHECKED_BY_KEY, None)
         self._save()
+
+    def tried_amds_runtime(self) -> bool:
+        return "installed" in (self._config.get(_HIP_RUNTIMES_KEY) or ())
+
+    def remember(self, profile: HardwareProfile | None) -> None:
+        self._remember(profile, self._fingerprint())
 
     def leave_card(self) -> None:
         """A card that passed its trial keeps taking Skryb down once a model loads on it. It counts as failed, unless it
@@ -128,6 +136,7 @@ class CachedHardwareDetector(HardwareDetector):
         self._config.set(_PROBLEM_KEY, profile and profile.problem)
         self._config.set(_HIP_RUNTIME_KEY, profile and profile.hip_runtime)
         self._config.set(_HIP_DEVICE_KEY, profile and profile.hip_device)
+        self._config.set(_HIP_RUNTIMES_KEY, list(hip_runtimes()))
         self._config.set(_FINGERPRINT_KEY, fingerprint)
         self._config.set(_PYTORCH_KEY, _pytorch_version())
         self._config.set(_CHECKED_BY_KEY, app_version())

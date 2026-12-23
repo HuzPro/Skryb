@@ -1,4 +1,5 @@
 import errno
+import functools
 import hashlib
 import io
 import math
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from skryb.downloads import archives, chunked_file_downloader
-from skryb.downloads.archives import Archive, ArchivesJob, InstallError, JobsInOrder
+from skryb.downloads.archives import Archive, ArchivesJob, InstallError, JobsInOrder, unpack
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 
 
@@ -253,7 +254,7 @@ def test_python_packages_land_beside_each_other_whether_built_or_as_source_and_w
         "rocm-7.2.1.tar.gz": source_archive({"rocm-7.2.1/PKG-INFO": b"", "rocm-7.2.1/src/rocm_sdk/__init__.py": b"x = 1"}),
     })
     archives_of_it = tuple(web.archive(name) for name in web.files)
-    run(ArchivesJob("live", archives_of_it, tmp_path / "amd", "torch/__init__.py", web, leave_out=("_rocm_sdk_core/lib/llvm/",)))
+    run(ArchivesJob("live", archives_of_it, tmp_path / "amd", "torch/__init__.py", web, functools.partial(unpack, leave_out=("_rocm_sdk_core/lib/llvm/",))))
 
     assert sorted(path.name for path in (tmp_path / "amd").iterdir()) == ["_rocm_sdk_core", "rocm_sdk", "torch"]
     assert (tmp_path / "amd" / "rocm_sdk" / "__init__.py").read_bytes() == b"x = 1"

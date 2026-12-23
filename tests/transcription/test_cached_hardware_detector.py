@@ -319,6 +319,27 @@ def test_a_card_that_takes_skryb_down_with_one_of_amds_runtimes_is_used_with_the
     assert held == [None, "driver", "installed"]
 
 
+def test_it_knows_whether_the_card_was_tried_with_amds_own_runtime_and_takes_what_that_showed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = HardwareProfile("cpu", "CPU", None, problem="Skryb needs another 44 MB to use your AMD Radeon RX 6600.")
+    config, trials, runtimes = JsonConfigAdapter(tmp_path / "config.json"), _Trials(waits), {}
+    monkeypatch.setattr(cached_hardware_detector, "hip_runtimes", lambda: runtimes)
+    before = _start(config, trials)
+    assert before.detect() == waits
+    assert not before.tried_amds_runtime()
+
+    runtimes["installed"] = Path("amdhip64_7.dll")
+    assert not before.tried_amds_runtime()  # it is here, and nothing has been tried with it yet
+    before.remember(_RX_9060)
+
+    after_a_restart = JsonConfigAdapter(tmp_path / "config.json")
+    after_a_restart.load()
+    assert _start(after_a_restart, trials).detect_without_pytorch() == _RX_9060
+    assert _start(after_a_restart, trials).tried_amds_runtime()
+    assert trials.count == 1
+
+
 def test_a_card_that_failed_stays_left_alone_with_its_reason_until_a_driver_update_fixes_it() -> None:
     failed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 9060 XT, because its driver crashed.")
     config, trials = FakeConfig(), _Trials(failed)

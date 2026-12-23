@@ -13,11 +13,12 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from skryb.transcription.amd_runtime import radeon_here, still_to_come
 from skryb.transcription.engine_types import HardwareProfile, HipRuntime
 from skryb.transcription.native_engine_dll import (
     NATIVE_GPU_ARCHS,
@@ -54,16 +55,35 @@ def checked_card(after: HipRuntime | None = None) -> HardwareProfile | None:
     if sys.platform != "win32":
         return None
     runtimes: list[HipRuntime | None] = [*hip_runtimes()]
-    left = runtimes[runtimes.index(after) + 1:] if after in runtimes else runtimes or [None]
+    return _first_that_passes(runtimes[runtimes.index(after) + 1:] if after in runtimes else runtimes or [None])
+
+
+def card_with_amds_runtime() -> HardwareProfile | None:
+    """The same with AMD's own copy only, once that has come. Whatever was here before it has failed or knows no card."""
+    checked_card.cache_clear()  # its answer is from before
+    return _first_that_passes(["installed"])
+
+
+def _first_that_passes(runtimes: Sequence[HipRuntime | None]) -> HardwareProfile | None:
     card, trouble = None, None
-    for runtime in left:
+    for runtime in runtimes:
         card, trouble = _trial(runtime)
         if card is not None and (trouble is None or card.kind == "nvidia_cuda"):
             break
-    if trouble not in (None, _WRONG):
+    another_copy_comes = "installed" not in hip_runtimes()  # hardware_files.py
+    if card is not None and (trouble is None or (trouble == _WRONG and (card.kind == "nvidia_cuda" or not another_copy_comes))):
+        return card
+    if trouble is not None:
         return failed_card(card.device_name if card else "graphics card", trouble)
+    if gpu_pytorch_installed():
+        return None
     # The PyTorch a PC without a card gets can only say that there is none, and takes up to 20 s for it.
-    return card or (None if gpu_pytorch_installed() else HardwareProfile("cpu", "CPU", None))
+    radeon = radeon_here()
+    if radeon is None:
+        return HardwareProfile("cpu", "CPU", None)
+    if another_copy_comes:
+        return HardwareProfile("cpu", "CPU", None, problem=still_to_come(radeon))
+    return failed_card(radeon, "was too old")
 
 
 def _trial(runtime: HipRuntime | None) -> tuple[HardwareProfile | None, str | None]:

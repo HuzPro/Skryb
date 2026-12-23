@@ -26,17 +26,32 @@ def display_adapter_fingerprint() -> str:
     return "|".join(sorted(set(names)))
 
 
+def display_adapters() -> list[tuple[str, str]]:
+    """Each display adapter's name and PCI IDs, such as ``PCI\\VEN_1002&DEV_73FF&SUBSYS_...``, once for every output it has.
+
+    Windows knows both without the driver. Empty when they cannot be read.
+    """
+    try:
+        return [(name, ids) for name, ids, _key in _adapters()]
+    except Exception:
+        return []
+
+
 def _display_adapter_names() -> list[str]:
+    return [f"{name} {_driver_version(key)}".strip() for name, _ids, key in _adapters()]
+
+
+def _adapters() -> list[tuple[str, str, str]]:
     enum_display_devices = ctypes.windll.user32.EnumDisplayDevicesW
     device = _DisplayDevice()
     device.cb = ctypes.sizeof(_DisplayDevice)
-    names: list[str] = []
+    found: list[tuple[str, str, str]] = []
     index = 0
     while enum_display_devices(None, index, ctypes.byref(device), 0):
         if device.DeviceString:
-            names.append(f"{device.DeviceString} {_driver_version(device.DeviceKey)}".strip())
+            found.append((device.DeviceString, device.DeviceID, device.DeviceKey))
         index += 1
-    return names
+    return found
 
 
 def _driver_version(device_key: str) -> str:

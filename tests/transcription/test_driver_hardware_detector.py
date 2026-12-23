@@ -14,6 +14,7 @@ from skryb.transcription import driver_hardware_detector
 from skryb.transcription.driver_hardware_detector import (
     _run,
     amd_card,
+    card_with_amds_runtime,
     checked_card,
     hide_cards,
     native_card,
@@ -285,6 +286,69 @@ def test_a_pc_with_no_card_for_the_native_engines_leaves_the_question_only_to_a_
     trial("started", "passed")
 
     assert checked_card() == found
+
+
+@pytest.fixture
+def an_rx_6600(monkeypatch, trial):
+    """A PC with that card and the runtimes a test gives it, none of which finds it. Windows itself knows its name."""
+    monkeypatch.setattr(driver_hardware_detector, "gpu_pytorch_installed", lambda: False)
+    monkeypatch.setattr(driver_hardware_detector, "radeon_here", lambda: "AMD Radeon RX 6600")
+
+    def has(*runtimes: str) -> None:
+        monkeypatch.setattr(driver_hardware_detector, "hip_runtimes", lambda: {runtime: Path("amdhip64_7.dll") for runtime in runtimes})
+        trial("started", "passed")
+
+    return has
+
+
+@pytest.mark.parametrize("runtimes", [(), ("driver",)])
+def test_a_radeon_that_only_amds_own_runtime_could_find_waits_for_that_and_says_so(an_rx_6600, runtimes):
+    an_rx_6600(*runtimes)
+
+    assert checked_card() == HardwareProfile(
+        "cpu", "CPU", None, problem="Skryb needs another 44 MB to use your AMD Radeon RX 6600, and gets them when you're online.",
+    )
+
+
+def test_a_radeon_that_not_even_amds_own_runtime_finds_needs_another_driver(an_rx_6600):
+    an_rx_6600("installed", "driver")
+
+    assert checked_card().problem == (
+        "Skryb isn't using your AMD Radeon RX 6600, because its driver was too old when Skryb tried it. "
+        "Update the driver, and Skryb will try again."
+    )
+
+
+def test_a_pytorch_for_cards_is_asked_before_a_radeon_is_given_up(an_rx_6600, monkeypatch):
+    monkeypatch.setattr(driver_hardware_detector, "gpu_pytorch_installed", lambda: True)
+    an_rx_6600("installed")
+
+    assert checked_card() is None
+
+
+def test_wrong_answers_with_the_drivers_runtime_leave_the_card_alone_until_amds_own_has_come(trials, monkeypatch):
+    monkeypatch.setattr(driver_hardware_detector, "hip_runtimes", lambda: {"driver": Path("new.dll")})
+    card = replace(_RX_7600, hip_runtime="installed")
+    held = trials(
+        driver=(["started", _named(_RX_7600), "'gpu self-check failed: attention'", "gave wrong answers"], 0),
+        installed=(["started", _named(card), "passed"], 0),
+    )
+    assert checked_card().problem.startswith("Skryb isn't using your AMD Radeon RX 7600, because its driver gave wrong answers")
+
+    assert card_with_amds_runtime() == card
+    assert held == [("driver", None), ("installed", None)]
+
+
+def test_a_card_that_waited_for_amds_runtime_is_known_from_then_on_though_a_model_fails_on_it_later(an_rx_6600, monkeypatch):
+    an_rx_6600()
+    assert "another 44 MB" in checked_card().problem
+
+    card = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032", hip_runtime="installed", hip_device="0")
+    monkeypatch.setattr(driver_hardware_detector, "hip_runtimes", lambda: {"installed": Path("amdhip64_7.dll")})
+    monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command, _environment: (["started", _named(card), "passed"], 0))
+
+    assert card_with_amds_runtime() == card
+    assert checked_card() == card  # what Skryb asks again after such a failure
 
 
 @pytest.mark.parametrize(("code", "what"), [

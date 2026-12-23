@@ -789,6 +789,21 @@ def test_an_engine_whose_libraries_a_download_has_just_brought_can_be_picked_wit
     assert on_the_page == [True]
 
 
+@windows_startup_only
+def test_what_the_card_needs_comes_while_setup_is_open_and_setup_hears_of_it(tmp_path: Path) -> None:
+    paths = SimpleNamespace(
+        config_path=tmp_path / "config.json", models_dir=tmp_path, dictionary_path=tmp_path / "dictionary.json",
+        diagnostics_dir=tmp_path / "diagnostics", is_first_run=lambda: True,
+    )
+    with patch("skryb.transcription.hardware_files.bring_what_the_hardware_needs") as bring:
+        _, setup, _ = _run_on_stand_ins(paths, _startup(build_engine_registry()))
+
+    models_dir, _detector, _registry, then = bring.call_args.args
+    assert models_dir == tmp_path
+    then()
+    setup.call_args.kwargs["api_server"].hub.publish.assert_called_once_with("hardware", {})
+
+
 def _run_on_stand_ins(paths: AppPaths | SimpleNamespace, startup: _Startup) -> tuple[MagicMock, MagicMock, MagicMock]:
     """``_run`` with every model installed: how it built the model manager, setup and the app."""
     manager = MagicMock()

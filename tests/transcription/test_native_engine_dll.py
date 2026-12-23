@@ -155,6 +155,19 @@ def test_the_runtime_an_older_skryb_was_installed_with_is_found_by_a_python_that
     assert finder._installed_hip_folder() == runtime.parent
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="AMD's runtime for Windows")
+def test_the_runtime_skryb_has_downloaded_is_used_where_no_older_skryb_has_left_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Zoë"))
+    monkeypatch.setattr(finder, "packages_of_035", lambda: tmp_path / "python" / "Lib" / "site-packages")
+    monkeypatch.setattr(finder.importlib.util, "find_spec", lambda _name: None)
+    downloaded = _make(finder.downloaded_hip_folder() / "amdhip64_7.dll")
+
+    assert finder._installed_hip_folder() == downloaded.parent == tmp_path / "Zoë" / "Skryb" / "models" / "amd-runtime" / "bin"
+
+    left = _make(tmp_path / "python" / "Lib" / "site-packages" / "_rocm_sdk_core" / "bin" / "amdhip64_7.dll")
+    assert finder._installed_hip_folder() == left.parent
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="reads what Windows keeps in a program's file")
 def test_a_files_version_is_the_one_windows_shows_and_a_file_without_one_is_older_than_any(tmp_path):
     assert finder._file_version(Path(sys.executable))[:2] == sys.version_info[:2]

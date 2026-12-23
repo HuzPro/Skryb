@@ -216,6 +216,7 @@ from skryb.transcription.engine_install import (
 from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_types import EngineId, HardwareProfile
 from skryb.transcription.hardware_detector import HardwareDetector
+from skryb.transcription.hardware_files import bring_what_the_hardware_needs, delete_unneeded_amds_runtime
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
@@ -278,6 +279,7 @@ def delete_libraries_nothing_needs(config: JsonConfigAdapter, models_dir: Path, 
     """The last model on them can be deleted while it is loaded, so this waits for the next start."""
     delete_unneeded_pytorch(models_dir, hardware, pytorch_is_needed(config, models_dir))
     delete_unneeded_openvino(models_dir, openvino_is_needed(config, models_dir, hardware))
+    delete_unneeded_amds_runtime(models_dir, hardware)
 
 
 def libraries_of_035_in_use(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> list[Path]:
@@ -2016,6 +2018,10 @@ def build_app(
         dictation=_dictation_actions(record_and_transcribe_use_case),
     )
 
+    def use_what_the_hardware_needed() -> None:
+        api_server.hub.publish("hardware", {})
+        settings_service.trigger_engine_swap()
+
     def put_dictation_on_pytorch(event: DownloadCompletedEvent) -> None:
         if event.job_id == PYTORCH:
             settings_service.trigger_engine_swap()
@@ -2229,6 +2235,7 @@ def build_app(
             functools.partial(delete_libraries_nothing_needs, config, paths.models_dir, hardware_detector.peek()),
         ),
         functools.partial(_tidy_up_later, config, paths.models_dir, hardware_detector, registry),
+        functools.partial(bring_what_the_hardware_needs, paths.models_dir, hardware_detector, registry, use_what_the_hardware_needed),
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,

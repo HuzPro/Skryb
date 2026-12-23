@@ -83,8 +83,8 @@ export function reduceEvent(snapshot: Snapshot, name: string, data: unknown): Re
     }
     case "settings":
       return { snapshot: { ...snapshot, settings: data as Settings }, refetch: [] };
-    case "hardware":
-      return { snapshot, refetch: ["engines"] };
+    case "hardware": // which model suits this PC goes by it too
+      return { snapshot, refetch: ["engines", "models"] };
     case "microphones":
       return { snapshot, refetch: ["microphones"] };
     case "history": {

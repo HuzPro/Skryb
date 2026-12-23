@@ -25,3 +25,10 @@ class HardwareDetector(ABC):
 
     def forget_trial(self) -> None:
         """Note that an engine failed on the card, so the next start tries the card again before it uses it."""
+
+    def tried_amds_runtime(self) -> bool:
+        """Whether the card has been tried with AMD's own copy of its runtime, which only some PCs have."""
+        return True
+
+    def remember(self, profile: HardwareProfile | None) -> None:
+        """Take *profile* for what another trial of the card has shown."""

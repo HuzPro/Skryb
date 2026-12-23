@@ -38,6 +38,25 @@ class FileDownloader(Protocol):
     ) -> None: ...
 
 
+def unpack(archive: Path, folder: Path, leave_out: tuple[str, ...] = ()) -> None:
+    """A zip or a wheel into *folder*, or the packages of a Python source archive. *leave_out* is how the paths begin that nobody needs."""
+    # Both kinds drop absolute paths and ".." parts, so nothing lands outside ``folder``.
+    if archive.name.endswith(".tar.gz"):
+        import tarfile
+
+        def only_packages(member: tarfile.TarInfo, place: str) -> tarfile.TarInfo | None:
+            _, _, name = member.name.partition("/src/")
+            return tarfile.data_filter(member.replace(name=name), place) if name else None
+
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(folder, filter=only_packages)
+        return
+    import zipfile
+
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(folder, [name for name in bundle.namelist() if not name.startswith(leave_out)])
+
+
 @dataclass(frozen=True)
 class Archive:
     url: str
@@ -58,8 +77,7 @@ class ArchivesJob:
     target: Path
     landmark: str
     downloader: FileDownloader
-    # What nobody needs of it, by the start of its path.
-    leave_out: tuple[str, ...] = ()
+    unpack: Callable[[Path, Path], None] = unpack
     then: Callable[[], None] = _nothing_more
 
     @property
@@ -137,7 +155,7 @@ class ArchivesJob:
         try:
             for archive in staged:
                 _stop_if_asked(cancel_event, pause_event)
-                unpack(archive, unpacked, self.leave_out)
+                self.unpack(archive, unpacked)
             if not (unpacked / self.landmark).is_file():
                 raise InstallError("The download was incomplete. Try again.")
             stop_if_asked = functools.partial(_stop_if_asked, cancel_event, pause_event)
@@ -175,25 +193,6 @@ class JobsInOrder:
 
     def _report(self, on_progress: Progress, before: int, done: int, _of_this_job: int) -> None:
         on_progress(before + done, self.total_bytes)
-
-
-def unpack(archive: Path, folder: Path, leave_out: tuple[str, ...] = ()) -> None:
-    """A zip or a wheel into *folder*, or the packages of a Python source archive."""
-    # Both kinds drop absolute paths and ".." parts, so nothing lands outside ``folder``.
-    if archive.name.endswith(".tar.gz"):
-        import tarfile
-
-        def only_packages(member: tarfile.TarInfo, place: str) -> tarfile.TarInfo | None:
-            _, _, name = member.name.partition("/src/")
-            return tarfile.data_filter(member.replace(name=name), place) if name else None
-
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(folder, filter=only_packages)
-        return
-    import zipfile
-
-    with zipfile.ZipFile(archive) as bundle:
-        bundle.extractall(folder, [name for name in bundle.namelist() if not name.startswith(leave_out)])
 
 
 def _stop_if_asked(cancel_event: threading.Event, pause_event: threading.Event) -> None:

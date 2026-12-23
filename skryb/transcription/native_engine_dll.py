@@ -17,6 +17,7 @@ from functools import cache
 from pathlib import Path
 
 from skryb.core.installed_versions import packages_of_035
+from skryb.core.paths import AppPaths
 from skryb.transcription.engine_types import HipRuntime
 
 SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
@@ -128,14 +129,19 @@ def hip_runtimes() -> dict[HipRuntime, Path]:
     return dict(sorted(found, key=lambda copy: _file_version(copy[1]), reverse=True))
 
 
+def downloaded_hip_folder() -> Path:
+    """Where amd_runtime.py puts it. Skryb.exe looks there too."""
+    return AppPaths().models_dir / "amd-runtime" / "bin"
+
+
 def _installed_hip_folder() -> Path | None:
     """Where the ROCm SDK wheel has it, found without importing the wheel. The one a Skryb up to 0.35 was installed with
     is looked for by its path: a card is tried in a Python that knows nothing of that Skryb."""
     spec = importlib.util.find_spec("_rocm_sdk_core")
     if spec is not None and spec.submodule_search_locations:
         return Path(next(iter(spec.submodule_search_locations))) / "bin"
-    from_035 = packages_of_035() / "_rocm_sdk_core" / "bin"
-    return from_035 if (from_035 / HIP_DLL).is_file() else None
+    others = [packages_of_035() / "_rocm_sdk_core" / "bin", *([downloaded_hip_folder()] if sys.platform == "win32" else [])]
+    return next((folder for folder in others if (folder / HIP_DLL).is_file()), None)
 
 
 def _file_version(path: Path) -> tuple[int, ...]:

@@ -545,8 +545,12 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     second_launches = SecondLaunches(root, LaunchSignal())
 
     if needs_setup:
+        from skryb.transcription.hardware_files import bring_what_the_hardware_needs
         from skryb.ui.launcher import ShellLauncher
 
+        bring_what_the_hardware_needs(
+            paths.models_dir, hardware_detector, registry, lambda: api_server.hub.publish("hardware", {}),
+        )
         _run_first_time_setup(
             config, model_manager, event_bus, root, registry,
             hardware_detector, paths.dictionary_path, license_policy,

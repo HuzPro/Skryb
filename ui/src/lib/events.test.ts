@@ -129,7 +129,7 @@ describe("server events", () => {
   });
 
   it("refetches engine candidates when the hardware probe reports", () => {
-    expect(reduceEvent({}, "hardware", { probe_pending: false }).refetch).toEqual(["engines"]);
+    expect(reduceEvent({}, "hardware", { probe_pending: false }).refetch).toEqual(["engines", "models"]);
   });
 
   it("changes nothing for heartbeats, meter levels and unknown events", () => {

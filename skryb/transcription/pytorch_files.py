@@ -16,7 +16,7 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 
 from skryb.core.config import ConfigurationStore
-from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader
+from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader, unpack
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.hf_model_manager import delete_whole
 from skryb.transcription.model_info import ALL_MODELS, ModelInfo
@@ -47,7 +47,7 @@ def pytorch_job(models_dir: Path, hardware: HardwareProfile | None, downloader: 
         return None
     files = json.loads(FILES.read_text(encoding="utf-8"))[hardware.kind]
     return ArchivesJob(
-        PYTORCH, tuple(Archive(**file) for file in files), folder, _LANDMARK, downloader, _NOT_NEEDED,
+        PYTORCH, tuple(Archive(**file) for file in files), folder, _LANDMARK, downloader, functools.partial(unpack, leave_out=_NOT_NEEDED),
         then=functools.partial(use_downloaded_pytorch, models_dir, hardware),
     )
 
