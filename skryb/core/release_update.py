@@ -439,9 +439,7 @@ class ReleaseUpdater:
         except OSError as exc:
             self._give_up(UpdateStatus(state="failed", error=_failure("Couldn't start the installer", exc)))
             return
-        if self._unpacks(setup):
-            self._make_room(release.version)
-        else:
+        if not (self._unpacks(setup) and self._makes_room(setup, release.version)):
             self._give_up(UpdateStatus(state="failed", version=release.version, error=self._why_it_stopped(release.version, str(log))))
 
     def _wait_until_idle(self) -> None:
@@ -469,15 +467,20 @@ class ReleaseUpdater:
                 return False
             self._sleep(_SETUP_POLL_SECONDS)
 
-    def _make_room(self, version: str) -> None:
-        """Close Skryb, its window first, which needs a moment to hand over. Whoever begins to dictate in that moment goes first."""
+    def _makes_room(self, setup: RunningSetup, version: str) -> bool:
+        """Close Skryb, its window first, which needs a moment to hand over. Whoever begins to dictate in that moment goes first.
+
+        False when setup was ended meanwhile, which can be a meeting of hours: nobody would start Skryb again.
+        """
         while True:
             self._wait_until_idle()
+            if setup.poll() is not None:
+                return False
             self._note_step("starting", version)
             self._close_window()
             if not self._is_busy():
                 self._quit()
-                return
+                return True
             self._note_step("ready", version)
 
     def _give_up(self, status: UpdateStatus) -> None:

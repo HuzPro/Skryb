@@ -73,15 +73,17 @@ class _Downloader:
 
 
 class _Setup:
-    """Each time it is asked whether it has ended, it has got one step further, as it writes them to its file."""
+    """Each time it is asked whether it has ended, it has got one step further, as it writes them to its file.
+    Once it is ready it waits for Skryb to close."""
 
     def __init__(self, progress: Path, steps: list[str]) -> None:
         self._progress = progress
         self._steps = steps
+        self.waits_for_skryb = any('"ready"' in step for step in steps)
 
     def poll(self) -> int | None:
         if not self._steps:
-            return 1
+            return None if self.waits_for_skryb else 1
         self._progress.write_text(self._steps.pop(0), encoding="utf-8")
         return None
 
@@ -558,6 +560,35 @@ class TestInstalling:
         rig.updater._install_when_idle(release_from_github(rig.latest))
 
         assert rig.busy_for_sleeps <= 0
+        assert rig.quits == 1
+
+    def test_a_setup_that_was_ended_during_a_long_meeting_leaves_skryb_open_after_it(self, tmp_path):
+        rig = _ready_on(tmp_path, "0.18.1")
+        start_installer = rig.updater._start_installer
+        running: list[_Setup] = []
+
+        def start_and_begin_a_meeting(*files: Path) -> _Setup:
+            running.append(start_installer(*files))
+            rig.busy_for_sleeps = 7000
+            return running[-1]
+
+        def sleep(_seconds: float) -> None:
+            rig.busy_for_sleeps -= 1
+            if rig.busy_for_sleeps == 2500:
+                running[-1].waits_for_skryb = False
+
+        rig.updater._start_installer, rig.updater._sleep = start_and_begin_a_meeting, sleep
+        rig.install_and_wait()
+
+        assert (rig.quits, rig.window_closed_at) == (0, [])
+        log = rig.updates_dir / "install-0.18.1.log"
+        assert rig.updater.status() == UpdateStatus(
+            state="failed", version="0.18.1", error=f"Skryb 0.18.1 didn't finish installing. What went wrong is in {log}.",
+        )
+
+        rig.updater.check_once()
+        rig.updater._start_installer = start_installer
+        rig.install_and_wait()
         assert rig.quits == 1
 
     def test_whoever_begins_to_dictate_while_the_window_closes_goes_first(self, tmp_path):
