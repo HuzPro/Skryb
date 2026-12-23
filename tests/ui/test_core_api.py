@@ -719,6 +719,17 @@ def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(m
     assert rig.manager.delete_calls == [NEMOTRON]
 
 
+def test_a_model_in_use_until_another_has_loaded_is_not_deleted_and_the_refusal_says_until_when(make_rig) -> None:
+    rig = make_rig(installed=(PARAKEET, NEMOTRON))
+    rig.service.trigger_engine_swap()
+    rig.config.set("transcription.model_size", NEMOTRON)
+
+    assert rig.call("POST", f"/api/models/{PARAKEET}/delete") == (409, {
+        "error": "Skryb still uses Parakeet Ultra until the model you picked has loaded. Delete it after that.",
+    })
+    assert rig.manager.delete_calls == []
+
+
 def test_a_download_still_looking_for_its_files_on_the_internet_holds_up_no_save(rig: Rig, monkeypatch) -> None:
     looking, found = threading.Event(), threading.Event()
 

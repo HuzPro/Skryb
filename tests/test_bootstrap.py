@@ -13,6 +13,7 @@ import skryb.bootstrap as bootstrap
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
+from tests.fakes.model_manager import FakeModelManager
 from tests.fakes.transcription import FakeTranscriptionEngine
 from tests.settings.test_service import _build_service
 from skryb.bootstrap import (
@@ -2019,3 +2020,19 @@ def test_the_model_rests_after_ten_quiet_minutes_unless_the_settings_file_says_o
     bootstrap._rest_engine_when_quiet(use_case, config, iter([False, True]).__next__, stop)
 
     assert rests == [(seconds, in_meeting) for seconds, in_meeting in zip(asked_for * 2, (False, True), strict=False)]
+
+
+def test_the_model_that_loads_at_the_start_cannot_be_deleted_by_picking_another_one_first(tmp_path: Path) -> None:
+    config = FakeConfig({"transcription.model_size": "parakeet-ultra"})
+    manager, bus = FakeModelManager(installed={"parakeet-ultra": True}), SimpleEventBus()
+    service = bootstrap._build_settings_service(
+        config=config, paths=AppPaths(base=tmp_path), event_bus=bus, model_manager=manager, use_case=MagicMock(),
+        action_dispatcher=MagicMock(), state_machine=AppStateMachine(bus), registry=build_engine_registry(),
+        hardware_detector=FakeHardwareDetector(), license_policy=AllowAllLicensePolicy(), diagnostics=MagicMock(),
+    )
+    config.set("transcription.model_size", "qwen3-asr-1.7b")
+
+    with pytest.raises(ValueError):
+        service.delete_model("parakeet-ultra")
+
+    assert manager.delete_calls == []

@@ -44,6 +44,10 @@ class EngineHotSwap(ABC):
     @abstractmethod
     def is_busy(self) -> bool: ...
 
+    @abstractmethod
+    def live_model(self) -> str:
+        """The model dictation runs on: the old one until the new one has loaded, and after one that couldn't."""
+
 
 class NullEngineHotSwap(EngineHotSwap):
     """Null Object (GoF) for first-run setup.
@@ -57,6 +61,9 @@ class NullEngineHotSwap(EngineHotSwap):
 
     def is_busy(self) -> bool:
         return False
+
+    def live_model(self) -> str:
+        return ""
 
     def start_swap(self, model_name: str) -> None:
         raise EngineSwapError(
@@ -87,18 +94,23 @@ class EngineHotSwapCoordinator(EngineHotSwap):
         loader: EngineLoader,
         action_dispatcher: ActionDispatcher,
         timeout_seconds: float | None = None,
+        live_model: str = "",
     ) -> None:
         self._use_case = use_case
         self._event_bus = event_bus
         self._loader = loader
         self._dispatcher = action_dispatcher
         self._timeout_seconds = timeout_seconds
+        self._live_model = live_model
         self._lock = threading.Lock()
         self._busy = False
 
     def is_busy(self) -> bool:
         with self._lock:
             return self._busy
+
+    def live_model(self) -> str:
+        return self._live_model
 
     def start_swap(self, model_name: str) -> None:
         with self._lock:
@@ -110,6 +122,8 @@ class EngineHotSwapCoordinator(EngineHotSwap):
     def _run_swap(self, model_name: str) -> None:
         self._announce_swap_started(model_name)
         failure = self._try_swap(model_name)
+        if failure is None:
+            self._live_model = model_name
         self._release_busy_flag()
         self._publish_swap_outcome(model_name, failure)
 

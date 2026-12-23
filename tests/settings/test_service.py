@@ -264,6 +264,19 @@ class TestDeleteModel:
 
         assert manager.delete_calls == []
 
+    def test_the_model_dictation_still_runs_on_cannot_be_deleted_before_the_one_picked_instead_has_loaded(self):
+        service, config, manager, *_ = _build_service(installed={_PARAKEET: True, _NEMOTRON: True})
+        service.trigger_engine_swap()
+        config.set("transcription.model_size", _NEMOTRON)
+
+        with pytest.raises(ValueError):
+            service.delete_model(_PARAKEET)
+        assert manager.delete_calls == []
+
+        service.trigger_engine_swap()
+        service.delete_model(_PARAKEET)
+        assert manager.delete_calls == [_PARAKEET]
+
     def test_should_invalidate_cache_entry_after_delete(self):
         service, _, _manager, *_ = _build_service(
             config_overrides={"transcription.model_size": _PARAKEET},

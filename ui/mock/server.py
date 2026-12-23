@@ -640,6 +640,7 @@ class Core:
                     "history_directory": "D:\\Skryb logs", "pill_default_position": [0.5, 1.0],
                     "update": {"state": "up_to_date", "version": "", "bytes_done": 0, "bytes_total": 0, "error": ""},
                     "meeting_recording": False}
+        self.live_model = self.app["engine"]["model"]
         self.gpu = gpu
         self.first_run = first_run
         self.free_bytes = int(86.4 * GB)
@@ -784,6 +785,7 @@ class Core:
         def done() -> None:
             with self.lock:
                 self.app["engine"] = {"ready": True, "loading": False, "error": None, "model": model}
+                self.live_model = model
                 self.app["state"] = "idle"
             self.emit("engine", {"state": "ready", "loading": False, "ready": True, "error": None, "model": model})
             self.emit("app", self.app)
@@ -1414,6 +1416,9 @@ class Handler(BaseHTTPRequestHandler):
         elif verb == "delete":
             if model["name"] == core.settings["model_size"]:
                 self._error(409, f"You're using {model['name']}. Switch to another model before you delete it.")
+                return
+            if model["name"] == core.live_model:
+                self._error(409, f"Skryb still uses {model['name']} until the model you picked has loaded. Delete it after that.")
                 return
             model["installed"] = False
             core.emit("download", {"name": model["name"], "state": "deleted", "bytes_done": 0, "bytes_total": 0, "error": ""})

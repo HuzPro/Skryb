@@ -1461,6 +1461,7 @@ def _build_settings_service(
         ),
         action_dispatcher=action_dispatcher,
         timeout_seconds=_ENGINE_LOAD_TIMEOUT_SECONDS,
+        live_model=config.get("transcription.model_size", DEFAULT_MODEL),
     )
     service = SettingsService(
         config=config,

@@ -209,6 +209,32 @@ class TestEngineHotSwapCoordinatorStartSwap:
 
         assert len(completed) == 2
 
+    def test_dictation_stays_on_the_old_model_until_the_new_one_has_loaded_and_after_one_that_could_not(self):
+        live_while_loading: list[str] = []
+        loads = iter([MagicMock(), RuntimeError("The model's files are damaged.")])
+
+        def loader():
+            live_while_loading.append(coord.live_model())
+            loaded = next(loads)
+            if isinstance(loaded, Exception):
+                raise loaded
+            return loaded
+
+        coord = EngineHotSwapCoordinator(
+            use_case=MagicMock(), event_bus=SimpleEventBus(), loader=loader,
+            action_dispatcher=InlineActionDispatcher(), live_model="parakeet-ultra",
+        )
+
+        coord.start_swap("phonon-2.5-english")
+        assert coord.live_model() == "phonon-2.5-english"
+        coord.start_swap("qwen3-asr-1.7b")
+
+        assert coord.live_model() == "phonon-2.5-english"
+        assert live_while_loading == ["parakeet-ultra", "phonon-2.5-english"]
+
+    def test_in_the_first_setup_no_model_is_in_use_yet(self):
+        assert NullEngineHotSwap().live_model() == ""
+
     def test_null_hot_swap_reports_not_busy(self):
         null = NullEngineHotSwap()
 

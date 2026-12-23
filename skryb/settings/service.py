@@ -278,7 +278,7 @@ class SettingsService:
         self._event_bus.publish(ModelDeletedEvent(name=name))
 
     def _reject_if_active(self, name: str) -> None:
-        if name == self.selected_model():
+        if name in (self.selected_model(), self._hot_swap.live_model()):
             raise ValueError(f"Skryb is using {name}. Pick another model before you delete it.")
 
     # ------------------------------------------------------------------

@@ -770,7 +770,9 @@ class CoreApi:
             self._service.delete_model(name)
         except ValueError as exc:
             raise ApiError(
-                409, f"You're using {model_label(name)}. Switch to another model before you delete it.",
+                409, f"You're using {model_label(name)}. Switch to another model before you delete it."
+                if name == self._service.selected_model() else
+                f"Skryb still uses {model_label(name)} until the model you picked has loaded. Delete it after that.",
             ) from exc
         except PermissionError as exc:
             raise ApiError(
