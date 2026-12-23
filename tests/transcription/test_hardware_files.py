@@ -56,7 +56,7 @@ class PC:
         )
         self.detector.detect()
 
-    def comes_from_intel(self, tmp_path: Path) -> list[Path]:
+    def comes_from_intel(self) -> list[Path]:
         """OpenVINO can be downloaded, and is found once it has been; where it was put."""
         brought: list[Path] = []
         find_spec = importlib.util.find_spec
@@ -186,7 +186,7 @@ def test_a_pc_with_an_npu_gets_openvino_once_when_its_model_runs_best_there(
 ) -> None:
     pc.has(None, npu)
     pc.settings = FakeConfig({"transcription.model_size": model, "transcription.engine": engine})
-    brought = pc.comes_from_intel(tmp_path)
+    brought = pc.comes_from_intel()
 
     pc.goes_on(tmp_path)
     pc.goes_on(tmp_path)
@@ -198,7 +198,7 @@ def test_a_pc_with_an_npu_gets_openvino_once_when_its_model_runs_best_there(
 def test_a_model_chosen_later_that_runs_best_on_the_npu_has_openvino_brought_then(pc: PC, tmp_path: Path) -> None:
     pc.has(None, _CORE_ULTRA)
     pc.settings = FakeConfig({"transcription.model_size": "phonon-2.5-english"})
-    brought, files = pc.comes_from_intel(tmp_path), pc.files(tmp_path)
+    brought, files = pc.comes_from_intel(), pc.files(tmp_path)
     files.model_loads()
     files.model_has_loaded()
     pc.is_through()
@@ -216,7 +216,7 @@ def test_a_model_chosen_later_that_runs_best_on_the_npu_has_openvino_brought_the
 def test_what_the_first_setup_had_begun_to_fetch_and_came_while_the_model_loaded_is_used_right_after(pc: PC, tmp_path: Path, what: str) -> None:
     if what == "OpenVINO":
         pc.has(None, _CORE_SERIES_3)
-        pc.comes_from_intel(tmp_path)
+        pc.comes_from_intel()
     files = pc.files(tmp_path)
     files.model_loads()
     pc.goes_on(tmp_path)  # setup's
