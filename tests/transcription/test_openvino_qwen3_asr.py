@@ -4,9 +4,11 @@ The graphs are checked against transformers' own Qwen3-ASR modules; the speculat
 greedy decoding through the same graph, which it must match token for token whatever the draft says.
 """
 
+import importlib
 import json
 import logging
 import stat
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -24,7 +26,7 @@ from skryb.transcription import openvino_qwen3_asr_adapter as adapter_module  # 
 from skryb.transcription.openvino_qwen3_asr_adapter import OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
 from skryb.transcription.openvino_graph import Safetensors, widen_bf16  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
-    EMBEDDING, WINDOW_FRAMES, build_audio, build_decoder, window_tokens,
+    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, WINDOW_FRAMES, build_audio, build_decoder, window_tokens,
 )
 from skryb.transcription.speculative_draft import Draft  # noqa: E402
 from skryb.transcription.whisper_features import log_mel_features  # noqa: E402
@@ -47,7 +49,10 @@ def _tiny_model() -> Qwen3ASRForConditionalGeneration:
                      "rope_parameters": {"rope_theta": 1e6, "rope_type": "default"}},
         audio_token_id=_VOCAB - 3,
     )
-    return Qwen3ASRForConditionalGeneration(config).eval().to(torch.bfloat16)
+    model = Qwen3ASRForConditionalGeneration(config).eval().to(torch.bfloat16)
+    # Random weights repeat the token they were last given. After a prompt that is this mark, which never reaches the text.
+    model.get_input_embeddings().weight.data[1 + _SPECIALS.index("<asr_text>")] = 0
+    return model
 
 
 @pytest.fixture(scope="module")
@@ -219,16 +224,64 @@ def test_a_draft_of_thousands_of_tokens_with_scattered_edits_lets_most_of_them_t
 
 
 def _on_cpu(monkeypatch) -> None:
-    monkeypatch.setattr(adapter_module, "_compile_encoder", lambda core, path, name: (core.compile_model(str(path), "CPU"), "CPU"))
-    monkeypatch.setattr(adapter_module, "_compile_decoder",
-                        lambda core, path, name: (core.compile_model(str(path), "CPU"), "CPU", None))
+    monkeypatch.setattr(adapter_module, "devices", lambda core: ["CPU"])
+
+
+class _WithAnNpu:
+    """OpenVINO on a computer whose NPU is really its CPU; *refuses* and *flips* name the graphs it won't take or gets wrong."""
+
+    def __init__(self, refuses: tuple[str, ...] = (), flips: tuple[str, ...] = ()) -> None:
+        self._core, self._refuses, self._flips = openvino.Core(), refuses, flips
+        self.available_devices = ["CPU", "NPU"]
+        self.compiled: list[tuple[str, str]] = []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(openvino, name)
+
+    def Core(self) -> "_WithAnNpu":  # noqa: N802 (OpenVINO's name)
+        return self
+
+    def compile_model(self, path: str, device: str, options: dict | None = None) -> object:
+        graph = Path(path).name
+        self.compiled.append((graph, device))
+        if device == "NPU" and graph in self._refuses:
+            raise RuntimeError("ZE_RESULT_ERROR_UNSUPPORTED")
+        model = self._core.read_model(path)
+        if device == "NPU" and graph in self._flips:
+            _flip_the_sign_of_the_output(model)
+        own_names = {name: value for name, value in (options or {}).items() if name.startswith("CACHE_")}
+        return self._core.compile_model(model, "CPU", own_names)
+
+
+def _flip_the_sign_of_the_output(model: object) -> None:
+    result = model.get_results()[0]
+    right = result.input_value(0)
+    wrong = importlib.import_module("openvino.opset13").negative(right).output(0)
+    names = right.get_names()
+    right.get_tensor().set_names(set())
+    wrong.get_tensor().set_names(names)
+    result.input(0).replace_source_output(wrong)
+    model.validate_nodes_and_infer_types()
+
+
+@pytest.fixture
+def engine_with_npu(models_dir, tmp_path, monkeypatch):
+    """The engine on such a computer, compiling everything afresh."""
+    def build(**npu: tuple[str, ...]) -> tuple[OpenVinoQwen3AsrAdapter, _WithAnNpu]:
+        computer = _WithAnNpu(**npu)
+        monkeypatch.setattr(adapter_module, "import_openvino", lambda: computer)
+        return OpenVinoQwen3AsrAdapter(models_dir, _REPO), computer
+
+    monkeypatch.setattr(adapter_module, "CACHE_DIRECTORY_NAME", tmp_path.name)
+    return build
 
 
 @pytest.fixture
 def engine(models_dir, monkeypatch):
-    _on_cpu(monkeypatch)
-    engine = OpenVinoQwen3AsrAdapter(models_dir, _REPO)
-    engine.load_model()
+    with monkeypatch.context() as while_loading:
+        _on_cpu(while_loading)
+        engine = OpenVinoQwen3AsrAdapter(models_dir, _REPO)
+        engine.load_model()
     return engine
 
 
@@ -319,6 +372,40 @@ def test_transcribing_before_loading_or_at_the_wrong_rate_is_refused(models_dir,
         engine.transcribe(AudioSegment(np.zeros(8000, np.float32), 8000))
 
 
-def test_settings_learn_where_it_runs_and_why(engine) -> None:
+def test_without_an_npu_settings_learn_that_the_cpu_runs_it(engine) -> None:
     assert engine.encoder_device == "CPU"
-    assert engine.device_note is None
+    assert engine.device_note == "Skryb couldn't use an NPU, so your processor is doing the work."
+
+
+def test_an_npu_is_compared_with_the_cpu_on_the_start_that_compiles_for_it_and_not_on_the_next(engine_with_npu) -> None:
+    for expected in (2, 0):
+        engine, computer = engine_with_npu()
+        engine.load_model()
+
+        assert engine.encoder_device == "NPU" and engine.device_note is None
+        assert sum(device == "CPU" for _, device in computer.compiled) == expected
+
+
+@pytest.mark.parametrize("wrong", [{"flips": (DECODER_FILENAME,)}, {"refuses": (DECODER_FILENAME,)}])
+def test_an_npu_that_refuses_the_decoder_or_gets_it_wrong_leaves_it_to_the_cpu_which_says_why(
+    engine, engine_with_npu, wrong,
+) -> None:
+    clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
+    expected = engine.transcribe(clip).text
+    other, _ = engine_with_npu(**wrong)
+
+    other.load_model()
+
+    assert other.encoder_device == "CPU"
+    reason = "Its results were wrong." if "flips" in wrong else "ZE_RESULT_ERROR_UNSUPPORTED"
+    assert other.device_note == f"Qwen3-ASR runs on your processor, because your NPU couldn't run it. {reason}"
+    assert other.transcribe(clip).text == expected != ""
+
+
+def test_an_npu_that_gets_only_the_audio_encoder_wrong_keeps_the_decoder(engine_with_npu) -> None:
+    engine, _ = engine_with_npu(flips=(ENCODER_FILENAME,))
+
+    engine.load_model()
+
+    assert engine.encoder_device == "NPU"
+    assert engine.device_note == "Part of Qwen3-ASR runs on your processor."

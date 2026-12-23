@@ -193,6 +193,23 @@ class TestFixedLengths:
         assert encoder.length_count == 2
 
 
+class _HonestCompiled(_FakeCompiled):
+    """Encodes what it hears: every eighth feature frame, a little rounded on anything but the CPU."""
+
+    def __call__(self, inputs: list[np.ndarray]) -> list[np.ndarray]:
+        real = super().__call__(inputs)[1]
+        heard = inputs[0][:, :4, ::8].transpose(0, 2, 1)
+        return [heard if self.device == "CPU" else np.round(heard, 1), real]
+
+
+class _WrongCompiled(_FakeCompiled):
+    """A miscompiled encoder: finite numbers that have nothing to do with the audio."""
+
+    def __call__(self, inputs: list[np.ndarray]) -> list[np.ndarray]:
+        encoded, real = super().__call__(inputs)
+        return [np.random.default_rng(1).standard_normal(encoded.shape).astype(np.float32), real]
+
+
 class _FakeModel:
     def __init__(self, shapes: dict | None = None) -> None:
         self.shapes = shapes
@@ -215,6 +232,7 @@ class _FakeCore:
         self.available_devices = list(behaviour)
         self.compiled: list[tuple[str, int]] = []
         self.configs: list[dict] = []
+        self.compared_on_cpu = 0
         self.most_at_once = 0
         self._running = 0
         self._seconds = seconds
@@ -226,6 +244,9 @@ class _FakeCore:
         return _FakeModel()
 
     def compile_model(self, model: _FakeModel, device: str, config: dict) -> _FakeCompiled:
+        if device == "CPU" and "CACHE_DIR" not in config:
+            self.compared_on_cpu += 1
+            return _HonestCompiled(device)
         assert config["CACHE_DIR"].endswith("compiled-lengths")
         frames = model.shapes["features"][2] if model.shapes else 0
         first = frames == FIRST_BUCKET_FRAMES
@@ -242,7 +263,14 @@ class _FakeCore:
         behaviour = self._behaviour[device]
         if behaviour == "refuse" or behaviour == f"refuse {frames}":
             raise RuntimeError(f"{device} cannot compile this graph")
-        return _FakeCompiled(device, value=np.nan if behaviour == "nan" else 1.0)
+        # The real one saves what it compiled, which is what the engine's note about the comparison goes by.
+        saved = Path(config["CACHE_DIR"]) / f"{config['CACHE_BLOB_ID']}.blob"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        if not saved.exists():
+            saved.write_bytes(b"compiled")
+        if behaviour in ("nan", "wrong"):
+            return _FakeCompiled(device, value=np.nan) if behaviour == "nan" else _WrongCompiled(device)
+        return _HonestCompiled(device)
 
 
 class _FakeOpenVino:
@@ -283,6 +311,18 @@ class TestCompilingOneLength:
 
         with pytest.raises(RuntimeError, match="non-finite"):
             compile_length(core, _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
+
+    def test_a_device_that_computes_something_else_than_the_cpu_is_refused(self, tmp_path) -> None:
+        with pytest.raises(RuntimeError, match="Its results were wrong"):
+            compile_length(_FakeCore({"NPU": "wrong"}), _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
+
+    def test_a_length_is_compared_with_the_cpu_on_the_start_that_compiles_it_and_not_on_later_ones(self, tmp_path) -> None:
+        core, ir_path = _FakeCore({"NPU": "ok"}), _graph_file(tmp_path)
+
+        for _ in range(3):
+            compile_length(core, _FakeModel(), ir_path, "NPU", FIRST_BUCKET_FRAMES)
+
+        assert core.compared_on_cpu == 1
 
     def test_each_length_reshapes_its_own_copy_of_the_model(self, tmp_path) -> None:
         model = _FakeModel()
@@ -617,6 +657,15 @@ class TestWhenTheNpuWillNotRunIt:
         _eventually(lambda: engine.encoder_device == "CPU")
 
         assert "non-finite" in engine.device_note
+        assert engine.transcribe(_speech(3)).text == "from openvino"
+
+    def test_an_npu_that_gives_wrong_numbers_hands_the_model_to_the_cpu_and_says_why(self, engine_on) -> None:
+        engine, _, _ = engine_on(_FakeCore({"NPU": "wrong", "CPU": "ok"}))
+
+        engine.load_model()
+
+        assert engine.encoder_device == "CPU"
+        assert "Its results were wrong." in engine.device_note
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
     def test_a_computer_without_an_npu_runs_on_the_cpu_and_says_so(self, engine_on) -> None:

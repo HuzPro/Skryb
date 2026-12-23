@@ -41,7 +41,7 @@ from skryb.transcription.backend_imports import make_engine_dependency_error
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_tdt_dll
-from skryb.transcription.openvino_devices import saved_as
+from skryb.transcription.openvino_devices import CPU, NPU, compared_before, same_output, saved_as, trusted
 from skryb.transcription.openvino_int8_weights import compress_encoder, opset
 from skryb.transcription.openvino_tdt_decoder import OpenVinoTdtDecoder
 from skryb.transcription.parakeet_loader import transformers_layout_weights
@@ -81,8 +81,6 @@ CACHE_DIRECTORY_NAME = "compiled-lengths"
 _OLD_CACHE_DIRECTORY_NAME = "compiled"
 # Likewise left behind: 0.10's round-second lengths, and the files up to 0.29 that OpenVINO named itself.
 _STALE_CACHE_DIRECTORY_NAMES = (_OLD_CACHE_DIRECTORY_NAME, "compiled-int8", "compiled-npu")
-_NPU = "NPU"
-_CPU = "CPU"
 # Without turbo the NPU clocks down between dictations, and a 10 s pass that
 # takes 60 ms back to back takes 107-132 ms after a pause; with it, 62 ms
 # either way. High priority keeps other NPU work, such as camera effects,
@@ -206,9 +204,9 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             encoder = self._first_encoder(core, model, ir_path, npu_problem)
             first_seconds = time.monotonic() - compiling_from
             npu = _NpuParakeet(encoder, decoder.result(), bundled_tokenizer())
-        on_npu = encoder.device == _NPU
+        on_npu = encoder.device == NPU
         self._go_live(npu, every_length=not on_npu)
-        if not on_npu or not self._passes_check_on_silence(npu, encoder):
+        if not on_npu or not self._passes_check(npu, encoder):
             return
         # A first length that compiled rather than loaded means the rest compile too: one at a time leaves the
         # cores and memory to the stand-in taking dictation meanwhile.
@@ -244,9 +242,10 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             self._note = "Skryb couldn't use an NPU, so your processor is doing the work."
             return self._cpu_encoder(core, model, ir_path)
         first = FIRST_BUCKET_FRAMES
+        # One an earlier start compiled is checked just after it goes live, which keeps that out of the start-up second.
+        check = not compared_before(_options(ir_path, NPU, first)[1])
         try:
-            # Checked on silence just after it goes live, which keeps the check out of the start-up second.
-            return CompiledEncoder({first: compile_length(core, model, ir_path, _NPU, first, check=False)})
+            return CompiledEncoder({first: compile_length(core, model, ir_path, NPU, first, check=check)})
         except RuntimeError as refusal:
             return self._cpu_after_refusal(core, model, ir_path, refusal)
 
@@ -258,15 +257,15 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         return self._cpu_encoder(core, model, ir_path)
 
     def _cpu_encoder(self, core: object, model: object, ir_path: Path) -> "CompiledEncoder":
-        return CompiledEncoder({0: compile_length(core, model, ir_path, _CPU, 0)})
+        return CompiledEncoder({0: compile_length(core, model, ir_path, CPU, 0)})
 
-    def _passes_check_on_silence(self, npu: "_NpuParakeet", encoder: "CompiledEncoder") -> bool:
-        """Whether the NPU's first length gives finite output; when it doesn't, its CPU twin takes over."""
+    def _passes_check(self, npu: "_NpuParakeet", encoder: "CompiledEncoder") -> bool:
+        """Whether the NPU's first length computes what the CPU does; when it doesn't, the CPU takes over."""
         try:
             with self._turn:
-                encoder.check_on_silence()
-        except RuntimeError as overflow:
-            cpu = npu.with_encoder(self._cpu_after_refusal(*self._cpu_parts, overflow))
+                encoder.check(*self._cpu_parts)
+        except RuntimeError as problem:
+            cpu = npu.with_encoder(self._cpu_after_refusal(*self._cpu_parts, problem))
             self._go_live(cpu, every_length=True)
             return False
         return True
@@ -276,7 +275,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
     ) -> None:
         rest = [frames for frames in BUCKET_FRAMES if frames != FIRST_BUCKET_FRAMES]
         with ThreadPoolExecutor(1 if cold else len(rest)) as pool:
-            pending = {pool.submit(compile_length, core, model, ir_path, _NPU, frames): frames for frames in rest}
+            pending = {pool.submit(compile_length, core, model, ir_path, NPU, frames): frames for frames in rest}
             for future in as_completed(pending):
                 _add_length(encoder, pending[future], future)
 
@@ -285,7 +284,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         with self._turn:
             if self._disposed or (self._stand_in is not None and not every_length):
                 return
-            if self._npu_failed and npu.encoder_device == _NPU:
+            if self._npu_failed and npu.encoder_device == NPU:
                 return
             self._model, stand_in, self._stand_in = npu, self._stand_in, None
             if self._blas_threads_before is None:
@@ -326,7 +325,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
     def encoder_device(self) -> str | None:
         """Where dictation runs: "NPU" or "CPU", as OpenVINO reports it; None before anything is up."""
         if self._stand_in is not None:
-            return _CPU
+            return CPU
         model = self._model
         return None if model is None else model.encoder_device
 
@@ -370,7 +369,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
 
     def _text_after_npu_failure(self, audio: AudioSegment, failure: RuntimeError) -> str:
         """Move to the CPU when the NPU stops working mid-session, and transcribe *audio* there."""
-        if self._model.encoder_device != _NPU or self._cpu_parts is None:
+        if self._model.encoder_device != NPU or self._cpu_parts is None:
             raise failure
         _logger.warning("The NPU stopped working, moving to the CPU: %s", failure)
         self._npu_failed = True
@@ -409,10 +408,10 @@ class CompiledEncoder:
         longest = max(BUCKET_FRAMES) if 0 in self._compiled_by_frames else max(self._compiled_by_frames)
         return (longest - 1) * _HOP_SAMPLES
 
-    def check_on_silence(self) -> None:
-        """Raise RuntimeError when a length gives non-finite output, as a device computing in fp16 can."""
+    def check(self, core: object, model: object, ir_path: Path) -> None:
+        """Raise RuntimeError when a length fails :func:`_check`."""
         for frames, compiled in self._compiled_by_frames.items():
-            _check_on_silence(compiled, self.device, frames)
+            _check(core, model, ir_path, self.device, frames, compiled)
 
     def add(self, frames: int, compiled: object) -> None:
         # A new dict, not an update: a transcription may be reading the old one.
@@ -610,28 +609,46 @@ def _swap_openblas_threads(count: int) -> int:
 def compile_length(
     core: object, model: object, ir_path: Path, device: str, frames: int, *, check: bool = True, folder: Path | None = None,
 ) -> object:
-    """*model*, read from *ir_path*, compiled for *device* at *frames* feature frames (0: any length), checked on silence.
-
-    The warm-up must come back finite: a device that computes in fp16 and
-    overflows is caught here, and the caller moves to the CPU. It also
-    takes the length's first-run cost off the first dictation.
-    """
+    """*model*, read from *ir_path*, compiled for *device* at *frames* feature frames (0: any length) and checked."""
     shaped = model.clone()
     if frames:
         shaped.reshape({"features": [1, _N_MELS, frames], "length": [1]})
-    config = {"PERFORMANCE_HINT": "LATENCY", **(_NPU_CONFIG if device == _NPU else {})}
-    options, _ = saved_as(folder or ir_path.parent / CACHE_DIRECTORY_NAME, ir_path, device, config, frames)
+    options, _ = _options(ir_path, device, frames, folder)
     compiled = core.compile_model(shaped, device, options)
     if check:
-        _check_on_silence(compiled, device, frames)
+        _check(core, model, ir_path, device, frames, compiled, folder)
     return compiled
 
 
-def _check_on_silence(compiled: object, device: str, frames: int) -> None:
+def _options(ir_path: Path, device: str, frames: int, folder: Path | None = None) -> tuple[dict, Path]:
+    config = {"PERFORMANCE_HINT": "LATENCY", **(_NPU_CONFIG if device == NPU else {})}
+    return saved_as(folder or ir_path.parent / CACHE_DIRECTORY_NAME, ir_path, device, config, frames)
+
+
+def _check(
+    core: object, model: object, ir_path: Path, device: str, frames: int, compiled: object, folder: Path | None = None,
+) -> None:
+    """Raise RuntimeError unless *compiled* gives finite numbers, and the CPU's when it was just compiled.
+
+    A device that computes in fp16 can overflow. This also takes the length's first-run cost off the first dictation.
+    """
     probe = frames or _PROBE_FRAMES
     warm = compiled([np.zeros((1, _N_MELS, probe), np.float32), np.array([probe], np.int64)])[0]
     if not np.isfinite(warm).all():
         raise RuntimeError(f"the encoder gave non-finite values on {device}")
+    _, saved = _options(ir_path, device, frames, folder)
+    if device != CPU and not trusted(saved, lambda: _agrees_with_cpu(core, model, compiled, probe)):
+        raise RuntimeError("Its results were wrong.")
+
+
+def _agrees_with_cpu(core: object, model: object, compiled: object, frames: int) -> bool:
+    """Whether both encode noise the same; it fills three quarters of the length, so the padding's mask counts too."""
+    real = frames * 3 // 4
+    noise = np.zeros((1, _N_MELS, frames), np.float32)
+    noise[..., :real] = np.random.default_rng(0).standard_normal((_N_MELS, real))
+    on_cpu = core.compile_model(model, CPU, {"PERFORMANCE_HINT": "LATENCY"})
+    device, cpu = (run([noise, np.array([real], np.int64)]) for run in (compiled, on_cpu))
+    return same_output(device[0][0, :int(device[1][0])], cpu[0][0, :int(cpu[1][0])])
 
 
 def _wake_npu(openvino: object, core: object, cache_dir: Path) -> str | None:
@@ -640,7 +657,7 @@ def _wake_npu(openvino: object, core: object, cache_dir: Path) -> str | None:
     x = ops.parameter([1, 16], np.float32, name="x")
     tiny = openvino.Model([ops.relu(x)], [x], "wake")
     try:
-        core.compile_model(tiny, _NPU, {"CACHE_DIR": str(cache_dir)})([np.zeros((1, 16), np.float32)])
+        core.compile_model(tiny, NPU, {"CACHE_DIR": str(cache_dir)})([np.zeros((1, 16), np.float32)])
     except RuntimeError as refusal:
         return str(refusal)
     return None

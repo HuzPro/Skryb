@@ -12,8 +12,8 @@ have written itself are kept. The text is exactly what greedy decoding gives; th
 On a Core 5 320 a 10 s clip takes about 0.6 s this way against 2.5 s token by token, and 9 s through
 transformers on the CPU.
 
-Without an NPU, or when the NPU refuses the decoder, it all runs on OpenVINO's CPU device and the engine says
-so in ``device_note``.
+Without an NPU, or when the NPU refuses the decoder or computes something else than the CPU, it all runs on
+OpenVINO's CPU device and the engine says so in ``device_note``.
 """
 
 import logging
@@ -29,7 +29,7 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.openvino_devices import saved_as
+from skryb.transcription.openvino_devices import CPU, NPU, called, same_output, saved_as, trusted
 from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory, import_openvino, split_at_pauses
 from skryb.transcription.openvino_graph import open_checkpoint, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import (
@@ -100,6 +100,10 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self._eos: tuple[int, ...] = ()
         self._device: str | None = None
         self._note: str | None = None
+        self._core: object = None
+        # What each device that wouldn't do said, by graph file and device.
+        self._refused: dict[tuple[str, str], str] = {}
+        self._comparing = threading.Lock()
         self._lock = threading.Lock()
 
     @property
@@ -120,21 +124,66 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             build_started = time.monotonic()
             build(openvino, snapshot, files)
             _logger.info("Built in %.1fs", time.monotonic() - build_started)
-        core = openvino.Core()
-        with ThreadPoolExecutor(4) as pool:
-            encoder = pool.submit(_compile_encoder, core, files / ENCODER_FILENAME, self.name)
-            decoder = pool.submit(_compile_decoder, core, files / DECODER_FILENAME, self.name)
-            embedding = pool.submit(_load_embedding, snapshot)
-            tokenizer = pool.submit(_tokenizer, snapshot)
-            (self._encoder, encoder_device), (compiled, self._device, self._note) = encoder.result(), decoder.result()
-            self._embedding = embedding.result()
+        self._core, self._refused = openvino.Core(), {}
+        self._embedding = _load_embedding(snapshot)
+        with ThreadPoolExecutor(1) as beside:
+            tokenizer = beside.submit(_tokenizer, snapshot)
+            self._bring_up(files)
             self._tokenizer, self._eos = tokenizer.result()
-        if encoder_device != self._device:
-            self._note = self._note or f"Part of {self.name} runs on your {'processor' if encoder_device == 'CPU' else encoder_device}."
-        self._decoder = _Decoder(compiled, on_npu=self._device == "NPU")
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
         for stale in _STALE_CACHE_DIRECTORY_NAMES:
             delete_cache_directory(files / stale)
+
+    def _bring_up(self, files: Path) -> None:
+        """Both graphs, each on the first device that takes it and computes what the CPU does."""
+        with ThreadPoolExecutor(2) as pool:
+            encoder = pool.submit(self._compiled, files / ENCODER_FILENAME, {}, _encoded_noise)
+            decoder = pool.submit(self._compiled, files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
+            (self._encoder, encoder_device), (compiled, self._device) = encoder.result(), decoder.result()
+        self._note = self._why_here(encoder_device)
+        self._decoder = _Decoder(compiled, on_npu=self._device == NPU)
+
+    def _compiled(
+        self, path: Path, npu_config: dict, answer: Callable[[object, str], np.ndarray],
+    ) -> tuple[object, str]:
+        for device in devices(self._core):
+            try:
+                return self._compiled_on(device, path, npu_config if device == NPU else {}, answer), device
+            except RuntimeError as refusal:
+                if device == CPU:
+                    raise
+                _logger.warning("The %s refused %s's %s", device, self.name, path.stem, exc_info=True)
+                self._refused[path.name, device] = str(refusal)
+        raise AssertionError("the CPU is always tried")
+
+    def _compiled_on(
+        self, device: str, path: Path, config: dict, answer: Callable[[object, str], np.ndarray],
+    ) -> object:
+        options, saved = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config)
+        compiled = self._core.compile_model(str(path), device, options)
+        if device != CPU and not trusted(saved, lambda: same_output(answer(compiled, device), self._on_cpu(path, answer))):
+            raise RuntimeError("Its results were wrong.")
+        return compiled
+
+    def _on_cpu(self, path: Path, answer: Callable[[object, str], np.ndarray]) -> np.ndarray:
+        """*answer* from a copy of the graph on the CPU, one at a time: the decoder's takes 2 GB while it lasts."""
+        with self._comparing:
+            return answer(self._core.compile_model(str(path), CPU), CPU)
+
+    def _word_scores(self, decoder: object, device: str) -> np.ndarray:
+        """The decoder's scores after a prompt and after a full pass on top of it, the two ways it is used."""
+        run = _Decoder(decoder, on_npu=device == NPU)
+        prompt, drafted = (self._embeds(ids) for ids in (list(range(100, 160)), list(range(200, 200 + PASS_WIDTH))))
+        return np.concatenate([run.scores(prompt, 0)[-1:], run.scores(drafted, len(prompt))[-PASS_WIDTH:]])
+
+    def _why_here(self, encoder_device: str) -> str | None:
+        """Why the engine isn't on the first choice of device, for the user to see."""
+        for (graph, device), refusal in self._refused.items():
+            if graph == DECODER_FILENAME:
+                return f"{self.name} runs on your {called(self._device)}, because your {called(device)} couldn't run it. {refusal}"[:300]
+        if encoder_device != self._device:
+            return f"Part of {self.name} runs on your {called(encoder_device)}."
+        return "Skryb couldn't use an NPU, so your processor is doing the work." if self._device == CPU else None
 
     def is_model_loaded(self) -> bool:
         return self._decoder is not None
@@ -242,7 +291,7 @@ class _Decoder:
         # The draft starts after the prompt: NPUW fails when a rejected draft is cut back out of the prompt's chunk.
         self._request.reset_state()
         self._cache_len = 0
-        rows = self._run(prompt, 0)[-1:]
+        rows = self.scores(prompt, 0)[-1:]
         kept, proposal, tokens = len(prompt), [], []
         while True:
             accepted = 0
@@ -259,10 +308,11 @@ class _Decoder:
             kept += accepted
             proposal = draft.propose(PASS_WIDTH - 1)
             feed = [new[-1]] + proposal
-            rows = self._run(embeds(feed), kept)[-len(feed):]
+            rows = self.scores(embeds(feed), kept)[-len(feed):]
             kept += 1
 
-    def _run(self, embeds: np.ndarray, start: int) -> np.ndarray:
+    def scores(self, embeds: np.ndarray, start: int) -> np.ndarray:
+        """A score for every word piece after each of *embeds*, which go in at position *start*."""
         if not self._on_npu and start < self._cache_len:
             self._cut_cache(start)
         end = start + len(embeds)
@@ -284,26 +334,17 @@ def _load_embedding(snapshot: Path) -> np.ndarray:
     return open_checkpoint(snapshot).bf16_rows(EMBEDDING)
 
 
-def _compile_encoder(core: object, path: Path, name: str) -> tuple[object, str]:
-    try:
-        return _compile_on(core, path, "NPU", {}), "NPU"
-    except RuntimeError:
-        _logger.warning("The NPU refused %s's audio encoder; it runs on the CPU", name, exc_info=True)
-        return _compile_on(core, path, "CPU", {}), "CPU"
+def devices(core: object) -> list[str]:
+    """Where to try a graph, best first."""
+    return [*(device for device in core.available_devices if device == NPU), CPU]
 
 
-def _compile_decoder(core: object, path: Path, name: str) -> tuple[object, str, str | None]:
-    try:
-        return _compile_on(core, path, "NPU", _NPU_DECODER_CONFIG), "NPU", None
-    except RuntimeError as error:
-        _logger.warning("The NPU refused %s's decoder; it runs on the CPU", name, exc_info=True)
-        note = f"{name} runs on your processor, because your NPU couldn't run it. {error}"[:300]
-        return _compile_on(core, path, "CPU", {}), "CPU", note
-
-
-def _compile_on(core: object, path: Path, device: str, config: dict) -> object:
-    options, _ = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config)
-    return core.compile_model(str(path), device, options)
+def _encoded_noise(encoder: object, device: str) -> np.ndarray:
+    """What the audio encoder makes of a window of noise, two thirds of it real."""
+    mel = np.random.default_rng(0).uniform(-1, 1, encoder.input("mel").shape).astype(np.float32)
+    valid = window_tokens(WINDOW_FRAMES * 2 // 3)
+    result = encoder.infer_new_request({"mel": mel, "valid": np.array([valid], np.int64)})
+    return np.asarray(next(iter(result.values())))[:valid]
 
 
 def _tokenizer(snapshot: Path) -> tuple[object, tuple[int, ...]]:
