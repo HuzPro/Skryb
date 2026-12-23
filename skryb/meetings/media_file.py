@@ -1,8 +1,9 @@
 """Sound from a video or audio file through Windows' own Media Foundation: no FFmpeg, nothing to install.
 
 Microsoft documents MP4, MOV, M4A, M4V, 3GP, WMV, WMA, ASF, AVI, MP3, AAC and WAV ("Supported Media Formats
-in Media Foundation"); Windows 11 also reads MKV, WebM and FLAC (checked 2026-10-29), but not standalone OGG
-or Opus files. Only the first sound track is decoded, so the video codec never matters.
+in Media Foundation"); Windows 11 also reads MKV, WebM and FLAC (checked 2026-10-29). Only the first sound
+track is decoded, so the video codec never matters. OGG and Opus files, which WhatsApp and Telegram voice
+messages are, go through libsndfile, which Skryb ships for its own recordings.
 """
 
 import ctypes
@@ -10,15 +11,17 @@ import uuid
 from collections.abc import Callable
 from ctypes import POINTER, byref, c_int64, c_uint32, c_ulong, c_void_p
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from skryb.meetings.capture import RATE, Resampler
 
-SUPPORTED_EXTENSIONS = (
-    ".mp4", ".mov", ".mkv", ".webm", ".m4a", ".m4v", ".3gp", ".3g2", ".wmv", ".wma", ".asf", ".avi", ".mp3",
-    ".aac", ".flac", ".wav",
-)
+if TYPE_CHECKING:
+    import soundfile
+
+_OGG_EXTENSIONS = (".ogg", ".oga", ".opus")
+_OGG_BLOCK_SAMPLES = 1 << 18
 
 _MF_VERSION = 0x00020070
 _FIRST_AUDIO_STREAM = 0xFFFFFFFD
@@ -97,6 +100,9 @@ def decode_audio(
     *progress* hears the share of the file read so far; *cancelled* is asked between blocks and, once
     true, the reading stops and what was read so far comes back.
     """
+    if path.suffix.lower() in _OGG_EXTENSIONS:
+        with _open_ogg(path) as file:
+            return _read_ogg(file, progress, cancelled)
     ole32 = ctypes.windll.ole32
     initialized = ole32.CoInitializeEx(None, 0) in (0, 1)  # S_OK, S_FALSE; another apartment model is fine too
     mfplat = ctypes.windll.mfplat
@@ -114,7 +120,10 @@ def decode_audio(
 
 
 def check(path: Path) -> None:
-    """Raise MediaFileError now when Windows can't open *path* or finds no sound in it; reads no audio."""
+    """Raise MediaFileError now when *path* can't be opened or has no sound in it; reads no audio."""
+    if path.suffix.lower() in _OGG_EXTENSIONS:
+        _open_ogg(path).close()
+        return
     ole32 = ctypes.windll.ole32
     initialized = ole32.CoInitializeEx(None, 0) in (0, 1)
     mfplat = ctypes.windll.mfplat
@@ -130,6 +139,31 @@ def check(path: Path) -> None:
             ole32.CoUninitialize()
 
 
+def _open_ogg(path: Path) -> "soundfile.SoundFile":
+    import soundfile
+
+    try:
+        return soundfile.SoundFile(path)
+    except (OSError, RuntimeError) as error:  # soundfile's own errors are RuntimeErrors
+        if not path.is_file():
+            raise MediaFileError(_gone(path)) from error
+        raise MediaFileError(f"Skryb couldn't read the sound in {path.name}. The file may be damaged.") from error
+
+
+def _read_ogg(
+    file: "soundfile.SoundFile", progress: Callable[[float], None], cancelled: Callable[[], bool],
+) -> np.ndarray:
+    resampler = Resampler(file.samplerate)
+    pieces: list[np.ndarray] = []
+    heard = 0
+    while not cancelled() and len(block := file.read(_OGG_BLOCK_SAMPLES, dtype="float32", always_2d=True)):
+        heard += len(block)
+        pieces.append(resampler(block.mean(axis=1)))
+        progress(min(1.0, heard / max(1, file.frames)))
+    pieces.append(resampler.flush())
+    return np.concatenate(pieces)[:heard * RATE // file.samplerate]
+
+
 def _open(path: Path, reader: c_void_p) -> None:
     create = ctypes.windll.mfreadwrite.MFCreateSourceReaderFromURL
     create.restype = ctypes.HRESULT
@@ -139,7 +173,7 @@ def _open(path: Path, reader: c_void_p) -> None:
     except OSError as error:
         code = (error.winerror or 0) & 0xFFFFFFFF
         if code in _NOT_FOUND:
-            raise MediaFileError(f"{path.name} isn't there any more. It may have been moved or deleted.") from error
+            raise MediaFileError(_gone(path)) from error
         if code in _UNSUPPORTED:
             raise MediaFileError(_unsupported(path)) from error
         raise MediaFileError(f"Windows couldn't open {path.name}, error 0x{code:08X}.") from error
@@ -245,9 +279,13 @@ def _samples(sample: c_void_p, channels: int) -> np.ndarray:
     return interleaved[:whole].reshape(-1, channels).mean(axis=1)
 
 
+def _gone(path: Path) -> str:
+    return f"{path.name} isn't there any more. It may have been moved or deleted."
+
+
 def _unsupported(path: Path) -> str:
     return f"Skryb can't read {path.suffix or 'this'} files yet. {_tip()}"
 
 
 def _tip() -> str:
-    return "MP4, MOV, MKV, WebM, M4A, WMV, AVI, MP3, AAC, FLAC and WAV files work."
+    return "MP4, MOV, MKV, WebM, M4A, WMV, AVI, MP3, AAC, FLAC, WAV, OGG and Opus files work."

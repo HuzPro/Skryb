@@ -71,8 +71,8 @@ export function meetingName(id: string): string {
   return !rest || /^\(\d+\)$/.test(rest) ? "Meeting" : rest;
 }
 
-/** Video and audio files Windows reads; the picker offers these, and anything else is still tried. */
-export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "m4a", "m4v", "wmv", "wma", "avi", "mp3", "aac", "flac", "wav", "3gp"];
+/** Video and audio files Skryb reads; the picker offers these, and anything else is still tried. */
+export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "m4a", "m4v", "wmv", "wma", "avi", "mp3", "aac", "flac", "wav", "3gp", "ogg", "oga", "opus"];
 
 /** The first dropped file worth trying: one with a media extension, else the first of them. */
 export function droppedMedia(paths: string[]): string | null {
