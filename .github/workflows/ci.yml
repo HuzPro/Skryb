@@ -452,7 +452,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: |
-          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 14
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /opt/hostedtoolcache/CodeQL  # the check needs 22 GB
+          df -h /
           pip install numpy==2.4.6 huggingface_hub==1.33.0 tokenizers==0.23.3 sentencepiece==0.2.3 soundfile==0.14.0 pyarrow==23.0.1 zstandard==0.26.0
       - name: Says that there is no card
         run: |

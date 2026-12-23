@@ -1,6 +1,6 @@
 """Run Skryb's NVIDIA engines on a borrowed Linux computer's card and compare what they write with the AMD engines.
 
-    python scripts/check_nvidia.py                         # on Google Colab or Kaggle, about 20 minutes
+    python scripts/check_nvidia.py                         # on Google Colab or Kaggle, about half an hour
     python scripts/check_nvidia.py --without-card          # everything that needs no card: build, fetch, pack, start
     python scripts/check_nvidia.py --amd MODELS --work DIR # Windows with an AMD card and the ROCm SDK: writes
                                                            # scripts/nvidia/amd.json. What DIR already has isn't made
@@ -11,6 +11,9 @@ that is there. scripts/nvidia/windows.h stands in for the few Windows calls they
 so one that crashes or hangs costs only itself. At the end comes one block of text to copy, without anything private in it.
 
 - card:         every engine's own comparison with the processor
+- cohere, nano: Cohere Transcribe 2.0 in both sizes on every clip, alone and with a list of names, and on its maker's 28 clips
+- cohere-habits: reading along, a cancelled run, the first clip after a rest, loading ten times
+- second-reader: what Cohere is unsure of, read again by Qwen3-ASR beside it, and its memory given back
 - qwen:         Qwen3-ASR on every clip, alone and with a list of names
 - qwen-habits:  reading along, a cancelled run, several lines at once, the first clip after a rest, loading ten times
 - qwen-no-copy: every clip without the 4-bit copy that guesses ahead
@@ -18,10 +21,12 @@ so one that crashes or hangs costs only itself. At the end comes one block of te
 - speakers:     who is talking, live and for a finished recording
 - qwen-small, qwen-small-habits: the first two again with as much memory as a 4 GB card has left
 - qwen-4gb:     the longest clips with exactly 4 GB free
+- cohere-small: the larger Cohere with that little memory, where Qwen3-ASR has no room beside it
 - together:     Qwen3-ASR and the speaker engine at the same time, as in a meeting
 - jais:         Jais-ASR on the Arabic clips, if the memory, the disk and the time allow it
 
-The clips are public: LibriSpeech, FLEURS and part of the AMI meeting EN2002a, all CC BY 4.0.
+The clips are public: LibriSpeech, FLEURS and part of the AMI meeting EN2002a, all CC BY 4.0. Cohere's maker has two clips of
+FLEURS in each of its 14 languages beside the model, and what their own program writes for them.
 """
 
 import argparse
@@ -33,6 +38,7 @@ import importlib.util
 import io
 import itertools
 import json
+import logging
 import os
 import re
 import shutil
@@ -46,6 +52,7 @@ import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -60,26 +67,34 @@ from skryb.meetings.models import DIARIZER  # noqa: E402
 from skryb.people.hints import transcribe_with_terms  # noqa: E402
 from skryb.people.terms import Term  # noqa: E402
 from skryb.recording.audio_segment import AudioSegment  # noqa: E402
+from skryb.transcription import cohere_pack  # noqa: E402
+from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, packed_once  # noqa: E402
 from skryb.transcription.driver_hardware_detector import native_card  # noqa: E402
+from skryb.transcription.engine_factory import _build_native_cohere_engine  # noqa: E402
+from skryb.transcription.engine_registry import EngineSpec  # noqa: E402
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir  # noqa: E402
-from skryb.transcription.model_info import get_model_info  # noqa: E402
+from skryb.transcription.model_info import ModelInfo, get_model_info  # noqa: E402
+from skryb.transcription.native_cohere_adapter import NativeCohereAdapter  # noqa: E402
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, open_native_engine  # noqa: E402
 from skryb.transcription.native_jais_asr_adapter import NativeJaisAsrAdapter  # noqa: E402
 from skryb.transcription.native_parakeet_adapter import NativeParakeetAdapter  # noqa: E402
 from skryb.transcription.native_qwen3_asr_adapter import NativeQwen3AsrAdapter  # noqa: E402
+from skryb.transcription.second_reader import SecondReader  # noqa: E402
 from skryb.transcription.work_ahead import TextSoFar  # noqa: E402
 
 STAND_IN = Path(__file__).with_name("nvidia")
 AMD_RESULTS = STAND_IN / "amd.json"
 RATE = 16000
 GIB = 1 << 30
-MINUTES = 24  # for everything; a part that no longer fits is left out, and the block says so
+MINUTES = 36  # for everything; a part that no longer fits is left out, and the block says so
 MODELS = {
+    "cohere": ModelInfo("cohere-transcribe-2.0", 4300, "", "CohereLabs/cohere-transcribe-2.0", "e7a14c47621a0b2f905fe22e42f601ac0e218201"),
+    "nano": ModelInfo("cohere-transcribe-2.0-nano", 900, "", "CohereLabs/cohere-transcribe-2.0-nano", "d99838e261282b5198596c33d7a106ca66230ff0"),
     "qwen": get_model_info("qwen3-asr-1.7b"), "ultra": get_model_info("parakeet-ultra"),
     "phonon": get_model_info("phonon-2.5-english"), "jais": get_model_info("jais-asr"), "speakers": DIARIZER,
 }
-LANGUAGES = {"qwen": ("en", "ar"), "ultra": ("en",), "phonon": ("en",), "jais": ("ar",)}
-LIBRARIES = {"qwen": "qasr", "jais": "qasr", "ultra": "npk", "phonon": "npk", "speakers": "nd"}
+LANGUAGES = {"cohere": ("en",), "nano": ("en",), "qwen": ("en", "ar"), "ultra": ("en",), "phonon": ("en",), "jais": ("ar",)}
+LIBRARIES = {"cohere": "qasr", "nano": "qasr", "qwen": "qasr", "jais": "qasr", "ultra": "npk", "phonon": "npk", "speakers": "nd"}
 # What a 4 GB card has left once Windows and the desktop have had theirs. With this little, Qwen3-ASR's engine leaves out
 # the copy that guesses ahead. It still makes it with 4 GB free, where the longest clips then have little to spare.
 SMALL_CARD = 3.2
@@ -95,7 +110,8 @@ NAMES = ("Quilter", "Linnell", "Ruskin", "Kaliko", "Brion", "Irolg")
 _LONG = (range(40, 51), (2, 3, 4, 7, 9, 11))  # joined to 74 and 94 seconds
 _MEETING_PARTS = ((60, 75), (150, 180), (235, 280))  # in seconds; the engine never gets a longer piece than 45
 TEN_SECONDS = "book-3"  # 9.9 of them
-# The clips a part can't do without, where it isn't LibriSpeech's.
+# The models a part can't do without, where it isn't the one it is named after, and the clips, where they aren't LibriSpeech's.
+_MODELS_FOR = {"together": ("qwen", "speakers"), "second-reader": ("cohere", "qwen"), "cohere-small": ("cohere", "qwen")}
 _CLIPS_FOR = {"card": set(), "speakers": {"meeting"}, "together": {"book", "meeting"}, "model jais": {"arabic"}, "jais": {"arabic"}}
 
 _PACKAGES = {
@@ -149,11 +165,11 @@ class Bench:
     def snapshot(self, name: str) -> Path:
         return loadable_snapshot_dir(self.models, MODELS[name].repo_id, MODELS[name].revision)
 
-    def engine(self, name: str) -> NativeQwen3AsrAdapter | NativeParakeetAdapter:
+    def engine(self, name: str) -> NativeCohereAdapter | NativeQwen3AsrAdapter | NativeParakeetAdapter:
         library = self.library(LIBRARIES[name])
         if name in ("ultra", "phonon"):
             return NativeParakeetAdapter(self.models, MODELS[name].repo_id, library, cuda=self.cuda)
-        adapter = NativeJaisAsrAdapter if name == "jais" else NativeQwen3AsrAdapter
+        adapter = {"cohere": NativeCohereAdapter, "nano": NativeCohereAdapter, "jais": NativeJaisAsrAdapter}.get(name, NativeQwen3AsrAdapter)
         return adapter(self.snapshot(name), dll_path=library, cuda=self.cuda)
 
 
@@ -299,6 +315,14 @@ def _download(url: str) -> bytes:
         return response.read()
 
 
+def makers_clips(snapshot: Path) -> list[Clip]:
+    """Cohere's, which come with the model: two in each of its languages, and what the maker's own program writes for them."""
+    tests = snapshot / "tests"
+    samples = json.loads((tests / "samples.json").read_text(encoding="utf-8"))["samples"]
+    return [Clip(f"maker-{at}-{sample['language']}", _decode((tests / sample["audio"]).read_bytes()),
+                 sample["outputs"]["verbatim"]["transcript"].strip(), sample["language"]) for at, sample in enumerate(samples)]
+
+
 def fetch_model(bench: Bench, name: str) -> None:
     """The model from its maker's page at the commit Skryb pins, in the folders Skryb looks in, and packed for the engine."""
     from huggingface_hub import snapshot_download
@@ -319,6 +343,9 @@ def _pack(bench: Bench, name: str) -> Path | None:
     """The engine's file for the model, made if it isn't there. The speaker engine reads the download as it is."""
     if name == "speakers":
         return None
+    if name in ("cohere", "nano"):
+        snapshot = bench.snapshot(name)
+        return packed_once(snapshot / PACK_DIRECTORY_NAME / "cohere.bin", partial(cohere_pack.pack, snapshot, bits=8))
     engine = bench.engine(name)
     if isinstance(engine, NativeParakeetAdapter):
         return engine._packed_model()
@@ -355,7 +382,7 @@ def _check_one(bench: Bench, name: str, load: str, model: tuple) -> None:
 def read(engine: object, clip: Clip, names: Iterable[str] = (), so_far: TextSoFar | None = None) -> tuple[list, str, float]:
     """What *engine* wrote, as tokens (words for Parakeet, which gives no tokens) and as text, and the seconds it took.
     It goes the way of a dictation in Skryb."""
-    so_far = (so_far or TextSoFar()) if isinstance(engine, NativeQwen3AsrAdapter) else None
+    so_far = None if isinstance(engine, NativeParakeetAdapter) else so_far or TextSoFar()
     started = time.perf_counter()
     text = transcribe_with_terms(
         engine, AudioSegment(clip.sound, RATE), [Term(name) for name in names], clip.language, so_far).text
@@ -368,8 +395,9 @@ def read_clips(bench: Bench, engine: object, clips: list[Clip], run: str, names:
     for clip in clips:
         got = bench.attempt(f"{run}, {clip.name}", read, engine, clip, names)
         if got is not None:
-            tokens = {"tokens": " ".join(map(str, got[0]))} if isinstance(engine, NativeQwen3AsrAdapter) else {}
-            bench.note(run=run, clip=clip.name, **tokens, text=got[1], seconds=got[2])
+            tokens = {} if isinstance(engine, NativeParakeetAdapter) else {"tokens": " ".join(map(str, got[0]))}
+            makers = {"makers": clip.said} if clip.name.startswith("maker") else {}
+            bench.note(run=run, clip=clip.name, **tokens, text=got[1], **makers, seconds=got[2])
 
 
 def speech(
@@ -380,6 +408,8 @@ def speech(
     if free is not None:
         leave_free(int(free * GIB))
     engine, before, clips = bench.engine(name), used_memory(), bench.clips(*LANGUAGES[name])
+    if name in ("cohere", "nano"):
+        clips += makers_clips(bench.snapshot(name))
     if longest:
         clips = sorted(clips, key=lambda clip: len(clip.sound))[-longest:]
     engine.load_model()
@@ -388,20 +418,22 @@ def speech(
     read_clips(bench, engine, clips, "alone")
     if names:
         read_clips(bench, engine, [clip for clip in clips if clip.name.startswith(("book", "noisy"))], "names", names)
-    bench.note(guesses=engine._stats().get("accepted", 0) > 0, memory_most=used_memory() - before)
+    stats = {} if isinstance(engine, NativeCohereAdapter) else engine._stats()
+    bench.note(guesses=stats.get("accepted", 0) > 0, memory_most=used_memory() - before)
     engine.dispose()
 
 
-def habits(bench: Bench, free: float | None = None) -> None:
-    """What else happens to Qwen3-ASR in a day of dictation."""
+def habits(bench: Bench, name: str, free: float | None = None) -> None:
+    """What else happens to a model in a day of dictation."""
     if free is not None:
         leave_free(int(free * GIB))
-    engine, clips = bench.engine("qwen"), {clip.name: clip for clip in bench.clips("en")}
+    engine, clips = bench.engine(name), {clip.name: clip for clip in bench.clips("en")}
     engine.load_model()
     bench.attempt("reading along", read_along, bench, engine, clips["book-4"], int(1.5 * RATE))
     bench.attempt("reading along", read_along, bench, engine, clips["long-0"], 5 * RATE)
     bench.attempt("a cancelled run", cancel, bench, engine, clips["book-4"])
-    bench.attempt("several lines at once", several, bench, engine, [clips[f"book-{at}"] for at in _BOOK])
+    if name == "qwen":
+        bench.attempt("several lines at once", several, bench, engine, [clips[f"book-{at}"] for at in _BOOK])
     bench.attempt("a rest", rest, bench, engine, clips[TEN_SECONDS])
     bench.attempt("loading ten times", load_again, bench, engine, clips[TEN_SECONDS])
     engine.dispose()
@@ -471,6 +503,28 @@ def load_again(bench: Bench, engine: object, clip: Clip) -> None:
     bench.note(left_behind=left[-1] - left[0], load_seconds=round(statistics.median(seconds), 2))
 
 
+def second_reader(bench: Bench) -> None:
+    """Clips read again by Qwen3-ASR beside Cohere on the same card, as Skryb does where Cohere is unsure of what it wrote."""
+    os.environ["QASR_CUDA_DLL"] = str(bench.library("qasr"))
+    cohere, clips = MODELS["cohere"], bench.clips("en")[:4]
+    engine = _build_native_cohere_engine(EngineSpec(
+        cohere.name, cohere.repo_id, "auto", "en", 1, bench.models, cohere.revision, hardware_kind="nvidia_cuda"))
+    engine.load_model()
+    engine.second_reader._patience = 60  # to see how long it takes, not whether that is soon enough
+    gave_up = logging.Handler()  # there Skryb keeps Cohere's text, and only its log says why
+    gave_up.emit = lambda record: bench.note(failed="reading again", why=str(record.exc_info[1]) if record.exc_info else record.getMessage())
+    logging.getLogger(SecondReader.__module__).addHandler(gave_up)
+    usual, before = [read(engine, clip)[0] for clip in clips], used_memory()
+    for clip in clips:
+        started = time.perf_counter()
+        found = engine.second_reader.read(
+            partial(transcribe_with_terms, audio=AudioSegment(clip.sound, RATE), terms=[], language=clip.language))
+        bench.note(second=clip.name, text=found and found.text, seconds=round(time.perf_counter() - started, 2), memory=used_memory() - before)
+    time.sleep(engine.second_reader._kept + 3)
+    bench.note(left_by_second=used_memory() - before, same=[read(engine, clip)[0] for clip in clips] == usual)
+    engine.dispose()
+
+
 def speakers(bench: Bench) -> None:
     [clip] = bench.clips("meeting")
     for meeting in ("live", "finished"):
@@ -500,6 +554,11 @@ def together(bench: Bench) -> None:
     while follower.is_alive():
         read_clips(bench, engine, [next(clips)], "alone")
     engine.dispose()
+
+
+def cohere_on_a_small_card(bench: Bench) -> None:
+    speech(bench, "cohere", free=SMALL_CARD, names=())
+    second_reader(bench)
 
 
 def leave_free(room: int) -> None:
@@ -564,22 +623,28 @@ PARTS: dict[str, Callable[[Bench], None]] = {
     "clips": fetch_clips,
     **{f"model {name}": (lambda bench, name=name: fetch_model(bench, name)) for name in MODELS},
     "card": self_check,
+    "cohere": lambda bench: speech(bench, "cohere"),
+    "nano": lambda bench: speech(bench, "nano"),
+    "cohere-habits": lambda bench: habits(bench, "cohere"),
+    "second-reader": second_reader,
     "qwen": lambda bench: speech(bench, "qwen"),
-    "qwen-habits": habits,
+    "qwen-habits": lambda bench: habits(bench, "qwen"),
     "qwen-no-copy": lambda bench: speech(bench, "qwen", names=()),
     "ultra": lambda bench: speech(bench, "ultra"),
     "phonon": lambda bench: speech(bench, "phonon"),
     "speakers": speakers,
     "qwen-small": lambda bench: speech(bench, "qwen", free=SMALL_CARD),
-    "qwen-small-habits": lambda bench: habits(bench, free=SMALL_CARD),
+    "qwen-small-habits": lambda bench: habits(bench, "qwen", free=SMALL_CARD),
     "qwen-4gb": lambda bench: speech(bench, "qwen", free=4, names=(), longest=4),
+    "cohere-small": cohere_on_a_small_card,
     "together": together,
     "jais": lambda bench: speech(bench, "jais", names=()),
 }
 # In this order, each for so many seconds at most or for what is left, and only while half of them are left.
 ON_THE_CARD = {
-    "card": 90, "qwen": 240, "qwen-habits": 240, "qwen-no-copy": 180, "ultra": 120, "phonon": 120, "speakers": 120,
-    "qwen-small": 240, "qwen-small-habits": 240, "qwen-4gb": 90, "together": 120, "model jais": 420, "jais": 90,
+    "card": 90, "cohere": 180, "nano": 120, "cohere-habits": 240, "second-reader": 120, "qwen": 240, "qwen-habits": 240,
+    "qwen-no-copy": 180, "ultra": 120, "phonon": 120, "speakers": 120, "cohere-small": 180, "qwen-small": 240, "qwen-small-habits": 240,
+    "qwen-4gb": 90, "together": 120, "model jais": 420, "jais": 90,
 }
 
 
@@ -649,8 +714,8 @@ def main() -> int:
     if code is None:
         print(f"This computer's card is a {card['name']} ({card['chip']}). Skryb has no code for it, so nothing was tried.")
         return 1
-    if shutil.disk_usage(args.work).free < 14 * GIB:
-        print(f"{args.work} needs 14 GB of free space and has {shutil.disk_usage(args.work).free / GIB:.0f}, so nothing was tried.")
+    if shutil.disk_usage(args.work).free < 22 * GIB:
+        print(f"{args.work} needs 22 GB of free space and has {shutil.disk_usage(args.work).free / GIB:.0f}, so nothing was tried.")
         return 1
     run = Run(args.work, args.work / "models", args.work / "engines")
     results = prepare(run, args.chips or [code])
@@ -665,7 +730,7 @@ def main() -> int:
 
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--work", type=Path, default=Path("/tmp/skryb-check"), help="where everything goes, about 13 GB")
+    parser.add_argument("--work", type=Path, default=Path("/tmp/skryb-check"), help="where everything goes, about 21 GB")
     parser.add_argument("--without-card", action="store_true", help="do what needs no card, then say that there is none")
     parser.add_argument("--chips", type=lambda text: text.split(","), help="build for these, such as sm_75,sm_86")
     parser.add_argument("--amd", type=Path, metavar="MODELS", help="write amd.json from the models in this folder")
@@ -677,13 +742,14 @@ def _arguments() -> argparse.Namespace:
 
 def prepare(run: Run, chips: list[str]) -> dict[str, list[dict]]:
     """The packages, the engines, the clips and the models: all that doesn't need the card yet."""
-    run.say(f"Fetching the compiler, the clips and four models, and building the engines for {', '.join(chips)}")
+    run.say(f"Fetching the compiler, the clips and six models, and building the engines for {', '.join(chips)}")
     packages = run.part("packages")
     with ThreadPoolExecutor() as pool:
         engines = pool.submit(run.part, "engines", 900, "--chips", ",".join(chips))
         clips = pool.submit(run.part, "clips")
         # One after the other, because packing one takes up to 5 GB of memory.
-        models = pool.submit(lambda: {f"model {name}": run.part(f"model {name}") for name in ("qwen", "speakers", "ultra", "phonon")})
+        names = [name for name in MODELS if name != "jais"]
+        models = pool.submit(lambda: {f"model {name}": run.part(f"model {name}") for name in names})
         return {"packages": packages, "engines": engines.result(), "clips": clips.result(), **models.result()}
 
 
@@ -705,7 +771,7 @@ def _why_not(run: Run, card: dict, part: str, limit: float, results: dict[str, l
         return "because the time was nearly up"
     if "jais" in part and _too_small_for_jais(run.work, card):
         return "because this computer has too little room for it"
-    models = ("qwen", "speakers") if part == "together" else (part.partition("-")[0],)
+    models = _MODELS_FOR.get(part, (part.partition("-")[0],))
     if any({"failed", "left_out"} & fact.keys() for model in models for fact in results.get(f"model {model}", [])):
         return "because its model isn't there"
     built = {Path(fact["built"]).stem.partition("_")[0] for fact in results["engines"] if "built" in fact}

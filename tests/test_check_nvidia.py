@@ -19,6 +19,7 @@ import pytest
 from native.cuda.fetch_toolkit import unpack
 from scripts import check_nvidia
 from scripts.nvidia.report import BLOCK_LINES, Report, _labels, alike, run_lengths
+from skryb.transcription.second_reader import SecondReader
 
 ROOT = Path(check_nvidia.__file__).parents[1]
 _T4 = {"name": "Tesla T4", "chip": "sm_75", "driver": "580.196.11", "total": 15360, "free": 14913, "cuda": "13.0"}
@@ -34,6 +35,11 @@ def _reads(run: str, prefix: str = "book", tokens: bool = True) -> list[dict]:
              "text": text, "seconds": 0.4} for at, text in enumerate(_SENTENCES)]
 
 
+def _makers() -> list[dict]:
+    """Clips whose text the model's maker published."""
+    return [{**fact, "makers": fact["text"]} for fact in _reads("alone", "maker")[:28]]
+
+
 def _labelled() -> list[dict]:
     return [{"meeting": meeting, "labels": _LABELS, "seconds": 9.1, "slowest": 0.03, "sound_seconds": 283, "memory": 700}
             for meeting in ("live", "finished")]
@@ -41,12 +47,14 @@ def _labelled() -> list[dict]:
 
 @pytest.fixture()
 def amd() -> dict:
-    parts = {"qwen": _reads("alone") + _reads("names"), "ultra": _reads("alone", tokens=False) + _reads("names", tokens=False),
+    parts = {"cohere": _reads("alone") + _makers() + _reads("names"), "nano": _reads("alone") + _makers() + _reads("names"),
+             "qwen": _reads("alone") + _reads("names"), "ultra": _reads("alone", tokens=False) + _reads("names", tokens=False),
              "phonon": _reads("alone", tokens=False) + _reads("names", tokens=False), "speakers": _labelled(),
              "jais": _reads("alone", "arabic")}
     names = ["long-0", "meeting", *(fact["clip"] for facts in parts.values() for fact in facts if "clip" in fact)]
     return {"card": "RX 9060 XT", "sources": _ABOUT["sources"], "clips": dict.fromkeys(names, "5ound"),
-            "packs": {"qwen": "aa", "ultra": "bb", "phonon": "cc", "jais": "dd"}, "shipped": parts, "plain": {part: [] for part in parts}}
+            "packs": {"cohere": "ee", "nano": "ff", "qwen": "aa", "ultra": "bb", "phonon": "cc", "jais": "dd"},
+            "shipped": parts, "plain": {part: [] for part in parts}}
 
 
 @pytest.fixture()
@@ -57,14 +65,20 @@ def results(amd: dict) -> dict[str, list[dict]]:
               *({"line": f"book-{at}", "text": text, "alone": text} for at, text in enumerate(_SENTENCES)),
               {"rested": 0.45, "usual": 0.4}, {"left_behind": 0, "load_seconds": 1.4}]
     size = [{"loaded": 1.4, "memory": 3160}, {"guesses": True, "memory_most": 3402}]
+    second = [{"second": f"book-{at}", "text": text, "seconds": 0.4 + (not at), "memory": 3120} for at, text in enumerate(_SENTENCES[:4])]
+    no_room = [{"second": f"book-{at}", "text": None, "seconds": 0.02, "memory": 0} for at in range(4)]
     read = copy.deepcopy(amd["shipped"])
     return {
         "engines": [{"built": f"{name}_cuda.so", "seconds": 95} for name in ("qasr", "npk", "nd")],
         "clips": [{"clip": clip, "seconds": 10.0, "sound": sound} for clip, sound in amd["clips"].items()],
         **{f"model {name}": [{"model": name, "pack": pack}] for name, pack in amd["packs"].items()},
         "card": [{"checked": name, "passed": True, "said": "cannot open no model"} for name in ("qasr", "npk", "nd")],
-        "qwen": read["qwen"] + size, "qwen-habits": habits, "qwen-no-copy": _reads("alone"), "ultra": read["ultra"] + size, "phonon": read["phonon"] + size,
-        "speakers": read["speakers"], "qwen-small": copy.deepcopy(read["qwen"]) + size,
+        "cohere": read["cohere"] + size, "nano": read["nano"] + size,
+        "cohere-habits": copy.deepcopy([fact for fact in habits if not fact.keys() & {"several", "line"}]),
+        "second-reader": [*second, {"left_by_second": 3, "same": True}],
+        "cohere-small": copy.deepcopy(amd["shipped"]["cohere"]) + size + [*no_room, {"left_by_second": 0, "same": True}],
+        "qwen": read["qwen"] + size, "qwen-habits": habits, "qwen-no-copy": _reads("alone"),
+        "ultra": read["ultra"] + size, "phonon": read["phonon"] + size, "speakers": read["speakers"], "qwen-small": copy.deepcopy(read["qwen"]) + size,
         "qwen-small-habits": copy.deepcopy(habits), "qwen-4gb": _reads("alone")[:4] + size,
         "together": _reads("alone") + _labelled(), "jais": read["jais"] + size,
     }
@@ -75,10 +89,10 @@ def _block(results: dict, amd: dict, card: dict | None = _T4) -> list[str]:
     return Report(card, results, amd, said, _ABOUT).lines()
 
 
-def test_the_first_line_says_that_all_three_engines_work(results, amd):
+def test_the_first_line_says_that_all_four_engines_work(results, amd):
     block = _block(results, amd)
 
-    assert block[0] == "Skryb's engines on a Tesla T4: Qwen3-ASR works, Parakeet works, the speaker engine works."
+    assert block[0] == "Skryb's engines on a Tesla T4: Cohere works, Qwen3-ASR works, Parakeet works, the speaker engine works."
     assert len(block) <= BLOCK_LINES
     assert not any("WRONG" in line or "NOT" in line for line in block)
 
@@ -92,6 +106,39 @@ def test_one_word_that_differs_is_shown_without_counting_against_the_engine(resu
     assert "Qwen3-ASR works, " in block[0]
     assert any('book-7, token 16: "the harbor at 7" here, "the harbour at 7" on AMD' in line for line in block)
     assert any("the same text as on AMD in 39 of 40 clips" in line for line in block)
+
+
+def test_cohere_is_compared_with_the_texts_its_maker_published_too(results, amd):
+    amd["shipped"]["nano"][41]["text"] += " somewhere"
+    fine = _block(results, amd)
+    for fact in results["nano"]:
+        if "makers" in fact:
+            fact["text"] = fact["text"].replace("harbour", "arbor")
+    broken = _block(results, amd)
+
+    line = "  The maker's 28 clips in 14 languages: {} of the words aren't the ones the maker's own program writes, 0.2% on AMD"
+    assert fine[0].startswith("Skryb's engines on a Tesla T4: Cohere works, Qwen3-ASR works, ") and line.format("0.0%") in fine
+    assert line.format("6.7%") in broken
+    assert "Cohere: nano, 6.7% of the words aren't the ones the maker's own program writes" in broken
+
+
+def test_qwen_beside_cohere_is_told_with_its_time_and_memory_and_where_there_is_no_room_that_it_stayed_away(results, amd):
+    block = _block(results, amd)
+
+    assert ("  Qwen3-ASR read 4 of 4 clips again beside it, the first after 1.4 s with its load, the next after 0.4, 3120 MB more for that. "
+            "3 MB left behind, and it writes as before after that") in block
+    assert ("  no room for Qwen3-ASR beside it, so its own text stays, after 0.02 s. "
+            "0 MB left behind, and it writes as before after that") in block
+
+
+@pytest.mark.parametrize("after", [{"left_by_second": 2900, "same": True}, {"left_by_second": 0, "same": False}])
+def test_a_second_model_that_keeps_its_memory_or_spoils_the_first_is_trouble_with_cohere(results, amd, after):
+    results["second-reader"][-1] = after
+
+    block = _block(results, amd)
+
+    assert "Cohere works, with trouble (see below), Qwen3-ASR works, " in block[0]
+    assert "Cohere: second-reader, a second model beside it leaves memory behind or changes what it writes" in block
 
 
 def test_an_engine_that_writes_nonsense_does_not_work(results, amd):
@@ -210,7 +257,7 @@ def test_a_failed_download_leaves_an_engine_untried_and_not_broken(results, amd)
     assert "ultra, because its model isn't there" in block[block.index("NOT CHECKED"):]
 
 
-def test_a_compiler_that_cannot_be_fetched_leaves_all_three_engines_untried(results, amd, tmp_path, monkeypatch):
+def test_a_compiler_that_cannot_be_fetched_leaves_every_engine_untried(results, amd, tmp_path, monkeypatch):
     fetched = {part: results[part] for part in results if part.startswith("model") or part == "clips"}
     prepared = {**fetched, "engines": [{"failed": "engines", "why": "it ended with code 1. HTTPError: HTTP Error 503"}]}
     run = check_nvidia.Run(tmp_path, tmp_path, tmp_path / "engines")
@@ -219,7 +266,7 @@ def test_a_compiler_that_cannot_be_fetched_leaves_all_three_engines_untried(resu
     tried = check_nvidia.try_card(run, _T4 | {"total": 4096}, prepared)
     block = _block(prepared | tried, amd)
 
-    assert block[0].endswith("Qwen3-ASR was NOT TRIED, Parakeet was NOT TRIED, the speaker engine was NOT TRIED.")
+    assert block[0].endswith("Cohere was NOT TRIED, Qwen3-ASR was NOT TRIED, Parakeet was NOT TRIED, the speaker engine was NOT TRIED.")
     assert "engines, engines: it ended with code 1. HTTPError: HTTP Error 503" in block
     assert "phonon, because its engine wasn't built" in block
     assert "WHAT WENT WRONG" not in block
@@ -258,7 +305,8 @@ def test_nothing_runs_past_the_time_for_everything(results, tmp_path, monkeypatc
 
     tried = check_nvidia.try_card(run, _T4 | {"total": 4096}, {part: results[part] for part in ("engines", "clips")})
 
-    assert given == {"card": 90, "qwen-no-copy": 100, "ultra": 100, "phonon": 100, "speakers": 100, "qwen-4gb": 90, "together": 100}
+    assert given == {"card": 90, "cohere": 100, "nano": 100, "second-reader": 100, "qwen-no-copy": 100, "ultra": 100, "phonon": 100,
+                     "speakers": 100, "cohere-small": 100, "qwen-4gb": 90, "together": 100}
     assert tried["qwen"] == [{"left_out": "qwen", "why": "because the time was nearly up"}]
 
 
@@ -272,7 +320,7 @@ def test_a_clip_that_came_out_different_from_the_one_on_amd_is_not_compared(resu
     assert any(line.startswith("Clips that came out different") and "book-3" in line for line in block)
 
 
-def test_the_block_stays_within_60_lines_when_thousands_of_things_fail_in_their_own_way(results, amd):
+def test_the_block_stays_within_80_lines_when_thousands_of_things_fail_in_their_own_way(results, amd):
     results["ultra"] += [{"failed": f"alone, book-{at}", "why": f"GpuEngineError: error {at}\n  in line {at}"} for at in range(3000)]
 
     block = _block(results, amd)
@@ -285,7 +333,8 @@ def test_the_block_stays_within_60_lines_when_thousands_of_things_fail_in_their_
 def test_the_block_can_be_made_when_nothing_at_all_was_found(amd):
     block = _block({}, amd)
 
-    assert block[0] == "Skryb's engines on a Tesla T4: Qwen3-ASR was NOT TRIED, Parakeet was NOT TRIED, the speaker engine was NOT TRIED."
+    assert block[0] == ("Skryb's engines on a Tesla T4: Cohere was NOT TRIED, Qwen3-ASR was NOT TRIED, Parakeet was NOT TRIED, "
+                        "the speaker engine was NOT TRIED.")
 
 
 @pytest.mark.parametrize("path", ["/home/zofia.k/skryb-check/models/", "C:\\Users\\Zofia\\AppData\\Local\\", f"{Path.home()}/x/"])
@@ -340,6 +389,26 @@ def test_in_a_meeting_clips_are_read_until_every_speaker_has_a_label(tmp_path, m
     facts = [json.loads(line) for line in (tmp_path / "together.jsonl").read_text(encoding="utf-8").splitlines()]
     assert {fact["meeting"]: fact["labels"] for fact in facts if "meeting" in fact} == {"live": "0x300", "finished": "1x300"}
     assert not any("failed" in fact for fact in facts)
+
+
+def test_why_qwen_gave_up_beside_cohere_is_told_because_skryb_itself_only_keeps_coheres_text(tmp_path, monkeypatch):
+    def broken() -> None:
+        raise RuntimeError("cudaMalloc: out of memory")
+
+    cohere = SimpleNamespace(second_reader=SecondReader(broken, lambda: True, patience=10), load_model=lambda: None, dispose=lambda: None)
+    monkeypatch.setattr(check_nvidia, "_build_native_cohere_engine", lambda _: cohere)
+    monkeypatch.setattr(check_nvidia, "read", lambda *_: (["a", "word"], "a word", 0.1))
+    monkeypatch.setattr(check_nvidia, "used_memory", lambda: 0)
+    monkeypatch.setattr(check_nvidia.time, "sleep", lambda _: None)
+    monkeypatch.setenv("QASR_CUDA_DLL", "gone again after this test")
+    bench = check_nvidia.Bench(tmp_path, tmp_path, tmp_path, "second-reader")
+    monkeypatch.setattr(bench, "clips", lambda _: [check_nvidia.Clip("book-3", np.zeros(16000, np.float32), None, "en")])
+
+    check_nvidia.second_reader(bench)
+
+    failed, read, after = map(json.loads, (tmp_path / "second-reader.jsonl").read_text(encoding="utf-8").splitlines())
+    assert failed == {"failed": "reading again", "why": "cudaMalloc: out of memory"}
+    assert (read["second"], read["text"], after) == ("book-3", None, {"left_by_second": 0, "same": True})
 
 
 @pytest.mark.parametrize(("chip", "code"), [
