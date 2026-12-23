@@ -84,7 +84,7 @@ export function TranscriptionPage() {
     ? "Checking your graphics card…"
     : hardware.streaming_supported
       ? ""
-      : "Needs an NVIDIA or AMD graphics card.";
+      : "Needs an NVIDIA RTX or GTX 16 card, or an AMD RX 7000 card or newer.";
   const shown = byTier(models.filter((model) => fitsMode(model, draft.transcription_mode)));
   const arabicReady = writersOf("ar", models).length > 0;
   const languages = LANGUAGES.map((language) => (language.value === draft.language || writersOf(language.value, models).length ? language : { ...language, disabled: true }));

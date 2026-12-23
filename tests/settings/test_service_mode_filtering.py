@@ -158,30 +158,12 @@ class TestServiceModeFiltering:
 class TestStreamingHardwareGate:
     """Streaming is GPU-only, so the service reports whether the box can run it."""
 
-    @pytest.fixture(autouse=True)
-    def _pytorch_built_for_the_card(self, monkeypatch):
-        monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: True)
-
-    def test_should_support_streaming_on_an_nvidia_gpu(self):
+    @pytest.mark.parametrize("runs", [True, False])
+    def test_should_support_streaming_only_on_a_card_the_installed_pytorch_runs_on(self, monkeypatch, runs):
+        monkeypatch.setattr("skryb.settings.service.pytorch_runs_on", lambda _hardware: runs)
         service, *_ = _build_service(hardware=_gpu("nvidia_cuda"))
 
-        assert service.supports_streaming_hardware() is True
-
-    def test_should_support_streaming_on_an_amd_gpu(self):
-        service, *_ = _build_service(hardware=_gpu("amd_rocm"))
-
-        assert service.supports_streaming_hardware() is True
-
-    def test_should_not_support_streaming_on_a_card_with_a_processor_only_pytorch(self, monkeypatch):
-        monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: False)
-        service, *_ = _build_service(hardware=_gpu("nvidia_cuda"))
-
-        assert service.supports_streaming_hardware() is False
-
-    def test_should_not_support_streaming_on_a_cpu_only_box(self):
-        service, *_ = _build_service(hardware=_gpu("cpu"))
-
-        assert service.supports_streaming_hardware() is False
+        assert service.supports_streaming_hardware() is runs
 
     def test_should_not_support_streaming_when_hardware_is_unknown(self):
         service, *_ = _build_service()  # hardware=None

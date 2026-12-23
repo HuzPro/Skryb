@@ -793,7 +793,7 @@ def test_deleting_a_model_that_is_helping_the_running_one_says_so_instead_of_fai
 
 
 def test_engines_answer_before_the_gpu_probe_and_the_probe_reports_later(make_rig, monkeypatch) -> None:
-    monkeypatch.setattr("skryb.settings.service.gpu_pytorch_installed", lambda: True)
+    monkeypatch.setattr("skryb.settings.service.pytorch_runs_on", lambda _hardware: True)
     profile = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 9060 XT", gfx_arch="gfx1200")
     detector = FakeHardwareDetector(profile, probed=False)
     with without_openvino():

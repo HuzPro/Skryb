@@ -4,8 +4,9 @@ import types
 
 import pytest
 
+from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.hardware_detector import HardwareDetector
-from skryb.transcription.torch_hardware_detector import TorchHardwareDetector, gpu_pytorch_installed
+from skryb.transcription.torch_hardware_detector import TorchHardwareDetector, gpu_pytorch_installed, pytorch_runs_on
 
 
 def _fake_torch(
@@ -116,6 +117,16 @@ class TestTorchHardwareDetector:
         assert TorchHardwareDetector(torch_loader=lambda: fake).detect().kind == kind
 
 
+def _install_pytorch(monkeypatch: pytest.MonkeyPatch, version: str | None, platform: str) -> None:
+    def installed(_name: str) -> str:
+        if version is None:
+            raise importlib.metadata.PackageNotFoundError
+        return version
+
+    monkeypatch.setattr(importlib.metadata, "version", installed)
+    monkeypatch.setattr(sys, "platform", platform)
+
+
 @pytest.mark.parametrize(("version", "platform", "for_a_card"), [
     ("2.14.1+cu130", "win32", True),
     ("2.9.1+rocm7.2.1", "win32", True),
@@ -126,12 +137,29 @@ class TestTorchHardwareDetector:
     (None, "win32", False),
 ])
 def test_a_pytorch_for_graphics_cards_is_told_from_its_version(monkeypatch, version, platform, for_a_card):
-    def installed(_name: str) -> str:
-        if version is None:
-            raise importlib.metadata.PackageNotFoundError
-        return version
-
-    monkeypatch.setattr(importlib.metadata, "version", installed)
-    monkeypatch.setattr(sys, "platform", platform)
+    _install_pytorch(monkeypatch, version, platform)
 
     assert gpu_pytorch_installed() is for_a_card
+
+
+@pytest.mark.parametrize(("version", "platform", "card", "runs"), [
+    ("2.14.1+cu130", "win32", "sm_89", True),
+    ("2.14.1+cu130", "win32", "sm_61", False),           # a GTX 1080, which Skryb's own engines do run on
+    ("2.7.1+cu126", "win32", "sm_61", True),             # the older build INSTALL.md names for it
+    ("2.9.1+rocm7.2.1", "win32", "gfx1200", True),
+    ("2.9.1+rocm7.2.1", "win32", "gfx1032", False),      # an RX 6600
+    ("2.9.1+rocm7.2.1", "win32", "sm_89", False),        # the card was swapped, the install wasn't
+    ("2.14.1+cu130", "win32", "gfx1200", False),
+    ("2.15.0", "win32", "sm_89", False),                 # what pip takes from PyPI on Windows
+    ("2.14.1+cpu", "win32", "sm_89", False),
+    ("2.15.0", "linux", "sm_89", True),
+    ("2.15.0+cpu", "linux", "sm_89", False),
+    ("2.12.0+rocm7.2", "linux", "gfx1030", True),
+    ("2.9.1+rocm7.2.1", "win32", None, False),           # no card
+    (None, "win32", "gfx1200", False),
+])
+def test_whether_pytorch_runs_on_a_card_is_told_from_its_version(monkeypatch, version, platform, card, runs):
+    _install_pytorch(monkeypatch, version, platform)
+
+    kind = "cpu" if card is None else "nvidia_cuda" if card.startswith("sm_") else "amd_rocm"
+    assert pytorch_runs_on(HardwareProfile(kind=kind, device_name="card", gfx_arch=card)) is runs

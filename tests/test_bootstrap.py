@@ -40,6 +40,7 @@ from skryb.core.events import (
     StateChangedEvent,
 )
 from skryb.core.exceptions import (
+    ConfigurationError,
     EngineDependencyMissingError,
     EngineWarmupError,
     GpuEngineError,
@@ -732,13 +733,14 @@ class TestLicenceGateAtStartupLoad:
             bootstrap, "_build_streaming_engine_for",
             lambda model_info, paths: engine,
         )
+        monkeypatch.setattr(bootstrap, "pytorch_runs_on", lambda _hardware: True)
         config = FakeConfig(
             {"transcription.model_size": "nemotron-speech-streaming-en-0.6b"},
         )
         diagnostics = MagicMock(spec=SessionDiagnostics)
 
         loaded = _load_streaming_engine(
-            config, SimpleNamespace(models_dir=tmp_path), _HARDWARE,
+            config, SimpleNamespace(models_dir=tmp_path), _ROCM_DETECTOR,
             LicensePolicy(FakeConfig()), diagnostics,
         )
 
@@ -1169,6 +1171,23 @@ class TestBuildStreamingEngineRouting:
         engine = _build_streaming_engine_for(model_info, paths)
 
         assert isinstance(engine, CacheAwareStreamingEngine)
+
+
+class TestTextWhileYouTalkOnACardThatCannot:
+    @pytest.mark.parametrize(("hardware", "said"), [
+        (HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032"), "needs an NVIDIA RTX or GTX 16 card, or an AMD RX 7000"),
+        (HardwareProfile("cpu", "CPU", None), "needs an NVIDIA RTX or GTX 16 card, or an AMD RX 7000"),
+        (HardwareProfile("cpu", "CPU", None, problem="Update the driver, and Skryb will try again."), "Update the driver"),
+    ])
+    def test_it_says_which_cards_can_or_what_is_wrong_with_this_one(self, monkeypatch, tmp_path, hardware, said):
+        monkeypatch.setattr(bootstrap, "_build_streaming_engine_for", lambda *_args: pytest.fail("it loaded"))
+        config = FakeConfig({"transcription.model_size": "nemotron-speech-streaming-en-0.6b"})
+
+        with pytest.raises(ConfigurationError, match=said):
+            _load_streaming_engine(
+                config, SimpleNamespace(models_dir=tmp_path), FakeHardwareDetector(hardware),
+                _ALLOW_ALL_LICENCES, MagicMock(spec=SessionDiagnostics),
+            )
 
 
 class TestEditCaptureSwitch:

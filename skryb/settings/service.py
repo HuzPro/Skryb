@@ -79,7 +79,7 @@ from skryb.transcription.model_info import (
 )
 
 from skryb.transcription.model_manager import ModelManager
-from skryb.transcription.torch_hardware_detector import gpu_pytorch_installed
+from skryb.transcription.torch_hardware_detector import pytorch_runs_on
 
 
 class DownloadEventListener(ABC):
@@ -512,7 +512,7 @@ class SettingsService:
     def supports_streaming_hardware(self) -> bool:
         """Whether the detected hardware can run the GPU-only streaming engine.
 
-        Streaming requires a CUDA or ROCm GPU and the PyTorch built for it; a
+        Streaming requires a PyTorch with code for the CUDA or ROCm GPU; a
         CPU-only box (or one whose hardware hasn't been probed yet) cannot
         load a streaming model, so the UI uses this to keep the Streaming mode
         from being selected there.
@@ -521,7 +521,7 @@ class SettingsService:
             None if self._hardware_detector is None
             else self._hardware_detector.peek()
         )
-        return hardware is not None and hardware.kind != "cpu" and gpu_pytorch_installed()
+        return hardware is not None and pytorch_runs_on(hardware)
 
     def detected_hardware(self) -> HardwareProfile | None:
         """The probed hardware, or ``None`` until a probe has run."""
