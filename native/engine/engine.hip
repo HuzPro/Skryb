@@ -46,22 +46,22 @@ using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 int cdiv(int a, int b) { return (a + b - 1) / b; }
 
-// Whether Windows lets Skryb use that much more of the card's memory now. Beyond its share, Windows moves some of it to the
-// PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs on the card.
-bool card_has_room_for(size_t bytes) {
+// How much more of the card's memory Windows lets Skryb use now, or -1 if it doesn't say. Beyond its share, Windows moves some
+// of it to the PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs.
+long long room_on_card() {
     hipDeviceProp_t card{};
     LUID id;
     IDXGIFactory4* factory = nullptr;
     IDXGIAdapter3* adapter = nullptr;
     DXGI_QUERY_VIDEO_MEMORY_INFO share{};
-    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return false;
+    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return -1;
     std::memcpy(&id, card.luid, sizeof id);
     const bool known = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
                        SUCCEEDED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter))) &&
                        SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &share));
     if (adapter) adapter->Release();
     if (factory) factory->Release();
-    return known && share.CurrentUsage + bytes <= share.Budget;
+    return known ? std::max(0ll, (long long)share.Budget - (long long)share.CurrentUsage) : -1;
 }
 
 struct Entry { uint64_t off, bytes; uint32_t host; };
@@ -759,11 +759,13 @@ void QasrEngine::prepare_decoder() {
     }
     mats.push_back({&q_head, cfg.q8 ? nullptr : w("dec.embed"), q8_embed, cfg.vocab, D});
     auto bytes_of = [](const Mat& m) { return (size_t)m.N * m.K / 2 + ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256; };
-    // On a 4 GB card the driver would put the draft in system memory, where reading it costs more than it saves.
-    // HIP on Windows counts only this process, so its free memory alone would let such a card through.
+    // On a 4 GB card, or beside another model on one with 6 GB, the driver would put the draft in system memory, where reading it
+    // costs more than it saves. HIP on Windows counts only this process, so its free memory alone would let such a card through.
     size_t need = 400ull << 20, spare = 0, total = 0;  // a one-minute dictation takes that much besides the weights
     for (const Mat& m : mats) need += bytes_of(m);
-    const bool room = hipMemGetInfo(&spare, &total) != hipSuccess || (total >= 5ull << 30 && spare >= need);
+    const long long share = room_on_card();
+    const bool room = (hipMemGetInfo(&spare, &total) != hipSuccess || (total >= 5ull << 30 && spare >= need)) &&
+                      (share < 0 || share >= (long long)need);
     char* at = nullptr;
     size_t left = 0;
     for (size_t i = 0; i < mats.size(); i++) {
@@ -1383,7 +1385,7 @@ int QasrEngine::make_room_for_lines(int prompt) {
         if (line.number >= 0) return 0;
     free_lines();
     const size_t bytes = (size_t)room * cfg.kv_w() * 2 * cfg.dec_layers * sizeof(bf16);
-    if (!card_has_room_for(places * bytes)) return -2;
+    if (room_on_card() < (long long)(places * bytes)) return -2;
     for (int r = 0; r < places; r++) {
         void* p = nullptr;
         if (hipMalloc(&p, bytes) != hipSuccess) {
@@ -1482,6 +1484,8 @@ QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len) {
         return nullptr;
     }
 }
+
+QASR_API int qasr_has_room_for(long long bytes) { return room_on_card() >= bytes; }
 
 QASR_API int qasr_transcribe(QasrEngine* e, const float* pcm, int samples, char* text, int text_len) {
     try {

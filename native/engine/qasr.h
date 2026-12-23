@@ -14,6 +14,8 @@ typedef struct QasrEngine QasrEngine;
 
 // Loads a qasr.bin made by convert.py. Returns NULL and fills err on failure.
 QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len);
+// Whether Windows lets this process use so many bytes more of the card's memory now. Needs no engine. 0 also if it doesn't say.
+QASR_API int qasr_has_room_for(long long bytes);
 // 16 kHz mono float samples in [-1, 1]. Writes UTF-8 text; returns its length, or -1 (text holds the error).
 QASR_API int qasr_transcribe(QasrEngine* engine, const float* pcm, int samples, char* text, int text_len);
 // Like qasr_transcribe with the prompt's token ids around the audio instead of the packed ones: the prefix
