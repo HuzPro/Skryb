@@ -124,10 +124,16 @@ class TranscriptionFailedEvent(DomainEvent):
 
 @dataclass(frozen=True)
 class TranscriptionEmptyEvent(DomainEvent):
-    """A recording ended without any words in it; ``silent`` when it was too quiet to try."""
+    """A recording ended without any words in it.
 
+    ``silent`` when it was too quiet to try, ``recoverable`` when it is kept,
+    to be played or tried again.
+    """
+
+    audio_seconds: float = 0.0
     transcription_seconds: float = 0.0
     silent: bool = False
+    recoverable: bool = False
 
 
 @dataclass(frozen=True)

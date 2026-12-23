@@ -23,7 +23,7 @@ from skryb.history.management import (
     export_csv,
 )
 from skryb.history.usage import UsageReport, report
-from skryb.recording.audio_segment import load_wav
+from skryb.recording.audio_segment import AudioSegment, load_wav
 
 RetryOutcome = str | Exception
 Retranscribe = Callable[[Path, Callable[[RetryOutcome], None]], None]
@@ -31,7 +31,10 @@ Retranscribe = Callable[[Path, Callable[[RetryOutcome], None]], None]
 
 def play_wav(path: Path) -> None:
     """Start playing *path* on the default output device, without waiting."""
-    audio = load_wav(path)
+    play_audio(load_wav(path))
+
+
+def play_audio(audio: AudioSegment) -> None:
     import sounddevice as sd
 
     try:

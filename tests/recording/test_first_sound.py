@@ -246,7 +246,8 @@ class TestTheNotice:
     def _notices(self) -> tuple[RecordingEventBus, FakeNotice, list[Callable[[], None]]]:
         bus, notice, scheduled = RecordingEventBus(), FakeNotice(), []
         MicrophoneNotices(
-            bus, notice, scheduled.append, microphone=lambda: "Desk mic", choose_microphone=lambda: None,
+            bus, notice, scheduled.append, microphone=lambda: "Desk mic", choose_microphone=MagicMock(),
+            retry=MagicMock(), play=MagicMock(), stop_playing=MagicMock(),
         )
         return bus, notice, scheduled
 

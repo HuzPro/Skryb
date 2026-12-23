@@ -349,6 +349,36 @@ def test_a_notice_fades_away_on_its_own_after_ten_seconds(setup) -> None:
     assert setup.root.pending == {}
 
 
+def test_a_notice_can_be_asked_to_stay_longer(setup) -> None:
+    setup.notice.show("Skryb didn't hear any words.", extra_seconds=30.0)
+
+    setup.root.run(39.5)
+    assert setup.notice.opacity == pytest.approx(1.0, abs=0.02)
+    setup.root.run(2.0)
+    assert not setup.notice.visible
+
+
+@pytest.mark.parametrize("ending", ["button", "cross", "time", "another notice", "quitting"])
+def test_whoever_showed_a_notice_hears_once_that_it_has_gone(setup, ending: str) -> None:
+    setup.notice.show("Skryb didn't hear any words.", [("Try again", setup.action("retry"))], on_gone=setup.action("gone"))
+    setup.root.run(1.0)
+    assert setup.pressed == []
+
+    if ending == "button":
+        setup.window.click(setup.button(0))
+    elif ending == "cross":
+        setup.window.click(setup.close())
+    elif ending == "time":
+        setup.root.run(12.0)
+    elif ending == "another notice":
+        setup.notice.show("Recording cancelled.")
+        setup.notice.hide()
+    else:
+        setup.notice.dispose()
+
+    assert setup.pressed == (["gone", "retry"] if ending == "button" else ["gone"])
+
+
 def test_pointing_at_a_notice_keeps_it_from_fading(setup) -> None:
     setup.notice.show("Recording cancelled.", [("Transcribe anyway", setup.action("retry"))])
     setup.window.cursor = (10, 10)

@@ -136,7 +136,7 @@ from skryb.meetings.storage import meeting_settings_from
 from skryb.meetings.transcript import English
 from skryb.people.repick import Repick, suggest_correction, suggest_heard_as
 from skryb.people.terms import import_vocabulary, load_terms
-from skryb.history.service import HistoryService
+from skryb.history.service import HistoryService, play_audio, stop_playback
 from skryb.recording.audio_ducking import AudioDucking, core_audio_sessions
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.hot_plug import MicrophoneHotPlug
@@ -1365,6 +1365,12 @@ def _toggle_meeting(meetings: MeetingRecorder, explain: Callable[[str], None]) -
         explain(str(exc))
 
 
+def _play_kept_recording(use_case: RecordAndTranscribeUseCase) -> None:
+    audio = use_case.kept_recording()
+    if audio is not None:
+        play_audio(audio)
+
+
 # The NPU engine's first load converts and compiles the model, about five minutes on a Core 5 320.
 _ENGINE_LOAD_TIMEOUT_SECONDS = 600.0
 # A restart onto newer code waits while either is under way.
@@ -1853,6 +1859,12 @@ def build_app(
         gui_dispatcher.dispatch,
         microphone=lambda: microphones.label(recorder.device_name),
         choose_microphone=functools.partial(show_page, "microphone"),
+        retry=record_and_transcribe_use_case.retry_last_recording,
+        # The notice's buttons run on the GUI thread, and opening the speakers can take a while.
+        play=lambda: action_dispatcher.dispatch(
+            functools.partial(_play_kept_recording, record_and_transcribe_use_case),
+        ),
+        stop_playing=lambda: action_dispatcher.dispatch(stop_playback),
     )
     history_pruner = HistoryPruner(
         paths.diagnostics_dir, functools.partial(history_retention_days, config),

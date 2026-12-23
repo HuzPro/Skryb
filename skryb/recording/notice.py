@@ -88,6 +88,10 @@ def _default_skin() -> PillSkin:
     return DEFAULT_SKIN
 
 
+def _nothing() -> None:
+    return None
+
+
 class Notice:
     """One message with up to three buttons and a close cross, where the pill was.
 
@@ -129,6 +133,7 @@ class Notice:
         self._clicked: int | None = None
         self._tick_after: str | None = None
         self._message = ""
+        self._on_gone: Callable[[], None] = _nothing
         self._showing = False
         self._fading = False
         self._last_tick = 0.0
@@ -161,9 +166,17 @@ class Notice:
         return self._opacity.value if self._showing else 0.0
 
     def show(
-        self, message: str, buttons: Sequence[NoticeAction] = (), *, warning: bool = False,
+        self,
+        message: str,
+        buttons: Sequence[NoticeAction] = (),
+        *,
+        warning: bool = False,
+        extra_seconds: float = 0.0,
+        on_gone: Callable[[], None] = _nothing,
     ) -> None:
+        """Show ``message`` for ``extra_seconds`` longer than usual; ``on_gone`` runs once it's away, however that went."""
         self.hide()
+        self._on_gone = on_gone
         actions = list(buttons)[:_MAX_BUTTONS]
         skin = self._skin_source()
         layout = notice_layout(message, [label for label, _action in actions], warning, glass=skin.glass)
@@ -187,7 +200,7 @@ class Notice:
         self._last_tick = now
         self._was_tucked = tucked
         self._behind = tucked
-        self._fade_at = now + (_TUCKED_SECONDS if tucked else _SHOW_SECONDS)
+        self._fade_at = now + (_TUCKED_SECONDS if tucked else _SHOW_SECONDS + extra_seconds)
         self._raised_until = 0.0
         self._fading = False
         self._showing = True
@@ -204,6 +217,7 @@ class Notice:
             self._root.after_cancel(self._tick_after)
             self._tick_after = None
         self._api().hide()
+        self._on_gone()
 
     def dispose(self) -> None:
         self.hide()

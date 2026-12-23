@@ -40,6 +40,7 @@ from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment, load_wav
 from skryb.recording.recorder import AudioRecorder
+from skryb.recording.speech_level import has_no_sound
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_turns import EngineTurns
 from skryb.transcription.placeholder_engine import PlaceholderEngine
@@ -55,6 +56,10 @@ _logger = logging.getLogger(__name__)
 _MIN_DURATION_SECONDS = 0.1
 # A shorter recording without words is somebody brushing the shortcut, and needs no message.
 _BRUSH_SECONDS = 0.5
+# From here on one without words is kept, to be played or tried again.
+_KEEP_SECONDS = 5.0
+# This long, it is always tried, however quiet.
+_ALWAYS_TRY_SECONDS = 30.0
 _DEFAULT_MAX_RECORDING_SECONDS = 600.0
 # How long an open microphone may send nothing before Skryb says so, and before it gives
 # up. Bluetooth headsets have taken three seconds.
@@ -248,6 +253,11 @@ class RecordAndTranscribeUseCase:
         with self._unfinished_lock:
             self._unfinished_audio = audio
         return True
+
+    def kept_recording(self) -> AudioSegment | None:
+        """The recording ``retry_last_recording`` would transcribe."""
+        with self._unfinished_lock:
+            return self._unfinished_audio
 
     def _transcribe_unfinished(self) -> None:
         with self._unfinished_lock:
@@ -775,7 +785,9 @@ class RecordAndTranscribeUseCase:
         return False
 
     def _is_too_quiet(self, audio: AudioSegment) -> bool:
-        return self._is_silent is not None and self._is_silent(audio)
+        if self._is_silent is None or not self._is_silent(audio):
+            return False
+        return audio.duration_seconds < _ALWAYS_TRY_SECONDS or has_no_sound(audio)
 
     def _do_transcription(self, audio: AudioSegment, requested_at: datetime) -> None:
         try:
@@ -840,8 +852,16 @@ class RecordAndTranscribeUseCase:
         if audio is None or audio.duration_seconds < _BRUSH_SECONDS:
             return
         self._event_bus.publish(TranscriptionEmptyEvent(
-            transcription_seconds=transcription_seconds, silent=self._is_too_quiet(audio),
+            audio_seconds=audio.duration_seconds,
+            transcription_seconds=transcription_seconds,
+            silent=self._is_too_quiet(audio),
+            recoverable=self._may_hold_words(audio) and self._keep_unfinished(audio),
         ))
+
+    def _may_hold_words(self, audio: AudioSegment) -> bool:
+        if isinstance(self._engine, PlaceholderEngine):
+            return False  # with live text on, no other model is loaded to try it with
+        return audio.duration_seconds >= _KEEP_SECONDS and not has_no_sound(audio)
 
     def _handle_clipboard_write_failure(self, error: ClipboardWriteError) -> None:
         _logger.warning("Clipboard write failed: %s", error)
