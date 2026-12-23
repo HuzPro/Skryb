@@ -612,18 +612,24 @@ def test_the_first_start_on_a_pc_without_a_graphics_card_doesnt_wait_for_pytorch
     assert _hardware_without_pytorch(startup.config).kind == "cpu"
 
 
-def test_a_start_finds_the_pytorch_that_a_model_brought_along(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("model_is_still_here", [True, False])
+def test_a_start_finds_the_pytorch_that_a_model_brought_along_unless_that_model_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model_is_still_here: bool,
+) -> None:
     card = HardwareProfile("amd_rocm", "AMD Radeon RX 7800 XT", "gfx1101")
     monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: card)
+    monkeypatch.setattr("skryb.transcription.pytorch_files.pytorch_runs_on", lambda _hardware: False)  # the installed one
     monkeypatch.setattr(sys, "path", list(sys.path))
     brought = tmp_path / "models" / "pytorch" / "amd_rocm"
     (brought / "torch").mkdir(parents=True)
     (brought / "torch" / "__init__.py").touch()
+    if model_is_still_here:
+        (tmp_path / "models" / "models--nvidia--nemotron-speech-streaming-en-0.6b").mkdir()
 
     with patch("skryb.core.torch_prewarm.start_torch_prewarm", return_value=_resolved_prewarm()):
         _prepare_startup(SimpleNamespace(config_path=tmp_path / "config.json", models_dir=tmp_path / "models"))
 
-    assert str(brought) in sys.path
+    assert (str(brought) in sys.path) is model_is_still_here
 
 
 @pytest.mark.parametrize(("picked", "after"), [("openvino_parakeet", "auto"), ("nemotron_streaming", "nemotron_streaming"), ("auto", "auto")])

@@ -213,7 +213,6 @@ from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
-    ALL_MODELS,
     CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
     ModelInfo,
@@ -221,7 +220,7 @@ from skryb.transcription.model_info import (
 )
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.placeholder_engine import PlaceholderEngine
-from skryb.transcription.pytorch_files import can_run_pytorch, delete_unneeded_pytorch
+from skryb.transcription.pytorch_files import can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed
 from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
@@ -266,12 +265,7 @@ def catch_up_show_english(config: JsonConfigAdapter, translation: TranslationSer
 
 def delete_pytorch_nothing_needs(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> None:
     """Its last model can be deleted while it is loaded, so this waits for the next start."""
-    # Parakeet Ultra runs on it as well while it writes along.
-    needed = config.get("transcription.mode") == "streaming" or any(
-        info.needs_pytorch and (models_dir / f"models--{info.repo_id.replace('/', '--')}").exists()
-        for info in (*ALL_MODELS.values(), ROMAN_URDU)
-    )
-    delete_unneeded_pytorch(models_dir, hardware, needed)
+    delete_unneeded_pytorch(models_dir, hardware, pytorch_is_needed(config, models_dir))
 
 
 def english_for_meetings(config: JsonConfigAdapter, translation: TranslationService) -> English | None:

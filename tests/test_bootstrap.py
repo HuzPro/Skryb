@@ -1207,7 +1207,8 @@ class TestThePytorchAModelBroughtAlong:
         ("batch", "moondream--parakeet-ultra", False),
         ("streaming", "moondream--parakeet-ultra", True),  # which runs on it while it writes along
     ])
-    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, tmp_path, mode, model, kept):
+    def test_it_is_deleted_at_a_start_once_no_model_runs_on_it(self, monkeypatch, tmp_path, mode, model, kept):
+        monkeypatch.setattr("skryb.transcription.pytorch_files.pytorch_runs_on", lambda _hardware: False)  # the installed one
         pytorch = tmp_path / "pytorch" / "amd_rocm"
         pytorch.mkdir(parents=True)
         (tmp_path / f"models--{model}").mkdir()
