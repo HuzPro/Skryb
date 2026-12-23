@@ -178,9 +178,12 @@ def app_caplog(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     logger = logging.getLogger("skryb")
     logger.addHandler(caplog.handler)
     caplog.set_level(logging.INFO, logger="skryb")
+    # Until that import, each record would reach caplog a second time through the root logger.
+    propagated, logger.propagate = logger.propagate, False
     try:
         yield caplog
     finally:
+        logger.propagate = propagated
         logger.removeHandler(caplog.handler)
 
 
