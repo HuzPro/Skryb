@@ -30,12 +30,17 @@ class SecondReader:
     def __init__(
         self, build: Callable[[], TranscriptionEngine | None], is_there: Callable[[], bool], patience: float, kept: float = _KEPT_SECONDS,
     ) -> None:
-        self.is_there = is_there
-        self._build, self._patience, self._kept = build, patience, kept
+        self._build, self._is_installed, self._patience, self._kept = build, is_there, patience, kept
         self._asked: queue.SimpleQueue[tuple[Future[TranscriptionResult | None], Reading]] = queue.SimpleQueue()
         self._engine: TranscriptionEngine | None = None
         self._changing = threading.Lock()
         self._at_work = False
+
+    def is_there(self) -> bool:
+        """A disk that doesn't answer has none."""
+        with suppress(OSError):
+            return self._is_installed()
+        return False
 
     def read(self, transcribe: Reading, dropped: Callable[[], bool] = lambda: False) -> TranscriptionResult | None:
         """What *transcribe* gets out of it. None once that takes longer than *patience* or is *dropped*, and where it fails."""
@@ -51,10 +56,10 @@ class SecondReader:
     def _ask(self, transcribe: Reading) -> "Future[TranscriptionResult | None]":
         reading: Future[TranscriptionResult | None] = Future()
         with self._changing:
-            self._asked.put((reading, transcribe))
             if not self._at_work:
-                self._at_work = True
                 threading.Thread(target=self._work, daemon=True, name="second-reader").start()
+                self._at_work = True
+            self._asked.put((reading, transcribe))
         return reading
 
     def _work(self) -> None:
@@ -93,5 +98,8 @@ class SecondReader:
 
     def _let_go(self) -> None:
         engine, self._engine = self._engine, None
-        if engine is not None:
-            engine.dispose()
+        try:
+            if engine is not None:
+                engine.dispose()
+        except Exception:  # noqa: BLE001 - the next recording gets a new one
+            _logger.warning("The second model didn't end well.", exc_info=True)

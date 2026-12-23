@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -113,6 +114,22 @@ def test_where_it_fails_there_is_no_second_text_and_the_next_recording_gets_a_ne
     assert reader.read(_read) is None
     assert broken.dispose_called
     assert reader.read(_read).text == "Kal subah milte hain."
+
+
+def test_when_it_does_not_even_end_well_the_next_recording_still_gets_a_new_one() -> None:
+    broken = _Model()
+    broken.transcribe = broken.dispose = MagicMock(side_effect=OSError("access violation"))
+    reader = SecondReader(_Shelf(broken), lambda: True, patience=10)
+
+    assert reader.read(_read) is None
+    assert reader.read(_read).text == "Kal subah milte hain."
+
+
+def test_a_disk_that_does_not_answer_has_no_second_model() -> None:
+    reader = SecondReader(_Shelf(), MagicMock(side_effect=PermissionError("the drive was taken out")), patience=10)
+
+    assert not reader.is_there()
+    assert reader.read(_read) is None
 
 
 def test_where_it_is_not_installed_or_has_no_room_the_first_text_stays() -> None:
