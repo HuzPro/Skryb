@@ -1,7 +1,7 @@
 """A video or audio file transcribed as a meeting, with fake decoding and fake models: no Windows, no GPU."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -42,7 +42,7 @@ class Rig:
             grab_thumbnail=grab,
         )
 
-    def _decode(self, path: Path, progress: Callable[[float], None], cancelled: Callable[[], bool]) -> np.ndarray:
+    def _decode(self, path: Path, progress: Callable[[float], None], cancelled: Callable[[], bool]) -> list[np.ndarray]:
         assert path == self.source
         for call in range(self._calls):
             progress((call + 1) / self._calls)
@@ -50,7 +50,7 @@ class Rig:
             raise self._audio
         if self._gate is not None:
             self._gate.wait(_WAIT_SECONDS)
-        return self._audio
+        return [self._audio]
 
     def run(self, wait: float = _WAIT_SECONDS) -> None:
         self.session.start()
@@ -89,6 +89,30 @@ def test_progress_goes_from_reading_through_transcribing_to_saved(tmp_path: Path
     transcribing = [progress for status, progress in statuses if status == "Transcribing"]
     assert transcribing == sorted(transcribing) and transcribing[-1] == 1.0
     assert all(e["source"] == "Q3 planning – ٹیم.mp4" for e in rig.events if e["type"] == "status")
+
+
+def test_the_first_line_is_written_while_the_file_is_still_being_read(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, np.zeros(0, np.float32))
+    line_written = threading.Event()
+    transcribe = rig.models.transcribe
+    seen_in_time: list[bool] = []
+
+    def heard(audio: np.ndarray, context: str | None) -> str:
+        line_written.set()
+        return transcribe(audio, context)
+
+    def decode(_path: Path, **_callbacks: object) -> Iterator[np.ndarray]:
+        yield _two_people(1)
+        yield _two_people(1)
+        seen_in_time.append(line_written.wait(_WAIT_SECONDS))
+        yield _two_people(1)
+
+    rig.models.transcribe = heard
+    rig.session._decode = decode
+    rig.run()
+
+    assert seen_in_time == [True]
+    assert [e.text for e in Transcript.load(rig.session.folder).entries] == [" ".join([PHRASES[0]] * 3)]
 
 
 def test_an_hour_long_file_publishes_progress_in_steps_not_for_every_block(tmp_path: Path) -> None:

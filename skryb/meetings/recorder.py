@@ -175,11 +175,11 @@ class MeetingRecorder:
             if missing:
                 raise MeetingError(f"Download the meeting models first. You still need {' and '.join(missing)}.")
             from skryb.meetings.file_session import FileSession
-            from skryb.meetings.media_file import MediaFileError, check, decode_audio
+            from skryb.meetings.media_file import MediaFileError, check, decode_pieces
             from skryb.meetings.thumbnail import grab_shell_thumbnail
 
             check_file = self._check_file or check
-            decode_file = self._decode_file or decode_audio
+            decode_file = self._decode_file or decode_pieces
             grab_thumbnail = self._grab_thumbnail or grab_shell_thumbnail
             try:
                 check_file(path)

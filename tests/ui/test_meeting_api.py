@@ -333,7 +333,7 @@ def test_open_folder_opens_a_saved_meetings_folder(rig: MeetingRig) -> None:
 
 def _with_fake_file_reader(rig: MeetingRig, grab: Grab = no_thumbnail) -> None:
     rig.recorder._check_file = lambda path: None
-    rig.recorder._decode_file = lambda path, progress, cancelled: np.concatenate([voice(0, 2.5), silence(1)])
+    rig.recorder._decode_file = lambda path, progress, cancelled: [voice(0, 2.5), silence(1)]
     rig.recorder._grab_thumbnail = grab
 
 

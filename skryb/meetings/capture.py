@@ -53,15 +53,25 @@ class Resampler:
         buffer = np.concatenate([self._buffer, samples.astype(np.float32, copy=False)])
         usable = self._first + len(buffer) - 1 - self._half
         last = ((usable + 1) * self._up - 1) // self._down if usable >= 0 else -1
-        outputs = np.arange(self._next, last + 1, dtype=np.int64)
-        bases = outputs * self._down // self._up
-        phases = outputs * self._down % self._up
-        windows = buffer[(bases - self._first)[:, None] + self._taps[None, :]]
-        out = np.einsum("ij,ij->i", windows, self._kernels[phases])
+        count = max(0, last + 1 - self._next)
+        if count > 8 * self._up:
+            # A file's long blocks: every up-th output shares a kernel, so its windows are views, not copies.
+            out = np.empty(count, np.float32)
+            every = np.lib.stride_tricks.sliding_window_view(buffer, len(self._taps))
+            for i in range(self._up):
+                base, phase = divmod((self._next + i) * self._down, self._up)
+                rows = every[base - self._first + self._taps[0]::self._down][:len(out[i::self._up])]
+                out[i::self._up] = np.einsum("ij,j->i", rows, self._kernels[phase])
+        else:
+            outputs = np.arange(self._next, last + 1, dtype=np.int64)
+            bases = outputs * self._down // self._up
+            phases = outputs * self._down % self._up
+            windows = buffer[(bases - self._first)[:, None] + self._taps[None, :]]
+            out = np.einsum("ij,ij->i", windows, self._kernels[phases])
         self._next = max(self._next, last + 1)
         drop = max(0, self._next * self._down // self._up - self._half + 1 - self._first)
         self._buffer, self._first = buffer[drop:], self._first + drop
-        return out.astype(np.float32)
+        return out
 
     def flush(self) -> Samples:
         """What is still held back, with silence for the missing right context."""

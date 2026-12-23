@@ -167,9 +167,9 @@ class FileRig(Rig):
             if unreadable:
                 raise MediaFileError(unreadable)
 
-        def decode(path: Path, progress, cancelled) -> np.ndarray:
+        def decode(path: Path, progress, cancelled) -> list[np.ndarray]:
             self.gate.wait(_WAIT_SECONDS)
-            return self.audio
+            return [self.audio]
 
         self.recorder._check_file = check
         self.recorder._decode_file = decode

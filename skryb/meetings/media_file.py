@@ -7,8 +7,9 @@ messages are, go through libsndfile, which Skryb ships for its own recordings.
 """
 
 import ctypes
+import functools
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from ctypes import POINTER, byref, c_int64, c_uint32, c_ulong, c_void_p
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,9 +29,12 @@ _FIRST_AUDIO_STREAM = 0xFFFFFFFD
 _ALL_STREAMS = 0xFFFFFFFE
 _MEDIA_SOURCE = 0xFFFFFFFF
 _END_OF_STREAM = 0x2
+# Windows hands over 20 ms to 2 s at a time, by format; about this much is mixed down and resampled together.
+_PIECE_SECONDS = 5
 _STREAM_ERROR = 0x1
 _TYPE_CHANGED = 0x20
 _VT_UI8 = 21
+_FLOAT_BYTES = 4
 
 _MF_MT_MAJOR_TYPE = "48eba18e-f8c9-4687-bf11-0a74c9f96a8f"
 _MF_MT_SUBTYPE = "f7e34c9a-42e8-4714-b74b-cb29d72c35e5"
@@ -77,17 +81,22 @@ def _guid(text: str) -> _Guid:
     return _Guid.from_buffer_copy(uuid.UUID(text).bytes_le)
 
 
+@functools.lru_cache(maxsize=64)
+def _method(vtable: int, slot: int, result: type, *kinds: type) -> Callable[..., int]:
+    """An hour of sound takes about a million calls to the same five methods, so each is looked up once."""
+    address = c_void_p.from_address(vtable + slot * ctypes.sizeof(c_void_p)).value
+    return ctypes.WINFUNCTYPE(result, c_void_p, *kinds)(address)
+
+
 def _call(obj: c_void_p, slot: int, *args: tuple[type, object]) -> None:
     """COM method *slot* of *obj*; a failing HRESULT raises OSError with it as winerror."""
-    vtable = ctypes.cast(obj, POINTER(POINTER(c_void_p)))[0]
-    prototype = ctypes.WINFUNCTYPE(ctypes.HRESULT, c_void_p, *(kind for kind, _ in args))
-    prototype(vtable[slot])(obj, *(value for _, value in args))
+    vtable = c_void_p.from_address(obj.value).value
+    _method(vtable, slot, ctypes.HRESULT, *[kind for kind, _ in args])(obj, *[value for _, value in args])
 
 
 def _release(obj: c_void_p) -> None:
     if obj:
-        vtable = ctypes.cast(obj, POINTER(POINTER(c_void_p)))[0]
-        ctypes.WINFUNCTYPE(c_ulong, c_void_p)(vtable[_RELEASE])(obj)
+        _method(c_void_p.from_address(obj.value).value, _RELEASE, c_ulong)(obj)
 
 
 def decode_audio(
@@ -95,14 +104,24 @@ def decode_audio(
     progress: Callable[[float], None] = lambda _fraction: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> np.ndarray:
-    """The file's first sound track as 16 kHz mono float32; None-free, empty for a silent stub.
+    """The whole of ``decode_pieces`` at once; None-free, empty for a silent stub."""
+    return np.concatenate([np.zeros(0, np.float32), *decode_pieces(path, progress, cancelled)])
+
+
+def decode_pieces(
+    path: Path,
+    progress: Callable[[float], None] = lambda _fraction: None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> Iterator[np.ndarray]:
+    """The file's first sound track as 16 kHz mono float32, a few seconds at a time as it is read.
 
     *progress* hears the share of the file read so far; *cancelled* is asked between blocks and, once
-    true, the reading stops and what was read so far comes back.
+    true, the reading stops.
     """
     if path.suffix.lower() in _OGG_EXTENSIONS:
         with _open_ogg(path) as file:
-            return _read_ogg(file, progress, cancelled)
+            yield from _read_ogg(file, progress, cancelled)
+        return
     ole32 = ctypes.windll.ole32
     initialized = ole32.CoInitializeEx(None, 0) in (0, 1)  # S_OK, S_FALSE; another apartment model is fine too
     mfplat = ctypes.windll.mfplat
@@ -111,7 +130,7 @@ def decode_audio(
     try:
         _open(path, reader)
         rate, channels = _select_float_audio(reader, path)
-        return _read_all(reader, rate, channels, _duration(reader), progress, cancelled)
+        yield from _read_all(reader, rate, channels, _duration(reader), progress, cancelled)
     finally:
         _release(reader)
         mfplat.MFShutdown()
@@ -152,16 +171,16 @@ def _open_ogg(path: Path) -> "soundfile.SoundFile":
 
 def _read_ogg(
     file: "soundfile.SoundFile", progress: Callable[[float], None], cancelled: Callable[[], bool],
-) -> np.ndarray:
+) -> Iterator[np.ndarray]:
     resampler = Resampler(file.samplerate)
-    pieces: list[np.ndarray] = []
-    heard = 0
+    heard = given = 0
     while not cancelled() and len(block := file.read(_OGG_BLOCK_SAMPLES, dtype="float32", always_2d=True)):
         heard += len(block)
-        pieces.append(resampler(block.mean(axis=1)))
+        piece = resampler(block.mean(axis=1))
+        given += len(piece)
         progress(min(1.0, heard / max(1, file.frames)))
-    pieces.append(resampler.flush())
-    return np.concatenate(pieces)[:heard * RATE // file.samplerate]
+        yield piece
+    yield resampler.flush()[:max(0, heard * RATE // file.samplerate - given)]
 
 
 def _open(path: Path, reader: c_void_p) -> None:
@@ -231,49 +250,66 @@ def _duration(reader: c_void_p) -> float:
 def _read_all(
     reader: c_void_p, rate: int, channels: int, duration: float,
     progress: Callable[[float], None], cancelled: Callable[[], bool],
-) -> np.ndarray:
+) -> Iterator[np.ndarray]:
     resampler = Resampler(rate)
-    pieces: list[np.ndarray] = []
-    heard = 0.0  # not whole samples: rounding each block down lost seconds of an hour's file
+    blocks: list[bytes] = []
+    # *heard* isn't whole samples: rounding each piece down would lose sound by the hour.
+    held, heard, given = 0, 0.0, 0
+
+    def convert() -> np.ndarray:
+        nonlocal held, heard, given
+        sound = _mono(b"".join(blocks), channels)
+        blocks.clear()
+        held = 0
+        heard += len(sound) * RATE / rate
+        piece = resampler(sound)
+        given += len(piece)
+        if duration:
+            progress(min(1.0, heard / RATE / duration))
+        return piece
+
     while not cancelled():
-        flags, timestamp, sample = c_uint32(), c_int64(), c_void_p()
+        flags, sample = c_uint32(), c_void_p()
         _call(reader, _READ_SAMPLE, (c_uint32, _FIRST_AUDIO_STREAM), (c_uint32, 0), (POINTER(c_uint32), None),
-              (POINTER(c_uint32), byref(flags)), (POINTER(c_int64), byref(timestamp)), (POINTER(c_void_p), byref(sample)))
+              (POINTER(c_uint32), byref(flags)), (POINTER(c_int64), None), (POINTER(c_void_p), byref(sample)))
         try:
             if flags.value & _STREAM_ERROR:
                 raise MediaFileError("Windows stopped partway through the file. It may be damaged.")
             if flags.value & _TYPE_CHANGED:
-                pieces.append(resampler.flush())
+                yield convert()
+                yield resampler.flush()[:max(0, round(heard) - given)]
+                given = round(heard)
                 rate, channels = _current_format(reader)
                 resampler = Resampler(rate)
             if sample:
-                block = _samples(sample, channels)
-                heard += len(block) * RATE / rate
-                pieces.append(resampler(block))
-                if duration:
-                    progress(min(1.0, timestamp.value / 1e7 / duration))
+                blocks.append(_samples(sample))
+                held += len(blocks[-1])
+                if held >= _PIECE_SECONDS * rate * channels * _FLOAT_BYTES:
+                    yield convert()
             if flags.value & _END_OF_STREAM:
                 break
         finally:
             _release(sample)
-    pieces.append(resampler.flush())
-    audio = np.concatenate(pieces) if pieces else np.zeros(0, np.float32)
-    return audio[:round(heard)]
+    yield convert()
+    yield resampler.flush()[:max(0, round(heard) - given)]
 
 
-def _samples(sample: c_void_p, channels: int) -> np.ndarray:
-    """One block of interleaved float samples, down-mixed to mono."""
+def _samples(sample: c_void_p) -> bytes:
+    """One block of interleaved float samples."""
     buffer = c_void_p()
     try:
         _call(sample, _CONVERT_TO_CONTIGUOUS_BUFFER, (POINTER(c_void_p), byref(buffer)))
         data, length = c_void_p(), c_uint32()
         _call(buffer, _LOCK, (POINTER(c_void_p), byref(data)), (POINTER(c_uint32), None), (POINTER(c_uint32), byref(length)))
         try:
-            raw = ctypes.string_at(data, length.value)
+            return ctypes.string_at(data, length.value)
         finally:
             _call(buffer, _UNLOCK)
     finally:
         _release(buffer)
+
+
+def _mono(raw: bytes, channels: int) -> np.ndarray:
     interleaved = np.frombuffer(raw, np.float32)
     whole = len(interleaved) // channels * channels
     return interleaved[:whole].reshape(-1, channels).mean(axis=1)

@@ -5,22 +5,21 @@ It has the surface of a recording ``Session`` (folder, transcript, status, ``sta
 """
 
 import logging
+import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
 from skryb.meetings.capture import RATE
-from skryb.meetings.media_file import MediaFileError, decode_audio
+from skryb.meetings.media_file import MediaFileError, decode_pieces
 from skryb.meetings.segmenter import Segment, Segmenter
-from skryb.meetings.session import Models
+from skryb.meetings.session import Models, _Audio
 from skryb.meetings.thumbnail import Grab, grab_shell_thumbnail, save_thumbnail
 from skryb.meetings.transcript import Publish, Transcript, asr_context
 
-# The speaker labeller is handed the file in pieces this long.
-_PIECE_SECONDS = 10
 # Quitting keeps every line already saved without waiting for the rest.
 _QUIT_WAIT_SECONDS = 1.0
 # The thumbnail is made beside the transcription; "Saved" waits at most this long for one still coming.
@@ -29,7 +28,7 @@ _THUMBNAIL_WAIT_SECONDS = 2.0
 _PROGRESS_STEP = 0.01
 _log = logging.getLogger(__name__)
 
-Decode = Callable[..., np.ndarray]
+Decode = Callable[..., Iterable[np.ndarray]]
 
 
 class FileSession:
@@ -45,7 +44,7 @@ class FileSession:
         people: Path,
         publish: Publish,
         on_done: Callable[["FileSession"], None],
-        decode: Decode = decode_audio,
+        decode: Decode = decode_pieces,
         grab_thumbnail: Grab = grab_shell_thumbnail,
     ) -> None:
         self.folder = folder
@@ -61,6 +60,11 @@ class FileSession:
         self._people = people
         self._on_done = on_done
         self._decode = decode
+        # Read ahead of the transcription, so the first line doesn't wait for the end of the file.
+        # ponytail: a file read faster than it is transcribed waits here, 230 MB an hour; bound it if memory gets short.
+        self._pieces: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._read_share, self._read_seconds = 0.0, 0.0
+        self._read_error: Exception | None = None
         self._cancel = threading.Event()
         self._thread = threading.Thread(target=self._run, name="meeting-file", daemon=True)
         self._thumbnail = threading.Thread(
@@ -125,43 +129,65 @@ class FileSession:
             self._on_done(self)
 
     def _transcribe_file(self) -> None:
-        audio = self._decode(
-            self.source,
-            progress=lambda share: self._set_status("Reading the file", progress=round(share, 3)),
-            cancelled=self._cancel.is_set,
-        )
-        self._save_audio(audio)
+        reading = threading.Thread(target=self._read, name="meeting-file-read", daemon=True)
+        reading.start()
+        try:
+            self._transcribe_as_it_is_read()
+        finally:
+            reading.join()
+
+    def _read(self) -> None:
+        """The file's sound, for the lines and beside the transcript as a recorded meeting keeps its own; the video isn't copied."""
+        import soundfile
+
+        try:
+            with soundfile.SoundFile(self.folder / "them.flac", "w", RATE, 1, format="FLAC") as track:
+                for piece in self._decode(self.source, progress=self._have_read, cancelled=self._cancel.is_set):
+                    if len(piece):
+                        track.write(piece)
+                        self._read_seconds += len(piece) / RATE
+                        self._pieces.put(piece)
+            self._read_share = 1.0
+        except Exception as error:
+            self._read_error = error  # raised by the thread that writes the lines
+        finally:
+            self._pieces.put(None)
+
+    def _have_read(self, share: float) -> None:
+        self._read_share = share
+        if not self._read_seconds:  # once a piece is handed over, the status is the other thread's
+            self._set_status("Reading the file", progress=round(share, 3))
+
+    def _transcribe_as_it_is_read(self) -> None:
+        piece = self._pieces.get()
         if self._cancel.is_set():
             return
-        if not len(audio):
-            raise MediaFileError(f"{self.source.name} has no sound to transcribe.")
+        if piece is None:
+            raise self._read_error or MediaFileError(f"{self.source.name} has no sound to transcribe.")
         self._set_status("Loading models")
         labeller, warning = self._models.speaker_labeller(finished=True)
         self._set_status("Transcribing", warning, progress=0.0)
         segmenter = Segmenter(labeller.frame_seconds)
-        seconds = len(audio) / RATE
-        step = _PIECE_SECONDS * RATE
-        for start in range(0, len(audio), step):
-            last = start + step >= len(audio)
-            segments = segmenter.push(labeller.push(audio[start:start + step], last=last))
-            if last:
+        sound = _Audio()
+        while piece is not None:
+            sound.append(piece)
+            following = self._pieces.get()
+            segments = segmenter.push(labeller.push(piece, last=following is None))
+            if following is None:
                 segments += segmenter.flush()
-            for segment in segments:
+            for segment, audio in zip(segments, sound.cut(segments, segmenter.needed_since), strict=True):
                 if self._cancel.is_set():
                     return
                 self._transcribe_one(audio, segment)
-                self._set_status("Transcribing", progress=round(min(1.0, segment.end / seconds), 3))
+                done = segment.end / self._read_seconds * self._read_share
+                self._set_status("Transcribing", progress=round(min(1.0, max(done, self.progress or 0.0)), 3))
+            piece = following
+        if self._read_error is not None:
+            raise self._read_error
         self._set_status("Transcribing", progress=1.0)
 
     def _transcribe_one(self, audio: np.ndarray, segment: Segment) -> None:
-        piece = audio[int(segment.start * RATE):int(segment.end * RATE)]
-        if not len(piece):
+        if not len(audio):
             return
         context = asr_context(self._people, dict(self.transcript.names))
-        self.transcript.add("them", segment, self._models.transcribe(piece, context))
-
-    def _save_audio(self, audio: np.ndarray) -> None:
-        """The file's sound beside the transcript, as a recorded meeting keeps its own; the video is not copied."""
-        import soundfile
-
-        soundfile.write(self.folder / "them.flac", audio, RATE, format="FLAC")
+        self.transcript.add("them", segment, self._models.transcribe(audio, context))
