@@ -188,8 +188,8 @@ function TermFields({ editor, onChange, children }: { editor: TermEditor; onChan
     <div className="flex flex-col gap-2">
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2">
         <Input aria-label="Right spelling" placeholder="Right spelling, e.g. Skryb" value={editor.written} onChange={(event) => onChange({ ...editor, written: event.target.value })} />
-        <Input aria-label="What it is" placeholder="What it is, e.g. the app I'm building" value={editor.note} onChange={(event) => onChange({ ...editor, note: event.target.value })} />
-        <Input aria-label="Comes out as" placeholder="Comes out as, e.g. scribe, scrib" value={editor.heard} onChange={(event) => onChange({ ...editor, heard: event.target.value })} />
+        <Input aria-label="What it is" placeholder="What it is, e.g. my app" value={editor.note} onChange={(event) => onChange({ ...editor, note: event.target.value })} />
+        <Input aria-label="Comes out as" placeholder="Comes out as, e.g. scribe" value={editor.heard} onChange={(event) => onChange({ ...editor, heard: event.target.value })} />
       </div>
       <div className="flex items-center gap-4">
         <Check label="Fix words that sound like it too" checked={editor.phonetic} onChange={(phonetic) => onChange({ ...editor, phonetic })} />

@@ -62,6 +62,11 @@ export const queries = {
     }),
 };
 
+/** The name people read for a model, once the list of models is in. */
+export function modelLabel(client: QueryClient, name: string): string {
+  return client.getQueryData<Model[]>(["models"])?.find((model) => model.name === name)?.label ?? name;
+}
+
 /** Every page's data, fetched once the window is up so no page fills in after it opens. */
 export function prefetchPages(client: QueryClient): void {
   void client.prefetchQuery(queries.models);

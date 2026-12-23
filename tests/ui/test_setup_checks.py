@@ -343,7 +343,7 @@ def test_a_model_that_cannot_run_on_this_pc_is_named_with_what_to_do_next(make_r
     status, answer = _try(rig)
 
     assert status == 500
-    assert answer["error"] == f"{PARAKEET} didn't run on this PC. Pick another model on step 2 and try again."
+    assert answer["error"] == "Parakeet Ultra didn't run on this PC. Pick another model on step 2 and try again."
     assert take.engines[0].dispose_called
 
 

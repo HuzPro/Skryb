@@ -56,7 +56,7 @@ from skryb.settings.settings_draft import ChangeSet
 from skryb.settings.signal import Signal
 from skryb.settings.transcription_mode import TranscriptionMode
 from skryb.telemetry.events import TelemetryStore
-from skryb.transcription.model_info import ALL_MODELS
+from skryb.transcription.model_info import ALL_MODELS, model_label
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, ApiServer, Route, download_refusal
 from skryb.ui.coach_handlers import CoachApi
 from skryb.ui.event_hub import EventHub, Json
@@ -452,7 +452,7 @@ class CoreApi:
             raise ApiError(400, "Download a model first.")
         _check_shortcuts(draft.hotkey_bindings)
         if not self._service.is_installed(draft.model_size):
-            raise ApiError(400, f"{draft.model_size} isn't downloaded yet. Download it first.")
+            raise ApiError(400, f"{model_label(draft.model_size)} isn't downloaded yet. Download it first.")
         self._refuse_until_licensed(draft.model_size)
         self._refuse_while_busy()
         changes = self._service.apply_draft(draft)
@@ -484,7 +484,7 @@ class CoreApi:
         terms = self._service.license_terms(model_name)
         raise ApiError(
             409,
-            f"You need to accept the licence for {model_name} before you can use it. "
+            f"You need to accept the licence for {model_label(model_name)} before you can use it. "
             "Nothing was changed.",
             extra={"license": {
                 "id": terms.license_id,
@@ -606,7 +606,7 @@ class CoreApi:
         except Exception as exc:  # whatever a model that cannot run here raises
             _logger.exception("Setup's try-it take failed with %s.", model)
             raise ApiError(
-                500, f"{model} didn't run on this PC. Pick another model on step 2 and try again.", str(exc),
+                500, f"{model_label(model)} didn't run on this PC. Pick another model on step 2 and try again.", str(exc),
             ) from exc
         return ApiResponse(200, {
             "text": take.text,
@@ -636,6 +636,7 @@ class CoreApi:
             {
                 **fits.get(view.name, {}),
                 "name": view.name,
+                "label": model_label(view.name),
                 "display_size": view.display_size,
                 "description": view.description,
                 "installed": view.installed,

@@ -43,22 +43,22 @@ LICENSE = {
 }
 
 MODELS = [
-    {"name": "phonon-2.5-english", "display_size": "164 MB", "size": 164_000_000,
+    {"name": "phonon-2.5-english", "label": "Phonon 2.5 English", "display_size": "164 MB", "size": 164_000_000,
      "description": "Fast on any PC. English only.", "installed": True,
      "supports_batch": True, "supports_streaming": False, "license_id": None,
      "tier": "Small", "needs": "under 1 GB of memory, and no graphics card"},
-    {"name": "parakeet-ultra", "display_size": "1.3 GB", "size": 1_260_000_000,
+    {"name": "parakeet-ultra", "label": "Parakeet Ultra", "display_size": "1.3 GB", "size": 1_260_000_000,
      "description": "Fast and accurate, in 25 languages.", "installed": True,
      "supports_batch": True, "supports_streaming": True, "license_id": None,
      "tier": "Medium", "needs": "a graphics card with 2 GB free, or an Intel NPU"},
-    {"name": "qwen3-asr-1.7b", "display_size": "4.1 GB", "size": 4_080_000_000,
+    {"name": "qwen3-asr-1.7b", "label": "Qwen3-ASR 1.7B", "display_size": "4.1 GB", "size": 4_080_000_000,
      "description": "Makes the fewest mistakes, in English and Arabic.",
      "installed": False, "supports_batch": True, "supports_streaming": False, "license_id": None,
      "tier": "Large", "needs": "a graphics card with 4 GB free, or an Intel NPU, which is slower"},
-    {"name": "nemotron-speech-streaming-en-0.6b", "display_size": "2.5 GB", "size": 2_470_000_000,
+    {"name": "nemotron-speech-streaming-en-0.6b", "label": "Nemotron Streaming", "display_size": "2.5 GB", "size": 2_470_000_000,
      "description": "Writes while you talk. English only.", "installed": False,
      "supports_batch": False, "supports_streaming": True, "license_id": None, "tier": None, "needs": None},
-    {"name": "jais-asr", "display_size": "11.5 GB", "size": 11_460_000_000,
+    {"name": "jais-asr", "label": "Jais-ASR", "display_size": "11.5 GB", "size": 11_460_000_000,
      "description": "Arabic in every dialect, and best at Gulf Arabic. English words stay in English.", "installed": False,
      "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
      "needs": "a graphics card with 6 GB free, or an Intel NPU"},
@@ -1341,7 +1341,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = core.model(draft["model_size"])
         if model is None or not model["installed"]:
-            self._error(400, f"{draft['model_size']} isn't downloaded yet. Download it first.")
+            self._error(400, f"{model['label'] if model else draft['model_size']} isn't downloaded yet. Download it first.")
             return
         if model["license_id"] and model["license_id"] not in core.accepted:
             self._error(409, "This model needs its licence accepted.", license=LICENSE)

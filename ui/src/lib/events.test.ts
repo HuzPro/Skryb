@@ -4,6 +4,7 @@ import type { AppInfo, Model, Settings } from "./types";
 
 const model = (name: string, installed = false): Model => ({
   name,
+  label: name,
   display_size: "2.5 GB",
   description: "",
   installed,

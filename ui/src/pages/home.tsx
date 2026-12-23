@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ActivityHeatmap, Bars, Card, Detail, dayBars, firstDayLabel, KeyCaps, PAGE_EDGE, PageTitle, parseIsoDate, Section, Segmented, Stat, StatusDot, TEXT_INSET, type Bar } from "../components/parts";
+import { useModels } from "../components/models";
 import { useEngineStatus } from "../components/shell";
 import { Button } from "../components/ui/button";
 import { queries } from "../lib/queries";
@@ -14,7 +15,7 @@ import { LevelMeter, useMicrophones } from "./microphone";
 export const TYPING_WPM = 40;
 
 const HOW_IT_FIRES: Record<BindingMode, string> = {
-  toggle: "Press to start, and again to stop",
+  toggle: "Tap to start, and again to stop",
   hold: "Hold while you talk",
   press: "Press once",
 };
@@ -36,6 +37,8 @@ function EngineCard() {
   const status = useEngineStatus();
   const saved = useQuery(queries.settings).data;
   const engine = status.app?.engine;
+  const name = engine?.model || saved?.model_size;
+  const model = useModels()?.find((candidate) => candidate.name === name)?.label ?? name;
   return (
     <Card className="px-4 py-4">
       <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Status</h2>
@@ -44,7 +47,7 @@ function EngineCard() {
         {status.label}
       </p>
       <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
-        <Detail term="Model">{engine?.model || saved?.model_size || "No model"}</Detail>
+        <Detail term="Model">{model || "No model"}</Detail>
         <Detail term="Runs on">{engine?.device ? `Your ${partName(engine.device)}` : engine?.ready ? "Unknown" : "Not loaded yet"}</Detail>
       </dl>
       {engine?.device_note ? <p className="mt-2 text-[12.5px] text-warning">{engine.device_note}</p> : null}

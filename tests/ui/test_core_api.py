@@ -459,7 +459,7 @@ def test_a_model_that_is_not_installed_cannot_be_chosen(rig: Rig) -> None:
     settings["model_size"] = QWEN
 
     assert rig.call("PUT", "/api/settings", settings) == (
-        400, {"error": "qwen3-asr-1.7b isn't downloaded yet. Download it first."},
+        400, {"error": "Qwen3-ASR 1.7B isn't downloaded yet. Download it first."},
     )
 
 
@@ -563,7 +563,7 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
     }
     assert by_name[PARAKEET]["download"] is None
     assert set(by_name[PARAKEET]) == {
-        "name", "display_size", "description", "installed", "supports_batch",
+        "name", "label", "display_size", "description", "installed", "supports_batch",
         "supports_streaming", "license_id", "tier", "needs", "download",
     }
 

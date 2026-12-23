@@ -5,7 +5,7 @@ import { draftReducer, inTurn, isDirty, type Draft, type DraftAction } from "./d
 import { engineState } from "./events";
 import { validateBindings } from "./keys";
 import { onBeforeClose } from "./platform";
-import { queries } from "./queries";
+import { modelLabel, queries } from "./queries";
 import { onServerEvent } from "./sse";
 import { settingEvents, track } from "./telemetry";
 import type { Dictionary, License, SaveResult, Settings } from "./types";
@@ -128,19 +128,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const waitForEngine = useCallback((model: string) => {
-    setSaveNote(`Loading ${model}…`);
+    const label = (name = model) => modelLabel(client, name);
+    setSaveNote(`Loading ${label()}…`);
     const stop = onServerEvent((name, data) => {
       if (name !== "engine") return;
       const event = data as { error?: string | null; model?: string };
       const state = engineState(data as object);
       if (state === "loading") {
-        setSaveNote(`Loading ${event.model ?? model}…`);
+        setSaveNote(`Loading ${label(event.model)}…`);
         return;
       }
       stop();
       setSavePhase("idle");
       setSaveNote("");
-      if (state === "failed") setSaveError(`${event.model ?? model} didn't load. ${event.error ?? ""}`.trim());
+      if (state === "failed") setSaveError(`${label(event.model)} didn't load. ${event.error ?? ""}`.trim());
     });
   }, []);
 

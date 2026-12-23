@@ -526,7 +526,7 @@ export function HistoryPage() {
             {/* Centred, under a rule that stops short of the edges: the card's corners are round, and anything set in them is squeezed. */}
             {entries.length ? (
               <div className="mx-4 flex h-9 shrink-0 items-center justify-center gap-2 border-t text-[11.5px] text-muted-foreground tabular-nums">
-                {history.isFetchingNextPage ? "Loading more…" : hasMore ? `Showing ${entries.length.toLocaleString()} · scroll for more` : `All ${entries.length.toLocaleString()} shown`}
+                {history.isFetchingNextPage ? "Loading more…" : hasMore ? `Showing ${entries.length.toLocaleString()}` : `All ${entries.length.toLocaleString()} shown`}
                 {hasMore && !history.isFetchingNextPage ? (
                   <Button variant="link" className="text-[11.5px]" data-track="load-more" onClick={() => void history.fetchNextPage()}>
                     Load more

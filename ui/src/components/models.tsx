@@ -44,7 +44,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
       if (verb === "download") {
         await withLicense(() => api.post(`${path}/download`));
       } else if (verb === "delete") {
-        const sure = await confirm(`Delete ${model.name}?`, `This frees ${model.display_size}. You can download it again any time.`, "Delete");
+        const sure = await confirm(`Delete ${model.label}?`, `This frees ${model.display_size}. You can download it again any time.`, "Delete");
         if (!sure) return;
         await api.post(`${path}/delete`);
         await client.invalidateQueries({ queryKey: ["models"] });
@@ -70,12 +70,12 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
           role="radio"
           aria-checked={selected}
           disabled={!model.installed}
-          aria-label={`${model.name}, ${model.display_size}${model.installed ? ", installed" : ""}`}
+          aria-label={`${model.label}, ${model.display_size}${model.installed ? ", installed" : ""}`}
           className="min-w-0 flex-1 text-left outline-none"
         >
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {model.tier ? <Badge variant="primary">{model.tier}</Badge> : null}
-            <span className="self-baseline text-[13.5px] font-medium">{model.name}</span>
+            <span className="self-baseline text-[13.5px] font-medium">{model.label}</span>
             <span className="self-baseline text-[12px] text-muted-foreground">{model.display_size}</span>
             {model.recommended ? <Badge variant="success">Recommended for this PC</Badge> : null}
             {model.installed ? (

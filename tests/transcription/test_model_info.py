@@ -20,6 +20,7 @@ from skryb.transcription.model_info import (
     is_catalog_model,
     migrate_engine_field,
     migrate_removed_models,
+    model_label,
 )
 
 _REMOVED_MODEL_EXPECTATIONS = (
@@ -339,6 +340,18 @@ class TestDefaultModelForHardware:
         assert "English only" in info.description
         assert info.compatible_engines == ("phonon2_cpu", "native_parakeet", "openvino_parakeet")
         assert info.display_size == "164 MB"
+
+
+class TestModelNames:
+    def test_every_model_people_can_pick_has_a_readable_name(self) -> None:
+        labels = {name: model_label(name) for name in ALL_MODELS}
+
+        assert labels["parakeet-ultra"] == "Parakeet Ultra"
+        assert all(label != name and "_" not in label for name, label in labels.items())
+        assert len(set(labels.values())) == len(ALL_MODELS)
+
+    def test_a_model_skryb_no_longer_knows_keeps_its_own_name(self) -> None:
+        assert model_label("large-v3-turbo") == "large-v3-turbo"
 
 
 class TestModelSizes:

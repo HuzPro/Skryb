@@ -109,6 +109,8 @@ export type DownloadState = "queued" | "downloading" | "paused" | "failed";
 
 export interface Model {
   name: string;
+  /** The name people read. */
+  label: string;
   display_size: string;
   description: string;
   installed: boolean;

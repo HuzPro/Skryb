@@ -44,6 +44,12 @@ class ModelInfo:
     # Where it sits in the dictation lineup (Small, Medium, Large) and roughly what it needs to run well.
     tier: str = ""
     needs: str = ""
+    # The name people read; ``name`` is the one config.json and the API use.
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.label:
+            object.__setattr__(self, "label", self.name)
 
     @property
     def display_size(self) -> str:
@@ -70,6 +76,7 @@ PARAKEET_MODELS: dict[str, ModelInfo] = {
     # this exact file.
     "parakeet-ultra": ModelInfo(
         name="parakeet-ultra",
+        label="Parakeet Ultra",
         size_mb=1260,
         description="Fast and accurate, in 25 languages.",
         repo_id="moondream/parakeet-ultra",
@@ -100,6 +107,7 @@ _PHONON2_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
 PHONON2_MODELS: dict[str, ModelInfo] = {
     "phonon-2.5-english": ModelInfo(
         name="phonon-2.5-english",
+        label="Phonon 2.5 English",
         size_mb=164,
         description="Fast on any PC. English only.",
         repo_id="FermionResearch/Phonon-2.5-English",
@@ -135,6 +143,7 @@ _QWEN3_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
 QWEN3_ASR_MODELS: dict[str, ModelInfo] = {
     "qwen3-asr-1.7b": ModelInfo(
         name="qwen3-asr-1.7b",
+        label="Qwen3-ASR 1.7B",
         size_mb=4080,
         description="Makes the fewest mistakes, in English and Arabic.",
         repo_id="Qwen/Qwen3-ASR-1.7B-hf",
@@ -161,6 +170,7 @@ _JAIS_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
 JAIS_ASR_MODELS: dict[str, ModelInfo] = {
     "jais-asr": ModelInfo(
         name="jais-asr",
+        label="Jais-ASR",
         size_mb=11460,
         description="Arabic in every dialect, and best at Gulf Arabic. English words stay in English.",
         repo_id="IFM/Jais-ASR",
@@ -183,6 +193,7 @@ _NEMOTRON_STREAMING_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType
 NEMOTRON_STREAMING_MODELS: dict[str, ModelInfo] = {
     "nemotron-speech-streaming-en-0.6b": ModelInfo(
         name="nemotron-speech-streaming-en-0.6b",
+        label="Nemotron Streaming",
         size_mb=2470,
         description="Writes while you talk. English only.",
         repo_id="nvidia/nemotron-speech-streaming-en-0.6b",
@@ -200,6 +211,12 @@ ALL_MODELS: dict[str, ModelInfo] = {
 def is_catalog_model(name: str) -> bool:
     """Whether *name* should appear in the user-facing model catalog."""
     return name in ALL_MODELS
+
+
+def model_label(name: str) -> str:
+    """The name people read for the model *name*."""
+    info = ALL_MODELS.get(name)
+    return info.label if info else name
 
 
 def get_model_info(name: str) -> ModelInfo:

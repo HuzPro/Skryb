@@ -230,7 +230,7 @@ function CheckStep({ checks, models }: { checks: SystemCheck[]; models: Model[] 
           ) : null}
           {pick && verdict.tone !== "destructive" ? (
             <p className="mt-2.5 text-[12.5px] text-muted-foreground">
-              {pick.name} suits your PC best. It's a {pick.display_size} download, and you can pick a different one on the next step.
+              {pick.label} suits your PC best. It's a {pick.display_size} download, and you can pick a different one on the next step.
             </p>
           ) : null}
         </Card>
@@ -448,7 +448,7 @@ export function SetupPage() {
           <Section title="Microphone">
             <MicrophonePicker key={takes} settings={draft} onChoose={(name) => editSettings((settings) => ({ ...settings, input_device: name }))} />
           </Section>
-          <Section title="Dictation shortcut" note="Press it to start talking, and again to stop.">
+          <Section title="Dictation shortcut" note="Tap it to start talking, and again to stop.">
             <ShortcutField
               keys={dictate?.keys ?? ""}
               recording={capture.recordingRow === "setup"}
@@ -487,7 +487,7 @@ export function SetupPage() {
         <Section title="Your choices">
           <Card className="px-4 py-3.5">
             <dl className={cn(FACTS, "items-center")}>
-              <Detail term="Model">{chosen?.installed ? `${chosen.name} (${chosen.display_size})` : "None downloaded yet"}</Detail>
+              <Detail term="Model">{chosen?.installed ? `${chosen.label} (${chosen.display_size})` : "None downloaded yet"}</Detail>
               <Detail term="Microphone">{microphoneName(microphones, draft.input_device)}</Detail>
               <Detail term="Shortcut">
                 <KeyCaps combo={dictate?.keys ?? ""} />

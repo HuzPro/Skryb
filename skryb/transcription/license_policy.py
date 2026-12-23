@@ -75,7 +75,7 @@ class LicensePolicy:
         if not self.requires_acceptance(model_info):
             return
         raise LicenseNotAcceptedError(
-            f"You need to accept the licence for {model_info.name} before you can use it. "
+            f"You need to accept the licence for {model_info.label} before you can use it. "
             f"Pick it on the Model page to read it, or see {model_info.license_url}"
         )
 

@@ -25,7 +25,7 @@ def test_a_bark_model_packs_beside_its_unpacked_weights_not_inside_them(tmp_path
 def test_loading_a_model_that_is_not_downloaded_says_so(tmp_path: Path) -> None:
     adapter = NativeParakeetAdapter(tmp_path, "moondream/parakeet-ultra", dll_path=tmp_path / "npk.dll")
 
-    with pytest.raises(TranscriptionError, match="moondream/parakeet-ultra isn't completely downloaded"):
+    with pytest.raises(TranscriptionError, match="The model isn't completely downloaded"):
         adapter.load_model()
     assert adapter.is_model_loaded() is False
 

@@ -524,7 +524,7 @@ def _ranking_for_detected_hardware(
     )
     if not candidates:
         raise ConfigurationError(
-            f"{model_info.name} can't run on this PC. Pick another model on the Model page."
+            f"{model_info.label} can't run on this PC. Pick another model on the Model page."
         )
     return tuple(candidate.engine_id for candidate in candidates)
 

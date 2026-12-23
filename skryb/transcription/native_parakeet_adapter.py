@@ -82,7 +82,7 @@ class NativeParakeetAdapter(TranscriptionEngine):
             return packed
         snapshot = _phonon_snapshot(self._model_dir, self._repo_id)
         if snapshot is None:
-            raise TranscriptionError(f"{self._repo_id} isn't completely downloaded. Download it again on the Model page.")
+            raise TranscriptionError("The model isn't completely downloaded. Download it again on the Model page.")
         packed = snapshot / _PACK_DIRECTORY_NAME / _PACK_FILENAME
         if not packed.exists():
             _pack_snapshot(packed, lambda: _phonon_state(snapshot))

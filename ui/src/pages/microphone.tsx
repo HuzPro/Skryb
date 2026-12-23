@@ -308,7 +308,7 @@ export function MicrophonePage() {
               min={1}
               max={60}
               step={1}
-              suffix="min"
+              suffix="min, warn me"
               onChange={(minutes) => editRecording({ max_duration_seconds: minutes * 60 })}
             />
             <NumberField
@@ -317,7 +317,7 @@ export function MicrophonePage() {
               min={0}
               max={300}
               step={5}
-              suffix="s heads-up"
+              suffix="s before"
               onChange={(seconds) => editRecording({ warn_before_cap_seconds: seconds })}
             />
           </Row>

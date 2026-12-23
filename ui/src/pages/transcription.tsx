@@ -114,7 +114,7 @@ export function TranscriptionPage() {
         <Rows>
           <Row
             title="Language"
-            description={arabicReady ? undefined : "For Arabic, download the Large model or jais-asr first."}
+            description={arabicReady ? undefined : "For Arabic, download Qwen3-ASR or Jais-ASR first."}
           >
             <Select
               label="Language"
