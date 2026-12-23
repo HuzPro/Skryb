@@ -24,8 +24,12 @@ export function sizeSoFar({ bytes_done: done, bytes_total: total }: Download): s
   return `${size(done)} of ${size(total)}`;
 }
 
-/** ", about 3 minutes left", to go on a sentence about a running download; nothing until the core can tell, or once all has arrived. */
-export function timeLeft({ state, minutes_left: minutes, bytes_done: done, bytes_total: total }: Download): string {
+/**
+ * How a sentence about a running download goes on: ", about 3 minutes left", or that the server is silent. "" until the core can tell,
+ * and once all has arrived.
+ */
+export function timeLeft({ state, minutes_left: minutes, bytes_done: done, bytes_total: total, silent }: Download): string {
+  if (silent) return ", but nothing is coming from the server right now";
   if (state !== "downloading" || minutes == null || done >= total) return "";
   if (minutes < 1) return ", less than a minute left";
   const [count, unit] = minutes < 60 ? [minutes, "minute"] : [Math.round(minutes / 60), "hour"];
@@ -34,6 +38,7 @@ export function timeLeft({ state, minutes_left: minutes, bytes_done: done, bytes
 
 /** How far a running or paused download has got. */
 export function downloadLine(download: Download): string {
+  if (download.silent) return "Nothing is coming from the server right now, but Skryb keeps trying.";
   if (!download.bytes_total) return download.state === "paused" ? "Paused" : "Downloading"; // its size comes with the first piece
   // Checking and unpacking it takes from a few seconds to minutes, on a slow disk.
   if (download.state === "downloading" && download.bytes_done >= download.bytes_total) return "Downloaded, getting it ready";

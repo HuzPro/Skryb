@@ -47,6 +47,9 @@ describe("Show English in the shell", () => {
     expect(englishStatusLine(status({ installed: false, download: { ...running, minutes_left: 6 } }), true)).toBe(
       "Downloading Jais-3 3.7B, 0.8 GB of 3.4 GB, about 6 minutes left.",
     );
+    expect(englishStatusLine(status({ installed: false, download: { ...running, silent: true } }), true)).toBe(
+      "Downloading Jais-3 3.7B, 0.8 GB of 3.4 GB, but nothing is coming from the server right now.",
+    );
     const newPart = { ...running, bytes_done: 12_000_000, bytes_total: 37_683_311 };
     expect(englishStatusLine(status({ installed: false, download: newPart }), true)).toBe("Downloading Jais-3 3.7B, 12 MB of 38 MB.");
     expect(englishStatusLine(status(), true)).toBe("Jais-3 3.7B is ready, and loads when there's Arabic to translate.");

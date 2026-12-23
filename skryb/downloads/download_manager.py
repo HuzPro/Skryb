@@ -25,6 +25,8 @@ _LEAST_SECONDS_FOR_A_SPEED = 3.0
 _SAMPLE_SECONDS = 0.5
 # More than this in one report is what an earlier try left on the disk, and says nothing about the line.
 _MOST_FROM_THE_LINE_AT_ONCE = 8 * 1024 * 1024
+# A download that waits for the server repeats its last report every two seconds.
+_REPEATS_OF_A_SILENT_SERVER = 7
 
 
 class DownloadJob(Protocol):
@@ -83,6 +85,8 @@ class _ActiveJob:
     bytes_done: int = 0
     bytes_total: int = 0
     speed_samples: list[tuple[float, int]] = field(default_factory=list)
+    last_report: int = 0
+    repeats: int = 0
     future: Future[None] | None = None
 
 
@@ -237,6 +241,7 @@ class DownloadManager:
         if active.cancel_event.is_set():
             self._discard(active)
             return
+        active.last_report = active.repeats = 0
         self._transition(active, DownloadState.DOWNLOADING)
         try:
             active.job.run(
@@ -276,6 +281,24 @@ class DownloadManager:
         self._transition(active, DownloadState.CANCELLED)
 
     def _on_progress(self, active: _ActiveJob, done: int, total: int) -> None:
+        with self._lock:
+            active.repeats = active.repeats + 1 if done == active.last_report else 0
+            active.last_report = done
+            repeats = active.repeats
+        if not repeats:
+            self._on_bytes(active, done, total)
+        elif repeats == _REPEATS_OF_A_SILENT_SERVER:
+            self._on_silence(active)
+
+    def _on_silence(self, active: _ActiveJob) -> None:
+        with self._lock:
+            active.speed_samples = []  # the silence would count as a slow line
+            done, total = active.bytes_done, active.bytes_total
+        self._event_bus.publish(
+            DownloadProgressEvent(job_id=active.job.job_id, bytes_done=done, bytes_total=total, silent=True)
+        )
+
+    def _on_bytes(self, active: _ActiveJob, done: int, total: int) -> None:
         with self._lock:
             now = time.monotonic()
             if done - active.bytes_done > _MOST_FROM_THE_LINE_AT_ONCE:

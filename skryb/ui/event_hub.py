@@ -146,7 +146,7 @@ class EventHub:
         with self._lock:
             download = self._downloads.get(name)
             return None if download is None else {
-                key: download[key] for key in ("state", "bytes_done", "bytes_total", "minutes_left", "error")
+                key: download[key] for key in ("state", "bytes_done", "bytes_total", "minutes_left", "silent", "error")
             }
 
     def is_downloading(self) -> bool:
@@ -188,7 +188,7 @@ class EventHub:
             self._record_download(
                 event.job_id, "downloading",
                 bytes_done=event.bytes_done, bytes_total=event.bytes_total, seconds_left=event.eta_seconds,
-                quietly=self._too_soon(event.job_id, "downloading"),
+                silent=event.silent, quietly=self._too_soon(event.job_id, "downloading"),
             )
         elif isinstance(event, DownloadStateChangedEvent):
             # Completed and failed are announced by their own events, the
@@ -208,6 +208,7 @@ class EventHub:
         bytes_done: int | None = None,
         bytes_total: int | None = None,
         seconds_left: float | None = None,
+        silent: bool = False,
         error: str = "",
         quietly: bool = False,
     ) -> None:
@@ -221,8 +222,9 @@ class EventHub:
                 "bytes_done": previous["bytes_done"] if bytes_done is None else bytes_done,
                 "bytes_total": previous["bytes_total"] if bytes_total is None else bytes_total,
                 "minutes_left": (
-                    None if state != "downloading" else shown if quietly else _minutes_left(seconds_left, shown)
+                    None if state != "downloading" or silent else shown if quietly else _minutes_left(seconds_left, shown)
                 ),
+                "silent": silent,
                 "error": error,
             }
             if state in ("queued", "downloading", "paused", "failed"):

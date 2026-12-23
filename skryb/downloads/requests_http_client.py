@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Protocol
 
@@ -6,6 +7,10 @@ from skryb.downloads.chunked_file_downloader import ChunkedFileDownloader, HeadR
 
 _REQUEST_TIMEOUT_SECONDS = 60
 _STREAM_CHUNK_BYTES = 256 * 1024
+# On a slow line that much takes each of eight connections half a minute, so there less is passed on at a time. Reading in
+# even smaller parts than this slows a fast line down.
+_READ_BYTES = 64 * 1024
+_PASSED_ON_AFTER_SECONDS = 1.0
 
 
 class _Response(Protocol):
@@ -83,7 +88,14 @@ class _StreamingBody:
         self._chunk_bytes = chunk_bytes
 
     def __iter__(self) -> Iterator[bytes]:
-        yield from self._response.iter_content(chunk_size=self._chunk_bytes)
+        piece, began = bytearray(), time.monotonic()
+        for part in self._response.iter_content(chunk_size=_READ_BYTES):
+            piece += part
+            if len(piece) >= self._chunk_bytes or time.monotonic() - began >= _PASSED_ON_AFTER_SECONDS:
+                yield bytes(piece)
+                piece, began = bytearray(), time.monotonic()
+        if piece:
+            yield bytes(piece)
 
     def close(self) -> None:
         self._response.close()

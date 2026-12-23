@@ -64,7 +64,7 @@ class TestHfRepoResolverListFiles:
         HfRepoResolver(api=api).resolve("nvidia/parakeet-tdt-0.6b-v3")
 
         api.repo_info.assert_called_once_with(
-            "nvidia/parakeet-tdt-0.6b-v3", revision=None, files_metadata=True
+            "nvidia/parakeet-tdt-0.6b-v3", revision=None, files_metadata=True, timeout=15.0
         )
 
 

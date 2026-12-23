@@ -246,6 +246,15 @@ describe("a model that's downloading", () => {
     ]);
   });
 
+  it("says so while nothing comes from the server, however far it has got, and is back at its numbers with the next piece", () => {
+    const nothing = "Nothing is coming from the server right now, but Skryb keeps trying.";
+
+    expect(downloadLine(download({ silent: true }))).toBe(nothing);
+    expect(downloadLine(download({ silent: true, bytes_done: 0 }))).toBe(nothing);
+    expect(downloadLine(download({ silent: true, bytes_done: 0, bytes_total: 0 }))).toBe(nothing);
+    expect(downloadLine(download({ silent: false, minutes_left: 3 }))).toBe("Downloading, 45% (1.8 GB of 4.1 GB), about 3 minutes left");
+  });
+
   it("gives no time for one that is paused", () => {
     expect(downloadLine(download({ state: "paused", minutes_left: 3 }))).toBe("Paused at 45% (1.8 GB of 4.1 GB)");
   });
@@ -686,6 +695,15 @@ describe("first-run setup", () => {
         );
         expect(missingModelNote([model("Qwen3-ASR 1.7B", "downloading")], where)).toBe("Qwen3-ASR 1.7B is downloading. You can finish setup when it's done.");
       }
+    });
+
+    it("says on every step when nothing comes from the server", () => {
+      const silent = model("Phonon 2.5 English", "downloading", 3);
+      silent.download!.silent = true;
+
+      expect(missingModelNote([silent], " on step 2")).toBe(
+        "Phonon 2.5 English is downloading, but nothing is coming from the server right now. You can finish setup when it's done.",
+      );
     });
 
     it("names the one that is downloading, not the one waiting for it or one that stopped", () => {

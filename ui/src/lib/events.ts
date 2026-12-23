@@ -57,7 +57,7 @@ function applyDownload(models: Model[], event: DownloadEvent): Model[] {
     if (event.state === "deleted") return { ...model, installed: false, download: null };
     return {
       ...model,
-      download: { state: event.state, bytes_done: event.bytes_done, bytes_total: event.bytes_total, minutes_left: event.minutes_left, error: event.error ?? "" },
+      download: { state: event.state, bytes_done: event.bytes_done, bytes_total: event.bytes_total, minutes_left: event.minutes_left, silent: event.silent, error: event.error ?? "" },
     };
   });
 }

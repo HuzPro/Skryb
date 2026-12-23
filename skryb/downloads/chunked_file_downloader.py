@@ -29,7 +29,8 @@ _DEFAULT_N_CHUNKS = 8
 # A longer file gets more ranges than connections. They are handed out in file order, so a hard disk
 # writes, and later reads, the file nearly in one go.
 _CHUNK_BYTES = 32 * 1024 * 1024
-# How often what has arrived is put on disk and recorded, which is all a power cut can lose.
+# How often what has arrived is put on disk and recorded, which is all a power cut can lose. As often, a download that
+# waits for the server reports that nothing new has come.
 _CHECKPOINT_SECONDS = 2.0
 _FSCTL_SET_SPARSE = 0x900C4
 _SIDECAR_BACKUP_SUFFIX = ".bak"
@@ -155,7 +156,7 @@ def _create_part_file(part_path: Path, size: int) -> None:
             )
 
 
-def _still_running(futures: Sequence[Future[None]]) -> bool:
+def _still_running(futures: Sequence[Future[_T]]) -> bool:
     """Wait for the next checkpoint; false once every range is in or one of them failed."""
     done, waiting = wait(futures, timeout=_CHECKPOINT_SECONDS, return_when=FIRST_EXCEPTION)
     return bool(waiting) and not any(future.exception() for future in done)
@@ -189,7 +190,9 @@ class ChunkedFileDownloader:
         part_path, meta_path = _pieces_of(plan.target)
         plan.target.parent.mkdir(parents=True, exist_ok=True)
 
-        head = self._retrying(lambda: self._http.head(plan.url), plan.url, cancel_event)
+        head = self._reporting_the_wait(
+            lambda: self._retrying(lambda: self._http.head(plan.url), plan.url, cancel_event), on_progress,
+        )
         sidecar = self._load_or_create_sidecar(
             meta_path=meta_path,
             part_path=part_path,
@@ -235,6 +238,14 @@ class ChunkedFileDownloader:
             if cancel_event.wait(delay):
                 raise FileDownloadError("Cancelled")
         return call()
+
+    @staticmethod
+    def _reporting_the_wait(call: Callable[[], _T], on_progress: Callable[[int], None]) -> _T:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            answer = pool.submit(call)
+            while _still_running([answer]):
+                on_progress(0)
+            return answer.result()
 
     # ------------------------------------------------------------------
     # Sidecar handling
@@ -329,6 +340,7 @@ class ChunkedFileDownloader:
             try:
                 while _still_running(futures):
                     shared.checkpoint(part_path, meta_path)
+                    on_progress(0)
             finally:
                 pool.shutdown(cancel_futures=True)
         shared.checkpoint(part_path, meta_path)
