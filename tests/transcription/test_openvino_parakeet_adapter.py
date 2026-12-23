@@ -446,6 +446,8 @@ def engine_on(tmp_path, monkeypatch):
     made: list[_FakeStandIn] = []
     export_dir = tmp_path / ".openvino"
     export_dir.mkdir()
+    # A busy test machine must not make the NPU look slow, or the stand-in takes the first dictations.
+    monkeypatch.setattr(adapter, "NPU_STARTUP_SECONDS", 60.0)
 
     def build(
         core: _FakeCore, *, converted: bool = True, cpu_engine: bool = True, stand_in_seconds: float = 0.0,
