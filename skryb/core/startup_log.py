@@ -1,11 +1,13 @@
 import logging
 import re
 import stat
+import threading
 import time
 import uuid
 from datetime import UTC, datetime
-from logging.handlers import RotatingFileHandler
+from logging.handlers import QueueHandler, RotatingFileHandler
 from pathlib import Path
+from queue import SimpleQueue
 
 from skryb.core.debug_logger import SkrybConsoleHandler
 
@@ -14,8 +16,33 @@ _FORMAT = "%(asctime)s [%(levelname)-5s] %(name)s: %(message)s"
 _started_at = time.perf_counter()
 _started_at_utc = datetime.now(UTC)
 _session_id = ""
-_session_handler: RotatingFileHandler | None = None
 SESSION_MARKER = ".skryb-session"
+_LAST_LINES_SECONDS = 1.0
+
+
+class _SessionLog(QueueHandler):
+    """Written on a thread of its own: a busy disk can take seconds for one line, and a dictation logs as it goes."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(SimpleQueue())
+        self._file = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        self._file.setFormatter(logging.Formatter(_FORMAT))
+        self._writer = threading.Thread(target=self._write, name="session-log", daemon=True)
+        self._writer.start()
+
+    def _write(self) -> None:
+        while (record := self.queue.get()) is not None:
+            self._file.handle(record)
+        self._file.close()
+
+    def close(self) -> None:
+        """Waits for the last lines, but not for a disk that has stopped answering."""
+        self.queue.put_nowait(None)
+        self._writer.join(_LAST_LINES_SECONDS)
+        super().close()
+
+
+_session_handler: _SessionLog | None = None
 
 
 def is_owned_session(path: Path) -> bool:
@@ -66,10 +93,7 @@ def initialize_session_log(
     if _session_handler is not None:
         logger.removeHandler(_session_handler)
         _session_handler.close()
-    _session_handler = RotatingFileHandler(
-        path, maxBytes=1_000_000, backupCount=3, encoding="utf-8",
-    )
-    _session_handler.setFormatter(logging.Formatter(_FORMAT))
+    _session_handler = _SessionLog(path)
     logger.addHandler(_session_handler)
     if console and not any(
         isinstance(item, SkrybConsoleHandler) for item in logger.handlers
@@ -91,6 +115,12 @@ def initialize_session_log(
         logger.info("milestone=early-tray-visible elapsed_ms=%d session=%s", round(early_ms), _session_id)
     milestone("process-start")
     return session_dir
+
+
+def finish_session_log() -> None:
+    """For an end that skips Python's own shutdown, which would do it."""
+    if _session_handler is not None:
+        _session_handler.close()
 
 
 def milestone(name: str) -> None:
