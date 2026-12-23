@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy
 import pytest
@@ -8,10 +9,12 @@ from skryb.recording.pill import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
     DEFAULT_PILL_POSITION,
+    DEFAULT_SKIN,
     NOTICE_CLOSE,
     Frame,
     Mode,
     PillPosition,
+    PillSkin,
     notice_layout,
     notice_target,
     pill_box,
@@ -147,7 +150,7 @@ def _centre(box: tuple[float, float, float, float]) -> tuple[float, float]:
 
 
 class Setup:
-    def __init__(self, position: PillPosition = DEFAULT_PILL_POSITION) -> None:
+    def __init__(self, position: PillPosition = DEFAULT_PILL_POSITION, skin: PillSkin = DEFAULT_SKIN) -> None:
         self.root = FakeRoot()
         self.window = FakeNoticeWindow(self.root)
         self.pressed: list[str] = []
@@ -158,6 +161,7 @@ class Setup:
             load_position=lambda: position,
             pill_showing=lambda: self.pill_up,
             clock=lambda: self.root.now,
+            skin=lambda: skin,
         )
 
     def pill_box_on_screen(self) -> tuple[float, float, float, float]:
@@ -223,6 +227,30 @@ def test_it_fades_in_rather_than_appearing_at_once(setup) -> None:
     assert seen[0] == 0.0
     assert seen == sorted(seen)
     assert seen[-1] == pytest.approx(1.0, abs=0.02)
+
+
+@pytest.mark.parametrize("theme", ["default", "glass", "material", "paper"])
+def test_with_windows_animation_effects_off_a_notice_only_jumps(theme) -> None:
+    setup = Setup(skin=replace(pill_skin(theme, True), still=True))
+    setup.notice.show("Recording cancelled.", [("Transcribe anyway", setup.action("retry"))])
+
+    setup.root.run(0.016)
+    resting = setup.window.top
+    assert setup.notice.opacity == 1.0
+
+    setup.pill_up = True
+    setup.root.run(0.016)
+    tucked = setup.window.top
+    setup.pill_up = False
+    setup.root.run(0.016)
+    assert {top for _x, top in setup.window.moves} == {resting, tucked}
+    assert setup.window.top == resting != tucked
+
+    seen = set()
+    while setup.notice.visible:
+        seen.add(setup.notice.opacity)
+        setup.root.run(0.016)
+    assert seen == {1.0}
 
 
 @pytest.mark.parametrize("position", [(0.0, 1.0), (1.0, 1.0)])

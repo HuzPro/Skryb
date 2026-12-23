@@ -7,6 +7,7 @@ import numpy
 import pytest
 
 from skryb.core.brand_mark import EMERALD_DEEP
+from skryb.core.color_scheme import ContrastColours
 from skryb.recording.pill import (
     BOTTOM_MARGIN,
     CANVAS_HEIGHT,
@@ -19,12 +20,14 @@ from skryb.recording.pill import (
     Mode,
     COLOURWAYS,
     DEFAULT_COLOURWAYS,
+    NOTICE_CLOSE,
     Spring,
     VoiceHistory,
     VoiceLevel,
     button_centres,
     countdown_text,
     hit_test,
+    in_contrast,
     is_settled_label,
     is_settled_recording,
     notice_layout,
@@ -80,6 +83,17 @@ class TestSpring:
             values.append(spring.value)
 
         assert max(values) <= 1.0 + 1e-6
+
+    def test_told_to_keep_still_it_is_on_its_target_at_once_and_stays_there(self):
+        spring = Spring(0.0)
+        spring.target = 100.0
+        spring.step(1 / 60)
+
+        spring.step(0.0, still=True)
+
+        assert spring.value == 100.0
+        spring.step(0.5)
+        assert spring.value == 100.0
 
 
 def _settled_pixels():
@@ -728,6 +742,73 @@ class TestThemes:
 
         assert image.size == render_notice(layout).size
         assert image.getpixel((10, layout.height // 2))[:3] == pytest.approx(skin.fill, abs=1)
+
+
+# Two of the contrast themes Windows 11 comes with.
+_NIGHT_SKY = ContrastColours(window=(0, 0, 0), text=(255, 255, 255), highlight=(214, 180, 253), highlight_text=(43, 43, 43))
+_DESERT = ContrastColours(window=(255, 250, 239), text=(61, 61, 61), highlight=(144, 57, 9), highlight_text=(255, 245, 227))
+
+
+@pytest.mark.parametrize("colours", [_NIGHT_SKY, _DESERT], ids=["night sky", "desert"])
+@pytest.mark.parametrize(("theme", "dark"), _THEMES)
+class TestContrastThemes:
+    def test_the_pill_is_solid_window_colour_with_a_two_pixel_border_in_the_text_colour(self, theme, dark, colours):
+        image = render(_recording_frame(), 2.0, in_contrast(pill_skin(theme, dark), colours))
+        x, _y = _bare_point()
+        top = round(pill_box(*target_size(Mode.RECORDING))[1] * 2)
+
+        column = [image.getpixel((x * 2, top + row)) for row in range(8)]
+
+        assert column[:4] == [pytest.approx((*colours.text, 255), abs=12)] * 4
+        assert column[4:] == [pytest.approx((*colours.window, 255), abs=12)] * 4
+
+    def test_every_theme_keeps_its_own_corners(self, theme, dark, colours):
+        own = replace(without_glass(pill_skin(theme, dark)), border=(*colours.text, 255))
+
+        shapes = [
+            numpy.asarray(render(_recording_frame(), skin=skin))[:, :, 3] > 128
+            for skin in (own, in_contrast(pill_skin(theme, dark), colours))
+        ]
+
+        assert (shapes[0] == shapes[1]).all()
+
+    def test_no_colour_but_the_contrast_themes_own_is_used(self, theme, dark, colours):
+        skin = in_contrast(pill_skin(theme, dark, "plum"), colours)
+
+        used = {
+            skin.fill, skin.border[:3], skin.button, skin.button_hover, skin.finish, skin.finish_hover, skin.glyph,
+            skin.finish_glyph, skin.label, skin.warning, skin.wave, skin.shimmer,
+        }
+
+        assert used == set(colours)
+
+    def test_every_button_has_a_border_that_gets_thicker_under_the_pointer(self, theme, dark, colours):
+        skin = in_contrast(pill_skin(theme, dark), colours)
+        frame = _recording_frame()
+        for button in Button:
+            assert _of_colour(render(_recording_frame(hovered=button), skin=skin), colours.text) > (
+                _of_colour(render(frame, skin=skin), colours.text)
+            )
+
+        layout = notice_layout("Recording cancelled.", ["Transcribe anyway", "Open history"], warning=True)
+        plain = _of_colour(render_notice(layout, None, 1.0, skin), colours.text)
+        for hovered in (0, 1, NOTICE_CLOSE):
+            assert _of_colour(render_notice(layout, hovered, 1.0, skin), colours.text) > plain
+
+    def test_the_sweep_across_transcribing_leaves_the_words_as_readable_as_they_were(self, theme, dark, colours):
+        from skryb.recording.overlay import premultiplied_array
+
+        skin = in_contrast(pill_skin(theme, dark), colours)
+        base = premultiplied_array(render(settled_label_frame(), skin=skin))
+
+        for position in (0.0, 0.3, 0.5, 1.0):
+            assert abs(shimmered(base, _shimmer_at(position), skin).astype(int) - base).max() <= 12
+
+
+def _of_colour(image, colour: tuple[int, int, int]) -> int:
+    """How many of the pixels are nearly ``colour``."""
+    pixels = numpy.asarray(image).astype(int)
+    return int(((abs(pixels[:, :, :3] - colour) <= 40).all(axis=2) & (pixels[:, :, 3] > 200)).sum())
 
 
 def _contrast(first: tuple[int, int, int], second: tuple[int, int, int]) -> float:

@@ -15,6 +15,7 @@ from functools import cache, lru_cache
 from typing import TYPE_CHECKING, Any
 
 from skryb.core.brand_mark import EMERALD_DEEP, EMERALD_LIGHT
+from skryb.core.color_scheme import ContrastColours, Rgb
 from skryb.core.screen_scaling import scaled_size
 
 if TYPE_CHECKING:
@@ -100,9 +101,6 @@ _DAMPING = 26.0
 _SPRING_STEP_SECONDS = 1 / 240
 
 
-Rgb = tuple[int, int, int]
-
-
 @dataclass(frozen=True)
 class PillSkin:
     """The pill's and the notice's colours and corners in one theme, light or dark.
@@ -111,7 +109,9 @@ class PillSkin:
     towards ``shimmer`` instead of lifting it. ``roundness`` is the corner
     radius as a share of half the height: 1 is a capsule. ``glass`` skins
     tint a frosted copy of what is behind them, catch the light along their
-    rim and cast a soft shadow.
+    rim and cast a soft shadow. ``contrast`` skins have a thicker border, and
+    one round every button. A ``still`` skin only ever jumps to its next
+    shape and place, and nothing sweeps across it.
     """
 
     fill: Rgb
@@ -130,6 +130,8 @@ class PillSkin:
     light: bool = False
     roundness: float = 1.0
     glass: bool = False
+    contrast: bool = False
+    still: bool = False
 
 
 # Each theme's colours come from its tokens in ui/src/index.css: the card
@@ -324,6 +326,16 @@ def without_glass(skin: PillSkin) -> PillSkin:
     return replace(skin, glass=False, fill_alpha=250) if skin.glass else skin
 
 
+def in_contrast(skin: PillSkin, colours: ContrastColours) -> PillSkin:
+    """``skin``'s shape in the four colours of a Windows contrast theme and no others, all solid."""
+    window, text, highlight, highlight_text = colours
+    return replace(
+        skin, fill=window, fill_alpha=255, border=(*text, 255), button=window, button_hover=window,
+        finish=highlight, finish_hover=highlight, glyph=text, finish_glyph=highlight_text, label=text, warning=text,
+        wave=highlight, shimmer=window, light=sum(window) > sum(text), glass=False, contrast=True,
+    )
+
+
 def _mixed(colour: Rgb, other: Rgb, share: float) -> Rgb:
     red, green, blue = (round(a + (b - a) * share) for a, b in zip(colour, other, strict=True))
     return red, green, blue
@@ -425,7 +437,11 @@ class Spring:
         self._stiffness = stiffness
         self._damping = damping
 
-    def step(self, seconds: float) -> None:
+    def step(self, seconds: float, still: bool = False) -> None:
+        """Move on by ``seconds``, or, ``still``, be there at once."""
+        if still:
+            self.value, self.velocity = self.target, 0.0
+            return
         steps = max(1, math.ceil(seconds / _SPRING_STEP_SECONDS))
         dt = seconds / steps
         for _ in range(steps):
@@ -722,7 +738,7 @@ def _body(size: tuple[int, int], box: tuple[float, ...], radius: float, skin: Pi
         radius=radius,
         fill=(*skin.fill, skin.fill_alpha),
         outline=skin.border if skin.border[3] else None,
-        width=_SUPERSAMPLE,
+        width=_SUPERSAMPLE * (2 if skin.contrast else 1),
     )
     return layer
 
@@ -918,10 +934,15 @@ def _draw_controls(draw: ImageDraw.ImageDraw, frame: Frame, skin: PillSkin) -> N
         draw.ellipse(
             ((cx - radius) * scale, (cy - radius) * scale,
              (cx + radius) * scale, (cy + radius) * scale),
-            fill=(*fill, 255),
+            fill=(*fill, 255), **_button_edge(skin, hovered),
         )
         _draw_glyph(draw, button, cx, cy, radius, frame.paused, skin)
     _draw_middle(draw, frame, centres, skin)
+
+
+def _button_edge(skin: PillSkin, lit: bool) -> dict[str, Any]:
+    """How a button's border is drawn: only contrast skins have one, and there it is what lights up."""
+    return {"outline": skin.border if skin.contrast else None, "width": _SUPERSAMPLE * (2 if lit else 1)}
 
 
 def _draw_glyph(
@@ -1191,17 +1212,19 @@ def render_notice(
         left, top, right, bottom = (edge * scale for edge in box)
         draw.rounded_rectangle(
             (left, top, right, bottom), radius=(bottom - top) / 2 * skin.roundness, fill=(*fill, 255),
+            **_button_edge(skin, lit),
         )
         draw.text(
             ((left + right) / 2, (top + bottom) / 2), label,
             font=font, fill=(*text, 255), anchor="mm",
         )
     cx, cy, radius = layout.close
-    fill = skin.button_hover if hovered == NOTICE_CLOSE else skin.button
+    lit = hovered == NOTICE_CLOSE
+    fill = skin.button_hover if lit else skin.button
     draw.ellipse(
         ((cx - radius) * scale, (cy - radius) * scale,
          (cx + radius) * scale, (cy + radius) * scale),
-        fill=(*fill, 255),
+        fill=(*fill, 255), **_button_edge(skin, lit),
     )
     _draw_glyph(draw, Button.CANCEL, cx, cy, radius, False, skin)
     return image.resize(scaled_size(layout.width, layout.height, screen_scale), Image.Resampling.LANCZOS)

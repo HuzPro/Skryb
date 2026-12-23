@@ -289,8 +289,8 @@ class Notice:
         if self._act_on_click():
             return
         self._follow(now)
-        self._y.step(seconds)
-        self._opacity.step(seconds)
+        self._y.step(seconds, self._skin.still)
+        self._opacity.step(seconds, self._skin.still)
         if self._fading and self._opacity.value < _GONE:
             self.hide()
             return

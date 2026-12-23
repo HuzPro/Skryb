@@ -3,6 +3,7 @@ import itertools
 import sys
 import threading
 import time
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import numpy
@@ -38,6 +39,8 @@ from skryb.recording.pill import (
     button_centres,
     pill_box,
     pill_skin,
+    render,
+    settled_label_frame,
     target_size,
 )
 
@@ -952,6 +955,46 @@ class TestTheme:
         harness.root.run(1.0)
 
         assert _pill_colour(harness.api.frames[-1]) == pytest.approx(harness.skin.fill, abs=2)
+
+
+class TestWithoutWindowsAnimationEffects:
+    @pytest.mark.parametrize("theme", ["default", "glass", "material", "paper"])
+    def test_the_pill_is_there_whole_at_once_and_gone_at_once(self, theme):
+        harness = Harness()
+        harness.skin = replace(pill_skin(theme, True), still=True)
+
+        harness.state("idle", "recording")
+
+        frame = harness.overlay.frame
+        assert (frame.width, frame.height) == target_size(Mode.RECORDING)
+        assert (frame.opacity, frame.controls, frame.label) == (1.0, 1.0, 0.0)
+
+        harness.state("recording", "idle")
+        harness.root.run(_FRAME_SECONDS)
+        assert harness.api.hidden == 1
+
+    def test_transcribing_shows_at_once_without_the_sweep_across_it(self):
+        harness = Harness()
+        harness.skin = replace(pill_skin("default", True), still=True)
+        harness.start_recording()
+        before = len(harness.api.frames)
+
+        harness.state("recording", "transcribing")
+        harness.root.run(2.0)
+
+        shown = harness.api.frames[before + 1:]
+        assert len(shown) > 60
+        assert set(shown) == {premultiplied_bgra(render(settled_label_frame(), skin=harness.skin))}
+
+    def test_the_bars_still_move_with_the_voice(self):
+        harness = Harness()
+        harness.skin = replace(pill_skin("default", True), still=True)
+        harness.start_recording()
+        before = len(harness.api.frames)
+
+        harness.root.run(0.5)
+
+        assert len(set(harness.api.frames[before:])) > 5
 
 
 class TestFramePixels:

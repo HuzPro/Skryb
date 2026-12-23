@@ -1081,7 +1081,7 @@ class RecordingOverlay:
         seconds = min(elapsed, _LONGEST_FRAME_SECONDS)
         self._last_tick = now
         for spring in self._springs():
-            spring.step(seconds)
+            spring.step(seconds, self._skin.still)
         self._advance_level(seconds)
         self._advance_countdown(elapsed)
         self._follow_drag()
@@ -1148,7 +1148,7 @@ class RecordingOverlay:
             paused=self._paused,
             shimmer=(
                 shimmer_position(self._clock() - self._transcribing_since)
-                if self._mode is Mode.TRANSCRIBING else -1.0
+                if self._mode is Mode.TRANSCRIBING and not self._skin.still else -1.0
             ),
             hovered=hovered,
             silent_microphone=self._silent_microphone,

@@ -7,10 +7,17 @@ applies from the next recording, sound or plugged-in microphone on.
 import logging
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import cast
 
-from skryb.core.color_scheme import ColorScheme, detect_app_color_scheme, transparency_effects_on
+from skryb.core.color_scheme import (
+    ColorScheme,
+    ContrastColours,
+    animation_effects_on,
+    contrast_colours,
+    detect_app_color_scheme,
+    transparency_effects_on,
+)
 from skryb.core.config import ConfigurationStore, ConfigValue
 from skryb.recording.pill import (
     COLOURWAYS,
@@ -18,6 +25,7 @@ from skryb.recording.pill import (
     DEFAULT_PILL_POSITION,
     PillPosition,
     PillSkin,
+    in_contrast,
     pill_skin,
     without_glass,
 )
@@ -96,16 +104,23 @@ def load_pill_skin(
     config: ConfigurationStore,
     scheme: Callable[[], ColorScheme] = detect_app_color_scheme,
     transparency: Callable[[], bool] = transparency_effects_on,
+    contrast: Callable[[], ContrastColours | None] = contrast_colours,
+    animations: Callable[[], bool] = animation_effects_on,
 ) -> PillSkin:
     """The pill in the window's theme and its colourway, light or dark as the window is.
 
-    With Windows' transparency effects off, glass is solid, as Windows' own materials are.
+    With Windows' transparency effects off, glass is solid, as Windows' own materials are. A
+    contrast theme's colours win over every theme's, and without Windows' animation effects
+    nothing about the pill moves but its bars, which show that Skryb hears you.
     """
     theme = config.get("ui.theme", "default")
     colourway = load_colourways(config).get(theme) if isinstance(theme, str) else None
     appearance = load_appearance(config)
     dark = scheme() is ColorScheme.DARK if appearance == "system" else appearance == "dark"
-    skin = pill_skin(theme, dark, colourway)
+    skin = replace(pill_skin(theme, dark, colourway), still=not animations())
+    colours = contrast()
+    if colours is not None:
+        return in_contrast(skin, colours)
     return skin if transparency() else without_glass(skin)
 
 

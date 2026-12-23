@@ -1,12 +1,13 @@
 import json
 import math
+from dataclasses import replace
 
 import pytest
 
 from tests.fakes.config import FakeConfig
-from skryb.core.color_scheme import ColorScheme
+from skryb.core.color_scheme import ColorScheme, ContrastColours
 from skryb.core.json_config_adapter import JsonConfigAdapter
-from skryb.recording.pill import DEFAULT_PILL_POSITION, DEFAULT_SKIN, pill_skin, without_glass
+from skryb.recording.pill import DEFAULT_PILL_POSITION, DEFAULT_SKIN, PillSkin, in_contrast, pill_skin, without_glass
 from skryb.recording.preferences import (
     RecordingPreferences,
     active_colourway,
@@ -137,13 +138,24 @@ class TestPillPositionStorage:
         assert load_pill_position(config) == DEFAULT_PILL_POSITION
 
 
+def _skin(
+    config: FakeConfig,
+    apps: ColorScheme,
+    transparency: bool = True,
+    contrast: ContrastColours | None = None,
+    animations: bool = True,
+) -> PillSkin:
+    """The pill on a Windows set up like this."""
+    return load_pill_skin(config, lambda: apps, lambda: transparency, lambda: contrast, lambda: animations)
+
+
 class TestPillSkin:
     def test_the_pill_follows_the_saved_theme_and_windows_light_or_dark_setting(self):
         for theme in ("default", "glass", "material", "paper"):
             config = FakeConfig({"ui.theme": theme})
 
-            assert load_pill_skin(config, lambda: ColorScheme.DARK, lambda: True) == pill_skin(theme, True)
-            assert load_pill_skin(config, lambda: ColorScheme.LIGHT, lambda: True) == pill_skin(theme, False)
+            assert _skin(config, ColorScheme.DARK) == pill_skin(theme, True)
+            assert _skin(config, ColorScheme.LIGHT) == pill_skin(theme, False)
 
     def test_a_light_or_dark_appearance_picked_in_settings_wins_over_windows_setting(self):
         for theme in ("default", "glass", "material", "paper"):
@@ -151,42 +163,63 @@ class TestPillSkin:
                 light = FakeConfig({"ui.theme": theme, "ui.appearance": "light"})
                 dark = FakeConfig({"ui.theme": theme, "ui.appearance": "dark"})
 
-                assert load_pill_skin(light, lambda: windows, lambda: True) == pill_skin(theme, False)
-                assert load_pill_skin(dark, lambda: windows, lambda: True) == pill_skin(theme, True)
+                assert _skin(light, windows) == pill_skin(theme, False)
+                assert _skin(dark, windows) == pill_skin(theme, True)
 
     def test_a_missing_or_unreadable_appearance_follows_windows(self):
         for saved in ("system", "", "Dark", "dark ", "夜", 1, None, ["dark"]):
             config = FakeConfig({"ui.theme": "paper", "ui.appearance": saved})
 
-            assert load_pill_skin(config, lambda: ColorScheme.DARK, lambda: True) == pill_skin("paper", True)
-            assert load_pill_skin(config, lambda: ColorScheme.LIGHT, lambda: True) == pill_skin("paper", False)
+            assert _skin(config, ColorScheme.DARK) == pill_skin("paper", True)
+            assert _skin(config, ColorScheme.LIGHT) == pill_skin("paper", False)
 
     def test_with_windows_transparency_effects_off_glass_is_solid_and_the_rest_are_unchanged(self):
         for theme in ("default", "glass", "material", "paper"):
             config = FakeConfig({"ui.theme": theme})
 
-            skin = load_pill_skin(config, lambda: ColorScheme.DARK, lambda: False)
+            skin = _skin(config, ColorScheme.DARK, transparency=False)
 
             assert skin == without_glass(pill_skin(theme, True))
             assert not skin.glass
+
+    def test_a_contrast_theme_wins_over_every_theme_colourway_and_appearance(self):
+        night_sky = ContrastColours((0, 0, 0), (255, 255, 255), (214, 180, 253), (43, 43, 43))
+        for theme in ("default", "glass", "material", "paper"):
+            for appearance in ("light", "dark", "system"):
+                config = FakeConfig({"ui.theme": theme, "ui.appearance": appearance, "ui.colourways": {theme: "plum"}})
+
+                for transparency in (True, False):
+                    skin = _skin(config, ColorScheme.LIGHT, transparency, contrast=night_sky)
+
+                    assert skin == in_contrast(pill_skin(theme, appearance == "dark", "plum"), night_sky)
+                    assert (skin.fill, skin.label, skin.wave) == ((0, 0, 0), (255, 255, 255), (214, 180, 253))
+
+    def test_with_windows_animation_effects_off_every_theme_keeps_still_and_looks_the_same(self):
+        for theme in ("default", "glass", "material", "paper"):
+            config = FakeConfig({"ui.theme": theme})
+            for contrast in (None, ContrastColours((255, 250, 239), (61, 61, 61), (144, 57, 9), (255, 245, 227))):
+                moving = _skin(config, ColorScheme.DARK, contrast=contrast)
+
+                assert not moving.still
+                assert _skin(config, ColorScheme.DARK, contrast=contrast, animations=False) == replace(moving, still=True)
 
     def test_the_pill_follows_the_saved_colourway_of_the_theme_in_use(self):
         colourways = {"default": "plum", "glass": "terracotta", "material": "green", "paper": "ink"}
         for theme, colourway in colourways.items():
             config = FakeConfig({"ui.theme": theme, "ui.colourways": colourways})
 
-            assert load_pill_skin(config, lambda: ColorScheme.DARK) == pill_skin(theme, True, colourway)
-            assert load_pill_skin(config, lambda: ColorScheme.LIGHT) == pill_skin(theme, False, colourway)
+            assert _skin(config, ColorScheme.DARK) == pill_skin(theme, True, colourway)
+            assert _skin(config, ColorScheme.LIGHT) == pill_skin(theme, False, colourway)
 
     def test_a_missing_or_hand_edited_colourway_is_the_themes_own(self):
         for saved in (None, 7, "plum", ["ink"], {"paper": "Ink blue 🖋"}, {"paper": 3}):
             values = {"ui.theme": "paper"} if saved is None else {"ui.theme": "paper", "ui.colourways": saved}
 
-            assert load_pill_skin(FakeConfig(values), lambda: ColorScheme.LIGHT) == pill_skin("paper", False, "green")
+            assert _skin(FakeConfig(values), ColorScheme.LIGHT) == pill_skin("paper", False, "green")
 
     def test_a_fresh_or_hand_edited_config_gets_the_default_pill_in_ink_blue(self):
         for values in ({}, {"ui.theme": 42}, {"ui.theme": "Glass ✨"}, {"ui.theme": ["glass"]}):
-            assert load_pill_skin(FakeConfig(values), lambda: ColorScheme.DARK) == pill_skin("default", True, "ink")
+            assert _skin(FakeConfig(values), ColorScheme.DARK) == pill_skin("default", True, "ink")
 
 
 class TestColourways:
@@ -244,8 +277,8 @@ class TestColourways:
 
     def test_a_theme_saved_later_is_read_the_next_time_the_pill_asks(self):
         config = FakeConfig({"ui.theme": "default"})
-        assert load_pill_skin(config, lambda: ColorScheme.LIGHT) == pill_skin("default", False)
+        assert _skin(config, ColorScheme.LIGHT) == pill_skin("default", False)
 
         config.set("ui.theme", "paper")
 
-        assert load_pill_skin(config, lambda: ColorScheme.LIGHT) == pill_skin("paper", False)
+        assert _skin(config, ColorScheme.LIGHT) == pill_skin("paper", False)
