@@ -173,7 +173,8 @@ class SoundDeviceAdapter(AudioRecorder):
         with self._lock:
             if not self._is_recording:
                 return None
-            self._stream.stop()
+            # stop() waits about 40 ms for the block being filled, and then never hands it over.
+            self._stream.abort()
             self._stream.close()
             self._stream = None
             self._is_recording = False

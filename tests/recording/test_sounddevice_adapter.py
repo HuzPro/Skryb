@@ -71,13 +71,14 @@ class TestSoundDeviceAdapterStopRecording:
         assert result.sample_rate == 16000
 
     @patch("skryb.recording.sounddevice_adapter.sd")
-    def test_should_stop_and_close_stream_on_stop(self, mock_sd):
+    def test_the_microphone_closes_at_once_without_waiting_for_a_block_nobody_gets(self, mock_sd):
         adapter = SoundDeviceAdapter(sample_rate=16000)
         adapter.start_recording()
 
         adapter.stop_recording()
 
-        mock_sd.InputStream.return_value.stop.assert_called_once()
+        mock_sd.InputStream.return_value.abort.assert_called_once()
+        mock_sd.InputStream.return_value.stop.assert_not_called()
         mock_sd.InputStream.return_value.close.assert_called_once()
 
     @patch("skryb.recording.sounddevice_adapter.sd")
