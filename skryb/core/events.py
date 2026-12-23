@@ -14,6 +14,11 @@ class RecordingStartedEvent(DomainEvent):
 
 
 @dataclass(frozen=True)
+class RecordingStoppingEvent(DomainEvent):
+    """The stop key came; the microphone still listens a moment for the end of the last word."""
+
+
+@dataclass(frozen=True)
 class RecordingStoppedEvent(DomainEvent):
     pass
 

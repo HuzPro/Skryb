@@ -21,6 +21,7 @@ from skryb.core.events import (
     RecordingResumedEvent,
     RecordingStartedEvent,
     RecordingStoppedEvent,
+    RecordingStoppingEvent,
     RetryStartedEvent,
     SessionChange,
     SessionChangedEvent,
@@ -753,6 +754,7 @@ class RecordAndTranscribeUseCase:
         requested_at = datetime.now(UTC)
         self._cancel_cap_timer()
         self._paused = False
+        self._event_bus.publish(RecordingStoppingEvent())
         try:
             audio = self._recorder.stop_recording()
         except Exception as exc:

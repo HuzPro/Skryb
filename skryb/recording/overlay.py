@@ -25,6 +25,7 @@ from skryb.core.events import (
     RecordingCapWarningEvent,
     RecordingPausedEvent,
     RecordingResumedEvent,
+    RecordingStoppingEvent,
     StateChangedEvent,
     TextPastedEvent,
 )
@@ -820,6 +821,7 @@ class RecordingOverlay:
             tuple[type[DomainEvent], Callable[[DomainEvent], None]], ...
         ] = (
             (StateChangedEvent, self._on_state_changed),
+            (RecordingStoppingEvent, self._on_stopping),
             (RecordingPausedEvent, self._on_paused),
             (RecordingResumedEvent, self._on_resumed),
             (TextPastedEvent, self._on_pasted),
@@ -898,7 +900,7 @@ class RecordingOverlay:
         return premultiplied_array(render(settled_label_frame(), display_scale(), self._skin))
 
     def _start_transcribing(self) -> None:
-        if not self._visible:
+        if not self._visible or self._mode is Mode.TRANSCRIBING:
             return
         self._mode = Mode.TRANSCRIBING
         self._pressed = None
@@ -941,6 +943,9 @@ class RecordingOverlay:
             self._dispatcher.dispatch(self.hide)
         elif old == AppState.RECORDING.value:
             self._dispatcher.dispatch(self.hide)
+
+    def _on_stopping(self, _event: DomainEvent) -> None:
+        self._dispatcher.dispatch(self._start_transcribing)
 
     def _on_paused(self, _event: DomainEvent) -> None:
         self._dispatcher.dispatch(lambda: self._set_paused(True))

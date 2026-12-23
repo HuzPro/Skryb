@@ -16,6 +16,7 @@ from skryb.core.events import (
     RecordingCapWarningEvent,
     RecordingPausedEvent,
     RecordingResumedEvent,
+    RecordingStoppingEvent,
     StateChangedEvent,
     TextPastedEvent,
 )
@@ -401,6 +402,19 @@ class TestTranscribing:
         assert frame.width == pytest.approx(target_size(Mode.TRANSCRIBING)[0], abs=1)
         assert frame.controls == pytest.approx(0.0, abs=0.02)
         assert frame.label == pytest.approx(1.0, abs=0.02)
+
+    def test_the_stop_key_shrinks_it_before_the_microphone_has_closed_and_the_shimmer_never_starts_over(self):
+        harness = Harness()
+        harness.start_recording()
+
+        harness.bus.publish(RecordingStoppingEvent())
+        harness.root.run(0.2)
+        assert harness.overlay.mode is Mode.TRANSCRIBING
+        shimmer = harness.overlay.frame.shimmer
+        harness.state("recording", "transcribing")
+        harness.root.run(_FRAME_SECONDS)
+
+        assert harness.overlay.frame.shimmer > shimmer
 
     def test_a_shimmer_sweeps_across_while_the_engine_runs(self):
         harness = self._transcribing()

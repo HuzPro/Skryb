@@ -16,6 +16,7 @@ from skryb.core.events import (
     RecordingResumedEvent,
     RecordingStartedEvent,
     RecordingStoppedEvent,
+    RecordingStoppingEvent,
     SessionChange,
     SessionChangedEvent,
     TranscriptionCompletedEvent,
@@ -179,6 +180,26 @@ class TestActivateFromRecording:
         use_case.on_hotkey_activated()
 
         assert len(received) == 1
+
+    def test_the_stop_key_is_answered_while_the_microphone_still_listens_and_the_stop_sound_waits_for_it(self):
+        use_case, recorder, engine, _, event_bus, _ = _build_use_case()
+        engine.transcribe.return_value = _make_result("hello")
+        heard = []
+        event_bus.subscribe(RecordingStoppingEvent, heard.append)
+        event_bus.subscribe(RecordingStoppedEvent, heard.append)
+        heard_while_open = []
+
+        def close_microphone() -> AudioSegment:
+            heard_while_open.extend(type(event) for event in heard)
+            return _make_audio()
+
+        recorder.stop_recording.side_effect = close_microphone
+
+        use_case.on_hotkey_activated()
+        use_case.on_hotkey_activated()
+
+        assert heard_while_open == [RecordingStoppingEvent]
+        assert [type(event) for event in heard] == [RecordingStoppingEvent, RecordingStoppedEvent]
 
     def test_should_publish_transcription_completed_event(self):
         use_case, recorder, engine, _, event_bus, _ = _build_use_case()
