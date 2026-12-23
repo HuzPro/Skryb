@@ -20,12 +20,6 @@
 #include <unordered_map>
 #include <vector>
 
-#define HIP_OK(x)                                                                                      \
-    do {                                                                                               \
-        hipError_t e_ = (x);                                                                           \
-        if (e_ != hipSuccess) throw std::runtime_error(std::string(#x) + ": " + hipGetErrorString(e_)); \
-    } while (0)
-
 namespace {
 
 constexpr uint64_t kHeader = 65536;
@@ -39,12 +33,6 @@ using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 struct Entry { uint64_t off, bytes; uint32_t host; };
-
-uint16_t to_bf16_bits(float v) {
-    uint32_t u;
-    std::memcpy(&u, &v, 4);
-    return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
-}
 
 // torchaudio.functional.melscale_fbanks(257, 0, 8000, 128, 16000, norm="slaney", mel_scale="slaney"), as [128][257].
 std::vector<float> mel_filterbank() {

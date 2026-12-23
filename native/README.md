@@ -1,7 +1,9 @@
 # Native engines (AMD RX 5000 to 9000; NVIDIA GTX 10 to RTX 50, experimental)
 
 Hand-written HIP kernels behind `qasr.dll`, loaded by
-`skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch.
+`skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch. `engine/cohere.hip` runs
+Cohere Transcribe 2.0 on the same kernels, in either size and in 8 or 16 bits, behind the calls of `cpu/ct_cpu.c`
+(`native_cohere_adapter.py`; Skryb doesn't offer it yet).
 
 Build (needs AMD's `rocm-sdk-core` 7.2.1 wheel in the Python 3.12 on `PATH`, plus Visual Studio
 2022's C++ build tools; no GPU needed). `rocm-sdk-devel` isn't needed: with or without it the DLLs
@@ -107,4 +109,5 @@ Qwen3-ASR checks a whole draft in the pass that reads the prompt. For English th
 downloaded; it only decides how many passes a clip takes, never a word of it.
 
 Cohere's engine takes sound and gives every token's score, and `skryb/transcription/cohere_writer.py` picks the tokens: it
-checks a draft the same way and listens for listed names much as `tdt_cpu.c` does. An engine for a card or an NPU can use it too.
+checks a draft the same way and listens for listed names much as `tdt_cpu.c` does. The graphics card's engine leaves that to it as well,
+and reads the same packed file.

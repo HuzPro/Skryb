@@ -95,7 +95,7 @@ class WeightPrefetcher {
     }
 
     // `where(at, n)` gives the device address of byte `at` of the image and how many bytes from there on are
-    // contiguous, so the image can sit in several allocations.
+    // contiguous, so the image can sit in several allocations. No address: the card doesn't need these.
     template <class Where>
     void upload(Where where, hipStream_t stream) {
         if (chunks_ == 0) return;
@@ -182,7 +182,7 @@ class WeightPrefetcher {
             for (uint64_t done = 0; done < want && ce == hipSuccess;) {
                 const auto [to, room] = where(c * kStep + done, want - done);
                 const uint64_t n = std::min(want - done, room);
-                ce = hipMemcpyAsync(to, ring_ + (size_t)slot * kStep + done, n, hipMemcpyHostToDevice, stream);
+                if (to) ce = hipMemcpyAsync(to, ring_ + (size_t)slot * kStep + done, n, hipMemcpyHostToDevice, stream);
                 done += n;
             }
             if (ce != hipSuccess) {

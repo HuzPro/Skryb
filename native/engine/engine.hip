@@ -29,12 +29,6 @@
 #include <utility>
 #include <vector>
 
-#define HIP_OK(x)                                                                              \
-    do {                                                                                       \
-        hipError_t e_ = (x);                                                                   \
-        if (e_ != hipSuccess) throw std::runtime_error(std::string(#x) + ": " + hipGetErrorString(e_)); \
-    } while (0)
-
 namespace {
 
 constexpr uint64_t kHeader = 65536;
@@ -122,13 +116,6 @@ std::vector<float> dft_tables() {
         t[800 + i] = (float)(0.5 - 0.5 * std::cos(2 * pi * i / 400));
     }
     return t;
-}
-
-uint16_t to_bf16_bits(float v) {
-    uint32_t u;
-    std::memcpy(&u, &v, 4);
-    u += 0x7fff + ((u >> 16) & 1);
-    return (uint16_t)(u >> 16);
 }
 
 // Drop any trailing incomplete UTF-8 sequence so stopping mid-character never emits U+FFFD.
@@ -376,7 +363,6 @@ struct QasrEngine {
         return (T*)slot.first;
     }
 
-    void open_card();
     void load(const char* path);
     std::string transcribe(const float* pcm, int n) { return transcribe(pcm, n, prefix, suffix); }
     std::string transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf);
@@ -513,16 +499,19 @@ static void write_self_check_stamp(const std::string& stamp_path, const std::str
     CloseHandle(h);
 }
 
-// Picks the card and, once per DLL, card and driver, compares its answers with the processor's.
-void QasrEngine::open_card() {
+hipStream_t open_card() {
+    hipStream_t s;
     HIP_OK(hipSetDevice(0));
     HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
     const std::string stamp_path = self_check_stamp_path();
     const std::string stamp_key = self_check_stamp_key();
-    if (self_check_already_passed(stamp_path, stamp_key)) return;
-    if (const std::string bad = gpu_self_check(s); !bad.empty())
+    if (self_check_already_passed(stamp_path, stamp_key)) return s;
+    if (const std::string bad = gpu_self_check(s); !bad.empty()) {
+        (void)hipStreamDestroy(s);
         throw std::runtime_error("GPU self-check failed: " + bad);
+    }
     write_self_check_stamp(stamp_path, stamp_key);
+    return s;
 }
 
 static size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
@@ -609,7 +598,7 @@ void QasrEngine::load(const char* path) {
             for (int ox = 0; ox < 13; ox++) map3[c * 208 + oy * 13 + ox] = c * 208 + ox * 16 + oy;
 
     const auto t_hip = Clock::now();
-    open_card();
+    s = open_card();
     const double hip_ms = ms_since(t_hip);
 
     // Pack all fixed small buffers into one hipMalloc and upload all host constants in one memcpy.
@@ -1484,7 +1473,7 @@ extern "C" {
 QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len) {
     auto* e = new QasrEngine();
     try {
-        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->open_card();  // how Skryb tries a new card, in a process of its own
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->s = open_card();  // how Skryb tries a new card, in a process of its own
         e->load(path);
         return e;
     } catch (const std::exception& x) {

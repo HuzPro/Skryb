@@ -16,7 +16,8 @@ import pytest
 from skryb.core.exceptions import TranscriptionError
 from skryb.meetings.cpu_diarizer import _Engine
 from skryb.transcription import cpu_pack_file, native_engine_dll
-from skryb.transcription.cpu_cohere_adapter import _NativeCohere
+from skryb.transcription.cohere_adapter import CohereEngine
+from skryb.transcription.cpu_cohere_adapter import open_engine
 from skryb.transcription.cpu_pack_file import PackWriter, load_packed, packed_once
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter, _Encoder
 from skryb.transcription.cpu_qwen3_asr_adapter import _NativeQwen
@@ -217,7 +218,7 @@ def _hear_and_write(engine: _NativeQwen) -> None:
     engine._run(np.zeros((1, 64), np.float32), 0, 1)
 
 
-def _listen_and_read(engine: _NativeCohere) -> None:
+def _listen_and_read(engine: CohereEngine) -> None:
     engine.listen(np.zeros(3000, np.float32))
     engine.read([1, 2, 3], 0, 1)
 
@@ -229,7 +230,7 @@ def _hear_speech(engine: _Encoder) -> None:
 _ENGINES: dict[str, tuple[Callable, Callable, Callable, Callable]] = {
     "nd": (_speakers, lambda dll, file: _Engine(dll, file, 2), _hear_speakers, _Engine.free),
     "qasr": (_qwen, _NativeQwen, _hear_and_write, _NativeQwen.close),
-    "ct": (_cohere, _NativeCohere, _listen_and_read, _NativeCohere.close),
+    "ct": (_cohere, open_engine, _listen_and_read, CohereEngine.close),
     "npk": (_parakeet, _Encoder, _hear_speech, _Encoder.close),
 }
 

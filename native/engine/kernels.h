@@ -1,7 +1,23 @@
 #pragma once
 #include "gpu.h"
 
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
 #include <string>
+
+#define HIP_OK(x)                                                                                      \
+    do {                                                                                               \
+        hipError_t e_ = (x);                                                                           \
+        if (e_ != hipSuccess) throw std::runtime_error(std::string(#x) + ": " + hipGetErrorString(e_)); \
+    } while (0)
+
+// As PyTorch rounds.
+inline uint16_t to_bf16_bits(float v) {
+    uint32_t u;
+    std::memcpy(&u, &v, 4);
+    return (uint16_t)((u + 0x7fff + ((u >> 16) & 1)) >> 16);
+}
 
 enum { ACT_NONE = 0, ACT_GELU = 1, ACT_SILU = 2, ACT_RELU = 3 };
 
@@ -53,6 +69,8 @@ constexpr int kMaxQ4K = 10240;
 
 // C[M][N] = A[M][K] * W[N][K]^T, K a multiple of 32 (8 when M <= 8).
 void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e);
+// The same for up to 64 rows, as fp32 [M][N]: a token's score, say, with every digit it has.
+void gemm_f32(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, float* out);
 // C[M][N] = A[M][K] * dequant(W)[N][K]^T, K a multiple of 32.
 void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e);
 // The same from 4-bit weights, unpacked inside the kernel.
@@ -70,14 +88,16 @@ void log_mel(hipStream_t s, const float* pcm, int n, int frames, int fpad, const
 void layer_norm(hipStream_t s, const bf16* x, const bf16* w, const bf16* b, bf16* y, int rows, int d);
 // groups > 1 normalises each d / groups wide slice of a row on its own (a grouped RMSNorm).
 void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int rows, int d, int groups = 1);
-// Rope over q_heads query and kv_heads key heads of 128, after a per-head RMSNorm when qn is set; keys and
+// Rope over q_heads query and kv_heads key heads, after a per-head RMSNorm when qn is set; keys and
 // values go to the caches. When pos_ptr is set, pos0 is read on device as (*pos_ptr + pos0) for graph replay.
+// Heads are 128 wide, or 96 or 160 with a qn.
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc,
                   int rows, int pos0, const float* inv_freq, int q_heads = 16, int kv_heads = 8,
-                  const int* pos_ptr = nullptr);
-// The same for rows of several texts.
+                  const int* pos_ptr = nullptr, int head_dim = 128);
+// The same for rows of several texts, with heads of 128.
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, const Rows& at, int rows,
                   const float* inv_freq, int q_heads, int kv_heads);
+// Heads 64, 96, 128 or 160 wide.
 void attention(hipStream_t s, const AttnArgs& a, int head_dim);
 // Split-key causal decode attention (16 splits, shared KV across rows) for M <= 8, head_dim = 128.
 // Uses a.part_o ([16][heads][M][128]) and a.part_ml ([16][heads][M][2]); reads pos from (*pos_ptr + pos_off).
@@ -100,6 +120,8 @@ void argmax_ids(hipStream_t s, unsigned long long* keys, int* ids, int rows);
 // fp32 logits of two tokens for each of M normalised rows: out[2 m + j] = x[m] . W[id_j].
 void pair_logits(hipStream_t s, const bf16* x, int M, const bf16* W, int id0, int id1, float* out, int d = 2048);
 void pair_logits_q8(hipStream_t s, const bf16* x, int M, const Q8& W, int id0, int id1, float* out, int d = 2048);
+// Picks the card, makes a stream on it and, once per DLL, card and driver, runs gpu_self_check. In engine.hip.
+hipStream_t open_card();
 // Runs the GEMM paths and attention on small random inputs against a CPU reference; empty when they agree,
 // else what was off. Engines call it at load, so a GPU these kernels misbehave on refuses to load instead of
 // transcribing nonsense.

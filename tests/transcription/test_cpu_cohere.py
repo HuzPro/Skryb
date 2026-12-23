@@ -5,15 +5,18 @@ The engine, where native/cpu is built, over tiny random models of the two shapes
 
 import ctypes
 import json
+from functools import partial
 from itertools import accumulate
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import cpu_cohere_adapter, native_engine_dll
-from skryb.transcription.cpu_cohere_adapter import CpuCohereAdapter, _NativeCohere, _open
-from skryb.transcription.cpu_cohere_pack import pack
+from skryb.transcription.cohere_adapter import CohereEngine
+from skryb.transcription.cohere_pack import pack
+from skryb.transcription.cpu_cohere_adapter import CpuCohereAdapter, open_engine
 from skryb.transcription.cpu_pack_file import packed_once
 from skryb.transcription.work_ahead import TextSoFar
 
@@ -79,16 +82,16 @@ def engine(request, tiny, monkeypatch):
     if not build.is_file() or request.param not in native_engine_dll._CPU_BUILDS.get(level, ()):
         pytest.skip(f"native/cpu isn't built, or this processor doesn't run {request.param}")
     snapshot, _ = tiny
-    running = _NativeCohere(build, packed_once(snapshot / "pack.bin", lambda out: pack(snapshot, out)))
+    running = open_engine(build, packed_once(snapshot / "pack.bin", lambda out: pack(snapshot, out)))
     yield running
     running.close()
 
 
-def _features(engine: _NativeCohere, sound: np.ndarray) -> np.ndarray:
+def _features(engine: CohereEngine, sound: np.ndarray) -> np.ndarray:
     engine.listen(sound)
     engine._lib.ct_features.restype = ctypes.POINTER(ctypes.c_float)
     engine._lib.ct_features.argtypes = [ctypes.c_void_p]
-    return np.ctypeslib.as_array(engine._lib.ct_features(engine._handle), (sound.size // 160, 128))
+    return np.ctypeslib.as_array(engine._lib.ct_features(engine.handle), (sound.size // 160, 128))
 
 
 def _hiss(samples: int) -> np.ndarray:
@@ -199,7 +202,7 @@ def test_the_engine_stops_listening_once_nobody_needs_the_text(engine) -> None:
 @pytest.fixture
 def cohere(engine, tiny, monkeypatch):
     """The whole of it, over the tiny model."""
-    monkeypatch.setattr(cpu_cohere_adapter, "processor_engine", lambda _name: native_engine_dll._CPU_BUILD_FOLDER / f"{engine.build}.dll")
+    monkeypatch.setattr(cpu_cohere_adapter, "processor_engine", lambda _name: Path(engine._lib._name))
     adapter = CpuCohereAdapter(tiny[0], "en")
     adapter.load_model()
     yield adapter
@@ -237,7 +240,7 @@ def test_its_first_words_are_transformers_own_in_either_mode(cohere, tiny) -> No
 
 
 def test_damaged_word_pieces_are_noticed_and_the_file_is_let_go_of(cohere, tiny) -> None:
-    dll, packed = native_engine_dll._CPU_BUILD_FOLDER / f"{cohere._engine.build}.dll", tiny[0] / "words gone.bin"
+    dll, packed = Path(cohere._engine._lib._name), tiny[0] / "words gone.bin"
     packed_once(packed, lambda out: pack(tiny[0], out))
     at = packed.read_bytes().index(b'["<unk>"')
     with packed.open("r+b") as file:
@@ -245,6 +248,6 @@ def test_damaged_word_pieces_are_noticed_and_the_file_is_let_go_of(cohere, tiny)
         file.write(b"\0\0\0")
 
     with pytest.raises(ValueError):
-        _open(dll, packed)
+        CpuCohereAdapter(tiny[0])._with_words(partial(open_engine, dll), packed)
 
     packed.unlink()  # which Windows refuses for a file something still has open

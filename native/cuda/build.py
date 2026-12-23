@@ -15,7 +15,7 @@ from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parent.parent
 ENGINES = {
-    "engine": ("qasr_cuda.dll", ["kernels.hip", "engine.hip"]),
+    "engine": ("qasr_cuda.dll", ["kernels.hip", "engine.hip", "cohere.hip"]),
     "parakeet": ("npk_cuda.dll", ["../engine/kernels.hip", "pk_kernels.hip", "engine.hip"]),
     "diar": ("nd_cuda.dll", ["../engine/kernels.hip", "nd_kernels.hip", "engine.hip"]),
 }

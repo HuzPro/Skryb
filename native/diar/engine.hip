@@ -20,12 +20,6 @@
 #include <unordered_map>
 #include <vector>
 
-#define HIP_OK(x)                                                                                      \
-    do {                                                                                               \
-        hipError_t e_ = (x);                                                                           \
-        if (e_ != hipSuccess) throw std::runtime_error(std::string(#x) + ": " + hipGetErrorString(e_)); \
-    } while (0)
-
 namespace {
 
 constexpr int kD = 512, kHeads = 8, kHeadDim = 64, kFF = 2048, kHead = 192, kUp = 8, kSpeakers = 8;

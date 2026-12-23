@@ -1,5 +1,5 @@
 /* Cohere Transcribe 2.0 on the CPU, from the sound to the score of every token: int8 weights, u8 activations.
-   The weights are the file cpu_cohere_pack.py writes. One engine runs both sizes of the model. */
+   The weights are the file cohere_pack.py writes. One engine runs both sizes of the model. */
 
 /* What only this engine needs of it. The others are compiled without, so they stay what they were to the bit. */
 #define WITH_GLU
