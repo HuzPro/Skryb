@@ -32,3 +32,9 @@ class TestStreamingUpdateText:
 
     def test_should_store_is_final_flag(self):
         assert StreamingUpdate("", "", is_final=True).is_final is True
+
+    def test_live_words_get_the_letters_the_finished_text_gets(self) -> None:
+        update = StreamingUpdate("Ο ζαμπίτο<unk> είναι", "καλό<unk> \u2047", is_final=False)
+
+        assert update.committed_text == "Ο ζαμπίτος είναι"
+        assert update.tentative_text == "καλός"

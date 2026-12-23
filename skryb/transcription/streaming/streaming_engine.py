@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from skryb.transcription.result import TranscriptionResult
+from skryb.transcription.result import TranscriptionResult, in_known_letters
 
 if TYPE_CHECKING:
     import numpy as np
@@ -22,6 +22,10 @@ class StreamingUpdate:
     committed_text: str
     tentative_text: str
     is_final: bool
+
+    def __post_init__(self) -> None:
+        for name in "committed_text", "tentative_text":
+            object.__setattr__(self, name, in_known_letters(getattr(self, name)))
 
     @property
     def text(self) -> str:

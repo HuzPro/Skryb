@@ -113,7 +113,7 @@ def name_tables(names: Sequence[str], pieces: Sequence[str]) -> list[np.ndarray]
     longest = max(map(len, ids))
     first, at, token, length = [0], [0], [], []
     for name in names:
-        text = "".join(_WORD_MARK + word for word in name.split())
+        text = "".join(_WORD_MARK + word for word in name.split()).replace("ς", "<unk>")  # see in_known_letters
         spells_on: list[list[int]] = [[] for _ in text]
         for start in reversed(range(len(text))):
             ends = range(start + 1, min(len(text), start + longest) + 1)

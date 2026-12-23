@@ -335,6 +335,17 @@ def test_a_name_is_spelled_with_every_piece_that_can_finish_it_and_left_out_when
     assert goes_on[:7].tolist() == [0, 1, 1, 1, 1, 0, 0]
 
 
+def test_a_greek_name_that_ends_in_a_sigma_can_be_listened_for() -> None:
+    pieces = ["<unk>", f"{_WORD_MARK}Μά", "ρτο", f"{_WORD_MARK}και"]
+
+    first, _, token, length, _, _ = name_tables(["Μάρτος"], pieces)
+
+    # Parakeet has no word piece for the final sigma: what it writes there is its first one, "<unk>".
+    assert first.tolist() == [0, len("▁Μάρτο<unk>")]
+    assert token.tolist() == [1, 2, 0]
+    assert length.tolist() == [3, 3, 5]
+
+
 def test_an_impossible_thread_count_is_refused() -> None:
     _, tensors = _parts(9, frames=1)
 
