@@ -34,6 +34,7 @@ from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.exceptions import TranscriptionError
 from skryb.downloads.failure import in_words
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription.cuts import mended
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.openvino_devices import (
@@ -334,7 +335,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _text(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
         longest = HINDI_PIECE_SECONDS if language in ("hi", None) else PIECE_SECONDS
         pieces = split_at_pauses(samples, longest * _SAMPLE_RATE) or [samples]
-        return " ".join(part for part in (self._transcribe_piece(p, context, language) for p in pieces) if part)
+        read = lambda piece, _: self._transcribe_piece(piece, context, language)
+        return " ".join(filter(None, mended([read(piece, at) for at, piece in enumerate(pieces)], pieces, read)))
 
     def _transcribe_piece(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
         # The draft is written while the encoder and the prompt run, so it costs next to no wait.

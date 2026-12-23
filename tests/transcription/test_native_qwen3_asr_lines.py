@@ -206,7 +206,7 @@ def test_a_line_of_over_45_seconds_goes_the_way_that_cuts_it_at_pauses(tmp_path:
     texts = _written(_adapter(tmp_path, lib), [*_lines(3), long, *_lines(5)])
 
     assert texts[0] == _text(3) and texts[2] == _text(5)
-    assert len(lib.alone) == 2 and sum(lib.alone) == 46 * 160
+    assert len(lib.alone) == 2 + 1 and sum(lib.alone[:2]) == 46 * 160  # and what is heard across the cut
     assert lib.begun == [3, 5]
 
 

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from skryb.core.exceptions import GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription.cuts import mended
 from skryb.transcription.native_engine_dll import SHIPPED_DLL, cuda_dll_name, native_engine_dll, open_native_engine
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.qwen3_asr_prompt import prompt_text
@@ -521,18 +522,19 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         if len(pieces) == 1 and not (so_far is not None and so_far.drop.value):
             return read(pieces[0], 0)
         started_at = time.perf_counter()
-        parts: list[str] = []
+        dropped = lambda: so_far is not None and bool(so_far.drop.value)
+        texts: list[str] = []
         last_question_prob: float | None = None
         for at, piece in enumerate(pieces):
-            if so_far is not None and so_far.drop.value:
+            if dropped():
                 break
             step = read(piece, at)
-            if step.text:
-                parts.append(step.text)
+            texts.append(step.text)
             if step.question_probability is not None:
                 last_question_prob = step.question_probability
+        texts = mended(texts, pieces, lambda around, at: "" if dropped() else read(around, at).text)
         return TranscriptionResult(
-            text=" ".join(parts),
+            text=" ".join(filter(None, texts)),
             language=language or "",
             language_probability=0.0,
             transcription_seconds=time.perf_counter() - started_at,
