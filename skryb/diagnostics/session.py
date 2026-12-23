@@ -248,7 +248,7 @@ class SessionDiagnostics:
         ``output_seconds`` is the part of the wall time spent after the
         engine, in the text pipeline; the timing estimate leaves it out.
         ``trace`` adds what was typed, only while content capture is on,
-        like the transcript itself.
+        like the transcript itself. What went into a password box is not kept.
         """
         index = self._next_transcription_index()
         finished_at = utc_now()
@@ -274,7 +274,7 @@ class SessionDiagnostics:
         )
         audio_path = Path("audio") / f"{index:04d}.wav"
         transcript_path = Path("transcripts") / f"{index:04d}.txt"
-        capture_content = content_recording_enabled(self._config)
+        capture_content = content_recording_enabled(self._config) and not (trace is not None and trace.secret)
         if capture_content and audio is not None:
             self._attempt_write(
                 f"audio {index}",

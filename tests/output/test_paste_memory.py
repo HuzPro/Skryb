@@ -5,10 +5,12 @@ import pytest
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
     NO_CONTEXT,
+    PASSWORD_BOX,
     SELECTION_OUTSIDE_FIELD,
     CaretContext,
     fit_to_context,
 )
+from skryb.output.dictation_trace import begin_trace, end_trace
 from skryb.output.paste_memory import (
     CaretContextPrefetcher,
     PasteMemory,
@@ -362,6 +364,19 @@ class TestReadOrRemember:
         )
 
         assert context() == CaretContext("Ok, ", "", "")
+        assert waits == []
+
+    def test_only_a_dictation_into_a_password_box_is_marked_as_one_to_keep_nowhere(self, memory):
+        reads = iter([PASSWORD_BOX, CaretContext("Hello ", "", "")])
+        waits: list[None] = []
+        context = read_or_remember(lambda: next(reads), memory, lambda: waits.append(None))
+        marked = []
+        for _ in range(2):
+            begin_trace()
+            context()
+            marked.append((end_trace().secret, memory.in_password_box))
+
+        assert marked == [(True, True), (False, False)]
         assert waits == []
 
     def test_falls_back_to_the_last_paste_when_both_reads_fail(self, memory):

@@ -14,6 +14,7 @@ from skryb.output import win32_edit_control_context as module
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
     NO_CONTEXT,
+    PASSWORD_BOX,
     CaretContext,
 )
 from skryb.output.win32_edit_control_context import (
@@ -191,7 +192,7 @@ class TestContextWhenNoneCanBeRead:
     ):
         user32.style = 0x0020
 
-        assert edit_control_context_of(_HWND) == NO_CONTEXT
+        assert edit_control_context_of(_HWND) is PASSWORD_BOX
         assert user32.messages == []
 
     def test_should_not_ask_a_window_that_is_not_an_edit_control_for_its_text(

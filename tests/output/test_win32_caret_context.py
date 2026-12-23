@@ -20,6 +20,7 @@ from skryb.output import win32_caret_context as module
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
     NO_CONTEXT,
+    PASSWORD_BOX,
     SELECTION_OUTSIDE_FIELD,
     CaretContext,
     fit_to_context,
@@ -507,7 +508,14 @@ class TestContextWhenNoneCanBeRead:
             FakeElement(FakeTextPattern([selection], field), is_password=True),
         )
 
-        assert _context_from(automation) == NO_CONTEXT
+        assert _context_from(automation) is PASSWORD_BOX
+
+    @pytest.mark.parametrize("sees_it", ["read_ui_automation_context", "read_edit_control_context"])
+    def test_a_password_box_is_known_as_one_whichever_way_of_reading_sees_it(self, monkeypatch, sees_it):
+        monkeypatch.setattr(module, "read_ui_automation_context", lambda: NO_CONTEXT)
+        monkeypatch.setattr(module, sees_it, lambda: PASSWORD_BOX)
+
+        assert read_caret_context() is PASSWORD_BOX
 
     def test_should_report_no_context_when_the_element_has_no_text_pattern(self):
         automation = FakeAutomation(FakeElement(NullPointer()))

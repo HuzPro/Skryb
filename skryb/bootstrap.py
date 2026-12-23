@@ -438,7 +438,8 @@ def _key_observer(capture: Win32EditObserver | None) -> KeyObserver:
 
 def _remember_then_report(on_delivered: Callable[[str], None], text: str) -> None:
     _paste_memory.remember(text)
-    on_delivered(text)
+    if not _paste_memory.in_password_box:
+        on_delivered(text)
 
 
 def _build_output(

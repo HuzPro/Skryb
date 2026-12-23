@@ -12,6 +12,7 @@ from typing import Protocol
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
     NO_CONTEXT,
+    PASSWORD_BOX,
     SELECTION_OUTSIDE_FIELD,
     CaretContext,
     caret_log_line,
@@ -114,11 +115,11 @@ def read_caret_context() -> CaretContext:
     edit-control reader picks up what UI Automation cannot see.
     """
     context = read_ui_automation_context()
-    if context != NO_CONTEXT:
+    if context != NO_CONTEXT or context is PASSWORD_BOX:
         return context
     fallback = read_edit_control_context()
     # Kept as it is, so the caller can tell why nothing was read.
-    return context if fallback == NO_CONTEXT else fallback
+    return fallback if fallback != NO_CONTEXT or fallback is PASSWORD_BOX else context
 
 
 def read_ui_automation_context() -> CaretContext:
@@ -247,7 +248,7 @@ def _context_from(automation: _Automation) -> CaretContext:
 def _context_of(element: _Element) -> CaretContext:
     if element.CurrentIsPassword:
         _logger.debug("No caret context: the focused element is a password field.")
-        return NO_CONTEXT
+        return PASSWORD_BOX
     uia = _uia()
     handle = element.GetCurrentPattern(uia.UIA_TextPatternId)
     if not handle:

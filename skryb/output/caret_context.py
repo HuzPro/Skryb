@@ -81,6 +81,8 @@ NO_CONTEXT = CaretContext("", "", "")
 # Equal to NO_CONTEXT, told apart only by identity: the selection lies outside
 # the field, which reading again a moment later has never changed.
 SELECTION_OUTSIDE_FIELD = CaretContext("", "", "")
+# Told apart the same way: a password box is never read, and what is dictated into one is not kept.
+PASSWORD_BOX = CaretContext("", "", "")
 
 _LOGGED_TEXT_CHARS = 20
 

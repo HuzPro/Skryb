@@ -16,6 +16,7 @@ from functools import cache
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
     NO_CONTEXT,
+    PASSWORD_BOX,
     CaretContext,
     caret_log_line,
 )
@@ -85,8 +86,10 @@ def edit_control_context_of(hwnd: int) -> CaretContext:
 
 def _context_of(hwnd: int) -> CaretContext:
     class_name = _class_name(hwnd) if hwnd else ""
-    if not _is_edit_control(class_name) or _is_password_field(hwnd):
+    if not _is_edit_control(class_name):
         return NO_CONTEXT
+    if _is_password_field(hwnd):
+        return PASSWORD_BOX
     start, end = _selection(hwnd)
     text = _text(hwnd)
     if _is_rich_edit(class_name):

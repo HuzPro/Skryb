@@ -13,6 +13,7 @@ from tests.fakes.hardware import FakeHardwareDetector
 from skryb.core.paths import AppPaths
 from skryb.core.startup_log import SESSION_MARKER
 from skryb.diagnostics.session import SessionDiagnostics
+from skryb.output.dictation_trace import DictationTrace
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_types import HardwareProfile
@@ -314,6 +315,26 @@ class TestTranscriptionArtifacts:
         assert "char_count=15" in app_caplog.text
         assert "word_count=2" in app_caplog.text
         assert "café transcript" not in app_caplog.text
+
+
+    def test_what_was_said_into_a_password_box_is_not_kept(self, tmp_path: Path) -> None:
+        paths = _session_paths(tmp_path)
+        diagnostics = SessionDiagnostics(
+            paths, FakeConfig({"diagnostics.capture_content": True}), _REGISTRY, _HARDWARE,
+        )
+        result = TranscriptionResult(
+            text="correct horse battery", language="en", language_probability=1.0, transcription_seconds=0.25,
+        )
+
+        for secret in (True, False):
+            trace = DictationTrace(typed="Correct horse battery.", raw=result.text, secret=secret)
+            diagnostics.transcription_finished(_audio(), result, datetime.now(UTC), trace=trace)
+
+        kept = sorted(path.name for path in paths.session_dir.rglob("*") if path.parent.name in ("audio", "transcripts"))
+        assert kept == ["0002.txt", "0002.wav"]
+        first, second = (event for event in _events(paths) if event["event"] == "transcription")
+        assert "horse" not in json.dumps(first) and first["word_count"] == 3
+        assert second["text"] == result.text
 
 
 class TestCancelledRecordings:

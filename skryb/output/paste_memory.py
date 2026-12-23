@@ -8,9 +8,11 @@ from dataclasses import dataclass
 from skryb.output.caret_context import (
     CONTEXT_CHARS,
     NO_CONTEXT,
+    PASSWORD_BOX,
     SELECTION_OUTSIDE_FIELD,
     CaretContext,
 )
+from skryb.output.dictation_trace import current_trace
 
 _logger = logging.getLogger(__name__)
 
@@ -46,6 +48,9 @@ class PasteMemory:
     click and any change of window forget it, so it can never invent
     context for a caret the user put somewhere else.
     """
+
+    # The box read last hides its letters, so what goes into it is recorded nowhere.
+    in_password_box = False
 
     def __init__(
         self,
@@ -269,12 +274,12 @@ def read_twice(read: Callable[[], CaretContext], wait: Callable[[], None]) -> Ca
     """*read*, and once more after *wait* when it found nothing.
 
     A selection outside the field gets no second try: in 328 dictations it
-    never read differently 100 ms later.
+    never read differently 100 ms later. Nor does a password box.
     """
 
     def reading() -> CaretContext:
         found = read()
-        if found == NO_CONTEXT and found is not SELECTION_OUTSIDE_FIELD:
+        if found == NO_CONTEXT and found is not SELECTION_OUTSIDE_FIELD and found is not PASSWORD_BOX:
             wait()
             found = read()
         return found
@@ -301,6 +306,10 @@ def read_or_remember(
         found = prefetcher.consume() if prefetcher is not None else None
         if found is None:
             found = read_twice(read, wait)()
+        memory.in_password_box = found is PASSWORD_BOX
+        trace = current_trace()
+        if trace is not None:
+            trace.secret = memory.in_password_box
         remembered = memory.context()
         if remembered == NO_CONTEXT:
             return found
