@@ -16,6 +16,10 @@ from pathlib import Path
 
 import numpy as np
 
+from skryb.core.build_info import app_version
+from skryb.transcription.load_mark import other_marks
+from skryb.transcription.win32_display_adapters import display_adapter_fingerprint
+
 _logger = logging.getLogger(__name__)
 
 NPU, CPU = "NPU", "CPU"
@@ -60,20 +64,24 @@ def surviving(device: str, saved: Path) -> Iterator[None]:
     """Refuse graphics that took all of Skryb down the last two times it brought *saved* up on them.
 
     A fault in a graphics driver ends the process, so no error handling sees it, and Skryb would close on every start.
+    Another driver and another Skryb get two starts of their own.
     """
     if not device.startswith("GPU"):
         yield
         return
     unfinished = saved.with_suffix(".starting")
-    if unfinished.is_file() and unfinished.stat().st_size >= 2:
+    this_start = f"Skryb {app_version()}, {display_adapter_fingerprint()}\n"
+    if unfinished.is_file() and unfinished.read_text("utf-8", "replace").count(this_start) >= 2:
         raise RuntimeError("Skryb closed twice while starting on it.")
     unfinished.parent.mkdir(parents=True, exist_ok=True)
-    with unfinished.open("ab") as starts:
-        starts.write(b".")
+    with unfinished.open("a", encoding="utf-8") as starts:
+        starts.write(this_start)
+    other_marks.add(unfinished)
     try:
         yield
     finally:
-        unfinished.unlink()
+        other_marks.discard(unfinished)
+        unfinished.unlink(missing_ok=True)
 
 
 def saved_as(folder: Path, graph: Path, device: str, config: dict, changed: object = None) -> tuple[dict, Path]:

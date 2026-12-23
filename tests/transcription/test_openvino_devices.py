@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from skryb.transcription import openvino_devices
 from skryb.transcription.openvino_devices import compared_before, same_output, saved_as, surviving, trusted
 from skryb.transcription.openvino_qwen3_asr_adapter import devices
 
@@ -84,6 +85,34 @@ class TestGraphicsThatTakeSkrybDown:
             pass
 
         assert not list(saved.parent.iterdir())
+
+    @pytest.mark.parametrize("changed", ["display_adapter_fingerprint", "app_version"])
+    def test_another_driver_or_another_skryb_gives_them_two_more_starts(self, saved: Path, monkeypatch, changed) -> None:
+        self._start_and_crash("GPU", saved)
+        self._start_and_crash("GPU", saved)
+        monkeypatch.setattr(openvino_devices, changed, lambda: "another")
+
+        with surviving("GPU", saved):
+            assert saved.with_suffix(".starting").is_file()
+
+        assert not list(saved.parent.iterdir())
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="how Skryb quits on Windows")
+    def test_quitting_skryb_while_they_start_does_not_count_against_them(self, saved: Path, tmp_path: Path) -> None:
+        code = (
+            "import sys\nfrom pathlib import Path\n"
+            "from skryb.tray.app import _exit_now\nfrom skryb.transcription.openvino_devices import surviving\n"
+            "with surviving('GPU', Path(sys.argv[1])):\n    _exit_now()\n"
+        )
+        subprocess.run(
+            [sys.executable, "-c", code, str(saved)], timeout=120, check=True, env={**os.environ, "APPDATA": str(tmp_path)},
+        )
+
+        assert saved.parent.is_dir() and not list(saved.parent.iterdir())
+
+    def test_a_models_folder_emptied_while_they_start_is_no_error(self, saved: Path) -> None:
+        with surviving("GPU", saved):
+            saved.with_suffix(".starting").unlink()
 
     def test_an_npu_whose_first_compile_was_cut_short_again_and_again_is_still_tried(self, saved: Path) -> None:
         for _ in range(3):

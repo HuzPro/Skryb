@@ -9,6 +9,9 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 
+# Files that mark a part of a load the same way: the OpenVINO engines keep one per model that graphics are starting.
+other_marks: set[Path] = set()
+
 
 def _file() -> Path:
     return Path(os.environ["APPDATA"], "Skryb", "model-loading")
@@ -27,6 +30,13 @@ def loading() -> Iterator[None]:
 def clear() -> None:
     with contextlib.suppress(KeyError, OSError):
         _file().unlink()
+
+
+def clear_all() -> None:
+    clear()
+    for mark in list(other_marks):
+        with contextlib.suppress(OSError):
+            mark.unlink()
 
 
 def starts_ended_by_loading() -> int:

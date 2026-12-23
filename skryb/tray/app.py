@@ -54,7 +54,7 @@ def _exit_now() -> None:
     import ctypes
     import ctypes.wintypes as wintypes
 
-    load_mark.clear()  # leaving while a model loads isn't a crash
+    load_mark.clear_all()  # leaving while a model loads isn't a crash
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
