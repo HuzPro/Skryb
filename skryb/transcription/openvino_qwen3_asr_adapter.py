@@ -29,7 +29,8 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.openvino_parakeet_adapter import import_openvino, split_at_pauses
+from skryb.transcription.openvino_devices import saved_as
+from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory, import_openvino, split_at_pauses
 from skryb.transcription.openvino_graph import open_checkpoint, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import (
     DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
@@ -48,8 +49,9 @@ _HOP_SAMPLES = 160
 # Qwen3-ASR's feature extractor pads anything shorter than half a second with silence.
 _SHORTEST_SAMPLES = 8_000
 EXPORT_DIRECTORY_NAME = ".openvino"
-CACHE_DIRECTORY_NAME = "compiled-npu"
-CPU_CACHE_DIRECTORY_NAME = "compiled-cpu"
+CACHE_DIRECTORY_NAME = "compiled"
+# Up to 0.32 OpenVINO named the files itself, gigabytes nothing reads any more.
+_STALE_CACHE_DIRECTORY_NAMES = ("compiled-npu", "compiled-cpu")
 _TOKEN_CACHE_LIMIT = 64
 # Tokens checked per decoder pass. On a Core 5 320 a pass costs about 55 ms at 1 or 16 tokens; 32 is refused.
 PASS_WIDTH = 16
@@ -119,10 +121,9 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             build(openvino, snapshot, files)
             _logger.info("Built in %.1fs", time.monotonic() - build_started)
         core = openvino.Core()
-        cache = {"CACHE_DIR": str(files / CACHE_DIRECTORY_NAME)}
         with ThreadPoolExecutor(4) as pool:
-            encoder = pool.submit(_compile_encoder, core, files / ENCODER_FILENAME, cache, self.name)
-            decoder = pool.submit(_compile_decoder, core, files / DECODER_FILENAME, cache, self.name)
+            encoder = pool.submit(_compile_encoder, core, files / ENCODER_FILENAME, self.name)
+            decoder = pool.submit(_compile_decoder, core, files / DECODER_FILENAME, self.name)
             embedding = pool.submit(_load_embedding, snapshot)
             tokenizer = pool.submit(_tokenizer, snapshot)
             (self._encoder, encoder_device), (compiled, self._device, self._note) = encoder.result(), decoder.result()
@@ -132,6 +133,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             self._note = self._note or f"Part of {self.name} runs on your {'processor' if encoder_device == 'CPU' else encoder_device}."
         self._decoder = _Decoder(compiled, on_npu=self._device == "NPU")
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
+        for stale in _STALE_CACHE_DIRECTORY_NAMES:
+            delete_cache_directory(files / stale)
 
     def is_model_loaded(self) -> bool:
         return self._decoder is not None
@@ -281,24 +284,26 @@ def _load_embedding(snapshot: Path) -> np.ndarray:
     return open_checkpoint(snapshot).bf16_rows(EMBEDDING)
 
 
-def _compile_encoder(core: object, path: Path, cache: dict, name: str) -> tuple[object, str]:
+def _compile_encoder(core: object, path: Path, name: str) -> tuple[object, str]:
     try:
-        return core.compile_model(str(path), "NPU", cache), "NPU"
+        return _compile_on(core, path, "NPU", {}), "NPU"
     except RuntimeError:
         _logger.warning("The NPU refused %s's audio encoder; it runs on the CPU", name, exc_info=True)
-        return _compile_on_cpu(core, path), "CPU"
+        return _compile_on(core, path, "CPU", {}), "CPU"
 
 
-def _compile_decoder(core: object, path: Path, cache: dict, name: str) -> tuple[object, str, str | None]:
+def _compile_decoder(core: object, path: Path, name: str) -> tuple[object, str, str | None]:
     try:
-        return core.compile_model(str(path), "NPU", {**cache, **_NPU_DECODER_CONFIG}), "NPU", None
+        return _compile_on(core, path, "NPU", _NPU_DECODER_CONFIG), "NPU", None
     except RuntimeError as error:
         _logger.warning("The NPU refused %s's decoder; it runs on the CPU", name, exc_info=True)
-        return _compile_on_cpu(core, path), "CPU", f"{name} runs on your processor, because your NPU couldn't run it. {error}"[:300]
+        note = f"{name} runs on your processor, because your NPU couldn't run it. {error}"[:300]
+        return _compile_on(core, path, "CPU", {}), "CPU", note
 
 
-def _compile_on_cpu(core: object, path: Path) -> object:
-    return core.compile_model(str(path), "CPU", {"CACHE_DIR": str(path.parent / CPU_CACHE_DIRECTORY_NAME)})
+def _compile_on(core: object, path: Path, device: str, config: dict) -> object:
+    options, _ = saved_as(path.parent / CACHE_DIRECTORY_NAME, path, device, config)
+    return core.compile_model(str(path), device, options)
 
 
 def _tokenizer(snapshot: Path) -> tuple[object, tuple[int, ...]]:

@@ -108,7 +108,7 @@ def _settled(engine: npu_engine.OpenVinoParakeetAdapter) -> bool:
     if engine.encoder_device == "NPU":
         return engine.lengths_up == len(npu_engine.BUCKET_FRAMES)
     note = engine.device_note or ""
-    return engine.lengths_up > 0 or not note.startswith("Preparing")
+    return engine.lengths_up > 0 or not note.startswith("Getting your NPU ready")
 
 
 def _describe(openvino: object) -> None:
@@ -148,8 +148,8 @@ def _race(openvino: object, models_dir: Path, repo_id: str, device: str, clips: 
     lengths = npu_engine.BUCKET_FRAMES if device != "CPU" else (0,)
     # The NPU reuses Skryb's own compiled lengths; the others compile into a folder that goes away after.
     with tempfile.TemporaryDirectory(prefix=f"skryb-{device.lower()}-", ignore_cleanup_errors=True) as scratch:
-        cache = ir_path.parent / npu_engine.CACHE_DIRECTORY_NAME if device == "NPU" else Path(scratch)
-        compiled = {frames: npu_engine.compile_length(core, model, cache, device, frames) for frames in lengths}
+        folder = None if device == "NPU" else Path(scratch)
+        compiled = {frames: npu_engine.compile_length(core, model, ir_path, device, frames, folder=folder) for frames in lengths}
     where = sorted({npu_engine.CompiledEncoder({0: c}).device for c in compiled.values()})
     print(f"\n{device}: {len(compiled)} lengths up in {time.monotonic() - started:.1f}s, "
           f"OpenVINO says they run on {where}")

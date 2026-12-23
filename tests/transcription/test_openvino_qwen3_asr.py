@@ -6,6 +6,7 @@ greedy decoding through the same graph, which it must match token for token what
 
 import json
 import logging
+import stat
 
 import numpy as np
 import pytest
@@ -218,9 +219,9 @@ def test_a_draft_of_thousands_of_tokens_with_scattered_edits_lets_most_of_them_t
 
 
 def _on_cpu(monkeypatch) -> None:
-    monkeypatch.setattr(adapter_module, "_compile_encoder", lambda core, path, cache, name: (core.compile_model(str(path), "CPU"), "CPU"))
+    monkeypatch.setattr(adapter_module, "_compile_encoder", lambda core, path, name: (core.compile_model(str(path), "CPU"), "CPU"))
     monkeypatch.setattr(adapter_module, "_compile_decoder",
-                        lambda core, path, cache, name: (core.compile_model(str(path), "CPU"), "CPU", None))
+                        lambda core, path, name: (core.compile_model(str(path), "CPU"), "CPU", None))
 
 
 @pytest.fixture
@@ -240,6 +241,19 @@ def test_loading_builds_the_graphs_once_beside_the_download_and_reuses_them(mode
 
     assert set(built) == {"audio-encoder.xml", "text-decoder.xml"}
     assert {path.name: path.stat().st_mtime_ns for path in (snapshot / ".openvino").glob("*.xml")} == built
+
+
+def test_compiled_files_an_older_version_left_are_deleted_even_when_read_only(models_dir, snapshot, monkeypatch) -> None:
+    _on_cpu(monkeypatch)
+    old = [snapshot / ".openvino" / name / "1676111272740885876.blob" for name in ("compiled-npu", "compiled-cpu")]
+    for blob in old:
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(b"gigabytes")
+        blob.chmod(stat.S_IREAD)
+
+    OpenVinoQwen3AsrAdapter(models_dir, _REPO).load_model()
+
+    assert not any(blob.parent.exists() for blob in old)
 
 
 def test_a_drafter_changes_no_word_of_the_transcript_even_when_it_is_wrong_or_fails(engine, caplog) -> None:

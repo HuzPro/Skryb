@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -225,7 +226,7 @@ class _FakeCore:
         return _FakeModel()
 
     def compile_model(self, model: _FakeModel, device: str, config: dict) -> _FakeCompiled:
-        assert config["CACHE_DIR"].endswith("compiled-npu")
+        assert config["CACHE_DIR"].endswith("compiled-lengths")
         frames = model.shapes["features"][2] if model.shapes else 0
         first = frames == FIRST_BUCKET_FRAMES
         with self._lock:
@@ -252,11 +253,19 @@ class _FakeOpenVino:
         return self.core
 
 
+def _graph_file(folder: Path) -> Path:
+    """The encoder's two files, as far as an engine on a fake OpenVINO looks at them."""
+    path = folder / "encoder-int8.xml"
+    path.write_text("ir")
+    path.with_suffix(".bin").write_bytes(b"weights")
+    return path
+
+
 class TestCompilingOneLength:
     def test_the_npu_gets_the_length_baked_in_at_full_clock_and_high_priority(self, tmp_path) -> None:
         core = _FakeCore({"NPU": "ok"})
 
-        compile_length(core, _FakeModel(), tmp_path / "compiled-npu", "NPU", FIRST_BUCKET_FRAMES)
+        compile_length(core, _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
 
         assert core.compiled == [("NPU", 1024)]
         assert core.configs[0]["NPU_TURBO"] == "YES" and core.configs[0]["MODEL_PRIORITY"] == "HIGH"
@@ -264,7 +273,7 @@ class TestCompilingOneLength:
     def test_the_cpu_takes_any_length_and_is_left_at_its_own_settings(self, tmp_path) -> None:
         core = _FakeCore({"CPU": "ok"})
 
-        compile_length(core, _FakeModel(), tmp_path / "compiled-npu", "CPU", 0)
+        compile_length(core, _FakeModel(), _graph_file(tmp_path), "CPU", 0)
 
         assert core.compiled == [("CPU", 0)]
         assert "NPU_TURBO" not in core.configs[0] and "MODEL_PRIORITY" not in core.configs[0]
@@ -273,12 +282,12 @@ class TestCompilingOneLength:
         core = _FakeCore({"NPU": "nan"})
 
         with pytest.raises(RuntimeError, match="non-finite"):
-            compile_length(core, _FakeModel(), tmp_path / "compiled-npu", "NPU", FIRST_BUCKET_FRAMES)
+            compile_length(core, _FakeModel(), _graph_file(tmp_path), "NPU", FIRST_BUCKET_FRAMES)
 
     def test_each_length_reshapes_its_own_copy_of_the_model(self, tmp_path) -> None:
         model = _FakeModel()
 
-        compile_length(_FakeCore({"NPU": "ok"}), model, tmp_path / "compiled-npu", "NPU", max(BUCKET_FRAMES))
+        compile_length(_FakeCore({"NPU": "ok"}), model, _graph_file(tmp_path), "NPU", max(BUCKET_FRAMES))
 
         assert model.shapes is None
 
@@ -438,11 +447,11 @@ def engine_on(tmp_path, monkeypatch):
 
     def build(core: _FakeCore, *, converted: bool = True, cpu_engine: bool = True, stand_in_seconds: float = 0.0):
         if converted:
-            (export_dir / "encoder-int8.xml").write_text("ir")
+            _graph_file(export_dir)
 
         def converted_once(self, openvino):
             events.append("conversion started")
-            return export_dir / "encoder-int8.xml", export_dir / "decoder.npz"
+            return _graph_file(export_dir), export_dir / "decoder.npz"
 
         def cpu(self):
             if not cpu_engine:
@@ -574,18 +583,19 @@ class TestTidyingUp:
 
         export_dir = tmp_path / ".openvino"
         export_dir.mkdir(exist_ok=True)
-        old = export_dir / "compiled-int8"
-        old.mkdir()
-        blob = old / "1676111272740885876.blob"
-        blob.write_bytes(b"0.10 blob")
-        os.chmod(blob, stat.S_IREAD)
+        old = [export_dir / name for name in ("compiled-int8", "compiled-npu")]
+        for folder in old:
+            folder.mkdir()
+            blob = folder / "1676111272740885876.blob"
+            blob.write_bytes(b"0.10 blob")
+            os.chmod(blob, stat.S_IREAD)
         for name in ("encoder-int8.partial.bin", "encoder-int8.partial.xml"):
             (export_dir / name).write_bytes(b"staged")
         core = _FakeCore({"NPU": "ok", "CPU": "ok"})
         engine, _, _ = engine_on(core)
 
         engine.load_model()
-        _eventually(lambda: not old.exists() and not list(export_dir.glob("*.partial.*")))
+        _eventually(lambda: not any(folder.exists() for folder in old) and not list(export_dir.glob("*.partial.*")))
 
         assert (export_dir / "encoder-int8.xml").exists()
 
@@ -739,7 +749,7 @@ def test_a_second_load_during_the_first_conversion_waits_for_it_and_reuses_its_f
 
     def write_int8(openvino, exported, ir_path) -> None:
         int8_writes.append(ir_path)
-        ir_path.write_text("int8")
+        _graph_file(ir_path.parent)
 
     monkeypatch.setattr(adapter, "import_openvino", lambda: _FakeOpenVino(_FakeCore({"NPU": "ok", "CPU": "ok"})))
     monkeypatch.setattr(adapter, "_wake_npu", lambda openvino, core, cache_dir: None if "NPU" in core.available_devices else "no NPU device")
