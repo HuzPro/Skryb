@@ -86,6 +86,7 @@ struct NpkEngine {
     int* io = nullptr;                      // pinned: label, window start, frames, then token/duration rows
     hipGraphExec_t step[2] = {nullptr, nullptr};
     const bf16* step_enc = nullptr;         // the encoder buffer the graphs were captured against
+    int last_frames = 0;                    // of the clip just transcribed, still in the "enc" buffer
     std::string stats;
 
     bf16* w(const std::string& name) {
@@ -302,6 +303,7 @@ std::string NpkEngine::transcribe(const float* pcm, int n) {
     e = Epi{}; e.bias = w("joint.enc.b"); e.out = enc; e.ldo = kPred;
     gemm(s, x, kD, w("joint.enc.w"), T, kPred, kD, e);
     HIP_OK(hipStreamSynchronize(s));
+    last_frames = T;
     const double encoder_ms = ms_since(t0);
 
     // TDT greedy decoding (NeMo's GreedyTDTInfer). The prediction only changes when a token is emitted, so one
@@ -390,6 +392,22 @@ NPK_API int npk_transcribe(NpkEngine* e, const float* pcm, int samples, char* te
         return (int)t.size();
     } catch (const std::exception& x) {
         if (text && text_len > 0) std::snprintf(text, text_len, "%s", x.what());
+        return -1;
+    }
+}
+
+NPK_API int npk_frames(NpkEngine* e, float* frames, int max_frames) {
+    try {
+        const size_t values = (size_t)e->last_frames * kPred;
+        if (e->last_frames > max_frames) return -1;
+        std::vector<uint16_t> bits(values);
+        HIP_OK(hipMemcpy(bits.data(), e->buf<bf16>("enc", values), values * 2, hipMemcpyDeviceToHost));
+        for (size_t i = 0; i < values; i++) {
+            const uint32_t wide = (uint32_t)bits[i] << 16;
+            std::memcpy(frames + i, &wide, 4);
+        }
+        return e->last_frames;
+    } catch (const std::exception&) {
         return -1;
     }
 }

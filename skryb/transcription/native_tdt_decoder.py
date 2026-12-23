@@ -10,6 +10,7 @@ products per token on a Core 5 320; here the whole clip is one call.
 
 import ctypes
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,10 @@ from skryb.transcription.parakeet_numpy import _filterbank, _window, log_mel_fea
 KERNEL_AUTO, KERNEL_SCALAR, KERNEL_AVX2, KERNEL_VNNI_INT8 = 0, 1, 2, 3
 KERNEL_NAMES = {KERNEL_SCALAR: "C", KERNEL_AVX2: "AVX2", KERNEL_VNNI_INT8: "AVX-VNNI-INT8"}
 _MAX_SYMBOLS_PER_FRAME = 10
+_BLANK = 8192
+_WORD_MARK = "\u2581"
+# What may follow a listed name inside the same word: "Ngozis", "Slacked".
+_ENDINGS = frozenset({"s", "es", "ed", "er", "ing"})
 _HOP = 160
 _MELS = 128
 _ARRAY = np.ctypeslib.ndpointer(flags="C_CONTIGUOUS")
@@ -31,6 +36,9 @@ class NativeTdtDecoder:
     def __init__(
         self, library_path: Path, tensors: dict[str, np.ndarray], kernel: int = KERNEL_AUTO, threads: int = 3,
     ) -> None:
+        self.names: tuple[str, ...] = ()
+        # How many of them the last clip got that the model alone would have written otherwise.
+        self.names_heard = 0
         self._library = _load(library_path)
         self._enc = (
             np.ascontiguousarray(tensors["joint.enc.weight"], np.float32).T.copy(),
@@ -66,11 +74,26 @@ class NativeTdtDecoder:
             return log_mel_features(samples)
         return features
 
+    def set_names(self, names: Sequence[str], pieces: Sequence[str]) -> None:
+        """Names the next clips may hold (none for an empty list), spelled with the vocabulary's *pieces*.
+
+        Where one could start, the decoder tries spelling it and keeps it when the model barely objects.
+        """
+        tables = name_tables(names, pieces)
+        if not self._library.tdt_set_names(self._handle, len(tables[0]) - 1, *tables):
+            raise MemoryError("tdt_cpu ran out of memory for the names")
+        self.names = tuple(names)
+
     def decode(self, encoded: np.ndarray) -> list[int]:
         """Token ids for ``[frames, 1024]`` encoder output."""
-        enc = np.ascontiguousarray(encoded.astype(np.float32) @ self._enc[0] + self._enc[1])
+        return self.decode_projected(encoded.astype(np.float32) @ self._enc[0] + self._enc[1])
+
+    def decode_projected(self, projected: np.ndarray) -> list[int]:
+        """Token ids for ``[frames, 640]`` encoder output the joint has projected already."""
+        enc = np.ascontiguousarray(projected, np.float32)
         tokens = np.empty(max(1, len(enc) * _MAX_SYMBOLS_PER_FRAME), np.int32)
         count = self._library.tdt_decode(self._handle, enc, len(enc), tokens, len(tokens))
+        self.names_heard = self._library.tdt_names_heard(self._handle)
         if count < 0:
             raise RuntimeError("tdt_cpu ran out of room for tokens")
         return tokens[:count].tolist()
@@ -79,6 +102,34 @@ class NativeTdtDecoder:
         handle, self._handle = getattr(self, "_handle", None), None
         if handle:
             self._library.tdt_destroy(handle)
+
+
+def name_tables(names: Sequence[str], pieces: Sequence[str]) -> list[np.ndarray]:
+    """*names* as tdt_set_names takes them: at each letter, the pieces that spell on from there to a full name.
+
+    A name the vocabulary can't spell is left out.
+    """
+    ids = {piece: token for token, piece in enumerate(pieces[:_BLANK]) if piece}
+    longest = max(map(len, ids))
+    first, at, token, length = [0], [0], [], []
+    for name in names:
+        text = "".join(_WORD_MARK + word for word in name.split())
+        spells_on: list[list[int]] = [[] for _ in text]
+        for start in reversed(range(len(text))):
+            ends = range(start + 1, min(len(text), start + longest) + 1)
+            spells_on[start] = [end for end in ends if text[start:end] in ids and (end == len(text) or spells_on[end])]
+        if not text or not spells_on[0]:
+            continue
+        for start, ends in enumerate(spells_on):
+            token += [ids[text[start:end]] for end in ends]
+            length += [end - start for end in ends]
+            at.append(len(token))
+        first.append(len(at) - 1)
+    flags = [np.zeros(_BLANK + 1, np.uint8) for _ in range(2)]
+    for piece, index in ids.items():
+        flags[0][index] = piece.startswith(_WORD_MARK)
+        flags[1][index] = piece[0].isalpha() and piece not in _ENDINGS
+    return [np.array(values, np.int32) for values in (first, at, token, length)] + flags
 
 
 def library_name() -> str:
@@ -103,6 +154,10 @@ def _load(path: Path) -> ctypes.CDLL:
     library.tdt_set_mel.argtypes = [ctypes.c_void_p, _ARRAY, _ARRAY]
     library.tdt_log_mel.restype = ctypes.c_int
     library.tdt_log_mel.argtypes = [ctypes.c_void_p, _ARRAY, ctypes.c_int, _ARRAY]
+    library.tdt_set_names.restype = ctypes.c_int
+    library.tdt_set_names.argtypes = [ctypes.c_void_p, ctypes.c_int] + [_ARRAY] * 6
+    library.tdt_names_heard.restype = ctypes.c_int
+    library.tdt_names_heard.argtypes = [ctypes.c_void_p]
     library.tdt_destroy.restype = None
     library.tdt_destroy.argtypes = [ctypes.c_void_p]
     return library

@@ -559,3 +559,56 @@ class TestNanoParakeetAdapterDependencyMissing:
         message = str(exc_info.value).lower()
         assert "nano-parakeet" in message
         assert "pip install" in message
+
+
+class _ListeningDecoder:
+    """The CPU's decoder, in a clip where somebody says "Ngozi": answers with how many frames it was given."""
+
+    def __init__(self, library: Path, tensors: dict) -> None:
+        self.names: tuple[str, ...] = ()
+        self.names_heard = 0
+        self.tensors = tensors
+
+    def set_names(self, names: list[str], pieces: list[str]) -> None:
+        self.names = tuple(names)
+
+    def decode(self, encoded: np.ndarray) -> list[int]:
+        self.names_heard = int("Ngozi" in self.names)
+        return [len(encoded)]
+
+
+class _GraphedModel:
+    """nano-parakeet's model on a graphics card: 100 encoder frames, of which 60 are the clip."""
+
+    sp = MagicMock(**{"GetPieceSize.return_value": 2, "IdToPiece.side_effect": ["a", "b"].__getitem__})
+
+    def state_dict(self) -> dict:
+        import torch
+
+        return {"decoder.embed.weight": torch.ones(2, dtype=torch.bfloat16), "encoder.weight": torch.ones(2)}
+
+    def transcribe(self, samples: np.ndarray) -> str:
+        import torch
+
+        return " ".join(map(str, self._tdt_decode_graphed(torch.ones(100, 4), 60, False)))
+
+    def _tdt_decode_graphed(self, encoded: object, frames: int, timestamps: bool = False) -> list[str]:
+        return ["from", "the", "card"]
+
+
+class TestNamesInParakeet:
+    def test_a_listed_name_that_was_said_changes_the_text_and_nothing_else_does(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from skryb.transcription import nano_parakeet_adapter as module
+
+        monkeypatch.setattr(module, "native_tdt_dll", lambda: Path("tdt_cpu.dll"))
+        monkeypatch.setattr("skryb.transcription.native_tdt_decoder.NativeTdtDecoder", _ListeningDecoder)
+        adapter = module.NanoParakeetAdapter("moondream/parakeet-ultra", "cuda", Path("/tmp/models"))
+        adapter._model = _GraphedModel()
+        texts = []
+
+        for names in ([], ["Ngozi"], ["Zoe"], ["Ngozi", "Zoe"], []):
+            adapter.set_hotwords(names)
+            texts.append(adapter.transcribe(_make_audio()).text)
+
+        assert texts == ["from the card", "60", "from the card", "60", "from the card"]
+        assert list(adapter._names_decoder.tensors) == ["decoder.embed.weight"]

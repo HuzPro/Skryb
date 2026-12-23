@@ -57,6 +57,14 @@
 #define WINDOW 16
 #define FIRST_WINDOW 1
 #define MAX_THREADS 16
+/* A listed name is tried where its first token scores within NAME_START of the best one, and kept when everything the model
+   would rather have written adds up to less than NAME_LIMIT. Inside a name the model may wait, for NAME_WAIT_FRAMES at most,
+   where it prefers waiting to spelling on by more than NAME_WAIT. */
+#define NAME_START 5.f
+#define NAME_LIMIT 8.f
+#define NAME_WAIT 2.5f
+#define NAME_WAIT_FRAMES 10
+#define MAX_NAME_TOKENS 64
 /* About 50 us of spinning before a worker sleeps: products within a clip follow each other far sooner. */
 #define SPINS 20000
 
@@ -116,10 +124,22 @@ typedef struct {
     float s[WINDOW];
     float best_token[MAX_THREADS][WINDOW], best_duration[MAX_THREADS][WINDOW];
     int token[MAX_THREADS][WINDOW], duration[MAX_THREADS][WINDOW];
+    float top[WINDOW]; /* the best token's score per frame */
     const float* padded;
     float *log_mel, *features;
     int mel_frames;
 } Work;
+
+/* The names to listen for. A name can be cut into tokens in many ways, so each of its positions (letters, counted from its word
+   mark) lists every token that spells on from there. One block: the arrays follow the struct. */
+typedef struct {
+    int count;
+    int* first;          /* count + 1: each name's first position in *at* */
+    int* at;             /* positions + 1: where a position's tokens start in *token* and *length* */
+    int *token, *length; /* a token and how many letters it covers */
+    uint8_t* likely;     /* count: scratch for best_name */
+    uint8_t starts_word[TOKENS], goes_on[TOKENS]; /* a token that starts a word; one that would lengthen the word before it */
+} Names;
 
 struct Tdt {
     Dot8 dot8;
@@ -129,6 +149,8 @@ struct Tdt {
     Pool pool;
     Work* work;
     Mel* mel;
+    Names* names;
+    int heard; /* names the last clip got that the model alone would have written otherwise */
 #if defined(_MSC_VER)
     HANDLE workers[MAX_THREADS];
 #else
@@ -467,8 +489,91 @@ static void score(Tdt* m, const float* enc, int n, const float* pred, int* token
                 (vd == w->best_duration[bd][f] && w->duration[t][f] < w->duration[bd][f]))
                 bd = t;
         }
-        token[f] = w->token[bt][f], duration[f] = w->duration[bd][f];
+        token[f] = w->token[bt][f], duration[f] = w->duration[bd][f], w->top[f] = w->best_token[bt][f];
     }
+}
+
+/* ---- names ------------------------------------------------------------------------------------------- */
+
+typedef struct {
+    float cost, pred[HIDDEN];
+    State state;
+    int t, count, tokens[MAX_NAME_TOKENS];
+} Spelled;
+
+/* Where in *ids* (*n* tokens) the best one for frame *f* of the last scored window is, and its score; -1 for none. */
+static int best_of(const Tdt* m, int f, const int* ids, int n, float* logit) {
+    const Work* w = m->work;
+    int best = -1;
+    *logit = -INFINITY;
+    for (int i = 0; i < n; i += 8) {
+        const int8_t* rows[8];
+        int32_t acc[8];
+        for (int k = 0; k < 8; k++) rows[k] = m->out.w + (size_t)ids[i + k < n ? i + k : i] * HIDDEN;
+        m->dot8(rows, w->q[f], w->q[f], HIDDEN, acc);
+        for (int k = 0; k < 8 && i + k < n; k++) {
+            const int r = ids[i + k];
+            const float v = (float)acc[k] * (w->s[f] * m->out.scale[r]) + m->out.bias[r];
+            if (v > *logit) *logit = v, best = i + k;
+        }
+    }
+    return best;
+}
+
+/* Spells name *n* from frame *from* on. The letters are given; how they are cut into tokens and when they come is the model's
+   choice. 0 when what the model would rather have written adds up to *limit*, or when it wants to lengthen the name's last word. */
+static int spell(Tdt* m, const float* enc, int frames, int n, int from, const float* pred, const State* state, float limit, Spelled* out) {
+    const Names* names = m->names;
+    const int* at = names->at + names->first[n];
+    const int letters = names->first[n + 1] - names->first[n];
+    int t = from, done = 0, waited = 0, symbols = 0, scored_from = 0, scored = 0, token[WINDOW], duration[WINDOW];
+    memcpy(out->pred, pred, sizeof(out->pred));
+    out->state = *state, out->cost = 0.f, out->count = 0;
+    for (;;) {
+        if (t < frames && (!scored || t >= scored_from + scored)) {
+            scored_from = t, scored = frames - t < 2 ? frames - t : 2;
+            score(m, enc + (size_t)t * HIDDEN, scored, out->pred, token, duration);
+        }
+        const int f = t - scored_from;
+        if (done == letters) {
+            out->t = t;
+            return t > from && (t >= frames || !names->goes_on[token[f]]);
+        }
+        if (t >= frames) return 0;
+        const int skip = kDurations[duration[f]], o = at[done];
+        float logit;
+        const int pick = best_of(m, f, names->token + o, at[done + 1] - o, &logit);
+        const float loss = m->work->top[f] - logit;
+        if (token[f] == BLANK && loss > NAME_WAIT) {
+            const int wait = skip ? skip : 1;
+            t += wait, waited += wait, symbols = 0;
+            if (waited > NAME_WAIT_FRAMES) return 0;
+            continue;
+        }
+        out->cost += loss;
+        if (!(out->cost < limit) || out->count == MAX_NAME_TOKENS) return 0;
+        const State before = out->state;
+        out->tokens[out->count++] = names->token[o + pick];
+        done += names->length[o + pick];
+        step(m, names->token[o + pick], &before, out->pred, &out->state);
+        scored = 0, waited = 0, symbols++;
+        if (skip) t += skip, symbols = 0;
+        else if (symbols >= MAX_SYMBOLS_PER_FRAME) t++, symbols = 0;
+    }
+}
+
+/* The listed name the model objects to least at frame *t*, frame *f* of the last scored window, if it accepts any: in tried[0].
+   A name it is about to write by itself costs nothing and is left to it. */
+static int best_name(Tdt* m, const float* enc, int frames, int t, int f, const float* pred, const State* state, Spelled* tried) {
+    Names* names = m->names;
+    float logit, limit = NAME_LIMIT;
+    for (int n = 0; n < names->count; n++) {
+        const int o = names->at[names->first[n]];
+        names->likely[n] = best_of(m, f, names->token + o, names->at[names->first[n] + 1] - o, &logit) >= 0 && logit >= m->work->top[f] - NAME_START;
+    }
+    for (int n = 0; n < names->count; n++)
+        if (names->likely[n] && spell(m, enc, frames, n, t, pred, state, limit, tried + 1)) tried[0] = tried[1], limit = tried[1].cost;
+    return limit > 0.f && limit < NAME_LIMIT;
 }
 
 
@@ -653,6 +758,7 @@ EXPORT void tdt_destroy(void* handle) {
     release(m->work);
     if (m->mel) free(m->mel->weights);
     free(m->mel);
+    free(m->names);
     free(m);
 }
 
@@ -741,17 +847,42 @@ EXPORT int tdt_log_mel(void* handle, const float* samples, int n, float* feature
 }
 
 
+/* The names the next clips may hold, replacing the last ones (*count* 0 for none), laid out as Names says; 0 when memory runs out. */
+EXPORT int tdt_set_names(void* handle, int count, const int* first, const int* at, const int* token, const int* length,
+                         const uint8_t* starts_word, const uint8_t* goes_on) {
+    Tdt* m = (Tdt*)handle;
+    free(m->names);
+    m->names = NULL;
+    if (!count) return 1;
+    const size_t positions = (size_t)first[count] + 1, tokens = (size_t)at[first[count]], ints = (size_t)count + 1 + positions + 2 * tokens;
+    Names* names = (Names*)malloc(sizeof(Names) + ints * sizeof(int) + (size_t)count);
+    if (!names) return 0;
+    names->count = count;
+    names->first = (int*)(names + 1), names->at = names->first + count + 1;
+    names->token = names->at + positions, names->length = names->token + tokens, names->likely = (uint8_t*)(names->length + tokens);
+    memcpy(names->first, first, ((size_t)count + 1) * sizeof(int)), memcpy(names->at, at, positions * sizeof(int));
+    memcpy(names->token, token, tokens * sizeof(int)), memcpy(names->length, length, tokens * sizeof(int));
+    memcpy(names->starts_word, starts_word, TOKENS), memcpy(names->goes_on, goes_on, TOKENS);
+    m->names = names;
+    return 1;
+}
+
+/* How many listed names the last tdt_decode wrote where the model alone would have written something else. */
+EXPORT int tdt_names_heard(void* handle) { return ((Tdt*)handle)->heard; }
+
 /* Token ids for *frames* joint-projected encoder frames (frames x HIDDEN), at most *capacity* of them; the
    count written, or -1 when *capacity* ran out (frames * MAX_SYMBOLS_PER_FRAME always suffices). One call
    at a time per decoder. */
 EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, int capacity) {
     Tdt* m = (Tdt*)handle;
-    State* committed = (State*)calloc(2, sizeof(State));
+    State* committed = (State*)calloc(1, 2 * sizeof(State) + 2 * sizeof(Spelled));
     if (!committed) return -1;
     State* candidate = committed + 1;
+    Spelled* tried = (Spelled*)(committed + 2);
     float pred[HIDDEN];
     int scored_token[WINDOW], scored_duration[WINDOW];
     int scored_from = -1, scored_count = 0, have_scores = 0, window = WINDOW, count = 0, t = 0;
+    m->heard = 0;
     step(m, BLANK, committed, pred, candidate);
     while (t < frames) {
         const int frame_start = t;
@@ -766,6 +897,18 @@ EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, i
             const int token = scored_token[t - scored_from], skip = kDurations[scored_duration[t - scored_from]];
             if (token == BLANK) {
                 need_loop = 0;
+            } else if (m->names && (!count || m->names->starts_word[token]) &&
+                       best_name(m, enc, frames, t, t - scored_from, pred, candidate, tried)) {
+                if (count + tried->count > capacity) {
+                    free(committed);
+                    return -1;
+                }
+                memcpy(tokens + count, tried->tokens, sizeof(int) * tried->count);
+                count += tried->count, t = tried->t, m->heard++;
+                *candidate = tried->state;
+                memcpy(pred, tried->pred, sizeof(pred));
+                have_scores = 0, window = FIRST_WINDOW;
+                break;
             } else {
                 if (count == capacity) {
                     free(committed);

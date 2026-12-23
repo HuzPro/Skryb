@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +21,7 @@ from skryb.core.exceptions import ConfigurationError, GpuEngineError, Transcript
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
-from skryb.transcription.native_engine_dll import native_parakeet_dll
+from skryb.transcription.native_engine_dll import native_parakeet_dll, native_tdt_dll
 from skryb.transcription.parakeet_loader import transformers_layout_weights
 from skryb.transcription.phonon2_cpu_adapter import read_artifact
 from skryb.transcription.result import TranscriptionResult
@@ -35,6 +35,8 @@ _TEXT_BUFFER_BYTES = 1 << 20
 _ERROR_BUFFER_BYTES = 1024
 # nano-parakeet transcribes in 60 s pieces; the same cut keeps the two engines' text the same.
 _CHUNK_SECONDS = 60
+_SAMPLES_PER_FRAME = 1280
+_FRAME_WIDTH = 640
 
 
 def packed_model_path(weights: Path) -> Path:
@@ -56,6 +58,8 @@ class NativeParakeetAdapter(TranscriptionEngine):
         self._lib: ctypes.CDLL | None = None
         self._handle: int | None = None
         self._text = ctypes.create_string_buffer(_TEXT_BUFFER_BYTES)
+        self._names_decoder: object | None = None
+        self._pieces: list[str] = []
 
     def load_model(self) -> None:
         started_at = time.perf_counter()
@@ -106,11 +110,25 @@ class NativeParakeetAdapter(TranscriptionEngine):
             transcription_seconds=time.perf_counter() - started_at,
         )
 
+    def set_hotwords(self, words: Sequence[str]) -> None:
+        """Names to listen for. While there are any, the CPU's decoder, which can, reads the graphics card's frames too."""
+        library = native_tdt_dll()
+        if library is None or not hasattr(self._lib, "npk_frames"):
+            return
+        if self._names_decoder is None and words:
+            from skryb.transcription.native_tdt_decoder import NativeTdtDecoder
+            from skryb.transcription.parakeet_pack import decoder_half
+
+            tensors, self._pieces = decoder_half(self._packed_model())
+            self._names_decoder = NativeTdtDecoder(library, tensors)
+        if self._names_decoder is not None and tuple(words) != self._names_decoder.names:
+            self._names_decoder.set_names(words, self._pieces)
+
     def dispose(self) -> None:
         if self._handle is None or self._lib is None:
             return
         self._lib.npk_free(self._handle)
-        self._handle = None
+        self._handle = self._names_decoder = None
 
     def _transcribe_piece(self, piece: np.ndarray) -> str:
         samples = np.ascontiguousarray(piece, dtype=np.float32)
@@ -123,7 +141,19 @@ class NativeParakeetAdapter(TranscriptionEngine):
         if length < 0:
             raise GpuEngineError(f"Parakeet stopped with an error. {self._text.value.decode(errors='replace')}")
         _logger.debug("native parakeet %s", self._stats())
-        return self._text.raw[:length].decode("utf-8", errors="replace").strip()
+        text = self._text.raw[:length].decode("utf-8", errors="replace").strip()
+        return self._text_with_names(samples.size) or text
+
+    def _text_with_names(self, samples: int) -> str:
+        """The clip just transcribed once more, if a listed name was in it that the graphics card missed; else nothing."""
+        if self._names_decoder is None or not self._names_decoder.names:
+            return ""
+        frames = np.empty((samples // _SAMPLES_PER_FRAME + 2, _FRAME_WIDTH), np.float32)
+        count = self._lib.npk_frames(self._handle, frames.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(frames))
+        tokens = self._names_decoder.decode_projected(frames[:max(count, 0)])
+        if not self._names_decoder.names_heard:
+            return ""
+        return "".join(self._pieces[token] for token in tokens).replace("\u2581", " ").strip()
 
     def _stats(self) -> dict:
         return json.loads(self._lib.npk_stats(self._handle).decode())
@@ -176,6 +206,9 @@ def _open_library(dll_path: Path) -> ctypes.CDLL:
     lib.npk_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     lib.npk_transcribe.restype = ctypes.c_int
     lib.npk_transcribe.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    if hasattr(lib, "npk_frames"):
+        lib.npk_frames.restype = ctypes.c_int
+        lib.npk_frames.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int]
     lib.npk_stats.restype = ctypes.c_char_p
     lib.npk_stats.argtypes = [ctypes.c_void_p]
     lib.npk_free.restype = None

@@ -1,5 +1,6 @@
 import logging
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -7,6 +8,7 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_diagnostics import vram_snapshot
+from skryb.transcription.native_engine_dll import native_tdt_dll
 from skryb.transcription.parakeet_loader import ParakeetModelLoader
 from skryb.transcription.result import TranscriptionResult
 
@@ -45,6 +47,7 @@ class NanoParakeetAdapter(TranscriptionEngine):
         self._device = device
         self._model_dir = model_dir
         self._model: _ParakeetModel | None = None
+        self._names_decoder: object | None = None
 
     @property
     def encoder_device(self) -> str:
@@ -60,6 +63,32 @@ class NanoParakeetAdapter(TranscriptionEngine):
 
     def is_model_loaded(self) -> bool:
         return self._model is not None
+
+    def set_hotwords(self, words: Sequence[str]) -> None:
+        """Names to listen for. While there are any, the CPU's decoder, which can, reads the graphics card's frames too."""
+        library = native_tdt_dll()
+        if self._model is None or library is None:
+            return
+        if self._names_decoder is None and words:
+            from skryb.transcription.native_tdt_decoder import NativeTdtDecoder
+
+            tensors = {
+                name: tensor.float().cpu().numpy() for name, tensor in self._model.state_dict().items()
+                if name.startswith(("decoder.", "joint."))
+            }
+            self._names_decoder = NativeTdtDecoder(library, tensors)
+            self._model._tdt_decode_graphed = self._decode_with_names
+        if self._names_decoder is not None and tuple(words) != self._names_decoder.names:
+            pieces = self._model.sp
+            self._names_decoder.set_names(words, [pieces.IdToPiece(index) for index in range(pieces.GetPieceSize())])
+
+    def _decode_with_names(self, encoded: "torch.Tensor", frames: int, timestamps: bool = False) -> list[int]:
+        """The CPU's tokens if it heard a listed name, else the graphics card's own."""
+        if self._names_decoder.names and not timestamps:
+            tokens = self._names_decoder.decode(encoded[:frames].cpu().numpy())
+            if self._names_decoder.names_heard:
+                return tokens
+        return type(self._model)._tdt_decode_graphed(self._model, encoded, frames, timestamps)
 
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         self._raise_if_not_loaded()
@@ -103,7 +132,7 @@ class NanoParakeetAdapter(TranscriptionEngine):
         if self._model is None:
             return
         self._log_phase("dispose", f"start device={self._device}")
-        self._model = None
+        self._model = self._names_decoder = None
         self._log_phase("dispose", "refs nulled")
         if self._device != "cpu":
             import torch

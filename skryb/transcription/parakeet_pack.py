@@ -124,6 +124,30 @@ def _device_tensors(w: dict[str, np.ndarray]) -> list[tuple[str, np.ndarray]]:
     return out
 
 
+def decoder_half(packed: Path) -> tuple[dict[str, np.ndarray], list[str]]:
+    """The prediction net and joint inside *packed*, as ``NativeTdtDecoder`` takes them, and the vocabulary's pieces."""
+    raw = np.memmap(packed, np.uint8, "r")
+    entries = np.frombuffer(raw[12:_HEADER].tobytes(), np.dtype([("name", "S64"), ("at", "<u8"), ("size", "<u8"), ("host", "<u4")]),
+                            int(raw[8:12].view("<u4")[0]))
+    part = {entry["name"].decode(): raw[int(entry["at"]):int(entry["at"] + entry["size"])] for entry in entries}
+
+    def dense(name: str, rows: int) -> np.ndarray:
+        return (np.array(part[name].view(np.uint16), np.uint32) << 16).view(np.float32).reshape(rows, -1)
+
+    tensors = {"decoder.embed.weight": dense("dec.embed", 8193)}
+    for layer in (0, 1):
+        tensors[f"decoder.lstm.weight_ih_l{layer}"] = dense(f"lstm{layer}.ih", 2560)
+        tensors[f"decoder.lstm.weight_hh_l{layer}"] = dense(f"lstm{layer}.hh", 2560)
+        # The file holds the sum of the LSTM's two biases.
+        tensors[f"decoder.lstm.bias_ih_l{layer}"] = np.array(part[f"lstm{layer}.b"].view(np.float32))
+        tensors[f"decoder.lstm.bias_hh_l{layer}"] = np.zeros(2560, np.float32)
+    for name, short, rows in (("enc", "enc", 640), ("pred", "pred", 640), ("joint_net.2", "out", 8198)):
+        tensors[f"joint.{name}.weight"] = dense(f"joint.{short}.w", rows)
+        tensors[f"joint.{name}.bias"] = dense(f"joint.{short}.b", rows)[:, 0]
+    offsets, text = part["vocab.offsets"].view("<u4").tolist(), part["vocab.bytes"].tobytes()
+    return tensors, [text[start:end].decode() for start, end in zip(offsets, offsets[1:])]
+
+
 def _round_bf16(array: np.ndarray) -> np.ndarray:
     return (bf16(array).astype(np.uint32) << 16).view(np.float32)
 

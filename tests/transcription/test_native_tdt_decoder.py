@@ -22,11 +22,14 @@ from skryb.transcription.native_tdt_decoder import (  # noqa: E402
     KERNEL_SCALAR,
     KERNEL_VNNI_INT8,
     NativeTdtDecoder,
+    name_tables,
 )
 
 _F = np.float32
 _HIDDEN = 640
 _TOKENS = 8193
+_BLANK = 8192
+_WORD_MARK = "\u2581"
 
 
 def _quantize(x: np.ndarray) -> tuple[np.ndarray, np.float32]:
@@ -81,13 +84,82 @@ class _Int8Reference:
         return (q @ hq).astype(_F) * (s * scale) + bias, new_state
 
     def _score(self, enc: np.ndarray, pred: np.ndarray) -> list[tuple[int, int]]:
+        rows = [self._logits(frame, pred) for frame in enc]
+        return [(int(row[:_TOKENS].argmax()), int(row[_TOKENS:].argmax())) for row in rows]
+
+    def _logits(self, frame: np.ndarray, pred: np.ndarray) -> np.ndarray:
         q, scale, bias = self._out
-        best = []
-        for frame in enc:
-            joined, s = _quantize(np.maximum(frame + pred, _F(0)))
-            logits = (q @ joined).astype(_F) * (s * scale) + bias
-            best.append((int(logits[:_TOKENS].argmax()), int(logits[_TOKENS:].argmax())))
-        return best
+        joined, s = _quantize(np.maximum(frame + pred, _F(0)))
+        return (q @ joined).astype(_F) * (s * scale) + bias
+
+    def decode_with_names(self, encoded: np.ndarray, names: list[str], pieces: list[str]) -> list[int]:
+        """The walk that tries each name wherever a word starts, one frame and one name at a time."""
+        enc, zeros = encoded.astype(_F) @ self._enc[0] + self._enc[1], np.zeros(_HIDDEN, _F)
+        spellings = [_WORD_MARK + name for name in names]
+        pred, state = self._step(_BLANK, [zeros] * 4)
+        tokens: list[int] = []
+        t = 0
+        while t < len(enc):
+            frame_start, symbols, need_loop = t, 0, True
+            while need_loop and symbols < 10 and t < len(enc):
+                row = self._logits(enc[t], pred)
+                token, skip = int(row[:_TOKENS].argmax()), int(row[_TOKENS:].argmax())
+                if token != _BLANK and (not tokens or pieces[token].startswith(_WORD_MARK)):
+                    named = self._best_name(enc, t, pred, state, spellings, pieces, row, float(row[token]))
+                    if named is not None:
+                        spelled, t, pred, state = named
+                        tokens += spelled
+                        break
+                if token == _BLANK:
+                    need_loop = False
+                else:
+                    tokens.append(token)
+                    pred, state = self._step(token, state)
+                symbols, t = symbols + 1, t + skip
+                need_loop = need_loop and skip == 0
+            t = max(t, frame_start + 1) if t <= frame_start else t
+        return tokens
+
+    def _best_name(self, enc, t, pred, state, spellings, pieces, row, top) -> tuple | None:
+        best, cost = None, 8.0
+        for text in spellings:
+            starts = [i for i, piece in enumerate(pieces) if piece and text.startswith(piece)]
+            if not starts or row[starts].max() < top - 5:
+                continue
+            tried = self._spell(enc, t, pred, state, text, pieces, cost)
+            if tried is not None:
+                best, cost = tried[1:], tried[0]
+        return best if best is not None and cost > 0 else None
+
+    def _spell(self, enc, start, pred, state, text, pieces, limit) -> tuple | None:
+        t, at, cost, waited, symbols, spelled = start, 0, _F(0), 0, 0, []
+        while t < len(enc):
+            row = self._logits(enc[t], pred)
+            token, skip = int(row[:_TOKENS].argmax()), int(row[_TOKENS:].argmax())
+            fitting = [i for i, piece in enumerate(pieces) if piece and text[at:].startswith(piece)]
+            pick = fitting[int(row[fitting].argmax())]
+            loss = row[token] - row[pick]
+            if token == _BLANK and loss > 2.5:
+                t, waited, symbols = t + max(skip, 1), waited + max(skip, 1), 0
+                if waited > 10:
+                    return None
+                continue
+            cost += loss
+            if cost >= limit:
+                return None
+            spelled.append(pick)
+            at += len(pieces[pick])
+            pred, state = self._step(pick, state)
+            waited, symbols = 0, symbols + 1
+            if skip or symbols >= 10:
+                t, symbols = t + max(skip, 1), 0
+            if at == len(text):
+                if t < len(enc):
+                    following = int(self._logits(enc[t], pred)[:_TOKENS].argmax())
+                    if following != _BLANK and pieces[following][:1].isalpha() and pieces[following] not in ("s", "es", "ed", "er", "ing"):
+                        return None
+                return (float(cost), spelled, t, pred, state) if t > start else None
+        return None
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -166,6 +238,63 @@ def test_an_empty_encoding_and_a_single_frame_decode_cleanly() -> None:
 
     assert decoder.decode(np.zeros((0, 1024), np.float32)) == []
     assert decoder.decode(encoded) == _Int8Reference(tensors).decode(encoded)
+
+
+def _vocabulary() -> list[str]:
+    """8,192 pieces: every letter and pair of letters, bare and at a word's start, then fillers."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    pieces = [start + piece for start in ("", _WORD_MARK) for piece in (*letters, *(a + b for a in letters for b in letters))]
+    return pieces + [f"{_WORD_MARK}filler{index}" for index in range(8192 - len(pieces))]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_names_are_tried_and_kept_exactly_as_the_numpy_walk_does(seed: int) -> None:
+    encoded, tensors = _parts(seed, frames=60)
+    # The same tokens as the greedy tests get, with closer scores, so that some names pass and some don't.
+    for part in ("weight", "bias"):
+        tensors[f"joint.joint_net.2.{part}"] = tensors[f"joint.joint_net.2.{part}"] * _F(0.3)
+    names, pieces = ["ngozi", "qwerty", "ab", "zoe"], _vocabulary()
+
+    expected = _Int8Reference(tensors).decode_with_names(encoded, names, pieces)
+    decoder = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
+    plain = decoder.decode(encoded)
+    assert decoder.names_heard == 0
+    decoder.set_names(names, pieces)
+
+    assert decoder.decode(encoded) == expected
+    assert expected != plain and decoder.names_heard > 0
+    assert any(name in "".join(pieces[token] for token in expected) for name in names)
+
+
+def test_names_the_speech_does_not_hold_change_nothing_and_an_empty_list_clears_them() -> None:
+    encoded, tensors = _parts(11, frames=60)
+    pieces = _vocabulary()
+    decoder = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
+    plain = decoder.decode(encoded)
+    tensors["joint.joint_net.2.bias"][:1404] -= 1000  # no letter is ever close to what the model hears
+    deaf = NativeTdtDecoder(DEV_BUILD_TDT_DLL, tensors)
+    unnamed = deaf.decode(encoded)
+
+    deaf.set_names([f"{a}{b}ngozi" for a in "abcdefghijklmnopqrstuvwxyz" for b in "abcdefghijklmnopqrstuvwxyz"] * 3, pieces)
+    decoder.set_names(["ngozi"], pieces)
+    decoder.set_names([], pieces)
+
+    assert deaf.decode(encoded) == unnamed and deaf.names_heard == 0
+    assert decoder.decode(encoded) == plain and decoder.names_heard == 0
+
+
+def test_a_name_is_spelled_with_every_piece_that_can_finish_it_and_left_out_when_none_can() -> None:
+    pieces = [f"{_WORD_MARK}Z", "o", "e", "oe", "x", f"{_WORD_MARK}Lee", "", "\u00eb"]
+
+    first, at, token, length, starts_word, goes_on = name_tables(["Zoe Lee", "Zo\u00eb", "Zorro", "", "  "], pieces)
+
+    # "▁Zoe▁Lee": Z, then o or oe; "▁Zoë"; "Zorro" needs an r nobody has.
+    assert first.tolist() == [0, 8, 12]
+    spelled = [[pieces[token[k]] for k in range(at[p], at[p + 1])] for p in range(12)]
+    assert spelled == [[f"{_WORD_MARK}Z"], [], ["o", "oe"], ["e"], [f"{_WORD_MARK}Lee"], [], ["e"], ["e"], [f"{_WORD_MARK}Z"], [], ["o"], ["\u00eb"]]
+    assert length[at[2]:at[3]].tolist() == [1, 2]
+    assert starts_word[:7].tolist() == [1, 0, 0, 0, 0, 1, 0]
+    assert goes_on[:7].tolist() == [0, 1, 1, 1, 1, 0, 0]
 
 
 def test_an_impossible_thread_count_is_refused() -> None:

@@ -29,7 +29,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -344,6 +344,13 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             return self._note or "Getting your NPU ready for the first time. Your processor is doing the work until then."
         return self._note
 
+    def set_hotwords(self, words: Sequence[str]) -> None:
+        """Names the decoder tries to spell where the audio is close."""
+        with self._turn:
+            listener = self._stand_in or self._model
+            if listener is not None:
+                listener.set_hotwords(words)
+
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         with self._turn:
             if self._stand_in is not None:
@@ -455,6 +462,11 @@ class _NpuParakeet:
 
     def with_encoder(self, encoder: CompiledEncoder) -> "_NpuParakeet":
         return _NpuParakeet(encoder, self._decoder, self._tokenizer)
+
+    def set_hotwords(self, words: Sequence[str]) -> None:
+        # OpenVINO's stand-in for the native decoder can't listen for names and has no list of them.
+        if getattr(self._decoder, "names", tuple(words)) != tuple(words):
+            self._decoder.set_names(words, [self._tokenizer.IdToPiece(i) for i in range(self._tokenizer.GetPieceSize())])
 
     def transcribe(self, samples: np.ndarray) -> str:
         if samples.size <= _SHORTEST_SAMPLES:

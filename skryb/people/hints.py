@@ -1,8 +1,9 @@
 """Telling the speech model which names and terms may come up.
 
 Qwen3-ASR reads the list, notes included, as text before the audio, so it
-can tell "Skryb (the app I'm building)" from the ordinary word. Phonon's
-decoder favours the 25 newest entries. The other engines hear nothing of it.
+can tell "Skryb (the app I'm building)" from the ordinary word. Parakeet's
+and Phonon's decoders favour the 25 newest entries. The other engines hear
+nothing of it.
 """
 
 import functools
@@ -31,7 +32,7 @@ HOTWORD_LIMIT = 25
 
 @runtime_checkable
 class HotwordTranscriber(Protocol):
-    """An engine whose decoder can favour a short list of words (Phonon on Fermion's CPU engine)."""
+    """An engine whose decoder can favour a short list of words (Parakeet, Phonon)."""
 
     def set_hotwords(self, words: Sequence[str]) -> None: ...
 

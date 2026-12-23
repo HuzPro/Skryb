@@ -384,9 +384,24 @@ class _Tokenizer:
         return "from openvino"
 
 
+    def GetPieceSize(self) -> int:  # noqa: N802
+        return 3
+
+    def IdToPiece(self, index: int) -> str:  # noqa: N802
+        return "abc"[index]
+
+
 class _Decoder:
     def decode(self, encoded: np.ndarray) -> list[int]:
         return [1, 2, 3]
+
+
+class _ListeningDecoder(_Decoder):
+    names: tuple[str, ...] = ()
+
+    def set_names(self, names: list[str], pieces: list[str]) -> None:
+        assert pieces == ["a", "b", "c"]
+        self.names = tuple(names)
 
 
 def _eventually(condition, seconds: float = 5.0) -> None:
@@ -620,6 +635,21 @@ class TestWhenTheNpuWillNotRunIt:
         assert result.text == "from openvino"
         assert engine.encoder_device == "CPU"
         assert "Your NPU stopped working, so your processor took over. ZE_RESULT_ERROR_DEVICE_LOST" in engine.device_note
+
+    def test_a_name_taken_off_the_list_is_forgotten_after_the_move_to_the_cpu_too(self, engine_on, monkeypatch) -> None:
+        engine, _, _ = engine_on(_FakeCore({"NPU": "ok", "CPU": "ok"}))
+        decoder = _ListeningDecoder()
+        monkeypatch.setattr("skryb.transcription.openvino_parakeet_adapter._load_decoder", lambda openvino, path: decoder)
+        engine.load_model()
+        engine.set_hotwords(["Ngozi", "Zoe"])
+        heard = decoder.names
+        for compiled in engine._model._encoder._compiled_by_frames.values():
+            compiled.broken = "ZE_RESULT_ERROR_DEVICE_LOST"
+        engine.transcribe(_speech(3))
+
+        engine.set_hotwords([])
+
+        assert (heard, decoder.names) == (("Ngozi", "Zoe"), ())
 
     def test_a_background_npu_finish_never_reverts_a_mid_session_cpu_fallback(self, engine_on) -> None:
         gate = threading.Event()
