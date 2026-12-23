@@ -119,10 +119,14 @@ def test_a_card_that_gets_through_its_trial_is_used(trial):
     assert checked_card() == _RX_6800
 
 
-def test_a_pc_with_no_card_for_the_native_engines_leaves_the_question_to_pytorch(trial):
+@pytest.mark.parametrize(("pytorch_is_for_cards", "found"), [(True, None), (False, HardwareProfile("cpu", "CPU", None))])
+def test_a_pc_with_no_card_for_the_native_engines_leaves_the_question_only_to_a_pytorch_that_could_find_one(
+    trial, monkeypatch, pytorch_is_for_cards, found,
+):
+    monkeypatch.setattr(driver_hardware_detector, "gpu_pytorch_installed", lambda: pytorch_is_for_cards)
     trial("started", "passed")
 
-    assert checked_card() is None
+    assert checked_card() == found
 
 
 @pytest.mark.parametrize(("code", "what"), [

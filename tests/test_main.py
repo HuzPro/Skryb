@@ -582,6 +582,19 @@ class TestTorchPrewarmGate:
 
 
 @windows_startup_only
+def test_the_first_start_on_a_pc_without_a_graphics_card_doesnt_wait_for_pytorch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("skryb.transcription.driver_hardware_detector.gpu_pytorch_installed", lambda: False)
+    monkeypatch.setattr("skryb.core.torch_prewarm.start_torch_prewarm", lambda: pytest.fail("PyTorch was loaded"))
+
+    startup = _prepare_startup(AppPaths(base=tmp_path))
+
+    assert not startup.model_was_configured
+    assert _hardware_without_pytorch(startup.config).kind == "cpu"
+
+
+@windows_startup_only
 def test_pytorch_is_kept_off_a_card_that_crashed_its_driver_for_the_whole_run(monkeypatch: pytest.MonkeyPatch) -> None:
     crashed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 6800 XT, because its driver crashed.")
     monkeypatch.setattr("skryb.transcription.driver_hardware_detector.checked_card", lambda: crashed)

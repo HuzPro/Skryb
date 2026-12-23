@@ -25,6 +25,7 @@ from skryb.transcription.native_engine_dll import (
     native_engine_dll,
     native_parakeet_dll,
 )
+from skryb.transcription.torch_hardware_detector import gpu_pytorch_installed
 
 _logger = logging.getLogger(__name__)
 
@@ -54,7 +55,8 @@ def checked_card() -> HardwareProfile | None:
         return native_card()
     named = next((HardwareProfile(**json.loads(line)) for line in said if line.startswith("{")), None)
     if _PASSED in said:
-        return named
+        # The PyTorch a PC without a card gets can only say that there is none, and takes up to 20 s for it.
+        return named or (None if gpu_pytorch_installed() else HardwareProfile("cpu", "CPU", None))
     failed = failed_card(named.device_name if named else "graphics card", "stopped responding" if ended is None else "crashed")
     _logger.warning(
         "%s Exit code %s. %s", failed.problem, None if ended is None else hex(ended & 0xFFFFFFFF), " ".join(said),
