@@ -142,6 +142,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.hot_plug import MicrophoneHotPlug
 from skryb.recording.input_devices import Microphones
 from skryb.recording.microphone_notices import MicrophoneNotices
+from skryb.recording.microphone_trouble import is_muted_in_windows
 from skryb.recording.notice import Notice
 from skryb.recording.overlay import RecordingOverlay
 from skryb.recording.preferences import (
@@ -1831,6 +1832,9 @@ def build_app(
         # the tray menu and the notice buttons call from.
         action_dispatcher.dispatch(functools.partial(launcher.open, page))
 
+    def open_windows_settings(page: str) -> None:
+        action_dispatcher.dispatch(functools.partial(open_with_shell, f"ms-settings:{page}"))
+
     hot_plug = MicrophoneHotPlug(
         root,
         microphones,
@@ -1865,6 +1869,8 @@ def build_app(
             functools.partial(_play_kept_recording, record_and_transcribe_use_case),
         ),
         stop_playing=lambda: action_dispatcher.dispatch(stop_playback),
+        is_muted=lambda: is_muted_in_windows(recorder.device_name),
+        open_sound_settings=functools.partial(open_windows_settings, "sound"),
     )
     history_pruner = HistoryPruner(
         paths.diagnostics_dir, functools.partial(history_retention_days, config),

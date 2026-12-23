@@ -70,6 +70,7 @@ class Desk:
         self.notice = FakeNotice()
         self.pressed: list[str] = []
         self.playing: AudioSegment | None = None
+        self.muted = False
         self.use_case = RecordAndTranscribeUseCase(
             recorder=self.recorder, engine=self.engine, output=self.output,
             state_machine=self.state, event_bus=self.bus, action_dispatcher=InlineActionDispatcher(),
@@ -82,6 +83,8 @@ class Desk:
             retry=self.use_case.retry_last_recording,
             play=lambda: self._play(self.use_case.kept_recording()),
             stop_playing=lambda: self._play(None),
+            is_muted=lambda: self.muted,
+            open_sound_settings=lambda: self.pressed.append("sound settings"),
         )
 
     def _play(self, audio: AudioSegment | None) -> None:
@@ -177,6 +180,28 @@ class TestTellingThatNoWordsWereHeard:
 
 def _never_loud_enough(_audio: AudioSegment) -> bool:
     return True
+
+
+class TestAMicrophoneMutedInWindows:
+    def test_a_silent_recording_says_so_and_opens_windows_sound_settings(self) -> None:
+        desk = Desk()
+        desk.muted = True
+
+        desk.record(seconds=8.0, loudness=0.0)
+
+        assert desk.notice.message == "Your microphone is muted in Windows."
+        assert desk.notice.warning
+        assert list(desk.notice.buttons) == ["Open sound settings"]
+        desk.notice.press("Open sound settings")
+        assert desk.pressed == ["sound settings"]
+
+    def test_one_muted_only_after_the_talking_is_not_blamed_for_the_missing_words(self) -> None:
+        desk = Desk()
+        desk.muted = True
+
+        desk.record(seconds=8.0, loudness=0.2)
+
+        assert desk.notice.message == "Skryb didn't hear any words from Büro 🎙 Mono."
 
 
 class TestKeepingWhatMayHoldWords:

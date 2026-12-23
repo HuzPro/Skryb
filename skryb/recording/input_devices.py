@@ -36,6 +36,8 @@ _DEFAULT_ALIASES = frozenset({
 
 _WAVE_MAPPER = ctypes.c_void_p(0xFFFFFFFF)
 _DRVM_MAPPER_PREFERRED_GET = 0x2015
+_DRV_QUERYFUNCTIONINSTANCEID = 0x0811
+_DRV_QUERYFUNCTIONINSTANCEIDSIZE = 0x0812
 
 # Returns ``sd.query_devices()`` and the default host API's index.
 DeviceQuery = Callable[[], tuple[Sequence[dict[str, Any]], int]]
@@ -130,6 +132,17 @@ def _windows_inputs() -> tuple[int, list[str]] | None:
         if winmm.waveInGetDevCapsW(number, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
             names.append(caps.name)
     return default.value, names
+
+
+def windows_endpoint(name: str) -> str:
+    """Windows' own id for the microphone called ``name``, for the parts of it that don't go by name."""
+    default, names = _windows_inputs() or (-1, [])
+    number = ctypes.c_void_p(names.index(name) if name != SYSTEM_DEFAULT else default)
+    winmm, size = ctypes.windll.winmm, ctypes.c_size_t()
+    winmm.waveInMessage(number, _DRV_QUERYFUNCTIONINSTANCEIDSIZE, ctypes.byref(size), None)
+    endpoint = ctypes.create_unicode_buffer(size.value // ctypes.sizeof(ctypes.c_wchar))
+    winmm.waveInMessage(number, _DRV_QUERYFUNCTIONINSTANCEID, endpoint, size)
+    return endpoint.value
 
 
 def default_microphone() -> str:

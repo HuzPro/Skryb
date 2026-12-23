@@ -99,7 +99,7 @@ class CaptureBridge(Protocol):
     def stop(self) -> None: ...
 
 
-def open_with_shell(path: Path) -> None:
+def open_with_shell(path: Path | str) -> None:
     os.startfile(path)  # type: ignore[attr-defined]  # Windows only, like the app
 
 

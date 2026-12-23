@@ -19,6 +19,7 @@ from skryb.recording.input_devices import (
     microphones_changed,
     preferred_microphone,
     short_microphone_name,
+    windows_endpoint,
 )
 
 _windows_inputs = input_devices._windows_inputs
@@ -117,8 +118,15 @@ class FakeWinmm:
         self.default = default
         self.names = names
 
-    def waveInMessage(self, _device, _message, default, _flags) -> int:
-        default._obj.value = self.default
+    def waveInMessage(self, device, message, answer, _more) -> int:
+        if message == 0x2015:
+            answer._obj.value = self.default
+            return 0
+        endpoint = f"{{0.0.1.00000000}}.{{{device.value or 0}}}"
+        if message == 0x0812:
+            answer._obj.value = (len(endpoint) + 1) * ctypes.sizeof(ctypes.c_wchar)
+        else:
+            answer.value = endpoint
         return 0
 
     def waveInGetNumDevs(self) -> int:
@@ -200,6 +208,14 @@ class TestNoticingThatWindowsChanged:
         monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=winmm), raising=False)
 
         assert _windows_inputs() == (0, ["Mikrofon (Gerät für Café ✓)", "Blue Yeti", "Blue Yeti"])
+
+    @pytest.mark.parametrize(("name", "number"), [("Blue Yeti", 2), ("Webcam", 0), (SYSTEM_DEFAULT, 1)])
+    def test_windows_own_id_is_that_of_the_microphone_or_of_the_default(self, monkeypatch, name, number):
+        winmm = FakeWinmm(1, ["Webcam", "Mikrofon (Gerät für Café ✓)", "Blue Yeti"])
+        monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=winmm), raising=False)
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: (1, winmm.names))
+
+        assert windows_endpoint(name) == f"{{0.0.1.00000000}}.{{{number}}}"
 
     def test_there_is_no_windows_to_ask_on_another_system(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")

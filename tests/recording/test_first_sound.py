@@ -247,7 +247,8 @@ class TestTheNotice:
         bus, notice, scheduled = RecordingEventBus(), FakeNotice(), []
         MicrophoneNotices(
             bus, notice, scheduled.append, microphone=lambda: "Desk mic", choose_microphone=MagicMock(),
-            retry=MagicMock(), play=MagicMock(), stop_playing=MagicMock(),
+            retry=MagicMock(), play=MagicMock(), stop_playing=MagicMock(), is_muted=lambda: False,
+            open_sound_settings=MagicMock(),
         )
         return bus, notice, scheduled
 

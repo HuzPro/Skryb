@@ -36,6 +36,8 @@ class MicrophoneNotices:
         retry: Callable[[], None],
         play: Callable[[], None],
         stop_playing: Callable[[], None],
+        is_muted: Callable[[], bool],
+        open_sound_settings: Callable[[], None],
     ) -> None:
         self._notice = notice
         self._schedule = schedule
@@ -44,6 +46,8 @@ class MicrophoneNotices:
         self._retry = retry
         self._play = play
         self._stop_playing = stop_playing
+        self._is_muted = is_muted
+        self._open_sound_settings = open_sound_settings
         self._playing = False
         self._failure = ""
         event_bus.subscribe(MicrophoneLateEvent, self._on_late)
@@ -62,6 +66,12 @@ class MicrophoneNotices:
 
     def _on_no_words(self, event: DomainEvent) -> None:
         if not isinstance(event, TranscriptionEmptyEvent):
+            return
+        if event.silent and self._is_muted():
+            self._schedule(lambda: self._notice.show(
+                "Your microphone is muted in Windows.",
+                [("Open sound settings", self._open_sound_settings)], warning=True,
+            ))
             return
         heard = "anything" if event.silent else "any words"
         message = self._failure or f"Skryb didn't hear {heard} from {short_microphone_name(self._microphone())}."
