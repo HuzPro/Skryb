@@ -27,7 +27,7 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from skryb.core.text_file import put_on_disk, replace_patiently
+from skryb.core.text_file import open_patiently, put_on_disk, replace_patiently
 from skryb.meetings import journal
 from skryb.meetings.journal import TRANSCRIPT_JSON, read_transcript, recorded_seconds
 from skryb.meetings.segmenter import Segment
@@ -426,12 +426,14 @@ class Transcript:
 
     def _bring_files_up_to_date(self) -> None:
         """Every line is in the journal already, so a file that can't be written now is written another time."""
+        # A file in use holds up no line, as the next one tries again. There is no next one at the end.
+        swap = os.replace if self._running else replace_patiently
         try:
-            self._write_files()
+            self._write_files(swap)
         except OSError:
             _logger.exception("Could not bring a meeting's files up to date; its journal keeps the lines")
 
-    def _write_files(self) -> None:
+    def _write_files(self, swap: Callable[[Path, Path], None] = replace_patiently) -> None:
         data: Event = {
             "started": self.started.isoformat(timespec="seconds"),
             "names": self.name_view(),
@@ -443,8 +445,6 @@ class Transcript:
             data["journal"] = journal.length(self.folder)
         elif self._recorded:
             data["seconds"] = self._recorded
-        # A file in use holds up no line, as the next one tries again. There is no next one at the end.
-        swap = os.replace if self._running else replace_patiently
         write_atomic(self.folder / TRANSCRIPT_JSON, json.dumps(data, indent=1, ensure_ascii=False), swap, on_disk=journaled)
         self._written, self._files_written_at = _stamp(self.folder), time.monotonic()
         write_atomic(self.folder / TRANSCRIPT_MD, self.markdown(), swap, on_disk=journaled)
@@ -491,7 +491,7 @@ def _clock(seconds: float) -> str:
 def write_atomic(path: Path, text: str, swap: Callable[[Path, Path], None], *, on_disk: bool) -> None:
     """*path* holds *text* in full or keeps what it had; with *on_disk* that is so even after a power cut."""
     tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8", errors="replace") as file:
+    with open_patiently(tmp, "w", encoding="utf-8", errors="replace") as file:
         file.write(text)
         if on_disk:
             put_on_disk(file)

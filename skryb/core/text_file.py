@@ -53,6 +53,10 @@ def read_patiently(path: Path) -> bytes:
     return _patiently(path.read_bytes)
 
 
+def open_patiently(path: Path, mode: str, **options: Any) -> IO[Any]:
+    return _patiently(functools.partial(path.open, mode, **options))
+
+
 def _patiently(step: Callable[[], _Result]) -> _Result:
     """Try *step* for a second: Windows refuses a file while a virus scanner, or the history window loading it, has it open."""
     for _ in range(_ATTEMPTS - 1):
