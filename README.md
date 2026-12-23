@@ -125,8 +125,10 @@ into the assistant's MCP settings. It looks like this:
 Skryb doesn't save what you say until you turn on **Save my dictations** in
 History settings. The text and the sound then go to the folder shown there,
 which is `%APPDATA%\Skryb\diagnostics` unless you change it. Pick a folder that
-isn't synced or shared. If you turn it off again, what's already saved stays
-until you delete it. The ordinary logs never contain what you said.
+isn't synced or shared. While you talk, the sound goes there every few seconds,
+so it isn't lost if Skryb or the PC crashes. If you turn it off again, what's
+already saved stays until you delete it. The ordinary logs never contain what
+you said.
 
 **Record my corrections** is off by default and only works while Skryb saves your
 dictations. After a dictation it saves what you type in that window, until you

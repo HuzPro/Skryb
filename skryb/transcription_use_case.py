@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skryb.core.action_dispatcher import ActionDispatcher
 from skryb.core.event_bus import EventBus
@@ -44,9 +45,10 @@ from skryb.output.handler import TextOutputHandler
 from skryb.output.last_dictation import LastDictation, UndoOutcome
 from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
-from skryb.recording.audio_segment import AudioSegment, load_wav
+from skryb.recording.audio_segment import AudioSegment, load_recording
 from skryb.recording.recorder import AudioRecorder
 from skryb.recording.speech_level import has_no_sound
+from skryb.recording.unfinished import UnfinishedRecording
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_turns import EngineTurns
 from skryb.transcription.placeholder_engine import PlaceholderEngine
@@ -58,6 +60,9 @@ from skryb.transcription.streaming.streaming_engine import (
     StreamingTranscriptionEngine,
 )
 from skryb.transcription.work_ahead import TextSoFar, WorkAhead
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _logger = logging.getLogger(__name__)
 _MIN_DURATION_SECONDS = 0.1
@@ -72,6 +77,8 @@ _DEFAULT_MAX_RECORDING_SECONDS = 600.0
 # up. Bluetooth headsets have taken three seconds.
 _LATE_SOUND_SECONDS = 1.0
 _NO_SOUND_SECONDS = 10.0
+# What closing Skryb in the middle of a dictation waits for the disk to have the last of it. A slow one took 72 ms.
+_LAST_PIECE_SECONDS = 1.0
 
 
 def _default_cap() -> float:
@@ -99,6 +106,10 @@ def _as_heard(text: str) -> str:
 
 
 def _no_prefetch() -> None:
+    return None
+
+
+def _nothing_in_the_way() -> None:
     return None
 
 
@@ -133,10 +144,12 @@ class RecordAndTranscribeUseCase:
         terms: Callable[[], Sequence[Term]] = _no_terms,
         language: Callable[[], str] = _english,
         clean_up: Callable[[str], str] = _as_heard,
+        make_room: Callable[[], None] = _nothing_in_the_way,
         on_transcription_starting: Callable[[], None] = _no_prefetch,
         is_silent: Callable[[AudioSegment], bool] | None = None,
         into_password_box: Callable[[], bool] = lambda: False,
         once_typed: Callable[[Callable[[], None]], None] = lambda action: action(),
+        unfinished_recording: Callable[[], UnfinishedRecording] = UnfinishedRecording,
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -185,6 +198,9 @@ class RecordAndTranscribeUseCase:
         self._paused = False
         # Reads the recording under way at every pause, when the engine is quick enough for that.
         self._ahead: WorkAhead | None = None
+        # The last recording as it is on disk until its text is there, in case Skryb never gets that far.
+        self._unfinished_recording = unfinished_recording
+        self._on_disk = UnfinishedRecording()
         self._cap_seconds = _DEFAULT_MAX_RECORDING_SECONDS
         self._warn_seconds = 0.0
         self._cap_warned = False
@@ -195,6 +211,8 @@ class RecordAndTranscribeUseCase:
         # kept in memory so the notice beside it can still transcribe it.
         self._unfinished_audio: AudioSegment | None = None
         self._unfinished_lock = threading.Lock()
+        # Empties the graphics memory of what can wait, before a resting model comes back to it.
+        self._make_room = make_room
         # After a quiet spell the first decode ran several times slower in
         # the logs, most likely the GPU clocking down and the driver paging
         # the idle model out. A recording that starts after this long wakes
@@ -267,6 +285,10 @@ class RecordAndTranscribeUseCase:
         """Transcribe the last cancelled or failed recording and deliver it."""
         self._dispatcher.dispatch(self._transcribe_unfinished)
 
+    def transcribe_saved(self, recording: Path) -> None:
+        """Transcribe a recording that is in history and deliver its text."""
+        self._dispatcher.dispatch(lambda: self._transcribe_again(load_recording(recording)))
+
     def _repeat_last_dictation(self, send: Callable[[], bool]) -> None:
         if not send():
             self._event_bus.publish(NoLastDictationEvent())
@@ -293,8 +315,10 @@ class RecordAndTranscribeUseCase:
     def _transcribe_unfinished(self) -> None:
         with self._unfinished_lock:
             audio, self._unfinished_audio = self._unfinished_audio, None
-        if audio is None:
-            return
+        if audio is not None:
+            self._transcribe_again(audio)
+
+    def _transcribe_again(self, audio: AudioSegment) -> None:
         self._event_bus.publish(RetryStartedEvent())
         requested_at = datetime.now(UTC)
         self._on_transcription_starting()
@@ -333,6 +357,8 @@ class RecordAndTranscribeUseCase:
     def _noted_as_use(self, turn: AbstractContextManager[None]) -> Iterator[None]:
         with turn:
             try:
+                if self._engine.is_resting():
+                    self._make_room()
                 yield
             finally:
                 self._engine_used_at = self._clock()
@@ -369,13 +395,13 @@ class RecordAndTranscribeUseCase:
         )
 
     def retranscribe(
-        self, wav_path: Path, on_done: Callable[[str | Exception], None],
+        self, recording: Path, on_done: Callable[[str | Exception], None],
     ) -> None:
         """Transcribe a saved recording again, for history; nothing is pasted."""
 
         def run() -> None:
             try:
-                text = self._cleaned_transcript_of(wav_path)
+                text = self._cleaned_transcript_of(recording)
             except Exception as exc:  # noqa: BLE001 - reported to the window
                 on_done(exc)
                 return
@@ -383,8 +409,8 @@ class RecordAndTranscribeUseCase:
 
         self._dispatcher.dispatch(run)
 
-    def _cleaned_transcript_of(self, wav_path: Path) -> str:
-        return self._clean_up(self._transcribe(load_wav(wav_path)).text)
+    def _cleaned_transcript_of(self, recording: Path) -> str:
+        return self._clean_up(self._transcribe(load_recording(recording)).text)
 
     def _handle_pause_toggle(self) -> None:
         with self._action_lock:
@@ -420,9 +446,11 @@ class RecordAndTranscribeUseCase:
             self._cancel_cap_timer()
             self._paused = False
             self._stop_working_ahead()
+            on_disk = self._on_disk
             try:
                 audio = self._recorder.stop_recording()
             except Exception as exc:
+                on_disk.discard()
                 self._report_error(
                     "Failed to stop recording",
                     exc,
@@ -434,9 +462,12 @@ class RecordAndTranscribeUseCase:
                 RecordingCancelledEvent(recoverable=self._keep_unfinished(audio)),
             )
             _logger.info("Recording cancelled.")
-            self._dispatcher.dispatch(
-                lambda: self._diagnostics.recording_cancelled(None if self._into_password_box() else audio),
-            )
+
+            def keep_in_history() -> None:
+                self._diagnostics.recording_cancelled(None if self._into_password_box() else audio)
+                on_disk.discard()
+
+            self._dispatcher.dispatch(keep_in_history)
 
     def _handle_activate(self) -> None:
         with self._action_lock:
@@ -506,6 +537,7 @@ class RecordAndTranscribeUseCase:
             if self._streaming_active:
                 self._streaming.stop()
             else:
+                self._on_disk.discard()
                 self._recorder.stop_recording()
         except Exception:  # noqa: BLE001 - there is nothing in it to save
             _logger.warning("Closing a microphone that sent no sound failed.", exc_info=True)
@@ -597,6 +629,7 @@ class RecordAndTranscribeUseCase:
 
     def dispose(self) -> None:
         self._quitting = True
+        self._on_disk.leave(_LAST_PIECE_SECONDS)
         self._stop_working_ahead(wait=True)
         self._diagnostics.dispose()
         # Taking the model away from a run still going crashes in the graphics driver. Windows frees it with the process.
@@ -644,17 +677,24 @@ class RecordAndTranscribeUseCase:
 
     def _open_microphone(self) -> None:
         self._stop_working_ahead()  # however the last recording ended, it is not read on beside this one
-        if getattr(self._engine, "works_ahead", False) is not True:
-            self._recorder.start_recording()
-            return
-        ahead = WorkAhead(
-            self._read, self._prepare_audio,
-            only_at_pauses=getattr(self._engine, "works_ahead_only_at_pauses", False),
-            may_read=lambda: not self._unwritten,
-        )
-        self._recorder.start_recording(on_frame=ahead.feed)
-        ahead.start()
-        self._ahead = ahead
+        on_disk, ahead = self._unfinished_recording(), None
+        if getattr(self._engine, "works_ahead", False) is True:
+            ahead = WorkAhead(
+                self._read, self._prepare_audio,
+                only_at_pauses=getattr(self._engine, "works_ahead_only_at_pauses", False),
+                may_read=lambda: not self._unwritten,
+            )
+
+        def pass_on(block: "np.ndarray") -> None:
+            on_disk.feed(block)
+            if ahead is not None:
+                ahead.feed(block)
+
+        self._recorder.start_recording(on_frame=pass_on)
+        on_disk.start()
+        if ahead is not None:
+            ahead.start()
+        self._on_disk, self._ahead = on_disk, ahead
 
     def _close_microphone(self, ahead: WorkAhead | None) -> AudioSegment | None:
         if ahead is None:
@@ -828,7 +868,7 @@ class RecordAndTranscribeUseCase:
 
     def _stop_and_transcribe(self) -> None:
         requested_at = datetime.now(UTC)
-        ahead = self._ahead
+        ahead, on_disk = self._ahead, self._on_disk
         self._cancel_cap_timer()
         self._paused = False
         self._event_bus.publish(RecordingStoppingEvent())
@@ -844,10 +884,13 @@ class RecordAndTranscribeUseCase:
                 lambda message: ErrorOccurredEvent(error=message),
             )
             return
+        finally:
+            on_disk.end()
         before, written = self._line_up()
         self._state_machine.transition_to(AppState.TRANSCRIBING)
         self._event_bus.publish(RecordingStoppedEvent())
         if self._audio_is_skippable(audio):
+            on_disk.discard()
             self._stop_working_ahead()
             self._end_text(written)
             self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio))
@@ -865,9 +908,12 @@ class RecordAndTranscribeUseCase:
                 estimated_seconds=self._estimate_seconds(audio.duration_seconds),
             )
         )
-        self._dispatcher.dispatch(
-            lambda: self._do_transcription(audio, requested_at, ahead, before, written),
-        )
+
+        def write_down() -> None:
+            self._do_transcription(audio, requested_at, ahead, before, written)
+            on_disk.discard()
+
+        self._dispatcher.dispatch(write_down)
 
     def _line_up(self) -> tuple[threading.Event | None, threading.Event]:
         """The text to wait for, if one is still to come, and what to set once this one is typed."""

@@ -28,6 +28,9 @@ class NativeGpuEngine(TranscriptionEngine):
     def is_model_loaded(self) -> bool:
         return self._handle is not None or self._resting
 
+    def is_resting(self) -> bool:
+        return self._resting
+
     def rest(self) -> None:
         if self._handle is None or self.load_seconds >= _LONG_LOAD_SECONDS:
             return

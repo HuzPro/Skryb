@@ -213,7 +213,7 @@ class MeetingRecorder:
         with self._handover:
             if self._current is not session:
                 return
-            self._current, self._last = None, session
+            self._last, self._current = session, None  # in this order: never held by neither
         _logger.info("Transcribed %s into %s", session.source, session.folder)
         self._on_session_stopping(session.folder.name)
         saved = self._saved(session)
@@ -223,11 +223,12 @@ class MeetingRecorder:
     def stop(self) -> None:
         with self._turn:
             with self._handover:
-                session, self._current = self._current, None
-            if session is None:
-                return
+                session = self._current
+                if session is None:
+                    return
+                # In this order: held by neither, its text would be read, and finished, as a saved meeting's.
+                self._last, self._current = session, None
             is_file = _is_file_session(session)
-            self._last = session
             if not is_file:
                 self._on_change(False)
             session.stop()
@@ -262,7 +263,7 @@ class MeetingRecorder:
 
     def dispose(self) -> None:
         """On quit: the audio files close and the lines so far stay saved; the rest is not transcribed."""
-        session = self._current
+        session = self._current or self._last
         if session is not None:
             session.close_quickly()
 

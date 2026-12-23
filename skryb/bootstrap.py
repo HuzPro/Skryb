@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +25,9 @@ from skryb.core.dev_install import start_another_copy
 from skryb.core.event_bus import EventBus, SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
+    DictationBroughtBackEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     MicrophoneMissingEvent,
     SessionChange,
     SessionChangedEvent,
@@ -137,7 +140,7 @@ from skryb.output.win32_modifier_key_state_reader import (
 )
 from skryb.history.retention import HistoryPruner, history_retention_days
 from skryb.meetings.model_files import MeetingModelFiles
-from skryb.meetings.models import DIARIZER, ROMAN_URDU
+from skryb.meetings.models import DIARIZER, ROMAN_URDU, KeptUrduModel
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.query import MeetingLibrary
 from skryb.meetings.storage import meeting_settings_from
@@ -169,6 +172,12 @@ from skryb.recording.sounddevice_cue_player import SoundDeviceCuePlayer
 from skryb.recording.speech_level import (
     boost_quiet_speech,
     is_silent_or_accidental_tap,
+)
+from skryb.recording.unfinished import (
+    UnfinishedRecording,
+    bring_back,
+    delete_unfinished,
+    unfinished_file,
 )
 from skryb.settings.download_coordinator import DownloadCoordinator
 from skryb.settings.engine_hot_swap import (
@@ -406,9 +415,13 @@ def _remember_then_report(on_delivered: Callable[[str], None], text: str) -> Non
         on_delivered(text)
 
 
+def _caret_is_in_password_box() -> bool:
+    return read_twice(read_caret_context, _wait_to_reread_caret)() is PASSWORD_BOX
+
+
 def _into_password_box() -> bool:
     """Whether the box with the caret hides its letters. What goes into it is recorded nowhere, by edit capture either."""
-    _paste_memory.in_password_box = read_twice(read_caret_context, _wait_to_reread_caret)() is PASSWORD_BOX
+    _paste_memory.in_password_box = _caret_is_in_password_box()
     return _paste_memory.in_password_box
 
 
@@ -1267,6 +1280,13 @@ def _make_active_engine_provider(
     return provider
 
 
+def _urdu_model_between_files(event_bus: EventBus) -> KeptUrduModel:
+    """The Urdu model a file leaves for the next one, out of the way as soon as dictation loads another model."""
+    kept = KeptUrduModel()
+    event_bus.subscribe(EngineLoadStartedEvent, lambda _event: kept.let_go())
+    return kept
+
+
 def _build_meetings(
     config: JsonConfigAdapter,
     paths: AppPaths,
@@ -1277,6 +1297,7 @@ def _build_meetings(
     settings_service: SettingsService,
     use_case: RecordAndTranscribeUseCase,
     *,
+    kept_urdu: KeptUrduModel,
     publish: Callable[[dict[str, object]], None],
     on_change: Callable[[bool], None],
     english: Callable[[], English | None],
@@ -1319,6 +1340,7 @@ def _build_meetings(
             diarizer_snapshot=functools.partial(diarizer_snapshot, paths.models_dir),
             roman_urdu_snapshot=functools.partial(roman_urdu_snapshot, paths.models_dir),
             native_diarizer=functools.partial(native_diarizer_for, hardware_detector),
+            kept_urdu=kept_urdu,
         )
 
     def make_capture(record_microphone: bool) -> object:
@@ -1393,6 +1415,29 @@ def _toggle_meeting(meetings: MeetingRecorder, explain: Callable[[str], None]) -
         meetings.toggle()
     except MeetingError as exc:
         explain(str(exc))
+
+
+def _bring_back_unfinished(
+    config: JsonConfigAdapter, paths: AppPaths, diagnostics: SessionDiagnostics,
+    use_case: RecordAndTranscribeUseCase, event_bus: EventBus,
+) -> None:
+    """What was said before Skryb closed without its text goes into history. The newest is offered once nobody dictates."""
+    if not content_recording_enabled(config):
+        delete_unfinished(paths.diagnostics_dir)
+        return
+    if days := history_retention_days(config):
+        delete_unfinished(paths.diagnostics_dir, utc_now() - timedelta(days=days))
+    never_written = RuntimeError("Skryb closed before it wrote this down.")
+    newest = bring_back(
+        paths.diagnostics_dir, paths.session_dir.name,
+        lambda audio, at: diagnostics.transcription_finished(audio, never_written, at),
+    )
+    if newest is None:
+        return
+    while use_case.is_dictating():
+        time.sleep(1.0)
+    recording, seconds = newest
+    event_bus.publish(DictationBroughtBackEvent(recording=recording, audio_seconds=seconds))
 
 
 def _play_kept_recording(use_case: RecordAndTranscribeUseCase) -> None:
@@ -1608,6 +1653,7 @@ def build_app(
     )
     milestone("build-app-output")
     action_dispatcher: ActionDispatcher = ThreadedActionDispatcher()
+    kept_urdu = _urdu_model_between_files(event_bus)
 
     # The real engine load happens on a background thread so the tray
     # appears immediately. The use case needs an engine reference for
@@ -1637,10 +1683,16 @@ def build_app(
         terms=functools.partial(load_terms, paths.people_path),
         language=functools.partial(_dictation_language, config),
         clean_up=functools.partial(_clean_up_with_current_rules, paths),
+        make_room=kept_urdu.let_go,
         on_transcription_starting=caret_prefetcher.start,
         is_silent=is_silent_or_accidental_tap,
         into_password_box=_into_password_box,
         once_typed=gui_dispatcher.dispatch,
+        unfinished_recording=lambda: UnfinishedRecording(
+            unfinished_file(paths.diagnostics_dir, paths.session_dir.name),
+            secret=_caret_is_in_password_box,
+            wanted=functools.partial(content_recording_enabled, config),
+        ),
     )
 
     def toggle_meeting_from_shortcut() -> None:
@@ -1712,6 +1764,7 @@ def build_app(
             hotkey_actions=hotkey_actions,
             delivery_hooks=delivery_hooks,
             history_pruner=history_pruner,
+            diagnostics_dir=paths.diagnostics_dir,
             people_path=paths.people_path,
             rule_counts=rule_counts,
             caret_prefetcher=caret_prefetcher,
@@ -1762,6 +1815,7 @@ def build_app(
     meetings, meeting_files = _build_meetings(
         config, paths, registry, hardware_detector, license_policy, download_manager,
         settings_service, record_and_transcribe_use_case,
+        kept_urdu=kept_urdu,
         publish=publish_meeting_event,
         on_change=meeting_changed,
         english=functools.partial(english_for_meetings, config, translation),
@@ -1895,6 +1949,7 @@ def build_app(
         notice,
         gui_dispatcher.dispatch,
         retry=record_and_transcribe_use_case.retry_last_recording,
+        transcribe=record_and_transcribe_use_case.transcribe_saved,
         paste_again=record_and_transcribe_use_case.paste_last,
         always_paste_in=always_paste_in,
         open_history=functools.partial(show_page, "history"),
@@ -2036,6 +2091,9 @@ def build_app(
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,
         microphones.names_and_labels,  # the tray menu shows the full names last read
+        lambda: action_dispatcher.dispatch(functools.partial(
+            _bring_back_unfinished, config, paths, diagnostics, record_and_transcribe_use_case, event_bus,
+        )),
         stagger_seconds=0.06,
     )
     milestone("build-app-done")
@@ -2118,6 +2176,7 @@ def apply_settings(
     hotkey_actions: HotkeyActions | None = None,
     delivery_hooks: DeliveryHooks | None = None,
     history_pruner: HistoryPruner | None = None,
+    diagnostics_dir: Path | None = None,
     people_path: Path | None = None,
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
@@ -2150,6 +2209,9 @@ def apply_settings(
 
     if changes.history_retention_changed and history_pruner is not None:
         history_pruner.prune_now()
+
+    if changes.diagnostics_changed and diagnostics_dir is not None and not content_recording_enabled(config):
+        threading.Thread(target=delete_unfinished, args=(diagnostics_dir,), daemon=True, name="unfinished-delete").start()
 
     if changes.hotkey_changed:
         new_listener = _build_hotkey_listener(

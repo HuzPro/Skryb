@@ -315,6 +315,21 @@ def test_only_meetings_in_the_meetings_folder_can_be_read_or_opened(rig: Meeting
     assert rig.opened == []
 
 
+def test_a_meeting_cut_short_by_a_crash_opens_with_every_line_and_gets_its_files_completed(rig: MeetingRig) -> None:
+    folder = rig.root / "2026-12-01 10-00"
+    folder.mkdir(parents=True)
+    cut_short = Transcript(folder, datetime(2026, 12, 1, 10, 0), running=True)
+    lines = ["Shall we begin?", "وبالكتاب نبدأ الدرس", "Yes, the harbour plan first."]
+    for number, said in enumerate(lines):
+        cut_short.add("them", Segment(number * 5.0, number * 5.0 + 1, number), said)
+
+    assert "harbour plan" in rig.call("GET", f"/api/meetings/{folder.name}/text")[1]["text"]
+    assert [entry["text"] for entry in rig.call("GET", f"/api/meetings/{folder.name}")[1]["entries"]] == lines
+
+    assert "harbour plan" in (folder / "transcript.md").read_text(encoding="utf-8")
+    assert sorted(path.name for path in folder.iterdir()) == ["transcript.json", "transcript.md"]
+
+
 def test_a_saved_transcript_that_cannot_be_read_is_explained(rig: MeetingRig) -> None:
     folder = rig.root / "Dana call"
     folder.mkdir(parents=True)

@@ -588,7 +588,7 @@ def test_a_text_that_found_no_text_box_can_still_be_pasted_once_the_next_one_has
     desk = Desk(LastDictationDecorator(Delivery(), last), last_dictation=last)
     RecoveryNotices(
         desk.events, notice, lambda show: show(), paste_again=desk.skryb.paste_last,
-        retry=MagicMock(), always_paste_in=MagicMock(), open_history=MagicMock(),
+        retry=MagicMock(), transcribe=MagicMock(), always_paste_in=MagicMock(), open_history=MagicMock(),
     )
     desk.dictate(FIRST, SECOND)
     desk.finish_writing()

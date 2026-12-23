@@ -2,8 +2,8 @@
 
 The CLI (``skryb meetings``), the MCP server (``skryb mcp``) and the app's search route all read
 meetings through this module. It must work with the app closed and start in a blink, so it uses
-the standard library only and imports nothing else from ``skryb.meetings``: ``storage`` pulls in
-numpy and PIL. The few rules it needs (the config's meetings folder, the default folder, how a
+the standard library only and imports nothing from ``skryb.meetings`` but ``journal``: ``storage`` pulls
+in numpy and PIL. The few rules it needs (the config's meetings folder, the default folder, how a
 transcript is read and its speakers named) are repeated here, and tests hold them to the
 originals in ``storage.py`` and ``transcript.py``.
 
@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import TypeVar
 
 from skryb.core.paths import AppPaths
+from skryb.meetings.journal import JOURNAL, TRANSCRIPT_JSON, read_transcript
 
-TRANSCRIPT_JSON = "transcript.json"
 NOTES_MD = "notes.md"
 SUMMARY_MD = "summary.md"
 PREVIOUS_SUMMARY_MD = "summary.previous.md"
@@ -191,7 +191,7 @@ def read_meeting(folder: Path) -> Meeting:
 
     Raises ``OSError`` or ``ValueError`` when the transcript itself can't be read.
     """
-    data: object = json.loads((folder / TRANSCRIPT_JSON).read_text(encoding="utf-8"))
+    data = read_transcript(folder)
     if not isinstance(data, dict):
         raise ValueError(f"{folder / TRANSCRIPT_JSON} isn't a transcript.")
     names = _names(data.get("names"))
@@ -355,7 +355,7 @@ class Page:
     cursor: str | None
 
 
-# (mtime_ns, size) of transcript.json, notes.md and summary.md; None for a file that isn't there.
+# (mtime_ns, size) of transcript.json, its journal, notes.md and summary.md; None for a file that isn't there.
 _Signature = tuple[tuple[int, int] | None, ...]
 
 
@@ -579,7 +579,7 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
 
 
 def _signature(folder: Path) -> _Signature:
-    return tuple(_stat(folder / name) for name in (TRANSCRIPT_JSON, NOTES_MD, SUMMARY_MD))
+    return tuple(_stat(folder / name) for name in (TRANSCRIPT_JSON, JOURNAL, NOTES_MD, SUMMARY_MD))
 
 
 def _stat(path: Path) -> tuple[int, int] | None:

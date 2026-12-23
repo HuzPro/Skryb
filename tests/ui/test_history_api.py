@@ -8,11 +8,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from tests.ui.rig import Rig
 from skryb.diagnostics.jsonl import JsonlWriter
 from skryb.history.service import RetryOutcome
+from skryb.recording.audio_segment import AudioSegment, load_recording, save_recording
 
 _SESSIONS = 5
 _PER_SESSION = 500
@@ -24,8 +26,11 @@ def _iso(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
-def _write_wav(path: Path) -> None:
+def _write_recording(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".flac":
+        save_recording(path, AudioSegment(np.full(1600, 16 / 32768, np.float32), 16000))
+        return
     with wave.open(str(path), "wb") as output:
         output.setnchannels(1)
         output.setsampwidth(2)
@@ -34,9 +39,10 @@ def _write_wav(path: Path) -> None:
 
 
 def _event(index: int, at: datetime, session: Path, with_audio: bool) -> dict[str, Any]:
-    audio = f"audio/{index:04d}.wav"
+    # Older recordings are WAV files, newer ones FLAC, and a history can hold both.
+    audio = f"audio/{index:04d}.{'wav' if index % 2 else 'flac'}"
     if with_audio:
-        _write_wav(session / audio)
+        _write_recording(session / audio)
     if index % 17 == 0:
         return {"event": "cancelled", "index": index, "at": _iso(at), "audio_seconds": 1.5,
                 "audio_path": audio if with_audio else ""}
@@ -81,11 +87,11 @@ def _history(rig: Rig, query: str = "") -> list[dict[str, Any]]:
 
 @pytest.fixture()
 def seeded(make_rig: Callable[..., Rig]) -> Rig:
-    def retranscribe(wav: Path, on_done: Callable[[RetryOutcome], None]) -> None:
-        if wav.name.endswith("0500.wav"):
+    def retranscribe(recording: Path, on_done: Callable[[RetryOutcome], None]) -> None:
+        if recording.stem == "0500":
             on_done(RuntimeError("The engine is still loading."))
         else:
-            on_done(f"Fresh text for {wav.name} — café ✓")
+            on_done(f"Fresh text for {recording.name} — café ✓")
 
     rig = make_rig(retranscribe=retranscribe)
     _seed(rig.history_dir)
@@ -166,7 +172,7 @@ def test_paginated_history_slices_by_offset_without_disk_checks_and_detail_check
     is_file = Path.is_file
 
     def record_is_file(self: Path) -> bool:
-        if self.suffix == ".wav":
+        if self.suffix in (".wav", ".flac"):
             checked.append(self)
         return is_file(self)
 
@@ -216,7 +222,7 @@ def test_a_limited_list_checks_the_disk_only_for_the_recordings_it_lists(
 
     seeded.call("GET", "/api/history?limit=5")
 
-    assert len([path for path in checked if path.suffix == ".wav"]) == 5
+    assert len([path for path in checked if path.suffix in (".wav", ".flac")]) == 5
 
 
 @pytest.mark.parametrize("limit", ["-1", "ten", "1.5", "²", "1e3"])
@@ -227,25 +233,28 @@ def test_a_limit_that_is_not_a_whole_number_is_refused(seeded: Rig, limit: str) 
     assert body["error"] == "limit must be a whole number."
 
 
-def test_one_dictation_can_be_exported_played_retried_and_deleted(seeded: Rig, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("number", "kept_as"), [("499", "0499.wav"), ("498", "0498.flac")])
+def test_one_dictation_can_be_exported_played_retried_and_deleted(
+    seeded: Rig, tmp_path: Path, number: str, kept_as: str,
+) -> None:
     stream = seeded.events()
-    entry = next(entry for entry in _history(seeded) if entry["has_audio"] and entry["id"].endswith(".499"))
+    entry = next(entry for entry in _history(seeded) if entry["has_audio"] and entry["id"].endswith(f".{number}"))
     session, line = entry["id"].rsplit(".", 1)
-    wav = seeded.history_dir / session / "audio" / "0499.wav"
-    assert wav.is_file()
+    recording = seeded.history_dir / session / "audio" / kept_as
+    said = load_recording(recording).data
 
     destination = tmp_path / "Dictée exportée.wav"
     assert seeded.call("POST", f"/api/history/{entry['id']}/export", {"path": str(destination)})[0] == 204
-    assert destination.read_bytes() == wav.read_bytes()
+    assert np.array_equal(load_recording(destination).data, said)
 
     assert seeded.call("POST", f"/api/history/{entry['id']}/play")[0] == 204
     assert seeded.call("POST", f"/api/history/{entry['id']}/stop")[0] == 204
-    assert seeded.played == [wav]
+    assert seeded.played == [recording]
     assert seeded.stopped == 1
 
     assert seeded.call("POST", f"/api/history/{entry['id']}/retry")[0] == 202
     assert stream.until("history") == {
-        "event": "retry_done", "id": entry["id"], "text": "Fresh text for 0499.wav — café ✓",
+        "event": "retry_done", "id": entry["id"], "text": f"Fresh text for {kept_as} — café ✓",
     }
 
     assert seeded.call("DELETE", f"/api/history/{entry['id']}")[0] == 204
@@ -254,8 +263,20 @@ def test_one_dictation_can_be_exported_played_retried_and_deleted(seeded: Rig, t
     remaining = _history(seeded)
     assert len(remaining) == _SESSIONS * _PER_SESSION - 1
     assert entry["id"] not in {kept["id"] for kept in remaining}
-    assert not wav.exists()
-    assert line == "499"
+    assert not recording.exists()
+    assert line == number
+
+
+def test_a_damaged_recording_is_not_exported_and_the_window_is_told_so(seeded: Rig, tmp_path: Path) -> None:
+    entry = next(entry for entry in _history(seeded) if entry["has_audio"] and entry["id"].endswith(".498"))
+    recording = seeded.history_dir / entry["id"].rsplit(".", 1)[0] / "audio" / "0498.flac"
+    recording.write_bytes(b"\0" * 4096)  # as a power cut can leave it
+
+    status, body = seeded.call("POST", f"/api/history/{entry['id']}/export", {"path": str(tmp_path / "copy.wav")})
+
+    assert status == 400
+    assert body["error"].startswith("Couldn't save the recording. ")
+    assert not (tmp_path / "copy.wav").exists()
 
 
 def test_a_failed_retry_is_reported_and_an_entry_without_audio_cannot_be_played(seeded: Rig) -> None:

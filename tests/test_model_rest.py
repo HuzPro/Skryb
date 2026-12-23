@@ -77,10 +77,12 @@ class Desk:
         self.threads = DeferredActionDispatcher()
         self.model = model if model is not None else Model()
         self.model.load_model()
+        self.made_room: list[int] = []  # the model's loads so far, each time room was made for it
         self.skryb = RecordAndTranscribeUseCase(
             recorder=self.microphone, engine=MagicMock(), output=self.typed, state_machine=self.state,
             event_bus=self.events, action_dispatcher=self.threads, diagnostics=MagicMock(spec=SessionDiagnostics),
             wake_after_idle_seconds=lambda: wake_after, clock=lambda: self.now,
+            make_room=lambda: self.made_room.append(getattr(self.model, "loads", 0)),
         )
         self.skryb.set_engine(self.model)
         self.state.end_loading()
@@ -130,6 +132,18 @@ def test_the_ten_minutes_start_again_with_every_dictation() -> None:
     desk.wait(TEN_MINUTES - 60)
 
     assert desk.model.takes_memory
+
+
+def test_what_can_wait_leaves_the_graphics_memory_before_a_resting_model_comes_back_and_only_then() -> None:
+    desk = Desk()
+    desk.dictate()
+    assert desk.made_room == []
+
+    desk.wait(TEN_MINUTES)
+    desk.dictate()
+    desk.dictate()
+
+    assert desk.made_room == [1] and desk.model.loads == 2
 
 
 def test_while_it_rests_skryb_still_says_it_is_ready_everywhere() -> None:

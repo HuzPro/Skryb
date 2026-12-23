@@ -1,6 +1,7 @@
 """A whole meeting through the real session, on fake devices and fake models."""
 
 import json
+import os
 import threading
 from dataclasses import replace
 from datetime import datetime
@@ -232,3 +233,49 @@ def test_quitting_mid_meeting_closes_the_audio_files_and_keeps_the_lines_so_far(
     assert capture.stopped.wait(_WAIT_SECONDS)
     audio, _rate = soundfile.read(session.folder / "them.flac", dtype="float32")
     assert len(audio) > 0
+
+
+def test_quitting_mid_meeting_leaves_both_files_with_every_line_so_far(tmp_path: Path) -> None:
+    three_lines = threading.Event()
+    heard: list[Event] = []
+
+    def publish(event: Event) -> None:
+        heard.extend([event] if event["type"] == "entry" else [])
+        if len(heard) >= 3:
+            three_lines.set()
+
+    session = Session(
+        tmp_path / "2026-10-29 14-05", STARTED,
+        capture=FakeCapture(np.concatenate([voice(0, 2), silence(1), voice(1, 2), silence(1)] * 3)),
+        models=FakeModels(), people=tmp_path / "people.json", publish=publish,
+    )
+    session.start()
+    assert three_lines.wait(_WAIT_SECONDS)
+
+    session.close_quickly()
+
+    session._threads[1].join(_WAIT_SECONDS)  # a line in flight may still come
+    lines = [entry.text for entry in session.transcript.entries]
+    assert len(lines) >= 3
+    assert [entry["text"] for entry in _saved(session)["entries"]] == lines  # type: ignore[index]
+    markdown = (session.folder / "transcript.md").read_text(encoding="utf-8")
+    assert [line for line in markdown.splitlines() if line in PHRASES] == lines
+    assert not list(session.folder.glob("*.jsonl"))
+
+
+def test_every_line_of_a_meeting_is_on_the_disk_itself_before_the_next_is_transcribed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    happened: list[str] = []
+
+    class Watched(FakeModels):
+        def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+            happened.append("transcribed")
+            return super().transcribe(audio, context)
+
+    monkeypatch.setattr(os, "fsync", lambda _file: happened.append("on the disk"))
+
+    _run(tmp_path, _call(), Watched())
+
+    assert happened.count("transcribed") == 3
+    assert ("transcribed", "transcribed") not in zip(happened, happened[1:], strict=False)

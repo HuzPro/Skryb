@@ -1,9 +1,12 @@
 import json
+import os
 import threading
 import time
+import wave
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from skryb.diagnostics.jsonl import JsonlWriter
@@ -19,6 +22,7 @@ from skryb.history.retention import (
     history_retention_days,
     prune_history,
 )
+from skryb.recording.audio_segment import AudioSegment, load_recording, save_recording
 from tests.fakes import FakeConfig
 
 _NOW = datetime(2026, 9, 26, 12, 0, 0, tzinfo=UTC)
@@ -368,6 +372,29 @@ def test_export_copies_the_recording_and_leaves_history_as_it_was(tmp_path) -> N
     assert destination.name.startswith("dictation-2026") and destination.suffix == ".wav"
 
 
+@pytest.mark.parametrize("name", ["Dictée exportée.wav", "no ending", "as it is.flac", "AS IT IS.FLAC"])
+def test_a_recording_kept_as_flac_is_exported_as_wav_unless_flac_is_asked_for(tmp_path, name) -> None:
+    start = datetime(2026, 12, 23, 8, 30, 15, tzinfo=UTC)
+    session = _write_session(tmp_path, _session_name(start, 9), [
+        _dictation(1, "export me", start, audio_path="audio/0001.flac"),
+    ])
+    said = np.linspace(-1, 1, 16000, dtype=np.float32)
+    save_recording(session / "audio" / "0001.flac", AudioSegment(said, 16000))
+    kept = (session / "audio" / "0001.flac").read_bytes()
+
+    export_audio(tmp_path, load_history(tmp_path)[0], tmp_path / name)
+
+    exported = (tmp_path / name).read_bytes()
+    assert (session / "audio" / "0001.flac").read_bytes() == kept
+    if name.lower().endswith(".flac"):
+        assert exported == kept
+    else:
+        with wave.open(str(tmp_path / name), "rb") as copy:
+            assert (copy.getnchannels(), copy.getsampwidth(), copy.getframerate()) == (1, 2, 16000)
+            samples = np.frombuffer(copy.readframes(copy.getnframes()), "<i2")
+        assert np.array_equal(samples / 32768, load_recording(session / "audio" / "0001.flac").data)
+
+
 def test_export_refuses_a_recording_outside_its_session_folder(tmp_path) -> None:
     start = _NOW - timedelta(hours=1)
     session = _write_session(tmp_path, _session_name(start, 10), [
@@ -387,6 +414,35 @@ def test_export_refuses_a_recording_outside_its_session_folder(tmp_path) -> None
         export_audio(tmp_path, forged, destination)
 
     assert not destination.exists()
+
+
+def _never_written_down(root: Path, at: datetime) -> Path:
+    """What a crash in the middle of a dictation leaves behind."""
+    path = root / "unfinished" / f"{_session_name(at, 5)}-{at:%Y%m%dT%H%M%S%f}.pcm"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"\x01\x02" * 16000)
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    return path
+
+
+def test_delete_all_takes_the_dictations_that_never_got_their_text_too(tmp_path) -> None:
+    left = [_never_written_down(tmp_path, _NOW - timedelta(days=days)) for days in (0, 3)]
+    _write_session(tmp_path, _session_name(_NOW, 1), [_dictation(1, "Send it over.", _NOW)])
+
+    assert delete_all_history(tmp_path, _NOW) == 1
+
+    assert not any(path.exists() for path in left)
+
+
+def test_a_dictation_that_never_got_its_text_goes_with_the_days_somebody_keeps_their_history(tmp_path) -> None:
+    old = _never_written_down(tmp_path, _NOW - timedelta(days=31))
+    recent = _never_written_down(tmp_path, _NOW - timedelta(days=29))
+
+    prune_history(tmp_path, 0, _NOW)
+    assert old.exists() and recent.exists()
+
+    prune_history(tmp_path, 30, _NOW)
+    assert not old.exists() and recent.exists()
 
 
 def test_retention_deletes_only_entries_older_than_the_boundary(tmp_path) -> None:

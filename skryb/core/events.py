@@ -1,6 +1,7 @@
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,14 @@ class TranscriptionFailedEvent(DomainEvent):
 
     error: str = ""
     recoverable: bool = False
+
+
+@dataclass(frozen=True)
+class DictationBroughtBackEvent(DomainEvent):
+    """Skryb closed before a dictation had its text. As much of the sound as it saved is in history now, as *recording*."""
+
+    recording: Path = Path()
+    audio_seconds: float = 0.0
 
 
 @dataclass(frozen=True)

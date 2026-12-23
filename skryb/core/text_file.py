@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TypeVar
+from typing import IO, Any, TypeVar
 
 _logger = logging.getLogger(__name__)
 _Result = TypeVar("_Result")
@@ -31,14 +31,22 @@ def write_whole(path: Path, text: str) -> None:
 def _write_to_the_disk_itself(path: Path, text: str) -> None:
     with path.open("w", encoding="utf-8") as stream:
         stream.write(text)
-        stream.flush()
-        # Otherwise a power cut can leave the new name with only zeros under it.
-        with contextlib.suppress(OSError):  # a drive that can't promise it still has the text
-            os.fsync(stream.fileno())
+        put_on_disk(stream)
+
+
+def put_on_disk(file: IO[Any]) -> None:
+    """Wait until the disk itself has *file*. Otherwise a power cut can leave its name with only zeros under it."""
+    file.flush()
+    with contextlib.suppress(OSError):  # a drive that can't promise it still has the text
+        os.fsync(file.fileno())
 
 
 def replace_patiently(source: Path, target: Path) -> None:
     _patiently(functools.partial(os.replace, source, target))
+
+
+def delete_patiently(path: Path) -> None:
+    _patiently(functools.partial(path.unlink, missing_ok=True))
 
 
 def read_patiently(path: Path) -> bytes:

@@ -1,4 +1,6 @@
+import json
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -8,10 +10,11 @@ import pytest
 from skryb.coach.coordinator import CoachCoordinator
 from skryb.coach.models import CoachSettings
 from skryb.coach.secrets import PassthroughCipher, SecretStore
+from skryb.meetings import recorder as recorder_module
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import MeetingSettings
 from skryb.meetings.transcript import Event
-from tests.meetings.fakes import FakeCapture, FakeModels, no_thumbnail, silence, voice
+from tests.meetings.fakes import PHRASES, FakeCapture, FakeModels, no_thumbnail, silence, voice
 
 _WAIT_SECONDS = 10.0
 
@@ -152,6 +155,58 @@ def test_quitting_while_recording_closes_the_files_without_waiting_for_the_trans
     rig.recorder.dispose()
 
     assert rig.captures[0].stopped.wait(_WAIT_SECONDS)
+
+
+def test_quitting_while_a_stopped_meeting_is_still_being_written_down_completes_its_files(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    third_line, quit_done = threading.Event(), threading.Event()
+
+    class SlowThirdLine(FakeModels):
+        def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+            if len(self.contexts) == 2:
+                third_line.set()
+                quit_done.wait(_WAIT_SECONDS)
+            return super().transcribe(audio, context)
+
+    said = np.concatenate([voice(0, 2), silence(1), voice(1, 2), silence(1), voice(2, 2), silence(1)])
+    rig.recorder._make_models = lambda _settings: SlowThirdLine()
+    rig.recorder._make_capture = lambda _record_microphone: FakeCapture(said)
+    rig.recorder.start()
+    assert third_line.wait(_WAIT_SECONDS)
+    stopping = threading.Thread(target=rig.recorder.stop)
+    stopping.start()
+    deadline = time.monotonic() + _WAIT_SECONDS
+    while rig.recorder.is_recording() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    rig.recorder.dispose()
+
+    folder = rig.root / "2026-10-29 14-05"
+    saved = json.loads((folder / "transcript.json").read_text(encoding="utf-8"))
+    assert [entry["text"] for entry in saved["entries"]] == list(PHRASES[:2])
+    assert PHRASES[1] in (folder / "transcript.md").read_text(encoding="utf-8")
+    assert not list(folder.glob("*.jsonl"))
+    quit_done.set()
+    stopping.join(_WAIT_SECONDS)
+
+
+def test_a_meeting_being_stopped_is_in_the_recorders_hands_all_the_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.recorder.start()
+    looked_up: list[object] = []
+    is_file_session = recorder_module._is_file_session
+
+    def looked_up_meanwhile(session: object) -> bool:
+        looked_up.append(rig.recorder.live_session("2026-10-29 14-05"))
+        return is_file_session(session)
+
+    monkeypatch.setattr(recorder_module, "_is_file_session", looked_up_meanwhile)
+
+    rig.recorder.stop()
+
+    assert looked_up and None not in looked_up
 
 
 class FileRig(Rig):

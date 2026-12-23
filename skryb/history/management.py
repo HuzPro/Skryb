@@ -23,6 +23,8 @@ from skryb.core.timestamps import utc_iso, utc_now
 from skryb.diagnostics.jsonl import JsonlWriter, encode_line
 from skryb.history.entries import HistoryEntry, load_history
 from skryb.output.dictation_trace import TYPED_FIELD
+from skryb.recording.audio_segment import copy_as_wav
+from skryb.recording.unfinished import delete_unfinished
 
 _logger = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ def delete_entries(
 
 
 def delete_all_history(diagnostics_dir: Path, now: datetime) -> int:
+    delete_unfinished(diagnostics_dir)
     return delete_entries(diagnostics_dir, load_history(diagnostics_dir), now)
 
 
@@ -83,7 +86,7 @@ def _delete_all_then(diagnostics_dir: Path, on_done: Callable[[bool], None]) -> 
 
 
 def export_audio(diagnostics_dir: Path, entry: HistoryEntry, destination: Path) -> None:
-    """Copy the entry's recording to *destination*; history is left as it was.
+    """Copy the entry's recording to *destination*, as WAV unless that asks for FLAC; history is left as it was.
 
     Raises ``ValueError`` when the log points the recording anywhere but
     its own session folder, and ``OSError`` when the copy fails.
@@ -91,7 +94,10 @@ def export_audio(diagnostics_dir: Path, entry: HistoryEntry, destination: Path) 
     source = _owned_file(diagnostics_dir / entry.key[0], entry.audio_path)
     if source is None:
         raise ValueError("The recording isn't in the history folder.")
-    shutil.copyfile(source, destination)
+    if source.suffix == ".flac" and destination.suffix.lower() != ".flac":
+        copy_as_wav(source, destination)
+    else:
+        shutil.copyfile(source, destination)
 
 
 def default_export_name(entry: HistoryEntry) -> str:

@@ -11,6 +11,7 @@ from skryb.core.state_machine import AppState
 from skryb.core.timestamps import utc_now
 from skryb.history.entries import load_history
 from skryb.history.management import delete_entries
+from skryb.recording.unfinished import delete_unfinished
 
 _logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ def prune_history(diagnostics_dir: Path, retention_days: int, now: datetime) -> 
     if retention_days <= 0:
         return 0
     cutoff = now - timedelta(days=retention_days)
+    delete_unfinished(diagnostics_dir, cutoff)
     expired = [entry for entry in load_history(diagnostics_dir) if entry.at < cutoff]
     return delete_entries(diagnostics_dir, expired, now) if expired else 0
 

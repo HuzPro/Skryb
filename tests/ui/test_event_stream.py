@@ -6,6 +6,7 @@ import threading
 from tests.ui.rig import NEMOTRON, QWEN, Rig
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
+    DictationBroughtBackEvent,
     DownloadCompletedEvent,
     DownloadFailedEvent,
     DownloadProgressEvent,
@@ -150,6 +151,15 @@ def test_thousands_of_progress_reports_reach_the_shell_as_a_few_updates(rig: Rig
     stream.close()
     assert len(updates) < 100
     assert updates[-1]["name"] == QWEN
+
+
+def test_a_dictation_that_came_back_after_a_crash_shows_in_a_history_that_is_already_open(rig: Rig) -> None:
+    stream = rig.events()
+
+    rig.bus.publish(DictationBroughtBackEvent(audio_seconds=42.0))
+
+    assert stream.until("history") == {"event": "changed"}
+    stream.close()
 
 
 def test_a_failed_model_load_and_a_new_microphone_are_announced(rig: Rig) -> None:

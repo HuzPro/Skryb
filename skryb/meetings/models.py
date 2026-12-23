@@ -6,8 +6,10 @@ records a meeting never pays for it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -166,6 +168,40 @@ class RomanUrduAsr:
         with self._torch.inference_mode():
             ids = self._model.generate(features.to(self._device, self._dtype), task="transcribe", language="en")
         return str(self._processor.batch_decode(ids, skip_special_tokens=True)[0]).strip()
+
+
+class KeptUrduModel:
+    """The Roman Urdu model, kept on the graphics card for five quiet minutes after a file.
+
+    Voice notes come several at a time, and loading it for each took longer than most take to write down.
+    """
+
+    def __init__(self, seconds: float = 300.0) -> None:
+        self._seconds = seconds
+        self._lock = threading.Lock()
+        self._model: RomanUrduAsr | None = None
+        self._timer: threading.Timer | None = None
+
+    def keep(self, model: RomanUrduAsr) -> None:
+        with self._lock:
+            self._model = model
+            self._timer = threading.Timer(self._seconds, self.let_go)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def take(self) -> RomanUrduAsr | None:
+        """The model, if it is still here. It isn't kept any more then, so nobody else can let it go."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            model, self._model, self._timer = self._model, None, None
+        return model
+
+    def let_go(self) -> None:
+        """Give its graphics memory back now."""
+        if self.take() is not None:
+            with contextlib.suppress(RuntimeError):  # from a card in trouble, which the dictation waiting for it reports
+                release_gpu()
 
 
 class NpuRomanUrduAsr:

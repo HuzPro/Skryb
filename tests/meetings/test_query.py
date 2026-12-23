@@ -393,6 +393,18 @@ def test_the_index_notices_notes_written_after_it_was_built(root: Path, library:
     assert [(hit.field, hit.start) for hit in _hits(library, "escalate")] == [("note", 60.0)]
 
 
+def test_each_line_of_a_meeting_still_being_recorded_is_listed_and_found_as_it_comes(root: Path, library: MeetingLibrary) -> None:
+    folder = root / "2026-12-01 10-00"
+    folder.mkdir()
+    running = Transcript(folder, datetime(2026, 12, 1, 10, 0), running=True)
+
+    for said in range(1, 4):
+        running.add("them", Segment(said * 5.0, said * 5.0 + 1, 0), f"The harbour plan, part {said}.")
+
+        assert library.meetings()[0].summary_json()["lines"] == said
+        assert [hit.start for hit in _hits(library, f"part {said}")] == [said * 5.0]
+
+
 def test_a_meetings_folder_changed_in_settings_is_searched_from_then_on(tmp_path: Path) -> None:
     first, second = tmp_path / "C", tmp_path / "E"
     write_meeting(first, "2026-11-18 14-00 On C", "2026-11-18T14:00:00", [("them", 0, 1.0, "budget on C", "")])
