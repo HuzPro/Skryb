@@ -305,7 +305,10 @@ def _tidy_up_later(
     """Delete the versions of Skryb before this one, once it has been ready for a while."""
     def tidy_up_now() -> None:
         try:
-            tidy_up(libraries_of_035_in_use(config, models_dir, hardware_detector.peek()))
+            needed = libraries_of_035_in_use(config, models_dir, hardware_detector.peek())
+            if packages_of_035().is_dir():
+                _logger.info("Still needed of an older Skryb's libraries: %s", ", ".join(path.name for path in needed) or "nothing")
+            tidy_up(needed)
         except OSError:
             _logger.warning("Could not delete all of an older Skryb. The next start tries again.", exc_info=True)
         registry.update(descriptors_here())

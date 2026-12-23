@@ -37,6 +37,7 @@ _TRIED = "tried"
 _WORKS = "works"
 _DELETED = "deleted-"
 _LOOKED_AT_BY_035 = "python3.dll"
+_STAYS_FOR_NOW = "An older Skryb in %s is still in use, so it stays for now."
 _A_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?")
 _LEFT_BY_SETUPS_UP_TO_035 = (
     "requirements", "tools", "wheels", "installed.ini", "LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt",
@@ -237,7 +238,7 @@ def _delete_version(folder: Path) -> None:
         if not folder.name.startswith(_DELETED):
             folder = folder.rename(folder.with_name(_DELETED + folder.name))
     except OSError:
-        _logger.info("An older Skryb in %s is still in use, so it stays for now.", folder)
+        _logger.info(_STAYS_FOR_NOW, folder)
         return
     _delete(folder)
 
@@ -246,6 +247,7 @@ def _delete_035(app: Path, keep: Collection[Path]) -> None:
     its_python = app / PROGRAMS / "python312.dll"
     _delete(its_python)
     if its_python.exists():  # Windows keeps what a program has loaded: an agent still talks to that Skryb
+        _logger.info(_STAYS_FOR_NOW, app / PROGRAMS)
         return
     _delete_all_but(app / PROGRAMS, keep)
     for name in _LEFT_BY_SETUPS_UP_TO_035:
