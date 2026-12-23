@@ -79,6 +79,7 @@ from skryb.hotkeys.win32_copilot_key import copilot_key_acts_as_right_ctrl
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys.win32_keyboard_hook import KeyObserver, ignore_key_event
 from skryb.output.app_aware_delivery import (
+    SKRYB_WINDOW,
     AppAwareDelivery,
     DeliveryFailure,
     DeliveryHooks,
@@ -650,7 +651,7 @@ def _deliver_with_hooks(
         gui=gui_dispatcher,
         on_failed=hooks.on_failed,
         keys_refused=window_in_front_refuses_keys if app_aware else lambda: False,
-        text_field_focused=(lambda: hooks.has_paste_rule() or text_field_focused()) if app_aware else lambda: True,
+        text_field_focused=functools.partial(_text_can_go_in_front, hooks) if app_aware else lambda: True,
         forget_paste=_paste_memory.take_last_paste,
     )
     hooks.last_dictation.route(
@@ -662,6 +663,12 @@ def _deliver_with_hooks(
         paste_memory=_paste_memory,
     )
     return LastDictationDecorator(delivery, hooks.last_dictation)
+
+
+def _text_can_go_in_front(hooks: DeliveryHooks) -> bool:
+    if _foreground_process() in SKRYB_WINDOW:
+        return text_field_focused(in_skryb=True)
+    return hooks.has_paste_rule() or text_field_focused()
 
 
 def _foreground_paste_method(config: JsonConfigAdapter) -> PasteMethod:

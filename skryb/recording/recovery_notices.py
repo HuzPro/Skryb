@@ -11,7 +11,7 @@ from skryb.core.events import (
     RecordingCancelledEvent,
     TranscriptionFailedEvent,
 )
-from skryb.output.app_aware_delivery import DeliveryFailure
+from skryb.output.app_aware_delivery import SKRYB_WINDOW, DeliveryFailure
 from skryb.recording.notice import NoticeAction
 
 ScheduleOnGuiThread = Callable[[Callable[[], None]], None]
@@ -28,9 +28,9 @@ _NOT_PASTED = {
     ),
 }
 
-# No text ever goes into the desktop, the taskbar or the lock screen. The last one is the window around
-# every Store app, so a rule for it would count for all of them.
-_NO_RULE_FOR = ("", "explorer.exe", "lockapp.exe", "applicationframehost.exe")
+# No text ever goes into the desktop, the taskbar or the lock screen, and Skryb knows its own window's text
+# boxes. The last one is the window around every Store app, so a rule for it would count for all of them.
+_NO_RULE_FOR = ("", "explorer.exe", "lockapp.exe", *SKRYB_WINDOW, "applicationframehost.exe")
 # Skryb has only just started again, and the text goes to a box that has to be found first.
 _TIME_TO_FIND_THE_BOX = 20.0
 

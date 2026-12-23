@@ -12,6 +12,9 @@ from skryb.output.paste_method import PasteMethod
 
 _logger = logging.getLogger(__name__)
 
+# The program of Skryb's own window; an installed copy's window is a second process of Skryb itself.
+SKRYB_WINDOW = frozenset({"skryb.exe", "skryb-ui.exe"})
+
 
 class DeliveryFailure(Enum):
     """Why a dictation wasn't pasted. The text is on the clipboard after every one but the last."""

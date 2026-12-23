@@ -4,7 +4,9 @@ UI Automation and the Win32 caret are faked; nothing here imports
 ``comtypes`` or touches the desktop, so the file runs on any platform.
 """
 
+import re
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +16,7 @@ from skryb.output import win32_caret_context as module
 _EDIT, _DOCUMENT, _BUTTON, _MENU_ITEM, _LIST_ITEM, _PANE, _WINDOW = (
     50004, 50030, 50000, 50011, 50007, 50033, 50032,
 )
+_COMBO_BOX, _LINK, _SLIDER, _SPINNER = 50003, 50005, 50015, 50016
 _TEXT_PATTERN, _VALUE_PATTERN = 10014, 10002
 
 
@@ -52,6 +55,7 @@ def stub_uia(monkeypatch) -> None:
     monkeypatch.setattr(module, "_uia", lambda: SimpleNamespace(
         UIA_EditControlTypeId=_EDIT,
         UIA_DocumentControlTypeId=_DOCUMENT,
+        UIA_SpinnerControlTypeId=_SPINNER,
         UIA_PaneControlTypeId=_PANE,
         UIA_HasKeyboardFocusPropertyId=30008,
         TreeScope_Descendants=4,
@@ -193,6 +197,53 @@ def test_the_focused_element_inside_a_blank_web_view_decides(monkeypatch) -> Non
 
     _focus(monkeypatch, bridge(FakeElement(_BUTTON, framework="Chrome")))
     assert module.text_field_focused() is False
+
+
+# What Windows says about each thing that can have the focus in Skryb's own window.
+_ONLY_A_VALUE, _TEXT_AND_VALUE = frozenset({_VALUE_PATTERN}), frozenset({_TEXT_PATTERN, _VALUE_PATTERN})
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        FakeElement(_DOCUMENT, _TEXT_AND_VALUE, framework="Chrome"),
+        FakeElement(_LINK, _ONLY_A_VALUE, framework="Chrome"),
+        FakeElement(_BUTTON, _ONLY_A_VALUE, framework="Chrome"),
+        FakeElement(_COMBO_BOX, _ONLY_A_VALUE, framework="Chrome"),
+        FakeElement(_LIST_ITEM, framework="Chrome"),
+        FakeElement(_SLIDER, _ONLY_A_VALUE, framework="Chrome"),
+    ],
+    ids=["nothing-clicked-yet", "sidebar-link", "switch", "list", "open-list", "slider"],
+)
+def test_skrybs_own_window_takes_no_text_until_a_text_box_is_chosen(monkeypatch, element) -> None:
+    _focus(monkeypatch, element)
+
+    assert module.text_field_focused(in_skryb=True) is False
+
+
+@pytest.mark.parametrize("box", [_EDIT, _SPINNER], ids=["search-name-title-or-note", "number"])
+def test_a_chosen_text_box_in_skrybs_own_window_is_pasted_into(monkeypatch, box: int) -> None:
+    _focus(monkeypatch, FakeElement(box, _TEXT_AND_VALUE, framework="Chrome"))
+
+    assert module.text_field_focused(in_skryb=True) is True
+
+
+@pytest.mark.parametrize(
+    "element", [FakeElement(_PANE, class_name="Chrome_WidgetWin_0"), None], ids=["page-not-described-yet", "no-answer"],
+)
+def test_skrybs_own_window_is_pasted_into_while_nothing_says_what_has_the_focus(monkeypatch, element) -> None:
+    _focus(monkeypatch, element)
+
+    assert module.text_field_focused(in_skryb=True) is True
+
+
+def test_every_text_box_in_skrybs_own_window_is_an_input_or_a_textarea() -> None:
+    """Only those are sure to read as edit fields, and in any other box a dictation wouldn't land."""
+    pages = (Path(__file__).parents[2] / "ui" / "src").rglob("*.tsx")
+    others = {page.name: found for page in pages
+              if (found := re.findall(r'contentEditable|role="(?:textbox|searchbox)"', page.read_text(encoding="utf-8")))}
+
+    assert others == {}
 
 
 def test_when_ui_automation_cannot_answer_the_paste_goes_ahead_as_before(

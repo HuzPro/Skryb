@@ -1729,6 +1729,22 @@ class TestAppAwareOutputChain:
         windows.keys.send_paste.assert_called_once_with(PasteMethod.SHIFT_INSERT, "git status")
         assert failures == []
 
+    @pytest.mark.parametrize("program", ["skryb.exe", "skryb-ui.exe"])
+    @pytest.mark.parametrize("box_chosen", [True, False])
+    def test_skrybs_own_window_is_pasted_into_only_with_a_text_box_chosen_whatever_its_rule_says(
+        self, windows: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, program: str, box_chosen: bool,
+    ) -> None:
+        failures: list = []
+        hooks = replace(self._hooks(failures), has_paste_rule=lambda: True)
+        monkeypatch.setattr("skryb.bootstrap._foreground_process", lambda: program)
+        windows.text_field_focused.return_value = box_chosen
+
+        _build_output(OutputMode.DIRECT_PASTE, windows.dispatcher, hooks=hooks).output("Buy oat milk and lemons.")
+
+        windows.text_field_focused.assert_called_once_with(in_skryb=True)
+        assert windows.keys.send_paste.called is box_chosen
+        assert [reason for reason, _ in failures] == ([] if box_chosen else ["no_text_field"])
+
     def test_an_app_told_to_always_be_pasted_into_still_is_after_a_restart(self, tmp_path: Path) -> None:
         path = tmp_path / "config.json"
         config = JsonConfigAdapter(path)
