@@ -42,7 +42,7 @@ class TranscriptionTimeEstimate:
             return None
         audio = [sample[0] for sample in samples]
         wall = [sample[1] for sample in samples]
-        # ponytail: least squares, so a slow first run after a model load
+        # Least squares, so a slow first run after a model load
         # skews it for a while. Switch to Theil-Sen if the bar visibly lies.
         if max(audio) > min(audio):
             count = len(audio)

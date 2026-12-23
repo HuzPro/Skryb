@@ -126,7 +126,7 @@ class Transcript:
         self._publish = publish
         self._lock = threading.Lock()
         self._next_id = 0
-        # ponytail: each undo step is a copy of every line and name, so memory and time per change grow with the
+        # Each undo step is a copy of every line and name, so memory and time per change grow with the
         # meeting's length; keep only the lines each change touched if long meetings make editing slow.
         self._undo: deque[tuple[list[Entry], dict[str, str]]] = deque(maxlen=_UNDO_STEPS)
         # transcript.json as this last read or wrote it, to notice another writer.
@@ -163,7 +163,7 @@ class Transcript:
         with self._lock:
             entry = Entry(self._next_id, track, segment.speaker, round(segment.start, 2), round(segment.end, 2), text.strip())
             others = [e for e in self.entries if e.track != track]
-            # ponytail: on speakers without echo cancellation the mic re-hears remote voices; drop those
+            # On speakers without echo cancellation the mic re-hears remote voices; drop those
             # mic lines by text match. Add WebRTC AEC if overlapping talk gets lost.
             if track == "me" and any(is_echo(entry, e) for e in others):
                 _logger.info("Dropped a microphone line that echoed the speakers.")

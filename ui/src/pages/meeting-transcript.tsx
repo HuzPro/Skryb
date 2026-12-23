@@ -397,7 +397,7 @@ export function SavedTranscript({
     const text = typed?.replace(/\s*\n\s*/g, " ").trim();
     const changed = line && text !== undefined && text !== line.text;
     const saved = !changed ? undefined : text ? saveText(line, text) : send(api.del<TranscriptView>(`${path}/lines/${id}`));
-    // ponytail: a line deleted regroups the turns, which would remount a box opened meanwhile, so the next opens after it.
+    // A line deleted regroups the turns, which would remount a box opened meanwhile, so the next opens after it.
     if (changed && !text) await saved;
     if (after) edit(after.id, { play: true });
   };

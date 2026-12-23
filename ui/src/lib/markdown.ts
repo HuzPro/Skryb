@@ -1,6 +1,6 @@
 /**
  * Enough Markdown to show a meeting's summary: headings, lists, bold, italic, code and paragraphs.
- * ponytail: no tables, links, quotes or fenced code; those show as the text they are. Add a library when a summary needs them.
+ * No tables, links, quotes or fenced code; those show as the text they are. Add a library when a summary needs them.
  */
 
 export interface Span {

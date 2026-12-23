@@ -188,7 +188,7 @@ def compact_conversation_if_needed(
 ) -> list[dict[str, str]]:
     """Rebuild a compact single-turn base if a marathon meeting grows past *max_chars*.
 
-    ponytail: keeps the newest transcript tail verbatim rather than adding a second summarizer LLM call.
+    Keeps the newest transcript tail verbatim rather than adding a second summarizer LLM call.
     """
     total = sum(len(msg.get("content", "")) for msg in messages)
     if total <= max_chars:

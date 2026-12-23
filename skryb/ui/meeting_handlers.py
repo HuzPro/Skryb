@@ -67,7 +67,7 @@ class MeetingApi:
         self._recycle = recycle
         self._meetings_cache = MeetingSummaryCache(cache_path=cache_path)
         # Each saved meeting's one transcript, by its folder.
-        # ponytail: kept until Skryb quits or the meeting is renamed or deleted, undo steps and all; let the least
+        # Kept until Skryb quits or the meeting is renamed or deleted, undo steps and all; let the least
         # recently opened go if opening hundreds of meetings in one run makes memory grow.
         self._kept: dict[str, Transcript] = {}
         self._keeping = threading.Lock()

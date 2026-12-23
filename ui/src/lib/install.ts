@@ -18,7 +18,7 @@ type RunningStep = Exclude<InstallStep, "failed">;
 
 const STEPS: RunningStep[] = ["closing", "copying", "runtime", "app", "notices", "starting"];
 
-// ponytail: how long each step took on a desktop PC. A slower disk runs over, and the estimate then
+// How long each step took on a desktop PC. A slower disk runs over, and the estimate then
 // holds near the end of that step. Most updates leave out "runtime" and "notices": they are there
 // only when a release needs other packages, and then the download decides how long it takes.
 const EXPECTED_SECONDS: Record<RunningStep, number> = { closing: 3, copying: 3, runtime: 0, app: 6, notices: 0, starting: 3 };

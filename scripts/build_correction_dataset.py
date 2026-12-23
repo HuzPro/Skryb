@@ -393,7 +393,7 @@ def _error_rate(reference: Sequence[str], hypothesis: Sequence[str]) -> float:
 
 
 def _edit_distance(reference: Sequence[str], hypothesis: Sequence[str]) -> int:
-    # ponytail: quadratic DP, fine for one dictation; batch a corpus of books
+    # Quadratic DP, fine for one dictation; batch a corpus of books
     # through it and you want rapidfuzz instead.
     previous = list(range(len(hypothesis) + 1))
     for row, expected in enumerate(reference, start=1):

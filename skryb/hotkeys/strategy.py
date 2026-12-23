@@ -34,7 +34,7 @@ class ComboMatcher:
     pressed mid-sequence starts the match over; once the whole combination
     is down, other keys are ignored until it breaks.
 
-    ponytail: a foreign modifier held first doesn't count, so of Ctrl+Shift+M
+    A foreign modifier held first doesn't count, so of Ctrl+Shift+M
     and Ctrl+Alt+Shift+M both fire when Alt goes down first. Telling them
     apart needs every held modifier tracked, and Windows asked which are
     really down, because a key let go over an administrator window is never

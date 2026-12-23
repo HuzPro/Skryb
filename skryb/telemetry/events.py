@@ -22,7 +22,7 @@ Json = dict[str, object]
 FILE_NAME = "telemetry.jsonl"
 FORMAT = "skryb-telemetry/1"
 KINDS = frozenset({"page", "click", "setting"})
-# ponytail: one flat file, read whole. Past this many events the oldest go; a database if it ever needs more.
+# One flat file, read whole. Past this many events the oldest go; a database if it ever needs more.
 MAX_EVENTS = 100_000
 MAX_BATCH = 500
 # The shell sends events in batches, each saying how long ago it happened; older than this is a wrong clock.

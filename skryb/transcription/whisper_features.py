@@ -114,7 +114,7 @@ def _without_loop(words: list[str]) -> list[str]:
     Noise after speech can send Whisper round one phrase until it runs out
     of tokens.
     """
-    # ponytail: cuts the loop and whatever follows it. Nyra rewinds, bans
+    # Cuts the loop and whatever follows it. Nyra rewinds, bans
     # the token that restarts the loop for one step and decodes on, which
     # needs token-by-token stepping their CTranslate2 build has and the
     # stock wheel lacks. Port that if speech after a loop goes missing.
@@ -179,7 +179,7 @@ def _quietest_split_point(audio: AudioSegment, start: int, limit: int) -> int:
 
 
 def _ends_mid_speech(words: list[str], window: AudioSegment) -> bool:
-    # ponytail: a pause-then-one-word ending can still drop a seam word
+    # A pause-then-one-word ending can still drop a seam word
     # spoken before the next window starts. Nyra times each word from
     # cross-attention instead; do that if seam words go missing.
     return len(words) > _SEAM_WORDS and _speech_in_tail(window)

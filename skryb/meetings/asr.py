@@ -186,7 +186,7 @@ class MeetingModels:
             engine = self._dictation_engine()
             if self._can_borrow(engine):
                 return transcribe_with_hint(engine, clip, context, self._asr_language).text
-        # ponytail: if dictation switches to Qwen3-ASR mid-meeting, the meeting keeps its own copy until it ends.
+        # If dictation switches to Qwen3-ASR mid-meeting, the meeting keeps its own copy until it ends.
         return transcribe_with_hint(self._own_engine(), clip, context, self._asr_language).text
 
     def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:

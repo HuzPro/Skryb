@@ -652,7 +652,7 @@ class _SearchIndex:
     Trigrams match inside words: an Arabic word behind a prefix, ``0.21.2``, part of a Roman Urdu word.
     """
 
-    # ponytail: held in memory and rebuilt by each process (about 80 ms for 18 meetings of 8,000 lines;
+    # Held in memory and rebuilt by each process (about 80 ms for 18 meetings of 8,000 lines;
     # about 2.3 s for 520 meetings of 208,000 lines, after 1.7 s reading them); keep the index and the
     # parsed meetings in an on-disk cache keyed by file size and time if that gets slow in use.
     def __init__(self) -> None:

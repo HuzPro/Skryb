@@ -119,7 +119,7 @@ def clicked_since_last_check() -> bool:
     sign anything went wrong. Call this once when a capture block opens to
     discard clicks that predate it.
     """
-    # ponytail: blind to a click that no keystroke follows, since only a
+    # Blind to a click that no keystroke follows, since only a
     # later call reports it. Upgrade to a WH_MOUSE_LL hook if that proves
     # too coarse.
     global _clicks_seen_by_capture

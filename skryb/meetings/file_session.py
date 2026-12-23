@@ -61,7 +61,7 @@ class FileSession:
         self._on_done = on_done
         self._decode = decode
         # Read ahead of the transcription, so the first line doesn't wait for the end of the file.
-        # ponytail: a file read faster than it is transcribed waits here, 230 MB an hour; bound it if memory gets short.
+        # A file read faster than it is transcribed waits here, 230 MB an hour; bound it if memory gets short.
         self._pieces: queue.Queue[np.ndarray | None] = queue.Queue()
         self._read_share, self._read_seconds = 0.0, 0.0
         self._read_error: Exception | None = None

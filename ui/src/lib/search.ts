@@ -51,7 +51,7 @@ export function groupHits(hits: SearchHit[]): HitGroup[] {
 export function occurrences(text: string, needle: string): [number, number][] {
   const found: [number, number][] = [];
   if (!needle) return found;
-  // ponytail: a letter whose lower case is longer (Turkish İ) would shift every offset, so such text is matched as written.
+  // A letter whose lower case is longer (Turkish İ) would shift every offset, so such text is matched as written.
   const fold = (value: string) => (value.toLowerCase().length === value.length ? value.toLowerCase() : value);
   const [hay, want] = [fold(text), fold(needle)];
   for (let at = hay.indexOf(want); at >= 0; at = hay.indexOf(want, at + want.length)) found.push([at, at + want.length]);

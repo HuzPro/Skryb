@@ -25,7 +25,7 @@ export interface Caret {
 }
 
 // The contract's `^\[(\d{2,}):(\d{2}):(\d{2})\] ?(.*)$`, with the stamp and its space captured as written.
-// ponytail: ASCII digits only; Python's \d also takes Arabic-Indic digits, and such a line stays plain text here.
+// ASCII digits only; Python's \d also takes Arabic-Indic digits, and such a line stays plain text here.
 const STAMPED = /^(\[(\d{2,}):(\d{2}):(\d{2})\] ?)(.*)$/s;
 const BLANK: NoteLine = { stamp: null, text: "", prefix: "" };
 

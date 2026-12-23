@@ -102,7 +102,7 @@ class DictationTrial:
 
         Raises whatever loading or running the model raises.
         """
-        # ponytail: the model loads here, on the first Stop; load it at Start on a thread if the wait bothers anyone.
+        # The model loads here, on the first Stop; load it at Start on a thread if the wait bothers anyone.
         with self._lock:
             segment = self.abandon()
             take = TrialTake(audio_seconds=segment.duration_seconds if segment else 0.0, peak_level=self._peak)
