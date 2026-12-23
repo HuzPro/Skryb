@@ -441,17 +441,31 @@ TARGET_AVX2 static float quantize_avx2(const float* x, int n, int8_t* q) {
     return largest / 127.f;
 }
 
-static float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
-
-/* e^x, sigmoid and tanh of eight values, to about one part in 10^7 (Cephes' polynomial). */
+/* e^x, sigmoid and tanh to about one part in 10^7 (Cephes' polynomial), for one value and for eight. Both take the same
+   steps in the same order, and so does the tests' NumPy: the libraries' own differ in the last bit between compilers and
+   processors, which decides a tie between two words. */
+static const float kExp[] = {1.3981999507e-3f, 8.3334519073e-3f, 4.1665795894e-2f, 1.6666665459e-1f, 5.0000001201e-1f};
+static float exp1(float x) {
+    x = x > -87.f ? x : -87.f, x = x < 87.f ? x : 87.f;
+    const float n = nearbyintf(x * 1.44269504f);
+    x = x - n * 0.693359375f;
+    x = x + n * 2.12194440e-4f;
+    float y = 1.9875691500e-4f;
+    for (int k = 0; k < 5; k++) y = y * x + kExp[k];
+    y = y * x * x + x + 1.f;
+    int32_t bits;
+    memcpy(&bits, &y, 4), bits += (int32_t)n * (1 << 23), memcpy(&y, &bits, 4);
+    return y;
+}
+static float sigmoid1(float x) { return 1.f / (1.f + exp1(-x)); }
+static float tanh1(float x) { return 1.f - 2.f / (1.f + exp1(x + x)); }
 TARGET_AVX2 static inline __m256 exp8(__m256 x) {
     x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.f)), _mm256_set1_ps(87.f));
     const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     x = _mm256_sub_ps(x, _mm256_mul_ps(n, _mm256_set1_ps(0.693359375f)));
     x = _mm256_add_ps(x, _mm256_mul_ps(n, _mm256_set1_ps(2.12194440e-4f)));
-    static const float c[] = {1.3981999507e-3f, 8.3334519073e-3f, 4.1665795894e-2f, 1.6666665459e-1f, 5.0000001201e-1f};
     __m256 y = _mm256_set1_ps(1.9875691500e-4f);
-    for (int k = 0; k < 5; k++) y = _mm256_add_ps(_mm256_mul_ps(y, x), _mm256_set1_ps(c[k]));
+    for (int k = 0; k < 5; k++) y = _mm256_add_ps(_mm256_mul_ps(y, x), _mm256_set1_ps(kExp[k]));
     y = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_mul_ps(y, x), x), x), _mm256_set1_ps(1.f));
     return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(y), _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23)));
 }
@@ -484,9 +498,9 @@ static void lstm_units(const Tdt* m, int thread, int begin, int end) {
             const int r = g * HIDDEN + i;
             gates[g] = (float)acc[g] * (w->sx * l->scale[r]) + (float)acc[4 + g] * (w->sh * l->scale[r]) + l->bias[r];
         }
-        const float in = sigmoid(gates[0]), forget = sigmoid(gates[1]), cell = tanhf(gates[2]), out = sigmoid(gates[3]);
+        const float in = sigmoid1(gates[0]), forget = sigmoid1(gates[1]), cell = tanh1(gates[2]), out = sigmoid1(gates[3]);
         w->c_out[i] = forget * w->c[i] + in * cell;
-        w->h_out[i] = out * tanhf(w->c_out[i]);
+        w->h_out[i] = out * tanh1(w->c_out[i]);
     }
 }
 

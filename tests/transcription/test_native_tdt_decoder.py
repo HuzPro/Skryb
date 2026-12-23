@@ -76,8 +76,8 @@ class _Int8Reference:
             hq, sh = _quantize(h)
             gates = (q[:, :_HIDDEN] @ xq).astype(_F) * (sx * scale) + (q[:, _HIDDEN:] @ hq).astype(_F) * (sh * scale) + bias
             i, f, g, o = gates.reshape(4, _HIDDEN)
-            c = _sigmoid(f) * c + _sigmoid(i) * np.tanh(g)
-            h = _sigmoid(o) * np.tanh(c)
+            c = _sigmoid(f) * c + _sigmoid(i) * _tanh(g)
+            h = _sigmoid(o) * _tanh(c)
             new_state += [h, c]
             x = h
         q, scale, bias = self._pred
@@ -163,8 +163,24 @@ class _Int8Reference:
         return None
 
 
+def _exp(x: np.ndarray) -> np.ndarray:
+    """tdt_cpu's, step by step. NumPy's own differs in the last bit from one processor to another, enough to tip a tie."""
+    x = np.clip(x, _F(-87), _F(87))
+    n = np.rint(x * _F(1.44269504))
+    x = x - n * _F(0.693359375)
+    x = x + n * _F(2.12194440e-4)
+    y = _F(1.9875691500e-4)
+    for c in (1.3981999507e-3, 8.3334519073e-3, 4.1665795894e-2, 1.6666665459e-1, 5.0000001201e-1):
+        y = y * x + _F(c)
+    return np.ldexp(y * x * x + x + _F(1), n.astype(np.int32))
+
+
 def _sigmoid(x: np.ndarray) -> np.ndarray:
-    return _F(1) / (_F(1) + np.exp(-x))
+    return _F(1) / (_F(1) + _exp(-x))
+
+
+def _tanh(x: np.ndarray) -> np.ndarray:
+    return _F(1) - _F(2) / (_F(1) + _exp(x + x))
 
 
 def _parts(seed: int, frames: int = 150) -> tuple[np.ndarray, dict[str, np.ndarray]]:
