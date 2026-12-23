@@ -45,6 +45,8 @@ _CONTAINER_FILENAME = "model.fermion"
 _POINTWISE_CONV = re.compile(r"\.conv\.pointwise_conv[12]\.weight$")
 _THREADS_ENV = "FERMION_CPU_THREADS"
 _MAX_THREADS = 16
+# Fermion reads this many and leaves out the rest.
+_MOST_HOTWORDS = 25
 _INSTALL_HINT = (
     "Phonon needs Fermion's CPU engine. Install it with: "
     "pip install fermion-research==0.2.15"
@@ -87,7 +89,8 @@ class Phonon2CpuAdapter(TranscriptionEngine):
         return self._model is not None
 
     def set_hotwords(self, words: Sequence[str]) -> None:
-        """Names the decoder favours when the audio is close (Fermion takes 25); rebuilt only when they change."""
+        """Names the decoder favours when the audio is close; rebuilt only when they change."""
+        words = words[-_MOST_HOTWORDS:]
         if self._model is None or tuple(words) == self._hotwords:
             return
         self._model.set_hotwords(list(words))

@@ -419,6 +419,12 @@ def test_the_decoder_is_told_the_names_to_favour_only_when_they_change(fermion: 
     assert fermion.speech.hotwords == [["Skryb", "Ngozi Adébáyọ̀"], []]
 
 
+def test_of_more_names_than_fermion_reads_it_gets_the_newest(fermion: _FakeFermion, tmp_path: Path) -> None:
+    _loaded(tmp_path).set_hotwords([f"Name{index}" for index in range(70)])
+
+    assert fermion.speech.hotwords == [[f"Name{index}" for index in range(45, 70)]]
+
+
 def test_names_given_before_the_model_loads_are_not_lost(fermion: _FakeFermion, tmp_path: Path) -> None:
     adapter = Phonon2CpuAdapter(_snapshot(tmp_path))
     adapter.set_hotwords(["Skryb"])

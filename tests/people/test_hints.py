@@ -152,11 +152,11 @@ def test_dictation_with_an_empty_list_asks_qwen_without_a_hint() -> None:
     assert engine.calls == [(4.0, None, "en")]
 
 
-def test_phonon_favours_the_twenty_five_newest_entries() -> None:
+def test_parakeet_and_phonon_favour_the_seventy_newest_entries() -> None:
     engine = FakePhonon()
     terms = tuple(Term(f"Name{index}") for index in range(1000))
 
     result = transcribe_with_terms(engine, _clip(1.0), terms, "en")
 
     assert result.text == "Ngozi said hi."
-    assert engine.hotwords == [[f"Name{index}" for index in range(975, 1000)]]
+    assert engine.hotwords == [[f"Name{index}" for index in range(930, 1000)]]

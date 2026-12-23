@@ -2,7 +2,7 @@
 
 Qwen3-ASR reads the list, notes included, as text before the audio, so it
 can tell "Skryb (the app I'm building)" from the ordinary word. Parakeet's
-and Phonon's decoders favour the 25 newest entries. The other engines hear
+and Phonon's decoders favour the 70 newest entries. The other engines hear
 nothing of it.
 """
 
@@ -27,7 +27,9 @@ _ECHO = "terms that may come up"
 # re-decoding 1,393 of Huz's dictations with it, 39 of 63 clips under 1 s came out as the hint and 4 of
 # 145 at 1-1.5 s, none from 2 s up, and under 2 s it changed 3 times as many words as it fixed names.
 MIN_HINT_SECONDS = 2.0
-HOTWORD_LIMIT = 25
+# With 69 names Parakeet got 42 of 106 right, with 19 it got 25, and no other word got worse. 330 took twice as long and
+# got 37.
+HOTWORD_LIMIT = 70
 
 
 @runtime_checkable
