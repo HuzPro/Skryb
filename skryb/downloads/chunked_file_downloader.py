@@ -9,6 +9,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol, TypeVar
 
+from skryb.core.text_file import replace_patiently
 from skryb.downloads.chunk_plan import plan_chunks
 from skryb.downloads.failure import disk_is_full
 from skryb.downloads.sidecar import (
@@ -448,9 +449,7 @@ class ChunkedFileDownloader:
             raise FileDownloadError(
                 f"Downloaded size {actual_size} != expected {plan.expected_size}"
             )
-        if plan.target.exists():
-            plan.target.unlink()
-        part_path.rename(plan.target)
+        replace_patiently(part_path, plan.target)
         if meta_path.exists():
             meta_path.unlink()
         meta_backup = meta_path.with_suffix(
