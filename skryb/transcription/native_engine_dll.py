@@ -79,7 +79,7 @@ _CPU_BUILDS = {1: ("avx2",), 2: ("avxvnni", "avx2"), 3: ("avx512", "avx2")}
 
 
 def native_cpu_dll(engine: str, environ: Mapping[str, str] = os.environ) -> Path | None:
-    """The same for a processor engine, "npk" (Parakeet), "qasr" (Qwen3-ASR) or "nd" (who is talking), in the best build
+    """The same for a processor engine, "npk" (Parakeet), "qasr" (Qwen3-ASR), "ct" (Cohere) or "nd" (who is talking), in the best build
     there is for this processor. None on one without AVX2: Intel Core before 2013, Celeron and Pentium before late 2020, AMD before 2015.
     ``NPK_CPU_DLL`` wins and never falls back."""
     for build in _CPU_BUILDS.get(cpu_level(), ()):

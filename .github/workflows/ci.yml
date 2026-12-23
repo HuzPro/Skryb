@@ -389,7 +389,7 @@ jobs:
       - name: Run tests
         run: |
           (Get-CimInstance Win32_Processor).Name
-          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
+          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
 
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's

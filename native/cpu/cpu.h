@@ -310,7 +310,15 @@ typedef struct { const int8_t* q; const int16_t* z; const float *s, *b; int bloc
 typedef struct { float v; int i; } Best;
 /* The first token of equals, whichever threads met them. */
 INLINE void keep_best(Best* b, float v, int i) { if (v > b->v || (v == b->v && i < b->i)) *b = (Best){v, i}; }
-enum { G_STORE, G_ADD, G_GELU, G_SWIGLU, G_ARGMAX };
+enum { G_STORE, G_ADD, G_GELU, G_SWIGLU, G_ARGMAX, G_GLU };
+/* Products whose second half of outputs goes through a curve and multiplies the first. */
+#ifdef WITH_GLU
+#define GATED(mode) ((mode) == G_SWIGLU || (mode) == G_GLU)
+#define GATE(mode, y) ((mode) == G_GLU ? sigmoid(y) : silu(y))
+#else
+#define GATED(mode) ((mode) == G_SWIGLU)
+#define GATE(mode, y) silu(y)
+#endif
 enum { G_LAYERS, G_ROWS, G_OWN }; /* what the time went into; an engine's own kinds follow */
 #define WIDEST 8192        /* inputs of the widest product: a Qwen audio token's 16 pixels of 512 channels */
 #define XS (WIDEST + 64)   /* bytes from one u8 row to the next */
@@ -397,7 +405,7 @@ static void gproduct(const GLin* l, int block, const uint8_t* X, size_t xs, cons
                          else gkernel(n, 1, w + at * 4, z + at, l->groups, X + r * xs, xs, gs + r * gss, gss, a, from); break;
             switch (R) { GCASE(1) GCASE(2) GCASE(3) GCASE(4) GCASE(5) GCASE(6) }
             for (int i = 0; i < R; i++) {
-                float* d = out + (r + i) * os + (mode == G_SWIGLU ? block * 32 : block * 64);
+                float* d = out + (r + i) * os + (GATED(mode) ? block * 32 : block * 64);
                 UNROLL for (int c = 0; c < COLS; c++) {
                     const int k = at + c * W;
                     vf y = a[i][c] * loadf(s + k);
@@ -405,7 +413,7 @@ static void gproduct(const GLin* l, int block, const uint8_t* X, size_t xs, cons
                     if (mode == G_STORE) storef(d + k, y);
                     else if (mode == G_ADD) storef(d + k, loadf(d + k) + y);
                     else if (mode == G_GELU) storef(d + k, vgelu(y));
-                    else if (mode == G_SWIGLU) { if (k < 32) storef(d + k, y); else storef(d + k - 32, loadf(d + k - 32) * silu(y)); }
+                    else if (GATED(mode)) { if (k < 32) storef(d + k, y); else storef(d + k - 32, loadf(d + k - 32) * GATE(mode, y)); }
                     else if (any_reaches(y, set1(best[r + i].v))) {
                         float v[W];
                         storef(v, y);
@@ -536,6 +544,13 @@ INLINE void attend_rows(int R, const float* A, int dim, const float* K, const fl
     }
     for (int r = R; r < ROWS; r++) memset(S + r * ss, 0, last * 4);
     for (int d = 0; d < dim; d += COLS * W) {
+#ifdef WITH_HALF_BLOCKS
+        if (d + COLS * W > dim) { /* the last 32 of a head of 96 or 160 */
+            fkernel(ROWS, COLS / 2, last, S, ss, V + d, dim, acc);
+            for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS / 2; c++) storef(out + r * os + d + c * W, acc[r][c]);
+            break;
+        }
+#endif
         fkernel(ROWS, COLS, last, S, ss, V + d, dim, acc);
         for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS; c++) storef(out + r * os + d + c * W, acc[r][c]);
     }
