@@ -65,6 +65,9 @@ class FakeWindowApi:
         self.hand_cursor = False
         self.frame_waits = 0
         self.synced = True
+        # The scaling of the screen in front; the window draws at it once it comes up there.
+        self.screen_scale = 1.0
+        self.scale = 1.0
         self.work_area = (100, 50, 1100, 850)
         self.origin = (0, 0)
         self.moved_to: list[tuple[int, int]] = []
@@ -75,6 +78,7 @@ class FakeWindowApi:
         self.behind = None
 
     def work_area_for_foreground(self) -> tuple[int, int, int, int]:
+        self.scale = self.screen_scale
         return self.work_area
 
     def show_at(self, x: int, y: int) -> None:
@@ -95,6 +99,7 @@ class FakeWindowApi:
         return self.button_down
 
     def push_frame(self, pixels: bytes) -> None:
+        assert len(pixels) == round(CANVAS_WIDTH * self.scale) * round(CANVAS_HEIGHT * self.scale) * 4
         self.frames.append(pixels)
 
     def hide(self) -> None:
@@ -571,6 +576,40 @@ class TestPlacement:
         assert harness.api.shown_at == [(-1920, 0)]
 
 
+class TestScreensWithTheirOwnScaling:
+    def _dictate(self, harness: Harness) -> tuple[bytes, bytes]:
+        harness.start_recording()
+        recording = harness.api.frames[-1]
+        harness.state("recording", "transcribing")
+        harness.root.run(1.0)
+        transcribing = harness.api.frames[-1]
+        harness.state("transcribing", "idle")
+        harness.root.run(1.0)
+        return recording, transcribing
+
+    @pytest.mark.parametrize("theme", ["default", "glass", "material", "paper"])
+    def test_the_pill_is_drawn_for_the_screen_each_recording_comes_up_on(self, theme):
+        harness = Harness()
+        harness.skin = pill_skin(theme, True)
+        harness.api.can_follow = True
+        sizes = {scale: round(CANVAS_WIDTH * scale) * round(CANVAS_HEIGHT * scale) * 4 for scale in (1.0, 1.5, 2.25)}
+
+        for scale in (1.0, 1.5, 2.25, 1.5, 1.0):
+            harness.api.screen_scale = scale
+
+            assert [len(frame) for frame in self._dictate(harness)] == [sizes[scale]] * 2
+
+    def test_glass_blurs_what_is_behind_it_for_that_screen(self):
+        harness = Harness()
+        harness.skin = pill_skin("glass", True)
+        harness.api.can_follow = True
+        harness.api.screen_scale = 1.5
+
+        harness.start_recording()
+
+        assert harness.api.followed[-1].keywords["screen_scale"] == 1.5
+
+
 class TestDragging:
     def test_dragging_the_pill_moves_it_and_remembers_where_it_was_left(self):
         harness = Harness()
@@ -983,8 +1022,10 @@ class TestWin32Window:
         assert window._user32.SetWindowPos.call_args.args[2:4] == (150, 300)
         assert clicks == [(True, 20, 40)]
 
-    def test_at_150_percent_the_work_area_comes_back_in_design_pixels(self):
-        window = self._window(scale=1.5)
+    def test_on_a_screen_at_150_percent_the_work_area_comes_back_in_design_pixels(self, monkeypatch):
+        window = self._window()
+        window._user32.MonitorFromWindow.return_value = 65539
+        monkeypatch.setattr(overlay_module, "monitor_scale", {65537: 1.0, 65539: 1.5}.get)
 
         def fill(_monitor, info):
             work = info._obj.rcWork
@@ -994,6 +1035,13 @@ class TestWin32Window:
         window._user32.GetMonitorInfoW.side_effect = fill
 
         assert window.work_area_for_foreground() == (-1920, 0, 1920, 1168)
+        assert window.scale == 1.5
+
+    def test_windows_does_not_resize_or_move_it_on_its_way_to_a_screen_with_another_scaling(self):
+        window = self._window()
+
+        assert window.handle_message(0x02E0, 0) == 0
+        window._user32.SetWindowPos.assert_not_called()
 
     @pytest.mark.parametrize(("swapped", "button"), [(0, 0x01), (1, 0x02)])
     def test_reads_the_primary_button_even_when_the_buttons_are_swapped(

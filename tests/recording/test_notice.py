@@ -3,7 +3,6 @@ from collections.abc import Callable
 import numpy
 import pytest
 
-import skryb.recording.notice as notice_module
 from skryb.recording.notice import Notice
 from skryb.recording.pill import (
     CANVAS_HEIGHT,
@@ -66,7 +65,8 @@ class FakeNoticeWindow:
     def __init__(self, root: FakeRoot) -> None:
         self._root = root
         self.size = (0, 0)
-        # Screen pixels per design pixel the frames come drawn at, as display_scale says.
+        # The scaling of the screen in front; the window draws at it once it comes up there.
+        self.screen_scale = 1.0
         self.scale = 1.0
         self.shown: list[tuple[int, int, int, int]] = []
         self.moves: list[tuple[int, int]] = []
@@ -79,6 +79,7 @@ class FakeNoticeWindow:
         self.behind = None
 
     def work_area_for_foreground(self) -> tuple[int, int, int, int]:
+        self.scale = self.screen_scale
         return _WORK_AREA
 
     def resize(self, width: int, height: int) -> None:
@@ -458,9 +459,8 @@ class TestWhileThePillIsUp:
         assert pixels[:cut, :, 3].any()
         assert not pixels[cut:].any()
 
-    def test_at_150_percent_scaling_still_only_the_strip_past_the_pills_edge_is_drawn(self, setup, monkeypatch) -> None:
-        monkeypatch.setattr(notice_module, "display_scale", lambda: 1.5)
-        setup.window.scale = 1.5
+    def test_at_150_percent_scaling_still_only_the_strip_past_the_pills_edge_is_drawn(self, setup) -> None:
+        setup.window.screen_scale = 1.5
         self._tucked(setup)
 
         width, height = (round(side * 1.5) for side in setup.window.size)
@@ -601,6 +601,22 @@ def test_each_notice_opens_in_the_theme_of_the_moment() -> None:
     notice.show("No text box here, so it's on your clipboard.")
     root.run(1.0)
     assert body_colour() == pytest.approx(chosen[0].fill, abs=2)
+
+
+@pytest.mark.parametrize("theme", ["default", "glass", "material", "paper"])
+def test_each_notice_is_drawn_for_the_screen_it_comes_up_on(theme) -> None:
+    root = FakeRoot()
+    window = FakeNoticeWindow(root)
+    window.can_follow = True
+    notice = Notice(root, lambda: window, clock=lambda: root.now, skin=lambda: pill_skin(theme, True))
+
+    for scale in (1.0, 1.5, 2.25, 1.0):
+        window.screen_scale = scale
+        notice.show("No text box here, so it's on your clipboard.", [("Open history", lambda: None)], warning=True)
+        root.run(0.5)
+
+        width, height = window.size
+        assert len(window.frames[-1]) == round(width * scale) * round(height * scale) * 4
 
 
 def test_a_glass_notice_shows_what_is_behind_it_frosted_and_leaves_room_for_its_shadow() -> None:

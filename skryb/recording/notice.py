@@ -11,7 +11,6 @@ if TYPE_CHECKING:
     import tkinter
     import numpy
 
-from skryb.core.screen_scaling import display_scale
 from skryb.recording.overlay import (
     Frost,
     MouseHandler,
@@ -62,6 +61,8 @@ _GONE = 0.01
 class NoticeWindowApi(Protocol):
     """The native half of the notice; tests swap in a fake."""
 
+    @property
+    def scale(self) -> float: ...
     def work_area_for_foreground(self) -> tuple[int, int, int, int]: ...
     def resize(self, width: int, height: int) -> None: ...
     def show_at(self, x: int, y: int) -> None: ...
@@ -198,9 +199,9 @@ class Notice:
         self._pixels = {}
         self._pushed = None
         window = self._api()
+        self._work_area = window.work_area_for_foreground()
         window.resize(layout.width, layout.height)
         self._skin = self._backed(window, skin, layout)
-        self._work_area = window.work_area_for_foreground()
         tucked = self._pill_showing()
         self._x, y = self._place(layout, tucked=tucked, raised=False)
         self._y.value = self._y.target = float(y)
@@ -250,7 +251,7 @@ class Notice:
     def _backed(self, window: NoticeWindowApi, skin: PillSkin, layout: NoticeLayout) -> PillSkin:
         """``skin``, with the window copying what is behind it for glass; solid if it can't."""
         frost = (
-            functools.partial(frost_notice, layout=layout, screen_scale=display_scale(), skin=skin)
+            functools.partial(frost_notice, layout=layout, screen_scale=window.scale, skin=skin)
             if skin.glass else None
         )
         if window.follow_backdrop(frost) or not skin.glass:
@@ -360,15 +361,16 @@ class Notice:
             return
         level = round(self._opacity.value * 255)
         hidden = self._hidden_rows()
+        scale = self._api().scale
         behind = self._api().backdrop() if self._skin.glass else None
         if self._pushed == (self._hovered, level, hidden) and behind is self._pushed_behind:
             return
         pixels = self._pixels.get(self._hovered)
         if pixels is None:
-            pixels = premultiplied_array(render_notice(self._layout, self._hovered, display_scale(), self._skin))
+            pixels = premultiplied_array(render_notice(self._layout, self._hovered, scale, self._skin))
             self._pixels[self._hovered] = pixels
         if behind is not None:
-            pixels = glaze_notice(pixels, behind, self._layout, display_scale(), self._skin)
+            pixels = glaze_notice(pixels, behind, self._layout, scale, self._skin)
         import numpy
 
         faded = pixels if level >= 255 else (pixels.astype(numpy.uint16) * level // 255).astype(numpy.uint8)

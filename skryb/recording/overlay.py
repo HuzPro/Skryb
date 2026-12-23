@@ -29,7 +29,7 @@ from skryb.core.events import (
     StateChangedEvent,
     TextPastedEvent,
 )
-from skryb.core.screen_scaling import display_scale, scaled_size
+from skryb.core.screen_scaling import monitor_scale, scaled_size
 from skryb.core.state_machine import AppState
 from skryb.output.gui_thread_dispatcher import GuiThreadDispatcher
 from skryb.recording.input_devices import short_microphone_name
@@ -121,6 +121,7 @@ _WM_SETCURSOR = 0x0020
 _WM_MOUSEACTIVATE = 0x0021
 _WM_LBUTTONDOWN = 0x0201
 _WM_LBUTTONUP = 0x0202
+_WM_DPICHANGED = 0x02E0
 _MA_NOACTIVATE = 3
 _IDC_HAND = 32649
 _VK_LBUTTON = 0x01
@@ -231,6 +232,8 @@ Frost = Callable[["numpy.ndarray"], "numpy.ndarray"]
 
 
 class OverlayWindowApi(Protocol):
+    @property
+    def scale(self) -> float: ...
     def work_area_for_foreground(self) -> tuple[int, int, int, int]: ...
     def show_at(self, x: int, y: int) -> None: ...
     def push_frame(self, pixels: bytes) -> None: ...
@@ -301,8 +304,9 @@ class Win32LayeredOverlayWindow:
     beneath, so only the drawn pill is clickable.
 
     Callers work in the design's pixels; only this class sees the screen's,
-    ``display_scale`` of them to each, so the frames it is given are drawn
-    at that scale.
+    ``scale`` of them to each, so the frames it is given are drawn at that
+    scale. It is the scaling of the screen the window comes up on, read by
+    ``work_area_for_foreground`` before each time it is shown.
 
     Glass needs what is behind the window, blurred, inside a shape that
     animates. Windows' own materials can't give that here: the documented
@@ -328,7 +332,7 @@ class Win32LayeredOverlayWindow:
         self._mouse_handler: MouseHandler | None = None
         self._hand_cursor = False
         self._origin = (0, 0)
-        self._scale = display_scale()
+        self._scale = 1.0
         self._register_class()
         self._hwnd = self._create_window()
         _WINDOWS[self._hwnd] = self
@@ -476,6 +480,10 @@ class Win32LayeredOverlayWindow:
             raise OSError("CreateWindowExW failed")
         return int(hwnd)
 
+    @property
+    def scale(self) -> float:
+        return self._scale
+
     def work_area_for_foreground(self) -> tuple[int, int, int, int]:
         foreground = self._user32.GetForegroundWindow()
         monitor = self._user32.MonitorFromWindow(
@@ -485,6 +493,7 @@ class Win32LayeredOverlayWindow:
         info.cbSize = ctypes.sizeof(info)
         if not self._user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
             raise OSError("GetMonitorInfoW failed")
+        self._scale = monitor_scale(monitor)
         work = info.rcWork
         left, top = self._in_design(work.left, work.top)
         right, bottom = self._in_design(work.right, work.bottom)
@@ -610,6 +619,8 @@ class Win32LayeredOverlayWindow:
         """The window procedure's answer, or None for the default one."""
         if message == _WM_MOUSEACTIVATE:
             return _MA_NOACTIVATE
+        if message == _WM_DPICHANGED:
+            return 0  # already placed and drawn for the screen it is moving to
         if message == _WM_SETCURSOR and self._hand_cursor:
             self._user32.SetCursor(self._user32.LoadCursorW(None, _IDC_HAND))
             return 1
@@ -808,6 +819,7 @@ class RecordingOverlay:
         self._transcribing_since = 0.0
         self._skin_source = skin
         self._skin = skin()
+        self._scale = self._window_api.scale
         self._model_loading = model_loading
         self._settled_labels: dict[str, numpy.ndarray] = {}  # by what they say
         self._switch_interval: float | None = None
@@ -855,8 +867,8 @@ class RecordingOverlay:
     def show(self) -> None:
         """Grow the pill in for a new recording."""
         if not self._visible:
-            self._take_skin()
             self._work_area = self._window_api.work_area_for_foreground()
+            self._take_skin_and_scale()
             self._origin = pill_origin(self._load_position(), self._work_area)
             self._window_api.show_at(*self._origin)
             self._visible = True
@@ -891,22 +903,23 @@ class RecordingOverlay:
         self._visible = False
         self._window_api.dispose()
 
-    def _take_skin(self) -> None:
-        skin = self._backed(self._skin_source())
-        if skin != self._skin:
-            self._skin = skin
+    def _take_skin_and_scale(self) -> None:
+        drawn = self._skin, self._scale
+        self._scale = self._window_api.scale
+        self._skin = self._backed(self._skin_source())
+        if drawn != (self._skin, self._scale):
             self._settled_labels.clear()
 
     def _backed(self, skin: PillSkin) -> PillSkin:
         """``skin``, with its window copying what is behind it for glass; solid if it can't."""
-        frost = functools.partial(frost_pill, screen_scale=display_scale(), skin=skin) if skin.glass else None
+        frost = functools.partial(frost_pill, screen_scale=self._scale, skin=skin) if skin.glass else None
         if self._window_api.follow_backdrop(frost) or not skin.glass:
             return skin
         return without_glass(skin)
 
     def _settled_label_pixels(self, text: str) -> numpy.ndarray:
         if text not in self._settled_labels:
-            self._settled_labels[text] = premultiplied_array(render(settled_label_frame(text), display_scale(), self._skin))
+            self._settled_labels[text] = premultiplied_array(render(settled_label_frame(text), self._scale, self._skin))
         return self._settled_labels[text]
 
     def _start_transcribing(self) -> None:
@@ -1072,12 +1085,12 @@ class RecordingOverlay:
         if is_settled_label(self._frame):
             base = self._settled_label_pixels(self._frame.label_text)
         elif is_settled_recording(self._frame):
-            base = recording_pixels(self._frame, display_scale(), self._skin)
+            base = recording_pixels(self._frame, self._scale, self._skin)
         else:
-            base = premultiplied_array(render(self._frame, display_scale(), self._skin))
+            base = premultiplied_array(render(self._frame, self._scale, self._skin))
         behind = self._window_api.backdrop() if self._skin.glass else None
         if behind is not None:
-            base = glaze_pill(base, behind, self._frame, display_scale(), self._skin)
+            base = glaze_pill(base, behind, self._frame, self._scale, self._skin)
         self._window_api.push_frame(shimmered(base, self._frame, self._skin).tobytes())
         if self._mode is Mode.CLOSED and self._opacity.value < 0.01:
             self._visible = False
