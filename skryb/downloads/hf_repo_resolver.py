@@ -92,7 +92,8 @@ class HfRepoResolver:
     def __init__(self, api: HfApiProtocol) -> None:
         self._api = api
 
-    def resolve(self, repo_id: str, revision: str = "") -> ResolvedRepo:
+    def resolve(self, repo_id: str, revision: str = "", weights: str = "") -> ResolvedRepo:
+        """*weights*, when given, is the one file with weights to fetch, along with the repo's settings."""
         # HuggingFace reads ``None`` as "default branch"; an empty string
         # would select the ``/revision/`` endpoint and fail to resolve.
         info = self._api.repo_info(
@@ -103,11 +104,11 @@ class HfRepoResolver:
         return ResolvedRepo(
             requested_revision=revision,
             canonical_commit=canonical_commit,
-            files=self._resolved_files(repo_id, canonical_commit, info),
+            files=self._resolved_files(repo_id, canonical_commit, info, weights),
         )
 
     def _resolved_files(
-        self, repo_id: str, commit_sha: str, info: _RepoInfo,
+        self, repo_id: str, commit_sha: str, info: _RepoInfo, weights: str,
     ) -> list[ResolvedFile]:
         files: list[ResolvedFile] = []
         for sibling in info.siblings:
@@ -115,7 +116,7 @@ class HfRepoResolver:
             size = sibling.size
             if size is None:
                 continue
-            if self._is_ignored(repo_id, filename):
+            if self._is_ignored(repo_id, filename, weights):
                 continue
             files.append(
                 ResolvedFile(
@@ -142,7 +143,9 @@ class HfRepoResolver:
         )
 
     @staticmethod
-    def _is_ignored(repo_id: str, filename: str) -> bool:
+    def _is_ignored(repo_id: str, filename: str, weights: str) -> bool:
+        if weights:
+            return filename != weights and not filename.endswith(".json")
         return any(
             fnmatch.fnmatch(name, pattern)
             for name in (filename, f"{repo_id}/{filename}") for pattern in _IGNORE_PATTERNS

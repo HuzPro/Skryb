@@ -8,15 +8,22 @@ hears the Arabic, and no download is asked for.
 
 from collections.abc import Callable, Sequence
 
-from skryb.meetings.models import DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES
+from skryb.meetings.models import DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, SMALL_DIARIZER, URDU_LANGUAGES
+from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import ModelInfo, get_model_info
 
 _DISPLAY_NAMES = {
-    DIARIZER.name: "Speaker labels", QWEN3_ASR: "Qwen3-ASR speech-to-text", ROMAN_URDU.name: "Roman Urdu speech-to-text",
-    JAIS_ASR: "Jais-ASR Arabic speech-to-text",
+    DIARIZER.name: "Speaker labels", SMALL_DIARIZER.name: "Speaker labels", QWEN3_ASR: "Qwen3-ASR speech-to-text",
+    ROMAN_URDU.name: "Roman Urdu speech-to-text", JAIS_ASR: "Jais-ASR Arabic speech-to-text",
 }
 # Downloaded by the meetings' own model manager; Qwen3-ASR is one of dictation's models.
-_MEETING_ONLY = (DIARIZER.name, ROMAN_URDU.name)
+_MEETING_ONLY = (DIARIZER.name, SMALL_DIARIZER.name, ROMAN_URDU.name)
+
+
+def diarizer_for(hardware: HardwareProfile | None) -> ModelInfo:
+    """The speaker model's file for this PC: the full one for a graphics card or an NPU, and while that isn't known yet."""
+    only_processor = hardware is not None and hardware.kind == "cpu" and not hardware.has_npu
+    return SMALL_DIARIZER if only_processor else DIARIZER
 
 
 class MeetingModelFiles:
@@ -24,6 +31,7 @@ class MeetingModelFiles:
         self,
         *,
         language: Callable[[], str],
+        diarizer: Callable[[], ModelInfo],
         meeting_only: Callable[[], Sequence[ModelInfo]],
         meeting_only_installed: Callable[[str], bool],
         download_meeting_only: Callable[[str], None],
@@ -31,6 +39,7 @@ class MeetingModelFiles:
         start_download: Callable[[str], None],
     ) -> None:
         self._language = language
+        self._diarizer = diarizer
         self._meeting_only = meeting_only
         self._meeting_only_installed = meeting_only_installed
         self._download_meeting_only = download_meeting_only
@@ -42,31 +51,26 @@ class MeetingModelFiles:
 
     def overview(self) -> tuple[bool, list[dict[str, object]]]:
         """Models ready flag and per-model views from a single pass of install checks."""
-        status = {
-            name: self.installed(name)
-            for name in (DIARIZER.name, QWEN3_ASR, ROMAN_URDU.name, JAIS_ASR)
-        }
+        models = self._all()
+        status = {info.name: self.installed(info.name) for info in models}
+        diarizer = models[0].name
         language = self._language()
         if language == "ar":
             needed: tuple[str, ...] = (
-                DIARIZER.name,
+                diarizer,
                 QWEN3_ASR if status[QWEN3_ASR] and not status[JAIS_ASR] else JAIS_ASR,
             )
         elif language in URDU_LANGUAGES:
-            needed = (DIARIZER.name, QWEN3_ASR, ROMAN_URDU.name)
+            needed = (diarizer, QWEN3_ASR, ROMAN_URDU.name)
         else:
-            needed = (DIARIZER.name, QWEN3_ASR)
+            needed = (diarizer, QWEN3_ASR)
         ready = all(status[name] for name in needed)
-        # Its size is the whole download's, which on some PCs brings more than the model along.
-        meeting_only = {info.name: info for info in self._meeting_only()}
         views = [
             {
                 "name": info.name, "label": _DISPLAY_NAMES[info.name], "display_size": info.display_size,
                 "description": info.description, "installed": status[info.name],
             }
-            for info in (
-                meeting_only[DIARIZER.name], get_model_info(QWEN3_ASR), meeting_only[ROMAN_URDU.name], get_model_info(JAIS_ASR),
-            )
+            for info in models
         ]
         return ready, views
 
@@ -82,15 +86,24 @@ class MeetingModelFiles:
         """What the meeting setting still needs, or else every meeting model not downloaded yet."""
         names = [name for name in self._needed(self._language()) if not self.installed(name)]
         # Jais-ASR is 11 GB of Arabic: fetched for an Arabic meeting, never as one of "the rest".
-        for name in names or [name for name in _DISPLAY_NAMES if name != JAIS_ASR and not self.installed(name)]:
+        rest = (info.name for info in self._all() if info.name != JAIS_ASR and not self.installed(info.name))
+        for name in names or rest:
             if name in _MEETING_ONLY:
                 self._download_meeting_only(name)
             else:
                 self._start_download(name)
 
+    def _all(self) -> tuple[ModelInfo, ...]:
+        # A size is the whole download's, which on some PCs brings more than the model along.
+        meeting_only = {info.name: info for info in self._meeting_only()}
+        return (
+            meeting_only[self._diarizer().name], get_model_info(QWEN3_ASR), meeting_only[ROMAN_URDU.name], get_model_info(JAIS_ASR),
+        )
+
     def _needed(self, language: str) -> tuple[str, ...]:
+        diarizer = self._diarizer().name
         if language == "ar":
             only_qwen = self.installed(QWEN3_ASR) and not self.installed(JAIS_ASR)
-            return (DIARIZER.name, QWEN3_ASR if only_qwen else JAIS_ASR)
-        everyone = (DIARIZER.name, QWEN3_ASR)
+            return (diarizer, QWEN3_ASR if only_qwen else JAIS_ASR)
+        everyone = (diarizer, QWEN3_ASR)
         return (*everyone, ROMAN_URDU.name) if language in URDU_LANGUAGES else everyone

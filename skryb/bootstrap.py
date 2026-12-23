@@ -139,8 +139,8 @@ from skryb.output.win32_modifier_key_state_reader import (
     Win32ModifierKeyStateReader,
 )
 from skryb.history.retention import HistoryPruner, history_retention_days
-from skryb.meetings.model_files import MeetingModelFiles
-from skryb.meetings.models import DIARIZER, ROMAN_URDU, KeptUrduModel
+from skryb.meetings.model_files import MeetingModelFiles, diarizer_for
+from skryb.meetings.models import DIARIZER, ROMAN_URDU, SMALL_DIARIZER, KeptUrduModel
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.query import MeetingLibrary
 from skryb.meetings.storage import meeting_settings_from
@@ -1308,12 +1308,13 @@ def _build_meetings(
 ) -> tuple[MeetingRecorder, MeetingModelFiles]:
     """Meeting recording, sharing dictation's Qwen3-ASR when dictation has it loaded."""
     meeting_only = build_hf_model_manager(
-        paths.models_dir, download_manager, license_policy, {DIARIZER.name: DIARIZER, ROMAN_URDU.name: ROMAN_URDU},
+        paths.models_dir, download_manager, license_policy, {info.name: info for info in (DIARIZER, SMALL_DIARIZER, ROMAN_URDU)},
         hardware_detector.peek,
     )
     meeting_only_downloads = DownloadCoordinator(meeting_only)
     files = MeetingModelFiles(
         language=lambda: meeting_settings_from(config).language,
+        diarizer=lambda: diarizer_for(hardware_detector.peek()),
         meeting_only=meeting_only.list_models,
         meeting_only_installed=meeting_only.is_installed,
         download_meeting_only=meeting_only_downloads.start,

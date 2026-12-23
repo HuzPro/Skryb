@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from skryb.core.exceptions import TranscriptionError
-from skryb.meetings.diarization import DiarizerStream, SpeakerCache, speaker_cache_settings
+from skryb.meetings.diarization import OFFLINE, DiarizerStream, SpeakerCache, speaker_cache_settings
 from skryb.transcription.openvino_graph import Graph, Safetensors, opset, save
 from skryb.transcription.openvino_parakeet_adapter import import_openvino
 
@@ -28,9 +28,6 @@ EXPORT_DIRECTORY_NAME = ".openvino"
 CACHE_DIRECTORY_NAME = "compiled-npu"
 # The speaker cache (264), the FIFO queue (264) and a low-latency chunk with its look-ahead (9 + 4), rounded up.
 STEP_ROWS = 544
-# The model's own offline chunks need 684 rows. These are the ones of NVIDIA's NeMo-Speech.cpp (its "v3-offline"): with the
-# speaker cache and no queue 529 rows, so a finished recording runs on the same graph.
-OFFLINE = {"chunk_length": 264, "chunk_right_context": 1, "fifo_length": 0, "speaker_cache_update_period": 188}
 _TOWER = "model.audio_tower."
 
 
@@ -103,7 +100,7 @@ class OpenVinoDiarizer:
         self._silence = weights["silence_embeds"]
         self._factor = int(config["head_config"]["subsampling_factor"])
         self._cache = SpeakerCache(speaker_cache_settings(config | OFFLINE, finished))
-        self._stream = DiarizerStream(snapshot, self._model_step, finished, OFFLINE)
+        self._stream = DiarizerStream(snapshot, self._model_step, finished, OFFLINE if finished else None)
         _logger.info("[load diarizer openvino] on %s in %.2fs", self.device, time.monotonic() - started_at)
 
     def push(self, audio: np.ndarray, last: bool = False) -> list[int]:

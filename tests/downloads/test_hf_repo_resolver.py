@@ -220,6 +220,29 @@ class TestHfRepoResolverIgnorePatterns:
 
         assert [f.filename for f in files] == ["model.safetensors"]
 
+    def test_should_fetch_only_the_weights_a_model_names_and_the_repos_settings(self):
+        api = MagicMock()
+        api.repo_info.return_value = _fake_repo_info(
+            sha="sha",
+            files=[
+                _fake_sibling("Nemotron-3-Diarization.nemo", 198_676_480),
+                _fake_sibling("Nemotron-3-Diarization.q8_0.gguf", 107_012_128),
+                _fake_sibling("README.md", 43_239),
+                _fake_sibling("bias.md", 296),
+                _fake_sibling("config.json", 1_458),
+                _fake_sibling("model.safetensors", 396_954_592),
+                _fake_sibling("processor_config.json", 623),
+                _fake_sibling("streaming_diarization_demo.gif", 4_604_955),
+            ],
+        )
+
+        resolve = HfRepoResolver(api=api).resolve
+        small = resolve("nvidia/Nemotron-3-Diarization", "", "Nemotron-3-Diarization.q8_0.gguf").files
+        full = resolve("nvidia/Nemotron-3-Diarization").files
+
+        assert [f.filename for f in small] == ["Nemotron-3-Diarization.q8_0.gguf", "config.json", "processor_config.json"]
+        assert [f.filename for f in full] == ["bias.md", "config.json", "model.safetensors", "processor_config.json"]
+
     def test_should_skip_files_with_no_size(self):
         api = MagicMock()
         sibling = MagicMock()

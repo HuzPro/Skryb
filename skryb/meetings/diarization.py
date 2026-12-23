@@ -13,7 +13,7 @@ import logging
 import math
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +31,9 @@ _SPEECH = 0.5
 _ERROR_BUFFER_BYTES = 1024
 _LOG_ZERO_GUARD = 2.0 ** -24
 _HIDDEN = 512
+# The model's own offline chunks need 684 rows. These are the ones of NVIDIA's NeMo-Speech.cpp (its "v3-offline"): with the
+# speaker cache and no queue 529 rows, which fit the NPU's graph of 544 and are as good.
+OFFLINE = {"chunk_length": 264, "chunk_right_context": 1, "fifo_length": 0, "speaker_cache_update_period": 188}
 
 
 class DiarizerStream:
@@ -40,20 +43,20 @@ class DiarizerStream:
     *step* runs the model on one chunk's mel features and returns the logits of its own frames; it is given
     how many trailing encoder frames are look-ahead only (none for the last chunk). For a *finished* recording it
     cuts the model's offline chunks, 27 s with 3 s of look-ahead, instead of a live meeting's 0.7 s with 0.3 s;
-    *offline* gives other sizes for them.
+    *sizes* gives others.
     """
 
     def __init__(
         self, snapshot: Path, step: Callable[[np.ndarray, int], np.ndarray], finished: bool = False,
-        offline: dict[str, int] | None = None,
+        sizes: Mapping[str, int] | None = None,
     ) -> None:
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         processor = json.loads((snapshot / "processor_config.json").read_text(encoding="utf-8"))
         self.features = StreamingFeatures(processor["feature_extractor"])
         self.factor = int(config["audio_config"]["subsampling_factor"])
         chunk, lookahead = processor["streaming_modes"][processor["streaming_mode"]]
-        if finished:
-            chunk, lookahead = ((offline or config)[name] for name in ("chunk_length", "chunk_right_context"))
+        if sizes or finished:
+            chunk, lookahead = ((sizes or config)[name] for name in ("chunk_length", "chunk_right_context"))
         self._chunk, self._lookahead = int(chunk), int(lookahead)
         self._step_model = step
         self._audio = np.zeros(0, np.float32)

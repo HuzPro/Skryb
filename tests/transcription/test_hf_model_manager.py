@@ -348,6 +348,21 @@ class TestPinnedModelInstallation:
 
         assert _pinned_manager(tmp_path).is_installed(_PINNED_MODEL.name) is False
 
+    @pytest.mark.parametrize(("on_disk", "small_is_there", "full_is_there"), [
+        ({"model.q8_0.gguf": ""}, True, False),
+        ({"model.safetensors": ""}, True, True),
+        ({}, False, False),
+    ])
+    def test_a_model_with_a_small_file_runs_from_either_and_the_full_one_only_from_its_own(
+        self, tmp_path: Path, on_disk: dict[str, str], small_is_there: bool, full_is_there: bool,
+    ) -> None:
+        small = replace(_EXAMPLE_MODEL, name="example-small", weights="model.q8_0.gguf")
+        _write_transformers_snapshot(tmp_path, on_disk)
+        manager = _make_manager(tmp_path, models={info.name: info for info in (_EXAMPLE_MODEL, small)})
+
+        assert manager.is_installed(small.name) is small_is_there
+        assert manager.is_installed(_EXAMPLE_MODEL.name) is full_is_there
+
 
 class TestHuggingFaceModelManagerOperations:
     def test_get_model_path_should_reflect_installation(
@@ -383,7 +398,7 @@ class TestHuggingFaceModelManagerOperations:
 
         handle = manager.download(_NEMO_MODEL.name)
 
-        resolver.resolve.assert_called_once_with("example/nemo", "")
+        resolver.resolve.assert_called_once_with("example/nemo", "", "")
         job = download_manager.enqueue.call_args.args[0]
         assert job.job_id == _NEMO_MODEL.name
         assert job.repo_id == "example/nemo"
@@ -423,7 +438,7 @@ class TestHuggingFaceModelManagerOperations:
 
         manager.download(_PINNED_MODEL.name)
 
-        resolver.resolve.assert_called_once_with("example/pinned", _PINNED_SHA)
+        resolver.resolve.assert_called_once_with("example/pinned", _PINNED_SHA, "")
         assert download_manager.enqueue.call_args.args[0].commit_sha == _PINNED_SHA
 
     def test_a_model_with_a_preparation_step_runs_it_as_its_download_finishes_and_others_run_none(

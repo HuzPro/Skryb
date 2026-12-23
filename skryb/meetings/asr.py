@@ -21,6 +21,7 @@ import numpy as np
 from skryb.core.exceptions import ConfigurationError, TranscriptionError
 from skryb.core.paths import AppPaths
 from skryb.meetings.capture import RATE
+from skryb.meetings.cpu_diarizer import CpuDiarizer
 from skryb.meetings.diarization import NativeDiarizer
 from skryb.meetings.openvino_diarizer import OpenVinoDiarizer
 from skryb.meetings.models import (
@@ -34,6 +35,7 @@ from skryb.transcription.engine_registry import EngineRegistry, EngineSpec
 from skryb.transcription.engine_selector import rank_engines
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir, repo_has_loadable_snapshot
+from skryb.transcription.intel_npu import has_intel_npu
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.model_info import get_model_info
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, native_diarizer_dll
@@ -48,7 +50,7 @@ _URDU_WORDS = re.compile(
     r"\b(hai|hain|nahin|nahi|kya|ke|ki|ka|aur|main|mein|tha|thi|hum|ham|aap|aapka|yah|vah|yeh|woh|kar|raha|rahi|rahe"
     r"|bhi|se|ko|par)\b", re.IGNORECASE)
 _LOOP = re.compile(r"\b(\w+)( \1\b){5,}")
-NO_GPU_WARNING = "Skryb can't tell people apart without a graphics card or an NPU, so everyone on the call is Speaker 1."
+ONE_SPEAKER_WARNING = "Skryb can't tell people apart on this PC, so everyone on the call is Speaker 1."
 
 _logger = logging.getLogger(__name__)
 
@@ -136,8 +138,8 @@ class MeetingModels:
         return Vad()
 
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]:
-        """Who is talking on the speakers, and a warning when that cannot be told. The native diarizer and the NPU's go
-        through a *finished* recording in bigger steps, about 8 times faster on a card; PyTorch's labels it as if live."""
+        """Who is talking on the speakers, and a warning when that cannot be told. All but PyTorch go through a *finished*
+        recording in bigger steps, about 8 times faster on a card; PyTorch labels it as if live."""
         self._finished = finished
         if self._kept_urdu is not None and not self._urdu and not (finished and self._lazy_urdu):
             self._kept_urdu.let_go()
@@ -152,25 +154,28 @@ class MeetingModels:
                 return self._diarizer, None
             except TranscriptionError as error:
                 _logger.warning("The native diarizer didn't load, so the PyTorch one runs: %s", error)
-        if not gpu_available():
-            return self._npu_diarizer(finished)
-        self._diarizer = Diarizer(self._diarizer_snapshot())
-        return self._diarizer, None
+        if gpu_available():
+            self._diarizer = Diarizer(self._diarizer_snapshot())
+        else:
+            self._diarizer = self._npu_diarizer(finished) or self._processor_diarizer(finished)
+        return (self._diarizer, None) if self._diarizer is not None else (Vad(), ONE_SPEAKER_WARNING)
 
-    def _npu_diarizer(self, finished: bool) -> tuple[Labeller, str | None]:
-        """Without a GPU the model step runs on an Intel NPU through OpenVINO; on the CPU alone it falls far
-        behind live audio, so then everyone on the call is one speaker."""
-        if importlib.util.find_spec("openvino") is None:
-            return Vad(), NO_GPU_WARNING
+    def _npu_diarizer(self, finished: bool) -> OpenVinoDiarizer | None:
+        if not has_intel_npu() or importlib.util.find_spec("openvino") is None:
+            return None
         try:
-            self._diarizer = OpenVinoDiarizer(self._diarizer_snapshot(), finished)
+            diarizer = OpenVinoDiarizer(self._diarizer_snapshot(), finished)
         except Exception:
-            _logger.warning("The NPU diarizer didn't load, so speakers are not told apart", exc_info=True)
-            return Vad(), NO_GPU_WARNING
-        if self._diarizer.device != "NPU":
-            self._diarizer = None
-            return Vad(), NO_GPU_WARNING
-        return self._diarizer, None
+            _logger.warning("The NPU diarizer didn't load, so the processor's runs", exc_info=True)
+            return None
+        return diarizer if diarizer.device == "NPU" else None
+
+    def _processor_diarizer(self, finished: bool) -> CpuDiarizer | None:
+        try:
+            return CpuDiarizer(self._diarizer_snapshot(), finished)
+        except Exception:
+            _logger.warning("The diarizer didn't load on the processor, so speakers are not told apart", exc_info=True)
+            return None
 
     def transcribe(self, audio: np.ndarray, context: str | None) -> str:
         audio = np.ascontiguousarray(audio, dtype=np.float32)

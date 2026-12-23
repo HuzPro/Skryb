@@ -51,6 +51,8 @@ class ModelInfo:
     label: str = ""
     # On a graphics card it runs on PyTorch, which its download brings along where it isn't installed.
     needs_pytorch: bool = False
+    # The one file with weights to fetch, from a repo that has them in more than one form.
+    weights: str = ""
 
     def __post_init__(self) -> None:
         if not self.label:

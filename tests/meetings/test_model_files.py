@@ -4,22 +4,25 @@ from dataclasses import replace
 
 import pytest
 
-from skryb.meetings.model_files import MeetingModelFiles
-from skryb.meetings.models import DIARIZER, ROMAN_URDU
+from skryb.meetings.model_files import MeetingModelFiles, diarizer_for
+from skryb.meetings.models import DIARIZER, ROMAN_URDU, SMALL_DIARIZER
+from skryb.transcription.engine_types import HardwareProfile
 
-_ALL = ("nemotron-3-diarization", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex", "jais-asr")
+_ALL = ("nemotron-3-diarization", "nemotron-3-diarization-small", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex", "jais-asr")
+_ONLY_A_PROCESSOR = HardwareProfile("cpu", "Intel(R) Core(TM) i5-10210U", None)
 _DICTATION_MODELS = ("qwen3-asr-1.7b", "jais-asr")
 
 
 class Rig:
-    def __init__(self, language: str, *, missing: tuple[str, ...] = ()) -> None:
+    def __init__(self, language: str, *, missing: tuple[str, ...] = (), hardware: HardwareProfile | None = None) -> None:
         self.language = language
         self.installed = {name: name not in missing for name in _ALL}
         self.meeting_only_downloads: list[str] = []
         self.dictation_downloads: list[str] = []
-        self.meeting_only = [DIARIZER, ROMAN_URDU]
+        self.meeting_only = [DIARIZER, ROMAN_URDU, SMALL_DIARIZER]
         self.files = MeetingModelFiles(
             language=lambda: self.language,
+            diarizer=lambda: diarizer_for(hardware),
             meeting_only=lambda: self.meeting_only,
             meeting_only_installed=self._meeting_only_installed,
             download_meeting_only=self.meeting_only_downloads.append,
@@ -145,3 +148,37 @@ def test_downloading_the_rest_never_fetches_eleven_gigabytes_of_arabic() -> None
     rig.files.download_missing()
 
     assert rig.meeting_only_downloads == ["whisper-hindi2hinglish-apex"] and rig.dictation_downloads == []
+
+
+@pytest.mark.parametrize(("hardware", "chosen"), [
+    (_ONLY_A_PROCESSOR, SMALL_DIARIZER),
+    (HardwareProfile("cpu", "AMD Radeon RX 6800 XT", None, problem="Its driver crashed."), SMALL_DIARIZER),
+    (HardwareProfile("cpu", "Intel(R) Core(TM) Ultra 5 125U", None, has_npu=True), DIARIZER),
+    (HardwareProfile("amd_rocm", "AMD Radeon RX 9060 XT", "gfx1200"), DIARIZER),
+    (HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 3060", "sm_86"), DIARIZER),
+    (None, DIARIZER),
+])
+def test_only_a_pc_whose_processor_does_the_work_gets_the_small_speaker_model(hardware, chosen) -> None:
+    assert diarizer_for(hardware) is chosen
+
+
+@pytest.mark.parametrize("language", ["en", "ur", "auto", "ar"])
+def test_the_meetings_page_names_the_size_that_is_downloaded_and_downloads_that_file_alone(language: str) -> None:
+    rig = Rig(language, missing=_ALL, hardware=_ONLY_A_PROCESSOR)
+
+    ready, views = rig.files.overview()
+    rig.files.download_missing()
+
+    assert not ready
+    assert (views[0]["label"], views[0]["display_size"]) == ("Speaker labels", "107 MB")
+    assert "Speaker labels" in rig.files.missing()
+    assert rig.meeting_only_downloads[0] == "nemotron-3-diarization-small"
+    assert "nemotron-3-diarization" not in rig.meeting_only_downloads
+
+
+def test_the_rest_of_the_models_never_include_the_speaker_model_for_other_pcs() -> None:
+    rig = Rig("en", missing=("nemotron-3-diarization", "whisper-hindi2hinglish-apex"), hardware=_ONLY_A_PROCESSOR)
+
+    rig.files.download_missing()
+
+    assert rig.meeting_only_downloads == ["whisper-hindi2hinglish-apex"]

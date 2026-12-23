@@ -69,7 +69,7 @@ def _nothing_else() -> ArchivesJob | None:
     return None
 
 
-def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "") -> bool:
+def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "", weights: str = "") -> bool:
     """Whether *repo_dir* holds a snapshot a ``local_files_only`` load can use.
 
     HuggingFace's ``snapshot_download(local_files_only=True)`` resolves the
@@ -93,6 +93,8 @@ def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "") -> bool:
     it would report a half-downloaded pinned model as installed. Equality
     also retires a legacy cache fetched before the pin existed - it sits
     at a different commit and correctly reads as not installed.
+
+    *weights* names a file that will do in place of the repo's usual ones.
     """
     commit_sha = _resolved_main_revision(repo_dir)
     if commit_sha is None:
@@ -100,9 +102,9 @@ def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "") -> bool:
     if revision and commit_sha != revision:
         return False
     snapshot = repo_dir / "snapshots" / commit_sha
-    return (
-        snapshot.is_dir()
-        and HuggingFaceModelManager._snapshot_has_complete_model(snapshot)
+    return snapshot.is_dir() and (
+        weights != "" and (snapshot / weights).is_file()
+        or HuggingFaceModelManager._snapshot_has_complete_model(snapshot)
     )
 
 
@@ -226,9 +228,9 @@ class HuggingFaceModelManager(ModelManager):
     def is_installed(self, name: str) -> bool:
         if name not in self._models:
             return False
-        pytorch = self._pytorch_for(name)
+        info, pytorch = self._models[name], self._pytorch_for(name)
         return (pytorch is None or pytorch.done) and repo_has_loadable_snapshot(
-            self._model_cache_dir(name), self._models[name].revision,
+            self._model_cache_dir(name), info.revision, info.weights,
         )
 
     @staticmethod
@@ -273,7 +275,7 @@ class HuggingFaceModelManager(ModelManager):
         info = self._models[name]
         self._license_policy.assert_accepted(info)
         clear_deleted(self._models_dir)
-        resolved = self._resolver.resolve(info.repo_id, info.revision)
+        resolved = self._resolver.resolve(info.repo_id, info.revision, info.weights)
         job = ModelDownloadJob(
             job_id=name,
             repo_id=info.repo_id,

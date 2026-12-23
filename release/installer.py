@@ -61,7 +61,7 @@ _NATIVE_TDT_IN_WHEEL = "skryb/transcription/tdt_cpu.dll"
 # The engines for PCs without a GPU, from native/cpu/build.py: one build per instruction set.
 _NATIVE_CPU_BUILDS = tuple(
     Path("native") / "cpu" / "build" / f"{engine}_cpu_{instructions}.dll"
-    for engine in ("npk", "qasr") for instructions in ("avx2", "avxvnni", "avx512")
+    for engine in ("npk", "qasr", "nd") for instructions in ("avx2", "avxvnni", "avx512")
 )
 
 

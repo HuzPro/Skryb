@@ -139,7 +139,7 @@ class TestDiarizerStream:
 
     def test_an_engine_can_have_a_finished_recording_cut_to_sizes_of_its_own(self, tmp_path: Path) -> None:
         step = _RecordingStep(speaker=5)
-        stream = DiarizerStream(_snapshot(tmp_path), step, finished=True, offline=OFFLINE)
+        stream = DiarizerStream(_snapshot(tmp_path), step, finished=True, sizes=OFFLINE)
 
         labels = stream.push(_speech(60.0), last=True)
 

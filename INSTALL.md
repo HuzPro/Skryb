@@ -66,6 +66,10 @@ speech into text in about 0.2 s with Phonon and Parakeet, and in about 1 s with
 Qwen. That takes AVX2, which Intel Core processors have since 2013 and AMD's since
 2015.
 
+Meetings tell people apart on all of these PCs. On the processor that takes AVX2
+too, and about 30 s for an hour of recording on that desktop. Without AVX2, everyone
+on a call is Speaker 1.
+
 ### Intel NPU and Intel graphics
 
 `pip install -e .[npu]` adds OpenVINO. `requirements-cpu.txt` already has it. You

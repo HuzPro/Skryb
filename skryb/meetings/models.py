@@ -10,6 +10,7 @@ import contextlib
 import os
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -28,6 +29,10 @@ DIARIZER = ModelInfo(
     description="Tells up to 8 people apart as they talk.",
     repo_id="nvidia/Nemotron-3-Diarization",
     revision="f667ed73aee57d40cc39428eb768b4fd87a0a29e",
+)
+# The same model in NVIDIA's own 8-bit file, for a PC whose processor tells people apart.
+SMALL_DIARIZER = replace(
+    DIARIZER, name="nemotron-3-diarization-small", size_mb=107, weights="Nemotron-3-Diarization.q8_0.gguf",
 )
 # Oriserve's whisper-large-v3-turbo fine-tune for Urdu and Hindi meetings: Latin letters, English words left in English.
 ROMAN_URDU = ModelInfo(

@@ -678,6 +678,8 @@ class Core:
         }
         self.history = _history()
         self.meeting_models = [dict(model, installed=not first_run, download=None) for model in MEETING_MODELS]
+        if not gpu:  # NVIDIA's small file of the same model
+            self.meeting_models[0] |= {"name": "nemotron-3-diarization-small", "display_size": "107 MB", "size": 107_000_000}
         self.meetings = _saved_meetings()
         # Each meeting's notes.md and summary.md, by meeting id; the meeting being recorded has notes here too.
         self.notes = {meeting_id: text for meeting_id in self.meetings for name, text in NOTES.items() if meeting_id.endswith(name)}

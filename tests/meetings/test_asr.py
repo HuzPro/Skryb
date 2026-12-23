@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from skryb.meetings import asr
-from skryb.meetings.asr import NO_GPU_WARNING, MeetingModels
+from skryb.meetings.asr import ONE_SPEAKER_WARNING, MeetingModels
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_turns import EngineTurns
@@ -79,6 +79,8 @@ def no_torch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asr, "Diarizer", lambda snapshot: LevelLabeller(0.01))
     monkeypatch.setattr(asr, "release_gpu", lambda: None)
     monkeypatch.setattr(asr, "gpu_available", lambda: True)
+    monkeypatch.setattr(asr, "has_intel_npu", lambda: True)
+    monkeypatch.setattr(asr, "CpuDiarizer", _FakeProcessorDiarizer)
     monkeypatch.setattr(asr, "RomanUrduAsr", FakeApex)
     FakeApex.built, FakeApex.lines = [], []
 
@@ -294,6 +296,15 @@ def test_a_meeting_with_its_own_copy_never_holds_up_dictation() -> None:
     assert waited < 0.5
 
 
+class _FakeProcessorDiarizer(LevelLabeller, asr.CpuDiarizer):
+    def __init__(self, snapshot: Path, finished: bool = False) -> None:
+        super().__init__(0.01)
+        self.snapshot, self.finished, self.disposed = snapshot, finished, False
+
+    def dispose(self) -> None:
+        self.disposed = True
+
+
 class _FakeNpuDiarizer(LevelLabeller):
     def __init__(self, snapshot: Path, finished: bool = False, device: str = "NPU", fail: bool = False) -> None:
         if fail:
@@ -321,16 +332,36 @@ def test_without_a_gpu_the_npu_diarizer_tells_the_speakers_apart(monkeypatch: py
 @pytest.mark.parametrize("npu", [
     lambda *given: _FakeNpuDiarizer(*given, fail=True),
     lambda *given: _FakeNpuDiarizer(*given, device="CPU"),
-])
-def test_without_a_gpu_or_a_working_npu_voices_are_not_told_apart_and_the_window_says_so(monkeypatch: pytest.MonkeyPatch, npu) -> None:
+    None,
+], ids=["one that fails", "one that refuses", "none"])
+def test_without_a_gpu_or_a_working_npu_the_processor_tells_the_speakers_apart(monkeypatch: pytest.MonkeyPatch, npu) -> None:
     monkeypatch.setattr(asr, "gpu_available", lambda: False)
-    monkeypatch.setattr(asr, "OpenVinoDiarizer", npu)
+    monkeypatch.setattr(asr, "has_intel_npu", lambda: npu is not None)
+    monkeypatch.setattr(asr, "OpenVinoDiarizer", npu or (lambda *_: pytest.fail("prepared the NPU's files on a PC without one")))
+    models, _built = _models(FakeQwen())
+
+    labeller, warning = models.speaker_labeller(finished=True)
+
+    assert isinstance(labeller, _FakeProcessorDiarizer)
+    assert (labeller.snapshot, labeller.finished, warning) == (Path("snapshot"), True, None)
+    models.release()
+    assert labeller.disposed
+
+
+def test_on_a_processor_the_engine_cannot_use_voices_are_not_told_apart_and_the_window_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_given: object) -> None:
+        raise OSError("Skryb's fast engine needs a newer processor, or part of Skryb is missing.")
+
+    monkeypatch.setattr(asr, "gpu_available", lambda: False)
+    monkeypatch.setattr(asr, "has_intel_npu", lambda: False)
+    monkeypatch.setattr(asr, "CpuDiarizer", refuse)
     models, _built = _models(FakeQwen())
 
     labeller, warning = models.speaker_labeller()
 
     assert labeller.frame_seconds == 0.032
-    assert warning == NO_GPU_WARNING
+    assert warning == ONE_SPEAKER_WARNING
+    models.release()
 
 
 def test_hearing_speech_and_ending_a_meeting_never_load_pytorch() -> None:

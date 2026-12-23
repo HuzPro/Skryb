@@ -53,6 +53,7 @@ class MeetingRig:
         self.server.start()
         files = MeetingModelFiles(
             language=lambda: "en",
+            diarizer=lambda: DIARIZER,
             meeting_only=lambda: (DIARIZER, ROMAN_URDU),
             meeting_only_installed=lambda name: self.installed.get(name, False),
             download_meeting_only=self.downloads.append,
