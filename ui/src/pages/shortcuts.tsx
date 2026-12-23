@@ -189,7 +189,7 @@ export function ShortcutsPage() {
                 const row = `dictate:${index}`;
                 const error = errorFor(row, index);
                 return (
-                  <div key={row}>
+                  <div key={row} className="[&>p]:mb-1.5">
                     <ShortcutField
                       keys={binding.keys}
                       recording={capture.recordingRow === row}
