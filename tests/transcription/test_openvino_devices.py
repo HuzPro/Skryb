@@ -14,13 +14,18 @@ from skryb.transcription.openvino_qwen3_asr_adapter import devices
 
 
 class _Computer:
-    """OpenVINO's Core on a computer with these devices: per graphics its vendor, kind, units and matrix units."""
+    """OpenVINO's Core on a computer with these devices: per graphics its vendor, kind, units and matrix units.
 
-    def __init__(self, npu: bool = False, **graphics: tuple[str, str, int, bool]) -> None:
+    None instead: the driver is broken and answers nothing.
+    """
+
+    def __init__(self, npu: bool = False, **graphics: tuple[str, str, int, bool] | None) -> None:
         self._graphics = {name.replace("_", "."): about for name, about in graphics.items()}
         self.available_devices = ["CPU", *self._graphics, *(["NPU"] if npu else [])]
 
     def get_property(self, device: str, name: str) -> object:
+        if self._graphics[device] is None:
+            raise RuntimeError("[GPU] clGetDeviceInfo, error code: -33 CL_INVALID_DEVICE")
         vendor, kind, units, matrix_units = self._graphics[device]
         return {
             "DEVICE_ARCHITECTURE": f"GPU: vendor={vendor} arch=v12.71.4",
@@ -44,6 +49,8 @@ _INTEL, _AMD, _NVIDIA = "0x8086", "0x1002", "0x10de"
                  ["GPU.1", "NPU", "GPU.0", "CPU"], id="a card of its own goes first"),
     pytest.param(_Computer(GPU_0=(_AMD, "DISCRETE", 32, False), GPU_1=(_NVIDIA, "DISCRETE", 36, False)), ["CPU"],
                  id="other makers' graphics run Intel's kernels wrong or not at all"),
+    pytest.param(_Computer(npu=True, GPU_0=None, GPU_1=(_INTEL, "DISCRETE", 160, True)), ["GPU.1", "NPU", "CPU"],
+                 id="graphics with a broken driver are left out"),
 ])
 def test_qwen_tries_the_fastest_intel_device_first_and_the_cpu_last(computer: _Computer, order: list[str]) -> None:
     assert devices(computer) == order

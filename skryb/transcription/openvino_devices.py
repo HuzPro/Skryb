@@ -44,14 +44,23 @@ def intel_graphics(core: object) -> tuple[list[str], list[str]]:
     """
     cards, built_in = [], []
     for device in core.available_devices:
-        if not device.startswith("GPU") or _INTEL_VENDOR not in core.get_property(device, "DEVICE_ARCHITECTURE"):
+        if not device.startswith("GPU"):
             continue
-        if "DISCRETE" in str(core.get_property(device, "DEVICE_TYPE")):
-            cards.append(device)
-        elif (core.get_property(device, "GPU_EXECUTION_UNITS_COUNT") >= _FEWEST_EXECUTION_UNITS
-              or "GPU_HW_MATMUL" in core.get_property(device, "OPTIMIZATION_CAPABILITIES")):
-            built_in.append(device)
+        try:
+            _add_if_worth_using(core, device, cards, built_in)
+        except RuntimeError:
+            _logger.warning("Leaving %s alone, its driver doesn't say what it is", device, exc_info=True)
     return cards, built_in
+
+
+def _add_if_worth_using(core: object, device: str, cards: list[str], built_in: list[str]) -> None:
+    if _INTEL_VENDOR not in core.get_property(device, "DEVICE_ARCHITECTURE"):
+        return
+    if "DISCRETE" in str(core.get_property(device, "DEVICE_TYPE")):
+        cards.append(device)
+    elif (core.get_property(device, "GPU_EXECUTION_UNITS_COUNT") >= _FEWEST_EXECUTION_UNITS
+          or "GPU_HW_MATMUL" in core.get_property(device, "OPTIMIZATION_CAPABILITIES")):
+        built_in.append(device)
 
 
 def shown(device: str) -> str:
