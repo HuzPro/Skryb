@@ -103,7 +103,7 @@ def _english() -> str:
     return "en"
 
 
-def _as_heard(text: str) -> str:
+def _as_heard(text: str, _language: str | None) -> str:
     return text
 
 
@@ -145,7 +145,7 @@ class RecordAndTranscribeUseCase:
         engine_turns: EngineTurns | None = None,
         terms: Callable[[], Sequence[Term]] = _no_terms,
         language: Callable[[], str] = _english,
-        clean_up: Callable[[str], str] = _as_heard,
+        clean_up: Callable[[str, str | None], str] = _as_heard,
         make_room: Callable[[], None] = _nothing_in_the_way,
         on_transcription_starting: Callable[[], None] = _no_prefetch,
         is_silent: Callable[[AudioSegment], bool] | None = None,
@@ -412,7 +412,8 @@ class RecordAndTranscribeUseCase:
         self._dispatcher.dispatch(run)
 
     def _cleaned_transcript_of(self, recording: Path) -> str:
-        return self._clean_up(self._transcribe(load_recording(recording)).text)
+        result = self._transcribe(load_recording(recording))
+        return self._clean_up(result.text, result.language)
 
     def _handle_pause_toggle(self) -> None:
         with self._action_lock:
@@ -1021,7 +1022,7 @@ class RecordAndTranscribeUseCase:
         if result.is_empty:
             return self._untyped()
         _logger.debug("output.output: calling")
-        begin_trace()
+        begin_trace(result.language)
         try:
             self._output.output(result.text)
         except ClipboardWriteError as exc:

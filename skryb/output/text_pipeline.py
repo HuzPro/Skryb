@@ -4,7 +4,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from functools import partial, wraps
+from functools import partial
 from pathlib import Path
 
 from skryb.output.caret_context import (
@@ -143,6 +143,8 @@ _NOT_ENGLISH = frozenset(
     "der die das und den ich sie wir es ist ein eine nicht zu mit auf de het een van dat niet zijn ik je le la les un une des et est "
     "nous vous il pas que pour dans el los las por una con para di che non sono o os da em uma com w z na nie jest se og och det som "
     "az hogy ja ir bir ve".split())
+# What a model may name of the languages in the same letters.
+_SAME_LETTERS = frozenset({"de", "es", "fr", "it", "nl", "pl", "pt", "vi"})
 _ACCENT = re.compile("[\u00c0-\u024f\u1e00-\u1eff]")
 # Any 1-4 word repeat said straight after itself ("I want, I want to go"), past the lists above. Tuned on
 # 3,095 of Huz's dictations (2026-12): it left all 500 plain ones alone. Every guard below came from a
@@ -531,8 +533,16 @@ def _caret_stage(
     return fit
 
 
+class _InEnglish:
+    """A stage that reads English words. Elsewhere they mean something else: "um" is Portuguese for "a", "ten" is Polish for "this", and
+    "nous nous" is no stutter."""
+
+    def __init__(self, stage: Callable[[str], str]) -> None:
+        self.stage = stage
+
+
 class TextPipeline:
-    def __init__(self, stages: tuple[Callable[[str], str], ...]) -> None:
+    def __init__(self, stages: "tuple[Callable[[str], str] | _InEnglish, ...]") -> None:
         self._stages = stages
 
     @classmethod
@@ -549,7 +559,7 @@ class TextPipeline:
         on_correction: Callable[[str, str], None] = _ignore_correction,
     ) -> "TextPipeline":
         options = config.options.in_effect()
-        stages: list[Callable[[str], str]] = []
+        stages: list[Callable[[str], str] | _InEnglish] = []
         if options.punctuation_model:
             backend = punctuation_backend
             if backend is None:
@@ -560,17 +570,17 @@ class TextPipeline:
                 backend = create_punctuation_backend(models_dir)
             stages.append(PunctuationStage(backend).apply)
         if options.remove_fillers:
-            stages.append(_in_english(remove_fillers))
-            stages.append(_in_english(collapse_stutters))
+            stages.append(_InEnglish(remove_fillers))
+            stages.append(_InEnglish(collapse_stutters))
         # Before spoken commands, so a full stop the speaker asked for by
         # saying "period" is never taken for a pause.
-        stages.append(_in_english(partial(join_pause_breaks, trail_off=options.trailing_off)))
+        stages.append(_InEnglish(partial(join_pause_breaks, trail_off=options.trailing_off)))
         if options.spoken_commands:
             stages.append(apply_spoken_commands)
         stages.append(add_trailing_sentence_space)
         # Before the dictionary, so rules match what the numbers stage types ("V 3 lab", not "V three lab").
         if options.numbers:
-            stages.append(_in_english(format_numbers))
+            stages.append(_InEnglish(format_numbers))
         stages.append(_caret_stage(
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
             options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
@@ -582,10 +592,10 @@ class TextPipeline:
     def for_streaming(
         cls, config: DictionaryConfig, terms: Sequence[Term] = (), on_fired: FiredRules = _ignore_fired,
     ) -> "TextPipeline":
-        stages: list[Callable[[str], str]] = []
+        stages: list[Callable[[str], str] | _InEnglish] = []
         if config.options.in_effect().remove_fillers:
-            stages.append(_in_english(remove_fillers))
-            stages.append(_in_english(collapse_stutters))
+            stages.append(_InEnglish(remove_fillers))
+            stages.append(_InEnglish(collapse_stutters))
         safe = [
             (safe_rule, rule)
             for rule in config.rules + people_rules(terms)
@@ -596,20 +606,15 @@ class TextPipeline:
         ).apply_streaming)
         return cls(tuple(stages))
 
-    def process(self, text: str) -> str:
-        result = text
+    def process(self, text: str, language: str | None = None) -> str:
+        """*language* is the one the model says it wrote. Many can't tell, or say English for all, so the words count too."""
+        result, english = text, language not in _SAME_LETTERS and not _is_another_language(text)
         for stage in self._stages:
-            result = _run_or_keep(stage, result)
+            if not isinstance(stage, _InEnglish):
+                result = _run_or_keep(stage, result)
+            elif english:
+                result = _run_or_keep(stage.stage, result)
         return result
-
-
-def _in_english(stage: Callable[[str], str]) -> Callable[[str], str]:
-    """*stage* but for texts in other languages. There its words mean something else: "um" is Portuguese for "a", "ten" is Polish for
-    "this", and "nous nous" is no stutter."""
-    @wraps(stage)
-    def careful(text: str) -> str:
-        return text if _is_another_language(text) else stage(text)
-    return careful
 
 
 def _is_another_language(text: str) -> bool:

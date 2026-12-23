@@ -42,11 +42,11 @@ def _make_audio(samples: int = 16000) -> AudioSegment:
 
 
 def _make_result(
-    text: str = "hello world", seconds: float = 0.5,
+    text: str = "hello world", seconds: float = 0.5, language: str = "en",
 ) -> TranscriptionResult:
     return TranscriptionResult(
         text=text,
-        language="en",
+        language=language,
         language_probability=0.95,
         transcription_seconds=seconds,
     )
@@ -1339,6 +1339,22 @@ class TestRetranscribe:
         use_case.retranscribe(self._wav(tmp_path), retried.append)
 
         assert typed.outputs == ["Order 25 boxes, then 0.17.1, café ✓. "]
+        assert retried == typed.outputs
+
+    def test_a_dictation_and_its_retry_are_cleaned_up_in_the_language_the_model_names(self, tmp_path):
+        from skryb.output.dictionary_config import DictionaryConfig, DictionaryOptions
+        from skryb.output.text_pipeline import TextPipeline
+
+        options = DictionaryOptions(remove_fillers=True, numbers=True)
+        use_case, engine, typed = self._dictating_through(TextPipeline.for_batch(DictionaryConfig(options=options)))
+        engine.transcribe.return_value = _make_result("Comprei um livro ontem.", language="pt")
+        retried = []
+
+        use_case.on_hotkey_activated()
+        use_case.on_hotkey_activated()
+        use_case.retranscribe(self._wav(tmp_path), retried.append)
+
+        assert typed.outputs == ["Comprei um livro ontem. "]
         assert retried == typed.outputs
 
     def test_an_empty_retry_stays_empty_with_every_rule_on(self, tmp_path):

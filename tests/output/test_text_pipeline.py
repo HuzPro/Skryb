@@ -1332,6 +1332,18 @@ class TestOtherLanguages:
     def test_an_english_text_with_a_word_or_a_name_from_elsewhere_is_still_cleaned_up(self, spoken: str, typed: str) -> None:
         assert _batch(spoken, options=self._EVERYTHING) == typed
 
+    @pytest.mark.parametrize(("spoken", "language", "typed"), [
+        ("Comprei um livro ontem.", "pt", "Comprei um livro ontem. "),
+        ("Kto ten pan?", "pl", "Kto ten pan? "),
+        ("Um, ten books.", "en", "10 books. "),
+        ("Um, ten books.", "ar", "10 books. "),  # nothing else in English letters is said there
+        ("Um, ten books.", None, "10 books. "),
+    ])
+    def test_what_the_model_names_settles_a_sentence_too_short_to_tell(self, spoken: str, language: str | None, typed: str) -> None:
+        pipeline = TextPipeline.for_batch(DictionaryConfig(options=self._EVERYTHING))
+
+        assert pipeline.process(spoken, language) == typed
+
     def test_a_long_text_in_another_language_loses_no_word(self) -> None:
         spoken = " ".join(["Ele comprou um carro e um barco com o dinheiro."] * 2000)
 
