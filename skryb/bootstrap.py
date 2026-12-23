@@ -1666,6 +1666,7 @@ def build_app(
             load_position=functools.partial(load_pill_position, config),
             save_position=functools.partial(save_pill_position, config),
             skin=functools.partial(load_pill_skin, config),
+            model_loading=state_machine.is_loading,
         )
         if config.get("overlay.enabled", True)
         else None

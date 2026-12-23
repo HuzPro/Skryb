@@ -163,6 +163,7 @@ class Harness:
         self.position = position
         self.saved: list[tuple[float, float]] = []
         self.skin: PillSkin = DEFAULT_SKIN
+        self.model_loading = False
         self.overlay = RecordingOverlay(
             root=self.root,
             event_bus=self.bus,
@@ -178,6 +179,7 @@ class Harness:
             load_position=lambda: self.position,
             save_position=self.saved.append,
             skin=lambda: self.skin,
+            model_loading=lambda: self.model_loading,
         )
 
     def _pressed(self) -> None:
@@ -426,6 +428,41 @@ class TestTranscribing:
 
         assert all(0.0 <= position <= 1.0 for position in seen)
         assert max(seen) - min(seen) > 0.5
+
+    def test_a_text_that_waits_for_the_first_model_says_what_it_waits_for_until_the_model_is_there(self):
+        harness = Harness()
+        harness.model_loading = True
+        harness.start_recording()
+        harness.state("recording", "transcribing")
+        harness.root.run(1.0)
+        waiting = harness.overlay.frame
+
+        harness.model_loading = False
+        harness.root.run(1.0)
+
+        assert waiting.label_text == "Loading the model"
+        assert harness.overlay.frame.label_text == "Transcribing"
+        plain = self._transcribing()
+        plain.root.run(2.0)
+        assert plain.overlay.frame.label_text == "Transcribing"
+
+    def test_the_resting_pill_is_redrawn_when_its_words_change(self, monkeypatch):
+        harness = Harness()
+        harness.model_loading = True
+        harness.start_recording()
+        harness.state("recording", "transcribing")
+        harness.root.run(1.0)
+        drawn = []
+        original = overlay_module.render
+        monkeypatch.setattr(
+            overlay_module, "render",
+            lambda frame, *rest: drawn.append(frame.label_text) or original(frame, *rest),
+        )
+
+        harness.model_loading = False
+        harness.root.run(0.5)
+
+        assert drawn == ["Transcribing"]
 
     def test_leaves_the_moment_the_text_is_pasted(self):
         harness = self._transcribing()

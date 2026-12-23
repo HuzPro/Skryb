@@ -16,6 +16,12 @@ describe("the engine status", () => {
     expect(engineStatus(ready("CPU", "The NPU stopped working, so the CPU took over."), false)).toEqual({ tone: "warning", label: "Ready on your processor" });
   });
 
+  it("says a dictation waits for the model while that is still loading", () => {
+    const app = (loading: boolean) => ({ ...ready(), state: "transcribing", engine: { ...ready().engine, loading, ready: !loading } }) as AppInfo;
+    expect(engineStatus(app(true), false).label).toBe("Loading the model");
+    expect(engineStatus(app(false), false).label).toBe("Transcribing");
+  });
+
   it("stays a plain Ready for engines that don't say where they run", () => {
     expect(engineStatus(ready(), false)).toEqual({ tone: "success", label: "Ready" });
     expect(engineStatus(ready(null, null), false)).toEqual({ tone: "success", label: "Ready" });

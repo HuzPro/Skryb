@@ -82,7 +82,8 @@ _BAR_WIDTH = 3.0
 _BAR_GAP = 4.0
 _BAR_MIN_HEIGHT = 3.0
 
-_LABEL_TEXT = "Transcribing"
+TRANSCRIBING_LABEL = "Transcribing"
+LOADING_LABEL = "Loading the model"  # in its place while the text waits for the first model
 _LABEL_SIZE = 12
 _NOTICE_TEXT = "No sound from"
 _NOTICE_SIZE = 11
@@ -460,6 +461,7 @@ class Frame:
     silent_microphone: str = ""
     # Time left before the recording limit, in amber beside the waveform.
     countdown: str = ""
+    label_text: str = TRANSCRIBING_LABEL
 
 
 def target_size(mode: Mode) -> tuple[float, float]:
@@ -587,10 +589,10 @@ def shimmered(pixels: numpy.ndarray, frame: Frame, skin: PillSkin = DEFAULT_SKIN
     return out
 
 
-def settled_label_frame() -> Frame:
+def settled_label_frame(text: str = TRANSCRIBING_LABEL) -> Frame:
     """The transcribing pill at rest: drawn once, then only the shimmer moves."""
     width, height = _TRANSCRIBING_SIZE
-    return Frame(width, height, opacity=1.0, controls=0.0, label=1.0)
+    return Frame(width, height, opacity=1.0, controls=0.0, label=1.0, label_text=text)
 
 
 def is_settled_label(frame: Frame) -> bool:
@@ -696,7 +698,7 @@ def _draw_pill(image: Image.Image, frame: Frame, skin: PillSkin) -> None:
     # fading part is drawn opaque on its own layer and blended in instead.
     if frame.label > 0:
         label = _blank(image)
-        _draw_label(ImageDraw.Draw(label), box, skin)
+        _draw_label(ImageDraw.Draw(label), box, frame.label_text, skin)
         # The label waits for the buttons to be mostly gone, so the two
         # never sit on top of each other mid-change.
         _blend(layer, label, frame.label * max(0.0, 1.0 - 2.0 * frame.controls))
@@ -893,11 +895,11 @@ def _blend(base: Image.Image, top: Image.Image, strength: float) -> None:
     base.alpha_composite(top)
 
 
-def _draw_label(draw: ImageDraw.ImageDraw, box: tuple[float, ...], skin: PillSkin) -> None:
+def _draw_label(draw: ImageDraw.ImageDraw, box: tuple[float, ...], text: str, skin: PillSkin) -> None:
     left, top, right, bottom = box
     draw.text(
         ((left + right) / 2, (top + bottom) / 2),
-        _LABEL_TEXT,
+        text,
         font=_font(_LABEL_SIZE * _SUPERSAMPLE),
         fill=(*skin.label, 255),
         anchor="mm",

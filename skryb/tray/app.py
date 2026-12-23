@@ -233,9 +233,14 @@ class SystemTrayApp:
             icon.update_state(AppState.IDLE, _STATE_LABELS[AppState.IDLE])
 
     def _current_state_label(self) -> str:
-        label = _STATE_LABELS.get(self._state_machine.state, "Unknown")
+        label = self._label_of(self._state_machine.state)
         build = self._build_status()
         return f"{label}  ·  {build}" if build else label
+
+    def _label_of(self, state: AppState) -> str:
+        if state is AppState.TRANSCRIBING and self._state_machine.is_loading():
+            state = AppState.LOADING  # the text waits for the first model
+        return _STATE_LABELS.get(state, "Unknown")
 
     def _handle_settings_clicked(self) -> None:
         if self._on_open_settings is None:
@@ -414,9 +419,7 @@ class SystemTrayApp:
         )
         if self._error_sticky and new_state != AppState.ERROR:
             return
-        self._icon.update_state(
-            new_state, _STATE_LABELS.get(new_state, "Unknown"),
-        )
+        self._icon.update_state(new_state, self._label_of(new_state))
 
     def _update_elapsed_tracking(
         self, *, old_state: AppState, new_state: AppState,

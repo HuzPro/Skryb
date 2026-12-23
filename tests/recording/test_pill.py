@@ -13,6 +13,7 @@ from skryb.recording.pill import (
     CANVAS_WIDTH,
     DEFAULT_PILL_POSITION,
     DEFAULT_SKIN,
+    LOADING_LABEL,
     Button,
     Frame,
     Mode,
@@ -194,6 +195,17 @@ class TestBarsOnlyRedraw:
         assert not is_settled_recording(replace(frame, opacity=0.9))
         assert not is_settled_recording(replace(frame, label=0.2))
         assert not is_settled_recording(replace(frame, silent_microphone="Desk microphone"))
+
+
+def test_the_words_for_a_model_that_still_loads_fit_the_pill() -> None:
+    from PIL import ImageChops
+
+    nothing, waiting = (render(settled_label_frame(text)) for text in ("", LOADING_LABEL))
+    left, _, right, _ = ImageChops.difference(nothing.convert("RGB"), waiting.convert("RGB")).getbbox()
+    pill_left, _, pill_right, _ = nothing.getbbox()
+
+    assert left - pill_left > 20
+    assert pill_right - right > 20
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows fonts")

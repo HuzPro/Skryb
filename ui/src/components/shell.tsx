@@ -46,7 +46,7 @@ export function engineStatus(app: AppInfo | undefined, lost: boolean, updating =
   if (lost) return { tone: "destructive", label: "Not running" };
   if (!app) return { tone: "muted", label: "Connecting" };
   if (app.state === "recording") return { tone: "destructive", label: "Recording" };
-  if (app.state === "transcribing") return { tone: "primary", label: "Transcribing" };
+  if (app.state === "transcribing" && !app.engine.loading) return { tone: "primary", label: "Transcribing" };
   if (app.engine.error) return { tone: "destructive", label: "The model didn't load" };
   if (app.engine.loading || app.state === "loading") return { tone: "warning", label: "Loading the model" };
   if (app.engine.ready) {

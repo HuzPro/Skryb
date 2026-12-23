@@ -38,6 +38,8 @@ from skryb.recording.pill import (
     CANVAS_WIDTH,
     DEFAULT_PILL_POSITION,
     DEFAULT_SKIN,
+    LOADING_LABEL,
+    TRANSCRIBING_LABEL,
     Button,
     Frame,
     Mode,
@@ -730,6 +732,10 @@ def _ignore() -> None:
     return None
 
 
+def _nothing_loads() -> bool:
+    return False
+
+
 def _default_position() -> PillPosition:
     return DEFAULT_PILL_POSITION
 
@@ -770,6 +776,7 @@ class RecordingOverlay:
         load_position: Callable[[], PillPosition] = _default_position,
         save_position: Callable[[PillPosition], None] = _forget_position,
         skin: Callable[[], PillSkin] = _default_skin,
+        model_loading: Callable[[], bool] = _nothing_loads,
     ) -> None:
         self._root = root
         self._event_bus = event_bus
@@ -801,7 +808,8 @@ class RecordingOverlay:
         self._transcribing_since = 0.0
         self._skin_source = skin
         self._skin = skin()
-        self._settled_label: numpy.ndarray | None = None
+        self._model_loading = model_loading
+        self._settled_labels: dict[str, numpy.ndarray] = {}  # by what they say
         self._switch_interval: float | None = None
         self._pressed: Button | None = None
         self._work_area = (0, 0, 0, 0)
@@ -887,7 +895,7 @@ class RecordingOverlay:
         skin = self._backed(self._skin_source())
         if skin != self._skin:
             self._skin = skin
-            self._settled_label = None
+            self._settled_labels.clear()
 
     def _backed(self, skin: PillSkin) -> PillSkin:
         """``skin``, with its window copying what is behind it for glass; solid if it can't."""
@@ -896,8 +904,10 @@ class RecordingOverlay:
             return skin
         return without_glass(skin)
 
-    def _settled_label_pixels(self) -> numpy.ndarray:
-        return premultiplied_array(render(settled_label_frame(), display_scale(), self._skin))
+    def _settled_label_pixels(self, text: str) -> numpy.ndarray:
+        if text not in self._settled_labels:
+            self._settled_labels[text] = premultiplied_array(render(settled_label_frame(text), display_scale(), self._skin))
+        return self._settled_labels[text]
 
     def _start_transcribing(self) -> None:
         if not self._visible or self._mode is Mode.TRANSCRIBING:
@@ -1060,9 +1070,7 @@ class RecordingOverlay:
         self._window_api.set_hand_cursor(hovered is not None)
         self._frame = self._current_frame(hovered)
         if is_settled_label(self._frame):
-            if self._settled_label is None:
-                self._settled_label = self._settled_label_pixels()
-            base = self._settled_label
+            base = self._settled_label_pixels(self._frame.label_text)
         elif is_settled_recording(self._frame):
             base = recording_pixels(self._frame, display_scale(), self._skin)
         else:
@@ -1125,6 +1133,7 @@ class RecordingOverlay:
             countdown=(
                 countdown_text(self._countdown) if self._countdown is not None else ""
             ),
+            label_text=LOADING_LABEL if self._model_loading() else TRANSCRIBING_LABEL,
         )
 
 

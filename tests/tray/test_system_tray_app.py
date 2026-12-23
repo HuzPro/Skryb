@@ -95,6 +95,17 @@ class TestStateLabel:
     def test_the_state_stands_alone_when_the_build_is_unknown(self):
         assert _build_app()._current_state_label() == "Ready"
 
+    def test_a_dictation_that_waits_for_the_first_model_is_not_called_transcribing(self):
+        app = _build_app()
+        app._state_machine = AppStateMachine(SimpleEventBus(), initial_state=AppState.LOADING)
+        app._state_machine.transition_to(AppState.RECORDING)
+        app._state_machine.transition_to(AppState.TRANSCRIBING)
+        assert app._current_state_label() == "Loading the model…"
+
+        app._state_machine.end_loading()
+
+        assert app._current_state_label() == "Transcribing…"
+
 
 class TestStateChangeForwarding:
     def test_should_call_update_state_on_icon_when_state_changes(self):
