@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import requests
 
 from skryb.core import release_update
 from skryb.core.release_update import (
@@ -272,14 +273,19 @@ class TestCheckingForAnUpdate:
         assert rig.offers == []
         assert rig.updater.offered_version() == ""
 
-    def test_reports_a_failed_check_in_plain_words(self, tmp_path):
-        rig = _Rig(tmp_path, latest=ConnectionError("connection reset by GitHub"))
+    @pytest.mark.parametrize(("failure", "why"), [
+        (requests.ConnectionError("HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded"),
+         "Skryb couldn't reach the internet. Check your connection, then try again."),
+        (ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host"),
+         "Skryb couldn't reach the internet. Check your connection, then try again."),
+        (ValueError("GitHub's answer is no list of files"), "GitHub's answer is no list of files."),
+    ])
+    def test_reports_a_failed_check_in_plain_words(self, tmp_path, failure, why):
+        rig = _Rig(tmp_path, latest=failure)
 
         rig.updater.check_once()
 
-        assert rig.updater.status() == UpdateStatus(
-            state="failed", error="Couldn't check for updates. Connection reset by GitHub.",
-        )
+        assert rig.updater.status() == UpdateStatus(state="failed", error=f"Couldn't check for updates. {why}")
 
     def test_keeps_a_ready_update_ready_when_a_later_check_fails_and_says_why(self, tmp_path):
         rig = _Rig(tmp_path)
