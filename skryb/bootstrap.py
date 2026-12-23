@@ -44,8 +44,9 @@ from skryb.core.release_update import (
 from skryb.core.self_update import SelfUpdate
 from skryb.core.single_instance import SecondLaunches
 from skryb.core.startup_log import milestone, process_started_at
-from skryb.core.timestamps import utc_now
 from skryb.core.state_machine import AppState, AppStateMachine
+from skryb.core.stay_awake import SYSTEM, StayAwake, stay_awake_while_dictating
+from skryb.core.timestamps import utc_now
 from skryb.diagnostics.session import SessionDiagnostics, content_recording_enabled
 from skryb.diagnostics.jsonl import JsonlWriter
 from skryb.downloads.download_manager import DownloadManager
@@ -1497,6 +1498,7 @@ def build_app(
         list_sessions=core_audio_sessions,
         notes=local_data_dir() / "lowered-volumes.json",
     )
+    stay_awake_while_dictating(event_bus)
 
     # The GUI thread is the only thread that owns a window and a
     # message pump, so Win32 clipboard / SendInput calls have to run
@@ -1671,7 +1673,11 @@ def build_app(
         publish=functools.partial(api_server.hub.publish, "coach"),
     )
 
+    awake_for_meetings = StayAwake("Skryb is recording or transcribing a meeting.", SYSTEM)
+
     def publish_meeting_event(event: dict[str, object]) -> None:
+        if event["type"] in ("started", "saved"):
+            awake_for_meetings.hold(meetings.is_recording())
         api_server.hub.publish("meeting", event)
         coach.on_meeting_event(event)
 
