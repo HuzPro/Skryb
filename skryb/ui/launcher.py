@@ -8,6 +8,10 @@ A source checkout runs the shell's own exe. An installed copy has the shell
 as a DLL that Skryb.exe loads when started with ``--settings-window``
 (``native/host/skryb_host.c``): the window is then a second process of the
 program the app itself runs as, and Windows lists the two as one "Skryb".
+
+Closing the window only hides it, and it opens again in a quarter of a
+second. Its browser holds as much memory as Skryb itself, so after ten
+minutes the process is ended, and the next ``open`` starts a new one.
 """
 
 from __future__ import annotations
@@ -40,9 +44,15 @@ _SETUP_POLL_MS = 100
 _QUIT_GRACE_SECONDS = 0.5
 _QUIT_POLL_SECONDS = 0.02
 _CLIENT_FLUSH_SECONDS = 0.15
+_WINDOW_TITLE = "Skryb"  # from ui/src-tauri/tauri.conf.json
+_QUIET_MINUTES = 10
+_QUIET_GRACE_SECONDS = 2.0
 
 
 class ShellProcess(Protocol):
+    @property
+    def pid(self) -> int: ...
+
     def poll(self) -> int | None: ...
     def terminate(self) -> None: ...
 
@@ -100,6 +110,26 @@ def _let_the_shell_come_to_the_front() -> None:
     ctypes.windll.user32.AllowSetForegroundWindow(_ASFW_ANY)
 
 
+def window_is_hidden(process: int) -> bool:
+    """Whether *process* has hidden its window, which is what closing it does. Minimised is not hidden."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowExW.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    window, owner = None, wintypes.DWORD()
+    while window := user32.FindWindowExW(None, window, None, _WINDOW_TITLE):
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == process:
+            return not user32.IsWindowVisible(window)
+    return False
+
+
 class ShellLauncher:
     def __init__(
         self,
@@ -110,6 +140,7 @@ class ShellLauncher:
         candidates: Callable[[], list[Path]] = shell_candidates,
         updates_dir: Path | None = None,
         present_running: Callable[[str], bool] | None = None,
+        is_hidden: Callable[[int], bool] = window_is_hidden,
     ) -> None:
         self._address = address
         self._notify = notify
@@ -117,8 +148,10 @@ class ShellLauncher:
         self._candidates = candidates
         self._updates_dir = updates_dir
         self._present_running = present_running
+        self._is_hidden = is_hidden
         self._lock = threading.Lock()
         self._children: list[ShellProcess] = []
+        self._quiet_checks = 0
         self._closed = False
 
     def open(self, page: str, *, restore: bool = False) -> bool:
@@ -130,6 +163,7 @@ class ShellLauncher:
         with self._lock:
             if self._closed:
                 return False
+            self._quiet_checks = 0
             started = bool(self._children)
             self._children = [child for child in self._children if child.poll() is None]
             # Its page counts as connected for up to a heartbeat more, and would be asked to show itself.
@@ -173,6 +207,30 @@ class ShellLauncher:
             children = list(self._children)
         return any(child.poll() is None for child in children)
 
+    def rest_if_quiet(
+        self,
+        busy: bool,
+        notify_quit: Callable[[], None],
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Called once a minute: end the window's process once it has been closed for ten minutes and nothing is going on.
+
+        ``open`` waits for the lock meanwhile. A window started before the old one is gone would hand
+        its page to that one and exit, and the click would be lost.
+        """
+        with self._lock:
+            live = [child for child in self._children if child.poll() is None]
+            quiet = bool(live) and not busy and all(self._is_hidden(child.pid) for child in live)
+            self._quiet_checks = self._quiet_checks + 1 if quiet else 0
+            if self._quiet_checks <= _QUIET_MINUTES:  # the first one may come right after it was closed
+                return
+            self._quiet_checks = 0
+            _notify_quit_quietly(notify_quit)
+            _wait_then_terminate(live, _QUIET_GRACE_SECONDS, _QUIT_POLL_SECONDS, sleep, clock)
+        _logger.info("The window was closed for %d minutes, so its process has ended.", _QUIET_MINUTES)
+
     def close(
         self,
         *,
@@ -195,10 +253,7 @@ class ShellLauncher:
         if notify_quit is not None:
             _notify_quit_quietly(notify_quit)
         if live:
-            _wait_for_exit(live, timeout_seconds, poll_seconds, sleep, clock)
-            for child in live:
-                if child.poll() is None:
-                    _terminate_quietly(child)
+            _wait_then_terminate(live, timeout_seconds, poll_seconds, sleep, clock)
         elif connected and client_flush_seconds > 0:
             sleep(client_flush_seconds)
 
@@ -224,6 +279,19 @@ def _notify_quit_quietly(notify_quit: Callable[[], None]) -> None:
         notify_quit()
     except Exception:
         _logger.exception("Could not notify the UI shell to close.")
+
+
+def _wait_then_terminate(
+    children: list[ShellProcess],
+    timeout_seconds: float,
+    poll_seconds: float,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+) -> None:
+    _wait_for_exit(children, timeout_seconds, poll_seconds, sleep, clock)
+    for child in children:
+        if child.poll() is None:
+            _terminate_quietly(child)
 
 
 def _wait_for_exit(

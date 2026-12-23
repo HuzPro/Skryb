@@ -1,9 +1,13 @@
 """Opening the UI shell: which exe, what it is told, and what the user hears when there is none."""
 
+import ctypes
 import os
 import sys
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,6 +22,7 @@ from skryb.ui.launcher import (
     ShellLauncher,
     shell_candidates,
     shell_command,
+    window_is_hidden,
 )
 
 _PACKAGE = Path(__file__).resolve().parents[2] / "skryb"
@@ -31,7 +36,8 @@ class _Address:
 
 
 class _Shell:
-    def __init__(self) -> None:
+    def __init__(self, pid: int = 4_100) -> None:
+        self.pid = pid
         self.exit_code: int | None = None
         self.terminated = False
 
@@ -50,7 +56,7 @@ class _Spawner:
 
     def __call__(self, args: list[str]) -> _Shell:
         self.commands.append(args)
-        self.shells.append(_Shell())
+        self.shells.append(_Shell(pid=4_100 + len(self.shells)))
         return self.shells[-1]
 
 
@@ -390,3 +396,187 @@ def test_a_window_that_outlived_a_restart_of_skryb_is_shown_again_rather_than_st
 
     assert asked_to_show == ["meetings"]
     assert spawn.commands == []
+
+
+class _Skryb:
+    """Skryb with its window: the clicks that open it, the button that closes it and the minutes going by."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.spawn = _Spawner()
+        self.on_screen = False
+        self.asked_to_show: list[str] = []
+        self.quits = 0
+        # The event stream only notices at its next heartbeat that a page has gone.
+        self.page_counts_as_connected = False
+        self.quits_when_asked = True
+        exe = _exe(tmp_path)
+        self.launcher = ShellLauncher(
+            _Address(), MagicMock(), spawn=self.spawn, candidates=lambda: [exe],
+            present_running=self._present, is_hidden=lambda pid: pid == self.spawn.shells[-1].pid and not self.on_screen,
+        )
+
+    def _present(self, page: str) -> bool:
+        if not self.page_counts_as_connected:
+            return False
+        self.asked_to_show.append(page)
+        self.on_screen = True
+        return True
+
+    def click(self, page: str = "settings") -> None:
+        started = len(self.spawn.shells)
+        assert self.launcher.open(page) is True
+        if len(self.spawn.shells) > started:
+            self.on_screen = self.page_counts_as_connected = True
+
+    def close_the_window(self) -> None:
+        self.on_screen = False
+
+    def _quit(self) -> None:
+        self.quits += 1
+        if self.quits_when_asked:
+            self.spawn.shells[-1].exit_code = 0
+
+    def minutes_pass(self, minutes: int, busy: bool = False, sleep: Callable[[float], None] | None = None) -> None:
+        now = [0.0]
+        for _ in range(minutes):
+            self.launcher.rest_if_quiet(
+                busy, self._quit, sleep=sleep or (lambda seconds: now.__setitem__(0, now[0] + seconds)), clock=lambda: now[0],
+            )
+
+    @property
+    def window_runs(self) -> bool:
+        return self.launcher.is_running()
+
+
+@pytest.fixture
+def skryb(tmp_path: Path) -> _Skryb:
+    return _Skryb(tmp_path)
+
+
+def test_ten_minutes_after_you_close_the_window_its_process_ends_and_the_next_click_starts_it_again(skryb: _Skryb) -> None:
+    skryb.click()
+    skryb.close_the_window()
+
+    skryb.minutes_pass(10)
+    assert skryb.window_runs is True
+    skryb.minutes_pass(1)
+    assert skryb.window_runs is False
+    assert skryb.quits == 1
+    assert skryb.spawn.shells[0].terminated is False
+
+    skryb.click("history")
+    assert [command[-1] for command in skryb.spawn.commands] == ["settings", "history"]
+    assert skryb.asked_to_show == []
+    assert skryb.on_screen is True
+
+
+def test_a_window_you_can_see_or_have_minimised_stays_however_long_you_leave_it(skryb: _Skryb) -> None:
+    skryb.click()
+
+    skryb.minutes_pass(600)
+
+    assert skryb.window_runs is True
+    assert skryb.quits == 0
+
+
+def test_opening_the_window_again_in_time_is_quick_and_the_ten_minutes_start_over(skryb: _Skryb) -> None:
+    skryb.click()
+    skryb.close_the_window()
+    skryb.minutes_pass(10)
+
+    skryb.click()
+    assert skryb.asked_to_show == ["settings"]
+    assert len(skryb.spawn.commands) == 1
+
+    skryb.close_the_window()
+    skryb.minutes_pass(10)
+    assert skryb.window_runs is True
+    skryb.minutes_pass(1)
+    assert skryb.window_runs is False
+
+
+def test_a_closed_window_stays_ready_during_a_meeting_a_download_or_an_update_and_for_ten_minutes_after(skryb: _Skryb) -> None:
+    skryb.click()
+    skryb.close_the_window()
+    skryb.minutes_pass(9)
+
+    skryb.minutes_pass(90, busy=True)
+    skryb.minutes_pass(10)
+    assert skryb.window_runs is True
+
+    skryb.minutes_pass(1)
+    assert skryb.window_runs is False
+
+
+def test_with_no_window_open_or_after_skryb_was_quit_the_minutes_do_nothing(skryb: _Skryb) -> None:
+    skryb.minutes_pass(30)
+    skryb.click()
+    skryb.close_the_window()
+    skryb.launcher.close(timeout_seconds=0.0, sleep=lambda _s: None)
+
+    skryb.minutes_pass(30)
+
+    assert skryb.quits == 0
+
+
+def test_a_closed_window_that_does_not_answer_is_ended_all_the_same(skryb: _Skryb) -> None:
+    skryb.click()
+    skryb.close_the_window()
+    skryb.quits_when_asked = False
+
+    skryb.minutes_pass(11)
+
+    assert skryb.spawn.shells[0].terminated is True
+    skryb.click()
+    assert len(skryb.spawn.commands) == 2
+
+
+def test_a_click_while_the_window_is_ending_waits_for_it_and_is_not_lost(skryb: _Skryb) -> None:
+    skryb.click()
+    skryb.close_the_window()
+    skryb.quits_when_asked = False
+    late_click = threading.Thread(target=skryb.click, args=("history",), daemon=True)
+    waited = []
+
+    def while_it_ends(_seconds: float) -> None:
+        late_click.start()
+        late_click.join(0.1)
+        # Started now, a second window would hand its page to the one that is going away.
+        waited.append((late_click.is_alive(), len(skryb.spawn.commands)))
+        skryb.spawn.shells[0].exit_code = 0
+
+    skryb.minutes_pass(11, sleep=while_it_ends)
+    late_click.join(5)
+
+    assert waited == [(True, 1)]
+    assert skryb.spawn.shells[0].terminated is False
+    assert [command[-1] for command in skryb.spawn.commands] == ["settings", "history"]
+    assert skryb.asked_to_show == []
+
+
+@pytest.mark.parametrize(("windows", "hidden"), [
+    ([("Skryb", 4_100, False)], True),
+    ([("Skryb", 4_100, True)], False),
+    # The icon by the clock has a hidden window of the same name, in Skryb's own process.
+    ([("Skryb", 900, False), ("Skryb", 4_100, True)], False),
+    ([("Skryb", 900, True), ("Skryb", 4_100, False)], True),
+    ([("Skryb", 900, False), ("Open", 4_100, False)], False),
+    ([], False),
+])
+def test_only_the_windows_own_process_says_whether_it_is_hidden(
+    monkeypatch: pytest.MonkeyPatch, windows: list[tuple[str, int, bool]], hidden: bool,
+) -> None:
+    def next_window(_parent: object, after: int | None, _kind: object, title: str) -> int | None:
+        return next((n for n in range((after or 0) + 1, len(windows) + 1) if windows[n - 1][0] == title), None)
+
+    def process_of(window: int, owner: object) -> int:
+        owner._obj.value = windows[window - 1][1]  # type: ignore[attr-defined]
+        return 7
+
+    user32 = SimpleNamespace(
+        FindWindowExW=next_window, GetWindowThreadProcessId=process_of, IsWindowVisible=lambda window: int(windows[window - 1][2]),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: user32, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert window_is_hidden(4_100) is hidden

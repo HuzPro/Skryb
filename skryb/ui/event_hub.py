@@ -149,6 +149,10 @@ class EventHub:
                 key: download[key] for key in ("state", "bytes_done", "bytes_total", "minutes_left", "error")
             }
 
+    def is_downloading(self) -> bool:
+        with self._lock:
+            return any(download["state"] in ("queued", "downloading") for download in self._downloads.values())
+
     # -- bus handlers ----------------------------------------------------------
 
     def _on_state_changed(self, event: DomainEvent) -> None:

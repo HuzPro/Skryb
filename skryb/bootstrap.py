@@ -239,6 +239,7 @@ from skryb.coach.secrets import SecretStore
 from skryb.ui.api_handlers import CoreApi, ShortcutCapture, app_version, open_with_shell
 from skryb.ui.api_server import ApiError, ApiServer
 from skryb.ui.coach_handlers import CoachApi
+from skryb.ui.event_hub import EventHub
 from skryb.ui.intelligence_handlers import IntelligenceApi, live_meeting_folder
 from skryb.ui.launcher import ShellLauncher
 from skryb.ui.meeting_handlers import MeetingApi
@@ -1384,29 +1385,37 @@ def _publish_device_changes(
             publish()
 
 
-def _rest_engine_when_quiet(
+def _rest_when_quiet(
     use_case: RecordAndTranscribeUseCase,
     config: JsonConfigAdapter,
     in_meeting: Callable[[], bool],
+    rest_window: Callable[[], None],
     stop: threading.Event,
     every: float = 60.0,
 ) -> None:
-    """Give the graphics memory back once nobody has dictated for a while. A game or another program can use it."""
-    def rest_if_quiet() -> None:
+    """Give back what nobody has needed for a while: the window's memory, and the model's, which a game or another program can use."""
+    def rest_model() -> None:
         after = _seconds(config, "transcription.rest_after_idle_seconds", _REST_AFTER_IDLE_SECONDS)
         if after > 0:
             use_case.rest_engine_if_quiet(after, in_meeting())
 
     while not stop.wait(every):
-        try:
-            rest_if_quiet()
-        except Exception:  # noqa: BLE001 - the next look comes in a minute
-            _logger.warning("The model couldn't be sent to rest.", exc_info=True)
+        for what, rest in (("window", rest_window), ("model", rest_model)):
+            try:
+                rest()
+            except Exception:  # noqa: BLE001 - the next look comes in a minute
+                _logger.warning("The %s couldn't be sent to rest.", what, exc_info=True)
 
 
 def _still_writing(use_case: RecordAndTranscribeUseCase, meetings: MeetingRecorder) -> bool:
     """Whether a dictation, a meeting or a file is under way or still gets its text. Skryb closes for no update before."""
     return use_case.is_dictating() or meetings.live() is not None
+
+
+def _something_is_going_on(meetings: MeetingRecorder, hub: EventHub, updater: ReleaseUpdater | None) -> bool:
+    """A meeting, a file, a download or an update, which the user may well want to look at again in a moment."""
+    updating = updater is not None and updater.status().state in ("downloading", "installing")
+    return meetings.live() is not None or hub.is_downloading() or updating
 
 
 def _toggle_meeting(meetings: MeetingRecorder, explain: Callable[[str], None]) -> None:
@@ -1904,6 +1913,11 @@ def build_app(
         present_running=present_running_shell,
     )
 
+    close_window = functools.partial(api_server.hub.publish, "quit", {})
+
+    def rest_window() -> None:
+        launcher.rest_if_quiet(_something_is_going_on(meetings, api_server.hub, updater), close_window)
+
     def show_page(page: str) -> None:
         # Looking for the exe and starting it stay off the GUI thread, which
         # the tray menu and the notice buttons call from.
@@ -2020,7 +2034,7 @@ def build_app(
         start_replacement=functools.partial(start_another_copy, "--restart"),
         on_quit=functools.partial(
             launcher.close,
-            notify_quit=functools.partial(api_server.hub.publish, "quit", {}),
+            notify_quit=close_window,
             has_clients=lambda: api_server.hub.client_count() > 0,
         ),
         download_manager=download_manager,
@@ -2047,10 +2061,10 @@ def build_app(
         name="engine-device-watch",
     ).start()
     threading.Thread(
-        target=_rest_engine_when_quiet,
-        args=(record_and_transcribe_use_case, config, meetings.is_recording, threading.Event()),
+        target=_rest_when_quiet,
+        args=(record_and_transcribe_use_case, config, meetings.is_recording, rest_window, threading.Event()),
         daemon=True,
-        name="engine-rest",
+        name="quiet-rest",
     ).start()
     if hasattr(config, "save_if_changed"):
         config.save_if_changed()

@@ -54,6 +54,7 @@ from skryb.core.exceptions import (
 )
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths
+from skryb.core.release_update import UpdateStatus
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.history.entries import load_history
@@ -1849,13 +1850,15 @@ def test_the_model_rests_after_ten_quiet_minutes_unless_the_settings_file_says_o
         config.set("transcription.rest_after_idle_seconds", written)
     stop = threading.Event()
     rests: list[tuple[float, bool]] = []
+    window_looks: list[int] = []
     use_case = SimpleNamespace(rest_engine_if_quiet=lambda seconds, in_meeting: rests.append((seconds, in_meeting)))
     looks = iter([False, False, True])
     stop.wait = lambda _seconds: next(looks)
 
-    bootstrap._rest_engine_when_quiet(use_case, config, iter([False, True]).__next__, stop)
+    bootstrap._rest_when_quiet(use_case, config, iter([False, True]).__next__, lambda: window_looks.append(1), stop)
 
     assert rests == [(seconds, in_meeting) for seconds, in_meeting in zip(asked_for * 2, (False, True), strict=False)]
+    assert len(window_looks) == 2  # the closed window has its own ten minutes, whatever the model does
 
 
 def test_the_model_that_loads_at_the_start_cannot_be_deleted_by_picking_another_one_first(tmp_path: Path) -> None:
@@ -1874,16 +1877,16 @@ def test_the_model_that_loads_at_the_start_cannot_be_deleted_by_picking_another_
     assert manager.delete_calls == []
 
 
-def test_a_model_that_could_not_be_sent_to_rest_is_looked_at_again_a_minute_later() -> None:
-    use_case = MagicMock()
+def test_a_model_or_a_window_that_could_not_be_sent_to_rest_is_looked_at_again_a_minute_later() -> None:
+    use_case, rest_window = MagicMock(), MagicMock(side_effect=[None, OSError("access is denied"), None])
     use_case.rest_engine_if_quiet.side_effect = [OSError("exception: access violation reading 0x18"), None, None]
     config, stop = MagicMock(), MagicMock()
     config.get.return_value = 600.0
     stop.wait.side_effect = [False, False, False, True]
 
-    bootstrap._rest_engine_when_quiet(use_case, config, lambda: False, stop)
+    bootstrap._rest_when_quiet(use_case, config, lambda: False, rest_window, stop)
 
-    assert use_case.rest_engine_if_quiet.call_count == 3
+    assert (use_case.rest_engine_if_quiet.call_count, rest_window.call_count) == (3, 3)
 
 
 def test_the_urdu_model_kept_for_the_next_voice_note_makes_way_for_a_dictation_model_picked_in_settings(
@@ -2011,3 +2014,22 @@ def test_an_update_waits_for_a_dictation_and_for_a_meeting_until_its_last_line_i
 
     use_case.is_dictating.return_value = True
     assert bootstrap._still_writing(use_case, rig.recorder)
+
+
+@pytest.mark.parametrize(("in_meeting", "downloading", "update", "going_on"), [
+    (False, False, None, False),
+    (False, False, "ready", False),
+    (False, False, "up_to_date", False),
+    (True, False, None, True),
+    (False, True, "off", True),
+    (False, False, "downloading", True),
+    (False, False, "installing", True),
+])
+def test_the_closed_window_stays_ready_only_while_a_meeting_a_download_or_an_update_is_under_way(
+    in_meeting: bool, downloading: bool, update: str | None, going_on: bool,
+) -> None:
+    meetings = SimpleNamespace(live=lambda: "a-meeting" if in_meeting else None)
+    hub = SimpleNamespace(is_downloading=lambda: downloading)
+    updater = None if update is None else SimpleNamespace(status=lambda: UpdateStatus(state=update))
+
+    assert bootstrap._something_is_going_on(meetings, hub, updater) is going_on

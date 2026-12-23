@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{webview::PageLoadEvent, Emitter, Manager, PhysicalPosition};
+use tauri::{webview::PageLoadEvent, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 const PAGES: [&str; 6] = ["settings", "history", "microphone", "setup", "updates", "meetings"];
 // The page shows the window once its first view has its data; this only covers a page that never does.
@@ -176,8 +176,13 @@ fn hide_window(app: tauri::AppHandle, window: tauri::WebviewWindow, hidden: taur
 #[tauri::command]
 fn present_window(window: tauri::WebviewWindow, hidden: tauri::State<'_, Hidden>) {
     hidden.0.store(false, Ordering::Relaxed);
-    set_memory_level(&window, false);
+    bring_forward(&window);
+}
+
+fn bring_forward(window: &tauri::WebviewWindow) {
+    set_memory_level(window, false);
     let _ = window.unminimize();
+    keep_in_sight(window);
     let _ = window.show();
     let _ = window.set_focus();
 }
@@ -287,6 +292,32 @@ fn place(window: &tauri::WebviewWindow, saved: &SavedWindow) {
     if saved.maximized || !set_outer_bounds(window, saved) {
         let _ = window.set_position(PhysicalPosition::new(saved.x, saved.y));
     }
+    keep_in_sight(window);
+}
+
+/// Moves a window that nobody could see to the main screen. The screen it was last on may be unplugged by now.
+fn keep_in_sight(window: &tauri::WebviewWindow) {
+    let (Ok(at), Ok(size), Ok(screens), Ok(Some(main))) =
+        (window.outer_position(), window.outer_size(), window.available_monitors(), window.primary_monitor())
+    else {
+        return;
+    };
+    if screens.iter().any(|screen| in_sight(*screen.position(), *screen.size(), at, size.width)) {
+        return;
+    }
+    let (corner, room) = (main.work_area().position, main.work_area().size);
+    let (width, height) = (size.width.min(room.width), size.height.min(room.height));
+    let (x, y) = (corner.x + (room.width - width) as i32 / 2, corner.y + (room.height - height) as i32 / 2);
+    set_outer_bounds(window, &SavedWindow { route: String::new(), scroll: 0.0, x, y, width, height, maximized: false });
+}
+
+/// Whether enough of a window's top edge is on this screen to see it and to drag it by.
+fn in_sight(corner: PhysicalPosition<i32>, screen: PhysicalSize<u32>, at: PhysicalPosition<i32>, width: u32) -> bool {
+    const ENOUGH: i32 = 120;
+    let across = (at.x + width as i32).min(corner.x + screen.width as i32) - at.x.max(corner.x);
+    let down = at.y - corner.y;
+    // A maximised window starts a few pixels above its screen.
+    across >= ENOUGH && down > -ENOUGH / 2 && down < screen.height as i32 - ENOUGH / 2
 }
 
 /// The window's outer edges exactly as saved. Tauri's set_size takes an
@@ -310,7 +341,7 @@ fn set_outer_bounds(window: &tauri::WebviewWindow, saved: &SavedWindow) -> bool 
 #[cfg(not(windows))]
 fn set_outer_bounds(window: &tauri::WebviewWindow, saved: &SavedWindow) -> bool {
     window.set_position(PhysicalPosition::new(saved.x, saved.y)).is_ok()
-        && window.set_size(tauri::PhysicalSize::new(saved.width, saved.height)).is_ok()
+        && window.set_size(PhysicalSize::new(saved.width, saved.height)).is_ok()
 }
 
 /// For Skryb.exe (native/host/skryb_host.c), which calls this on its main thread and exits with the result.
@@ -339,10 +370,7 @@ pub fn run() {
             *app.state::<Launch>().0.lock().expect("launch arguments lock") = args.clone();
             app.state::<Hidden>().0.store(false, Ordering::Relaxed);
             if let Some(window) = app.get_webview_window("main") {
-                set_memory_level(&window, false);
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+                bring_forward(&window);
             }
             let _ = app.emit("launch", args);
         }))
@@ -504,5 +532,19 @@ mod tests {
         let tiny = WindowBounds { x: 0, y: 0, width: 300, height: 200, maximized: false };
         save_window_bounds(&dir, &tiny).expect("saved tiny");
         assert_eq!(load_window_bounds(&dir), None);
+    }
+
+    #[test]
+    fn a_window_is_out_of_sight_once_the_screen_it_was_on_is_gone() {
+        let screen = |x, y, width, height| (PhysicalPosition::new(x, y), PhysicalSize::new(width, height));
+        let (main, right, left) = (screen(0, 0, 1920, 1080), screen(1920, -300, 2560, 1440), screen(-1080, -420, 1080, 1920));
+        let seen = |screens: &[(PhysicalPosition<i32>, PhysicalSize<u32>)], x, y| {
+            screens.iter().any(|&(corner, size)| in_sight(corner, size, PhysicalPosition::new(x, y), 1480))
+        };
+        assert!(seen(&[main, right], 2300, -180) && !seen(&[main], 2300, -180));
+        assert!(seen(&[main, left], -1070, 900) && !seen(&[main], -1500, 80));
+        // Pushed to an edge, or maximised, it stays where it is.
+        assert!(seen(&[main], 1800, 40) && seen(&[main], -1360, 40) && seen(&[main], -11, -11) && seen(&[main], 200, 1019));
+        assert!(!seen(&[main], 1801, 40) && !seen(&[main], -1361, 40) && !seen(&[main], 200, -61) && !seen(&[main], 200, 1021));
     }
 }

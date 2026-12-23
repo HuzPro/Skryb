@@ -3,10 +3,13 @@
 import math
 import threading
 
+import pytest
+
 from tests.ui.rig import NEMOTRON, QWEN, Rig
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DictationBroughtBackEvent,
+    DomainEvent,
     DownloadCompletedEvent,
     DownloadFailedEvent,
     DownloadProgressEvent,
@@ -201,6 +204,23 @@ def test_many_windows_connecting_at_once_all_get_every_event(rig: Rig) -> None:
     for stream in streams:
         stream.close()
     assert heard == [{"event": "changed"}] * 8
+
+
+@pytest.mark.parametrize(("last", "running"), [
+    (None, False),
+    (DownloadStateChangedEvent(job_id=QWEN, state="queued"), True),
+    (DownloadProgressEvent(job_id=QWEN, bytes_done=10, bytes_total=3_400_000_000), True),
+    (DownloadStateChangedEvent(job_id=QWEN, state="paused"), False),
+    (DownloadStateChangedEvent(job_id=QWEN, state="cancelled"), False),
+    (DownloadFailedEvent(job_id=QWEN, error="HTTP 503 from huggingface.co"), False),
+    (DownloadCompletedEvent(job_id=QWEN), False),
+])
+def test_a_download_is_under_way_until_it_is_paused_stops_or_is_done(rig: Rig, last: DomainEvent | None, running: bool) -> None:
+    if last is not None:
+        rig.bus.publish(DownloadStateChangedEvent(job_id=QWEN, state="queued"))
+        rig.bus.publish(last)
+
+    assert rig.server.hub.is_downloading() is running
 
 
 def test_quitting_reaches_connected_windows_and_client_count_tracks_them(rig: Rig) -> None:
