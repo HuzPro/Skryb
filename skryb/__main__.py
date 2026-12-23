@@ -385,7 +385,7 @@ def _start_torch_prewarm_if_needed(
     """
     from skryb.transcription.engine_factory import startup_requires_torch
 
-    if not startup_requires_torch(config, registry, models_dir, _remembered_hardware(config)):
+    if not startup_requires_torch(config, registry, models_dir, _hardware_without_pytorch(config)):
         logging.getLogger(__name__).info(
             "Torch prewarm skipped: no engine this launch can select needs it",
         )
@@ -401,17 +401,19 @@ def _nothing_to_await() -> None:
     return None
 
 
-def _remembered_hardware(config: ConfigurationStore) -> HardwareProfile | None:
-    """The GPU probe a past launch saved, read without importing torch."""
+def _hardware_without_pytorch(config: ConfigurationStore) -> HardwareProfile | None:
+    """The card a past launch saved or, on the first launch of each version, the one that passes its trial."""
     from skryb.transcription.cached_hardware_detector import CachedHardwareDetector
-    from skryb.transcription.driver_hardware_detector import native_card
+    from skryb.transcription.driver_hardware_detector import checked_card, hide_cards
     from skryb.transcription.intel_npu import tuned_intel_npu
     from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
     from skryb.transcription.win32_display_adapters import display_adapter_fingerprint
 
-    return CachedHardwareDetector(
-        TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, native_card,
-    ).peek()
+    hardware = CachedHardwareDetector(
+        TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, checked_card,
+    ).detect_without_pytorch()
+    hide_cards(hardware is not None and hardware.problem is not None)
+    return hardware
 
 
 def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None:
@@ -443,7 +445,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     from skryb.transcription.cached_hardware_detector import (
         CachedHardwareDetector,
     )
-    from skryb.transcription.driver_hardware_detector import native_card
+    from skryb.transcription.driver_hardware_detector import checked_card
     from skryb.transcription.intel_npu import tuned_intel_npu
     from skryb.transcription.torch_hardware_detector import (
         TorchHardwareDetector,
@@ -455,7 +457,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     # Held, not called: the GPU probe imports torch, so only the code
     # that actually needs an answer gets to pay for one.
     hardware_detector = CachedHardwareDetector(
-        TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, native_card,
+        TorchHardwareDetector(), config, display_adapter_fingerprint, tuned_intel_npu, checked_card,
     )
     from skryb.transcription.model_info import default_model_for
 

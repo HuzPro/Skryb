@@ -170,7 +170,8 @@ def build_app_exes(repo_root: Path, python_dir: Path, version: str) -> None:
             _run(["rc.exe", "/nologo", "/fo", "app.res", "app.rc"], environment, work)
             _run(
                 [
-                    str(compiler), "/nologo", "/O2", "/W3", *compiler_flags, f"/I{python_dir / 'include'}",
+                    str(compiler), "/nologo", "/O2", "/W3", *compiler_flags, f'/DSKRYB_VERSION="{version}"',
+                    f"/I{python_dir / 'include'}",
                     str(repo_root / _SOURCE), "app.res", f"/Fe:{python_dir / exe_name}",
                     "/link", f"/LIBPATH:{python_dir / 'libs'}", *linker_flags, "/MANIFEST:NO",
                     f"/STACK:{stack_size(python_dir / interpreter)}",

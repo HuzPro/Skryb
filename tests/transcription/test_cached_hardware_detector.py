@@ -3,7 +3,9 @@ from pathlib import Path
 
 from tests.fakes.config import FakeConfig
 from tests.fakes.hardware import FakeHardwareDetector
+from skryb.core.build_info import app_version
 from skryb.core.json_config_adapter import JsonConfigAdapter
+from skryb.transcription import cached_hardware_detector
 from skryb.transcription.cached_hardware_detector import (
     CachedHardwareDetector,
 )
@@ -160,21 +162,23 @@ def test_the_npu_is_read_fresh_each_time_and_never_saved_in_the_config(tmp_path:
 _NO_CARD = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None)
 
 
-def _remembering_no_card(pytorch: str | None) -> FakeConfig:
+def _remembering_no_card(pytorch: str | None, tried_by: str | None = None) -> FakeConfig:
     return FakeConfig({
         "hardware.probe.kind": "cpu",
         "hardware.probe.device_name": "CPU",
         "hardware.probe.gfx_arch": None,
         "hardware.probe.fingerprint": _NVIDIA_DESKTOP,
         "hardware.probe.pytorch": pytorch,
+        "hardware.probe.checked_by": tried_by or app_version(),
     })
 
 
 def test_the_graphics_driver_is_believed_over_a_remembered_no_card_and_over_pytorch() -> None:
-    config = _remembering_no_card(importlib.metadata.version("torch"))
+    config = _remembering_no_card(importlib.metadata.version("torch"), tried_by="0.29.0")
     probe = FakeHardwareDetector(_NO_CARD, probed=False)
     detector = CachedHardwareDetector(probe, config, lambda: _NVIDIA_DESKTOP, _no_npu, lambda: _RTX_4090)
 
+    assert detector.detect_without_pytorch() == _RTX_4090
     assert detector.peek() == _RTX_4090
     assert detector.detect() == _RTX_4090
     assert probe.detect_calls == 0
@@ -202,3 +206,65 @@ def test_a_remembered_no_card_still_saves_the_probe_while_pytorch_is_the_same() 
     assert detector.detect() == _NO_CARD
     assert probe.detect_calls == 0
     assert config.save_count == 0
+
+
+class _Trials:
+    """Stands in for trying the card in a process of its own, and counts how often that happens."""
+
+    def __init__(self, result: HardwareProfile | None) -> None:
+        self.result = result
+        self.count = 0
+
+    def __call__(self) -> HardwareProfile | None:
+        self.count += 1
+        return self.result
+
+
+def _start(config: FakeConfig, trials: _Trials, fingerprint: str = _AMD_DESKTOP) -> CachedHardwareDetector:
+    return CachedHardwareDetector(
+        FakeHardwareDetector(_NO_CARD, probed=False), config, lambda: fingerprint, _no_npu, trials,
+    )
+
+
+def test_a_card_is_tried_once_and_again_after_a_new_skryb_or_graphics_driver(monkeypatch) -> None:
+    config, trials = FakeConfig(), _Trials(_RX_9060)
+
+    for _launch_of_the_same_skryb in range(3):
+        assert _start(config, trials).detect_without_pytorch() == _RX_9060
+    assert trials.count == 1
+
+    monkeypatch.setattr(cached_hardware_detector, "app_version", lambda: "99.0.0")
+    assert _start(config, trials).detect_without_pytorch() == _RX_9060
+    assert trials.count == 2
+
+    assert _start(config, trials, "AMD Radeon RX 9060 XT 32.0.99999.1").detect_without_pytorch() == _RX_9060
+    assert trials.count == 3
+
+
+def test_a_card_that_failed_stays_left_alone_with_its_reason_until_a_driver_update_fixes_it() -> None:
+    failed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 9060 XT, because its driver crashed.")
+    config, trials = FakeConfig(), _Trials(failed)
+
+    assert _start(config, trials).detect() == failed
+    assert _start(config, trials).peek() == failed
+    assert trials.count == 1
+
+    trials.result = _RX_9060
+    assert _start(config, trials, "AMD Radeon RX 9060 XT 32.0.99999.1").detect() == _RX_9060
+
+
+def test_a_pc_without_a_card_for_the_native_engines_is_not_tried_at_every_start() -> None:
+    config, trials = FakeConfig(), _Trials(None)
+
+    assert _start(config, trials).detect_without_pytorch() is None
+    assert _start(config, trials).detect_without_pytorch() is None
+    assert _start(config, trials).detect() == _NO_CARD
+    assert _start(config, trials).detect_without_pytorch() == _NO_CARD
+    assert trials.count == 1
+
+
+def test_looking_up_the_card_never_waits_for_a_trial() -> None:
+    trials = _Trials(_RX_9060)
+
+    assert _start(FakeConfig(), trials).peek() is None
+    assert trials.count == 0

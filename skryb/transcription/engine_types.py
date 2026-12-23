@@ -16,6 +16,8 @@ class HardwareProfile:
     gfx_arch: str | None
     # PCI device ID of an Intel NPU the NPU engine was tuned on, such as "FD3E".
     npu: str | None = None
+    # Why this PC's graphics card isn't used, in a sentence, when trying it crashed or hung its driver.
+    problem: str | None = None
 
 
 @dataclass(frozen=True)

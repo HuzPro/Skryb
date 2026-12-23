@@ -1,12 +1,27 @@
-"""The graphics driver's own answer, read through stand-ins for NVIDIA's and AMD's driver libraries."""
+"""The graphics driver's own answer, read through stand-ins for NVIDIA's and AMD's driver libraries, and what is made
+of a card that crashes or hangs when it is tried."""
 
 import ctypes
+import json
+import os
+import sys
+from dataclasses import asdict
 
 import pytest
 
 from skryb.transcription import driver_hardware_detector
-from skryb.transcription.driver_hardware_detector import amd_card, native_card, nvidia_card
+from skryb.transcription.driver_hardware_detector import (
+    _run,
+    amd_card,
+    checked_card,
+    hide_cards,
+    native_card,
+    nvidia_card,
+    try_card,
+)
 from skryb.transcription.engine_types import HardwareProfile
+
+_RX_6800 = HardwareProfile("amd_rocm", "AMD Radeon RX 6800 XT", "gfx1030")
 
 
 class _NvidiaDriver:
@@ -42,9 +57,7 @@ class _AmdDriver:
 def drivers(monkeypatch):
     installed: dict[str, object] = {}
     monkeypatch.setattr(driver_hardware_detector, "_library", lambda path: installed.get(path.name))
-    native_card.cache_clear()
-    yield installed
-    native_card.cache_clear()
+    return installed
 
 
 def test_an_nvidia_card_is_named_by_its_compute_capability(drivers):
@@ -85,3 +98,106 @@ def test_a_driver_that_is_missing_or_answers_with_an_error_names_no_card(drivers
     drivers.update(installed)
 
     assert native_card() is None
+
+
+@pytest.fixture
+def trial(monkeypatch):
+    """Sets what the child process printed and how it ended."""
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def ends(*said: str, code: int | None = 0) -> None:
+        monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command: (list(said), code))
+        checked_card.cache_clear()
+
+    return ends
+
+
+def test_a_card_that_gets_through_its_trial_is_used(trial):
+    trial("started", json.dumps(asdict(_RX_6800)), "passed")
+
+    assert checked_card() == _RX_6800
+
+
+def test_a_pc_with_no_card_for_the_native_engines_leaves_the_question_to_pytorch(trial):
+    trial("started", "passed")
+
+    assert checked_card() is None
+
+
+@pytest.mark.parametrize(("code", "what"), [
+    (0xC0000005, "crashed"),
+    (-1073740791, "crashed"),
+    (None, "stopped responding"),
+])
+def test_a_card_that_crashes_or_hangs_is_not_used_and_the_reason_names_it(trial, code, what):
+    trial("started", json.dumps(asdict(_RX_6800)), "HIP: page fault", code=code)
+
+    assert checked_card() == HardwareProfile(
+        "cpu", "CPU", None,
+        problem=f"Skryb isn't using your AMD Radeon RX 6800 XT, because its driver {what} when Skryb tried it. "
+        "Update the driver, and Skryb will try again.",
+    )
+
+
+def test_a_driver_that_crashes_before_it_names_a_card_is_not_used_either(trial):
+    trial("started", code=0xC0000005)
+
+    assert checked_card().kind == "cpu"
+    assert checked_card().problem.startswith("Skryb isn't using your graphics card, because")
+
+
+def test_a_driver_that_only_crashes_once_the_trial_is_over_counts_as_passed(trial):
+    trial("started", json.dumps(asdict(_RX_6800)), "passed", code=0xC0000005)
+
+    assert checked_card() == _RX_6800
+
+
+def test_where_no_child_process_can_run_the_driver_is_asked_in_this_one(trial, drivers):
+    drivers["amdhip64_7.dll"] = _AmdDriver()
+    trial("[WinError 5] Access is denied", code=None)
+
+    assert checked_card() == amd_card()
+
+
+def test_the_child_names_the_card_before_it_runs_anything_on_it(drivers, monkeypatch, capsys):
+    drivers["amdhip64_7.dll"] = _AmdDriver(b"AMD Radeon RX 6800 XT", b"gfx1030")
+
+    def crash(cuda: bool) -> None:
+        raise OSError("exception: access violation reading 0x0000000000000010")
+
+    monkeypatch.setattr(driver_hardware_detector, "_run_self_checks", crash)
+    with pytest.raises(OSError, match="access violation"):
+        try_card()
+
+    assert capsys.readouterr().out.splitlines() == ["started", json.dumps(asdict(_RX_6800))]
+
+
+def test_a_child_that_never_ends_is_stopped_and_what_it_said_is_kept(monkeypatch):
+    monkeypatch.setattr(driver_hardware_detector, "_CHILD_SECONDS", 3.0)
+
+    said, code = _run([sys.executable, "-c", "import time; print('started', flush=True); time.sleep(60)"])
+
+    assert (said, code) == (["started"], None)
+
+
+def test_a_child_that_dies_is_reported_with_its_exit_code_and_a_missing_program_with_the_reason(tmp_path):
+    said, code = _run([sys.executable, "-c", "import os; print('started', flush=True); os._exit(7)"])
+    assert (said, code) == (["started"], 7)
+
+    said, code = _run([str(tmp_path / "no python here.exe")])
+    assert len(said) == 1
+    assert code is None
+
+
+def test_a_failed_card_is_hidden_from_pytorch_until_one_passes_and_a_users_own_choice_stays(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    hide_cards(False)
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
+
+    hide_cards(True)
+    assert (os.environ["CUDA_VISIBLE_DEVICES"], os.environ["HIP_VISIBLE_DEVICES"]) == ("-1,skryb", "-1,skryb")
+
+    hide_cards(False)
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    assert "HIP_VISIBLE_DEVICES" not in os.environ

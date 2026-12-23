@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
 
+from skryb.core.build_info import app_version
 from skryb.core.config import ConfigurationStore
 from skryb.transcription.engine_types import (
     ALL_HARDWARE_KINDS,
@@ -19,13 +20,16 @@ _DEVICE_NAME_KEY = "hardware.probe.device_name"
 _GFX_ARCH_KEY = "hardware.probe.gfx_arch"
 _FINGERPRINT_KEY = "hardware.probe.fingerprint"
 _PYTORCH_KEY = "hardware.probe.pytorch"
+_PROBLEM_KEY = "hardware.probe.problem"
+# The Skryb that last tried the card. Skryb.exe reads it too: it loads the model early only on a card its own version tried.
+_CHECKED_BY_KEY = "hardware.probe.checked_by"
 
 
 class CachedHardwareDetector(HardwareDetector):
-    """Remembers the GPU probe in config until the display adapters change.
+    """Remembers the GPU probe in config until a display adapter, its driver or Skryb itself changes.
 
-    A cold probe imports torch, which takes up to ~19 s on a ROCm install,
-    yet the answer only changes when the GPU does. The display-adapter
+    Trying a card takes a second and asking PyTorch up to ~19 s on a ROCm
+    install, yet the answer only changes with those. The display-adapter
     fingerprint stands in for "same GPU as last time"; an empty one means
     that cannot be told, so nothing is remembered or reused. The NPU is
     read fresh every time: a registry lookup, cheaper than remembering it.
@@ -43,22 +47,35 @@ class CachedHardwareDetector(HardwareDetector):
         self._config = config
         self._fingerprint = fingerprint
         self._npu = npu
-        self._driver = driver  # the graphics driver's own answer: 20 ms, so it is asked first and never outdated
+        self._driver = driver  # the card the native engines run on, tried in a process of its own
 
     def detect(self) -> HardwareProfile:
-        fingerprint = self._fingerprint()
-        remembered = self._remembered(fingerprint)
-        profile = self._driver() or remembered or self._inner.detect()
-        if fingerprint and profile != remembered:
-            self._remember(profile, fingerprint)
+        known = self.detect_without_pytorch()
+        if known is not None:
+            return known
+        profile = self._inner.detect()
+        self._remember(profile, self._fingerprint())
         return self._with_npu(profile)
 
+    def detect_without_pytorch(self) -> HardwareProfile | None:
+        """The remembered card or, once per Skryb version, what trying it says; None when only PyTorch can tell."""
+        fingerprint = self._fingerprint()
+        profile = self._remembered(fingerprint)
+        if not self._tried(fingerprint):
+            profile = self._driver() or profile
+            self._remember(profile, fingerprint)
+        return None if profile is None else self._with_npu(profile)
+
     def peek(self) -> HardwareProfile | None:
-        profile = self._driver() or self._inner.peek() or self._remembered(self._fingerprint())
+        profile = self._remembered(self._fingerprint()) or self._inner.peek()
         return None if profile is None else self._with_npu(profile)
 
     def _with_npu(self, profile: HardwareProfile) -> HardwareProfile:
         return replace(profile, npu=self._npu())
+
+    def _tried(self, fingerprint: str) -> bool:
+        same_card = fingerprint != "" and self._config.get(_FINGERPRINT_KEY) == fingerprint
+        return same_card and self._config.get(_CHECKED_BY_KEY) == app_version()
 
     def _remembered(self, fingerprint: str) -> HardwareProfile | None:
         if not fingerprint or self._config.get(_FINGERPRINT_KEY) != fingerprint:
@@ -75,14 +92,20 @@ class CachedHardwareDetector(HardwareDetector):
             kind=cast(HardwareKind, kind),
             device_name=str(self._config.get(_DEVICE_NAME_KEY, "")),
             gfx_arch=None if gfx_arch is None else str(gfx_arch),
+            problem=self._config.get(_PROBLEM_KEY),
         )
 
-    def _remember(self, profile: HardwareProfile, fingerprint: str) -> None:
-        self._config.set(_KIND_KEY, profile.kind)
-        self._config.set(_DEVICE_NAME_KEY, profile.device_name)
-        self._config.set(_GFX_ARCH_KEY, profile.gfx_arch)
+    def _remember(self, profile: HardwareProfile | None, fingerprint: str) -> None:
+        """Save *profile* or, when it is None, only that this Skryb tried and left the question to PyTorch."""
+        if not fingerprint:
+            return
+        self._config.set(_KIND_KEY, profile and profile.kind)
+        self._config.set(_DEVICE_NAME_KEY, profile and profile.device_name)
+        self._config.set(_GFX_ARCH_KEY, profile and profile.gfx_arch)
+        self._config.set(_PROBLEM_KEY, profile and profile.problem)
         self._config.set(_FINGERPRINT_KEY, fingerprint)
         self._config.set(_PYTORCH_KEY, _pytorch_version())
+        self._config.set(_CHECKED_BY_KEY, app_version())
         try:
             self._config.save()
         except OSError:

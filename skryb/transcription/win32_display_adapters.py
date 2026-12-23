@@ -13,11 +13,11 @@ class _DisplayDevice(ctypes.Structure):
 
 
 def display_adapter_fingerprint() -> str:
-    """The display adapters' names, each once, sorted and joined with ``|``.
+    """The display adapters' names and driver versions, each once, sorted and joined with ``|``.
 
-    It changes when a GPU is added, removed or swapped, which is when a
-    remembered GPU probe stops being true. Empty when the adapters cannot
-    be read, including off Windows.
+    It changes when a GPU is added, removed or swapped or gets another
+    driver, which is when a remembered GPU probe stops being true. Empty
+    when the adapters cannot be read, including off Windows.
     """
     try:
         names = _display_adapter_names()
@@ -34,6 +34,16 @@ def _display_adapter_names() -> list[str]:
     index = 0
     while enum_display_devices(None, index, ctypes.byref(device), 0):
         if device.DeviceString:
-            names.append(device.DeviceString)
+            names.append(f"{device.DeviceString} {_driver_version(device.DeviceKey)}".strip())
         index += 1
     return names
+
+
+def _driver_version(device_key: str) -> str:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, device_key.removeprefix("\\Registry\\Machine\\")) as key:
+            return str(winreg.QueryValueEx(key, "DriverVersion")[0])
+    except OSError:
+        return ""

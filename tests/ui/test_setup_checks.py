@@ -65,6 +65,18 @@ def test_a_card_the_native_engine_was_not_built_for_is_said_to_be_slower(make_ri
     assert "isn't tuned for it yet, so it'll be slower" in graphics["detail"]
 
 
+def test_a_card_whose_driver_crashed_is_named_with_what_to_do_about_it(make_rig) -> None:
+    crashed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 6800 XT. Update the driver.")
+    rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(crashed))
+
+    graphics = _checks(rig)["graphics"]
+
+    assert (graphics["value"], graphics["status"]) == ("Not in use", "warning")
+    assert graphics["detail"] == (
+        "Skryb isn't using your AMD Radeon RX 6800 XT. Update the driver. Until then your processor does the work."
+    )
+
+
 def test_a_pc_with_an_intel_npu_and_no_graphics_card_says_so_on_both_rows(make_rig) -> None:
     rig = make_rig(first_run=True, installed=(), hardware=FakeHardwareDetector(NPU_LAPTOP))
 

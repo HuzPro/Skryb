@@ -113,9 +113,12 @@ def _probe_graphics_card() -> list[str]:
 
 
 def _read_graphics_card() -> list[str]:
+    from skryb.transcription.driver_hardware_detector import checked_card
     from skryb.transcription.torch_hardware_detector import TorchHardwareDetector
 
-    hardware = TorchHardwareDetector().detect()
+    hardware = checked_card() or TorchHardwareDetector().detect()
+    if hardware.problem:
+        return [f"  {hardware.problem}"]
     return [
         f"  device: {hardware.device_name or '(none)'}",
         f"  family: {hardware.gfx_arch or '(none)'}",

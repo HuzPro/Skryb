@@ -35,6 +35,7 @@ from tests.fakes import (
 )
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.state_machine import AppStateMachine
+from skryb.transcription import driver_hardware_detector
 
 
 # Test modules dropped from collection off-Windows because they fail to
@@ -77,7 +78,10 @@ if sys.platform != "win32":
 
 @pytest.fixture(autouse=True)
 def _no_native_engines(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
-    """Engine choice in tests can't depend on what this checkout has built (npk.dll, cw.dll); a test that wants one says so."""
+    """Engine choice in tests can't depend on what this checkout has built (npk.dll, cw.dll) or on this PC's graphics
+    card, which no test may run anything on; a test that wants one says so."""
+    monkeypatch.setattr(driver_hardware_detector, "_run", lambda _command: (["started", "passed"], 0))
+    driver_hardware_detector.checked_card.cache_clear()
     for variable in (
         "NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL", "TDT_CPU_DLL",
     ):

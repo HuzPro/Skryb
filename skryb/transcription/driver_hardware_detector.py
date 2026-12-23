@@ -1,23 +1,140 @@
-"""Asks the graphics driver itself which card is here: about 20 ms, no PyTorch, so nothing to remember or get wrong."""
+"""Asks the graphics driver itself which card is here, and tries the native engines on it: no PyTorch.
 
+Both happen in a process of their own, so a driver that crashes or hangs on a card Skryb hasn't met before takes
+only that process along.
+"""
+
+import contextlib
 import ctypes
 import functools
+import json
+import logging
 import os
+import subprocess
 import sys
+import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, rocm_runtime_dir
+from skryb.transcription.native_engine_dll import (
+    NATIVE_GPU_ARCHS,
+    native_diarizer_dll,
+    native_engine_dll,
+    native_parakeet_dll,
+    rocm_runtime_dir,
+)
+
+_logger = logging.getLogger(__name__)
 
 _COMPUTE_CAPABILITY_MAJOR, _COMPUTE_CAPABILITY_MINOR = 75, 76  # cuda.h, CUdevice_attribute
 _SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+_CHILD = f"import sys; sys.path.insert(0, sys.argv[1]); from {__name__} import try_card; try_card()"
+_CHILD_SECONDS = 60.0  # a card that works needs one or two; the rest is for a slow disk
+_STARTED, _PASSED = "started", "passed"
+# -1 ends the list of cards a program may see, so none is left; the rest tells it from a user's own setting.
+_NO_CARDS = "-1,skryb"
 
 
 @functools.cache
+def checked_card() -> HardwareProfile | None:
+    """The card in this PC when the native engines have code for it; None leaves the question to PyTorch.
+
+    One that crashes or hangs on that code counts as no card, with the reason in ``problem``. Wrong answers are
+    not looked for here: each engine finds those as it loads, and they take nothing down.
+    """
+    if sys.platform != "win32":
+        return None
+    hide_cards(False)
+    python = Path(sys.executable).with_name("python.exe")  # the app itself runs as pythonw.exe
+    said, ended = _run([str(python), "-P", "-c", _CHILD, str(Path(__file__).resolve().parents[2])])
+    if _STARTED not in said:
+        _logger.warning("Could not try the graphics card in a process of its own: %s", " ".join(said))
+        return native_card()
+    named = next((HardwareProfile(**json.loads(line)) for line in said if line.startswith("{")), None)
+    if _PASSED in said:
+        return named
+    failed = failed_card(named.device_name if named else "graphics card", "stopped responding" if ended is None else "crashed")
+    _logger.warning(
+        "%s Exit code %s. %s", failed.problem, None if ended is None else hex(ended & 0xFFFFFFFF), " ".join(said),
+    )
+    return failed
+
+
+def failed_card(name: str, what_its_driver_did: str) -> HardwareProfile:
+    """What this PC counts as while its card is left alone."""
+    return HardwareProfile("cpu", "CPU", None, problem=(
+        f"Skryb isn't using your {name}, because its driver {what_its_driver_did} when Skryb tried it. "
+        "Update the driver, and Skryb will try again."
+    ))
+
+
+def hide_cards(hidden: bool) -> None:
+    """Keep PyTorch, wherever this process uses it, off a card that failed: it would take Skryb down too."""
+    for variable in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        if hidden:
+            os.environ[variable] = _NO_CARDS
+        elif os.environ.get(variable) == _NO_CARDS:  # inherited from the copy of Skryb that started this one
+            del os.environ[variable]
+
+
+def _run(command: list[str]) -> tuple[list[str], int | None]:
+    """The lines *command* printed and its exit code, None when it had to be stopped."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as said:
+        try:
+            child = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=said, stderr=said,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as missing:
+            return [str(missing)], None
+        try:
+            ended = child.wait(_CHILD_SECONDS)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(1.0)  # a hung driver can hold on to it for longer
+            ended = None
+        said.seek(0)
+        return said.read().splitlines(), ended
+
+
+def try_card() -> None:
+    """The child's part. It says how far it got before each step, so a crash still says which card it was."""
+    print(_STARTED, flush=True)
+    if card := native_card():
+        print(json.dumps(asdict(card)), flush=True)
+        _run_self_checks(cuda=card.kind == "nvidia_cuda")
+    print(_PASSED, flush=True)
+
+
+def _run_self_checks(cuda: bool) -> None:
+    """Every engine compares its kernels with the processor before it says that this model isn't there."""
+    if hip := rocm_runtime_dir():
+        os.add_dll_directory(str(hip))
+    one_tensor = (ctypes.c_char_p * 1)(b"none"), (ctypes.c_uint64 * 1)(0), 1, 1
+    for dll, load, model in (
+        (native_parakeet_dll(cuda=cuda), "npk_load", ()),
+        (native_engine_dll(cuda=cuda), "qasr_load", ()),
+        (native_diarizer_dll(cuda=cuda), "nd_load", one_tensor),
+    ):
+        engine = None if dll is None else _opened(dll)
+        if engine is not None:
+            why = ctypes.create_string_buffer(1024)
+            engine[load](b"no model", *model, why, len(why))
+
+
+def _opened(dll: Path) -> ctypes.CDLL | None:
+    try:
+        return ctypes.CDLL(str(dll))
+    except OSError:
+        return None  # says nothing about the card; the engine's own load will say what is wrong
+
+
 def native_card() -> HardwareProfile | None:
-    """The card in this PC when the native engines have code for it."""
-    return next((c for c in (nvidia_card(), amd_card()) if c and c.gfx_arch in NATIVE_GPU_ARCHS), None)
+    cards = (ask() for ask in (nvidia_card, amd_card))  # AMD's driver only when it is needed
+    return next((card for card in cards if card and card.gfx_arch in NATIVE_GPU_ARCHS), None)
 
 
 def nvidia_card() -> HardwareProfile | None:

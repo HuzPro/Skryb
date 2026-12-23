@@ -52,6 +52,9 @@
 #define ROCM_CORE_BIN L"Lib\\site-packages\\_rocm_sdk_core\\bin"
 #define QWEN3_PACKED_REL L"models--Qwen--Qwen3-ASR-1.7B-hf\\snapshots\\bcd2b5b7f32b480ab5790554cfa8347f246a14f3\\.qasr\\qwen3-asr.bin"
 #define QASR_PACK_MAGIC "QASR0002"
+#ifndef SKRYB_VERSION
+#define SKRYB_VERSION "not given" /* release/app_exe.py gives it */
+#endif
 #endif
 
 #define LONGEST_PATH 32768
@@ -792,7 +795,7 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
 {
     const char *tr_s = NULL, *tr_e = NULL, *hw_s = NULL, *hw_e = NULL;
     char model[64] = {0}, engine[64] = "auto", mode[32] = "batch", lang[32] = "en";
-    char hw_kind[32] = {0}, gfx[32] = {0};
+    char hw_kind[32] = {0}, gfx[32] = {0}, checked_by[32] = {0};
     wchar_t models_root[MAX_PATH] = {0};
     wchar_t packed_w[MAX_PATH] = {0};
     wchar_t dll_w[MAX_PATH] = {0};
@@ -826,6 +829,10 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
         return;
     is_cuda = strcmp(hw_kind, "nvidia_cuda") == 0;
     if (!has_native_kernels(gfx) || (!is_cuda && strcmp(hw_kind, "amd_rocm") != 0))
+        return;
+    /* After an update Python tries the card first, in a process that can crash without taking this one along. */
+    json_find_str_in_range(hw_s, hw_e, "checked_by", checked_by, sizeof(checked_by));
+    if (strcmp(checked_by, SKRYB_VERSION) != 0)
         return;
 
     if (GetEnvironmentVariableW(L"HF_HUB_CACHE", models_root, MAX_PATH) == 0) {

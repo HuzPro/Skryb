@@ -1,8 +1,9 @@
-"""Three files name the chips of the native engines: the builds, the app and its launcher. They must agree."""
+"""The builds, the app and its launcher must agree on the native engines' chips and on who has tried the card."""
 
 import re
 from pathlib import Path
 
+from skryb.transcription.cached_hardware_detector import _CHECKED_BY_KEY
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
 
 _NATIVE = Path(__file__).resolve().parents[2] / "native"
@@ -29,3 +30,18 @@ def test_the_launcher_starts_loading_the_model_on_the_same_chips_as_the_app() ->
     chips = _read("host/skryb_host.c").split("NATIVE_CHIPS[] = {")[1].split("};")[0]
 
     assert tuple(re.findall(r'"(\w+)"', chips)) == NATIVE_GPU_ARCHS
+
+
+def test_the_launcher_loads_the_model_early_only_on_a_card_that_its_own_version_of_the_app_has_tried() -> None:
+    launcher = _read("host/skryb_host.c")
+
+    assert f'"{_CHECKED_BY_KEY.rsplit(".", 1)[1]}", checked_by, sizeof(checked_by))' in launcher
+    assert "if (strcmp(checked_by, SKRYB_VERSION) != 0)\n        return;" in launcher
+    assert '/DSKRYB_VERSION="{version}"' in _read("../release/app_exe.py")
+
+
+def test_every_engine_checks_itself_on_the_card_before_it_misses_its_model() -> None:
+    """A card is first tried by loading each engine without a model: driver_hardware_detector.try_card."""
+    assert "if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->open_card();" in _read("engine/engine.hip")
+    for engine in (_read("parakeet/engine.hip"), _read("diar/engine.hip")):
+        assert engine.index("gpu_self_check(s)") < engine.rindex('"cannot open "')

@@ -315,6 +315,7 @@ struct QasrEngine {
         return (T*)slot.first;
     }
 
+    void open_card();
     void load(const char* path);
     std::string transcribe(const float* pcm, int n) { return transcribe(pcm, n, prefix, suffix); }
     std::string transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf);
@@ -438,6 +439,18 @@ static void write_self_check_stamp(const std::string& stamp_path, const std::str
     CloseHandle(h);
 }
 
+// Picks the card and, once per DLL, card and driver, compares its answers with the processor's.
+void QasrEngine::open_card() {
+    HIP_OK(hipSetDevice(0));
+    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    const std::string stamp_path = self_check_stamp_path();
+    const std::string stamp_key = self_check_stamp_key();
+    if (self_check_already_passed(stamp_path, stamp_key)) return;
+    if (const std::string bad = gpu_self_check(s); !bad.empty())
+        throw std::runtime_error("GPU self-check failed: " + bad);
+    write_self_check_stamp(stamp_path, stamp_key);
+}
+
 static size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
 
 void QasrEngine::load(const char* path) {
@@ -519,17 +532,8 @@ void QasrEngine::load(const char* path) {
             for (int ox = 0; ox < 13; ox++) map3[c * 208 + oy * 13 + ox] = c * 208 + ox * 16 + oy;
 
     const auto t_hip = Clock::now();
-    HIP_OK(hipSetDevice(0));
-    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    open_card();
     const double hip_ms = ms_since(t_hip);
-
-    const std::string stamp_path = self_check_stamp_path();
-    const std::string stamp_key = self_check_stamp_key();
-    if (!self_check_already_passed(stamp_path, stamp_key)) {
-        if (const std::string bad = gpu_self_check(s); !bad.empty())
-            throw std::runtime_error("GPU self-check failed: " + bad);
-        write_self_check_stamp(stamp_path, stamp_key);
-    }
 
     // Pack all fixed small buffers into one hipMalloc and upload all host constants in one memcpy.
     const size_t o_tab = 0;
@@ -1173,6 +1177,7 @@ extern "C" {
 QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len) {
     auto* e = new QasrEngine();
     try {
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->open_card();  // how Skryb tries a new card, in a process of its own
         e->load(path);
         return e;
     } catch (const std::exception& x) {

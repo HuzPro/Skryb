@@ -41,6 +41,11 @@ def graphics_check(hardware: HardwareProfile | None) -> Check:
     title = "Graphics card"
     if hardware is None:
         return Check("graphics", title, "Checking…", "pending")
+    if hardware.problem:
+        return Check(
+            "graphics", title, "Not in use", "warning",
+            f"{hardware.problem} Until then your processor does the work.",
+        )
     if hardware.kind == "cpu":
         return Check(
             "graphics", title, "None Skryb can use", "absent",

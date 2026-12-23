@@ -14,6 +14,7 @@ import pytest
 from tests.fakes.config import FakeConfig
 from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.engine_registry import EngineRegistry
+from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.model_info import DEFAULT_MODEL
 from skryb.transcription.cached_hardware_detector import (
@@ -24,6 +25,7 @@ from skryb.__main__ import (
     _apply_hf_cache_env_overrides,
     _apply_torch_env_overrides,
     _configured_model_installed,
+    _hardware_without_pytorch,
     _show_error,
     _start_engine_preload,
     _start_torch_prewarm_if_needed,
@@ -516,6 +518,16 @@ class TestTorchPrewarmGate:
 
 
 @windows_startup_only
+def test_pytorch_is_kept_off_a_card_that_crashed_its_driver_for_the_whole_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    crashed = HardwareProfile("cpu", "CPU", None, problem="Skryb isn't using your AMD Radeon RX 6800 XT, because its driver crashed.")
+    monkeypatch.setattr("skryb.transcription.driver_hardware_detector.checked_card", lambda: crashed)
+    for variable in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        monkeypatch.setenv(variable, "0")
+
+    assert replace(_hardware_without_pytorch(FakeConfig()), npu=None) == crashed
+    assert (os.environ["CUDA_VISIBLE_DEVICES"], os.environ["HIP_VISIBLE_DEVICES"]) == ("-1,skryb", "-1,skryb")
+
+
 class TestOneLicensePolicyForTheProcess:
     """First-run setup and ``build_app`` each build their own model
     manager. Two policy instances would give them separate acceptance
