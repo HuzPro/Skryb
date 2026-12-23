@@ -7,8 +7,9 @@ no torch, no OpenVINO. The weights are packed once from the download (``cpu_para
 import ctypes
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -23,6 +24,9 @@ from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_pack import decoding_half
 from skryb.transcription.result import TranscriptionResult
 
+if TYPE_CHECKING:
+    from skryb.transcription.work_ahead import TextSoFar
+
 _FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
 _SAMPLE_RATE = 16_000
 _LONGEST_SECONDS = 30
@@ -36,6 +40,10 @@ _logger = logging.getLogger(__name__)
 
 
 class CpuParakeetAdapter(TranscriptionEngine):
+    # Quick enough to read a recording at every pause while it is being made. In between would only cost: what it reads
+    # there makes the next run no quicker.
+    works_ahead = True
+    works_ahead_only_at_pauses = True
     encoder_device = "CPU"
 
     def __init__(self, snapshot: Path) -> None:
@@ -65,20 +73,36 @@ class CpuParakeetAdapter(TranscriptionEngine):
         if self._encoder is not None and tuple(words) != self._decoder.names:
             self._decoder.set_names(words, self._pieces)
 
-    def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
+    def transcribe(self, audio: AudioSegment, so_far: "TextSoFar | None" = None) -> TranscriptionResult:
+        """*so_far* comes with a recording that is still being made and read again and again: the same text, sooner."""
         if self._encoder is None:
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         started_at = time.monotonic()
         parts = split_at_pauses(audio.data, _LONGEST_SECONDS * _SAMPLE_RATE)
-        text = " ".join(filter(None, map(self._transcribe_part, parts)))
+        texts = map(self._transcribe_part, parts) if so_far is None else self._read_on(parts, so_far)
         return TranscriptionResult(
-            text=text, language="en", language_probability=0.0, transcription_seconds=time.monotonic() - started_at,
+            text=" ".join(filter(None, texts)), language="en", language_probability=0.0,
+            transcription_seconds=time.monotonic() - started_at,
         )
 
-    def _transcribe_part(self, samples: np.ndarray) -> str:
+    def _read_on(self, parts: list[np.ndarray], so_far: "TextSoFar") -> Iterator[str]:
+        """Only the last part still grows. Those before it are needed in any case, so each is read once and to its end."""
+        for part in parts:
+            if so_far.drop.value:
+                return
+            if part is parts[-1]:
+                yield self._transcribe_part(part, so_far.drop)
+                return
+            # It can change in loudness as a whole, so one sample in 100 shows whether it is still the same.
+            known = (part.size, hash(part[::100].tobytes()), self._decoder.names)
+            if known not in so_far.finished:
+                so_far.finished[known] = self._transcribe_part(part)
+            yield so_far.finished[known]
+
+    def _transcribe_part(self, samples: np.ndarray, drop: ctypes.c_int | None = None) -> str:
         if samples.size <= _SHORTEST_SAMPLES:
             return ""
-        tokens = self._decoder.decode(self._encoder(self._decoder.log_mel(samples)[0]))
+        tokens = self._decoder.decode(self._encoder(self._decoder.log_mel(samples)[0], drop))
         return "".join(self._pieces[token] for token in tokens).replace("\u2581", " ").strip()
 
     def dispose(self) -> None:
@@ -93,17 +117,17 @@ class _Encoder:
         self._lib = lib = ctypes.CDLL(str(dll))
         lib.pk_open.restype = ctypes.c_void_p
         lib.pk_open.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
-        lib.pk_encode.argtypes = [ctypes.c_void_p, _FLOATS, ctypes.c_int, _FLOATS]
+        lib.pk_encode.argtypes = [ctypes.c_void_p, _FLOATS, ctypes.c_int, _FLOATS, ctypes.POINTER(ctypes.c_int)]
         lib.pk_close.argtypes = [ctypes.c_void_p]
         self._handle = lib.pk_open(str(packed), engine_threads())
         if not self._handle:
             raise OSError(f"{dll.name} can't run {packed}")
 
-    def __call__(self, mel: np.ndarray) -> np.ndarray:
-        """Encoder frames for ``[128, T]`` features."""
+    def __call__(self, mel: np.ndarray, drop: ctypes.c_int | None = None) -> np.ndarray:
+        """Encoder frames for ``[128, T]`` features, none at all if *drop* turns 1 before it is done."""
         mel = np.ascontiguousarray(mel, np.float32)
         out = np.empty((mel.shape[1] // 8 + 2, _ENCODER_WIDTH), np.float32)
-        return out[:self._lib.pk_encode(self._handle, mel, mel.shape[1], out)]
+        return out[:self._lib.pk_encode(self._handle, mel, mel.shape[1], out, drop)]
 
     def close(self) -> None:
         self._lib.pk_close(self._handle)

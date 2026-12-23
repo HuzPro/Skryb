@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from skryb.recording.audio_segment import AudioSegment
 
@@ -44,7 +44,7 @@ class TextSoFar:
     def __init__(self) -> None:
         self.drop = ctypes.c_int(0)  # 1: the run under way ends at its next step, and its text is only a guess
         self.guesses: dict[int, list[int]] = {}  # per piece of a long recording, the tokens it last came out as
-        self.finished: dict[object, TranscriptionResult] = {}  # pieces read to the end, by what they hold
+        self.finished: dict[object, Any] = {}  # what a piece read to the end came out as, by what it holds
 
 
 def _as_recorded(audio: AudioSegment) -> AudioSegment:
@@ -92,17 +92,21 @@ class _Heard:
 
 
 class WorkAhead:
-    """Reads one recording with *transcribe* whenever the speaker pauses, and at least every *longest* seconds."""
+    """Reads one recording with *transcribe* whenever the speaker pauses, and at least every *longest* seconds.
+
+    *only_at_pauses* is for an engine that gains nothing from an unfinished text: it reads nothing in between, and stops
+    as soon as the speaker goes on.
+    """
 
     def __init__(
         self, transcribe: "Callable[[AudioSegment, TextSoFar], TranscriptionResult]",
         prepare: Callable[[AudioSegment], AudioSegment] = _as_recorded,
-        longest: float = 1.5, pause: float = 0.128, tail: float = 0.15,
+        longest: float = 1.5, pause: float = 0.128, tail: float = 0.15, only_at_pauses: bool = False,
     ) -> None:
         self._transcribe = transcribe
         self._audio = _Heard(prepare)
         self._longest, self._pause = int(longest * _SAMPLE_RATE), int(pause * _SAMPLE_RATE)
-        self._tail = tail
+        self._tail, self._only_at_pauses = tail, only_at_pauses
         self._so_far = TextSoFar()
         self._changed = threading.Condition()
         self._blocks: list[np.ndarray] = []
@@ -131,6 +135,8 @@ class WorkAhead:
             room, talking = (self._levels[int(share * (len(self._levels) - 1))] for share in (_ROOM_SHARE, _TALKING_SHARE))
             if level >= min(_MOST * talking, max(_ABOVE_ROOM * room, _LEAST * talking)):
                 self._sound = self._heard
+                if self._only_at_pauses:
+                    self._so_far.drop.value = 1
             self._changed.notify_all()
 
     def set_paused(self, paused: bool) -> None:
@@ -188,7 +194,7 @@ class WorkAhead:
     def _is_due(self) -> bool:
         if self._is_quiet():
             return self._read != self._quiet_end()
-        return self._heard - self._read >= self._longest
+        return not self._only_at_pauses and self._heard - self._read >= self._longest
 
     def _work(self) -> None:
         while (recording := self._next_to_read()) is not None:
@@ -211,5 +217,6 @@ class WorkAhead:
             self._changed.wait_for(lambda: self._end is not None or self._is_due())
             if self._end is not None:
                 return None
+            self._so_far.drop.value = 0
             self._read, self._result = self._quiet_end(), None
             return self._read, list(self._blocks), self._loudest

@@ -13,6 +13,7 @@ from skryb.transcription import cpu_pack_file, native_engine_dll
 from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_pack
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 from skryb.transcription.cpu_parakeet_pack import linear
+from skryb.transcription.work_ahead import TextSoFar
 
 
 def _weights(blocks: np.ndarray, outputs: int, inputs: int) -> np.ndarray:
@@ -161,13 +162,38 @@ class _Decoder:
 
 def test_a_name_on_the_list_reaches_the_decoder_before_the_next_clip_and_is_gone_once_it_is_removed() -> None:
     engine, decoder = CpuParakeetAdapter(Path("not read")), _Decoder()
-    engine._decoder, engine._pieces, engine._encoder = decoder, ["\u2581Ngo", "zi"], lambda mel: mel
+    engine._decoder, engine._pieces, engine._encoder = decoder, ["\u2581Ngo", "zi"], lambda mel, drop: mel
     clip = AudioSegment(np.zeros(16_000, np.float32), 16_000)
 
     texts = [transcribe_with_terms(engine, clip, terms, "en").text for terms in ([], [Term("Ngozi"), Term("Zoë")], [])]
 
     assert decoder.names_per_clip == [(), ("Ngozi", "Zoë"), ()]
     assert texts == ["Ngozi"] * 3
+
+
+def test_while_someone_talks_on_only_the_last_part_is_read_again_and_only_that_one_can_be_cut_short() -> None:
+    engine, so_far = CpuParakeetAdapter(Path("not read")), TextSoFar()
+    read: list[tuple[float, bool]] = []
+
+    def encode(mel: np.ndarray, drop: object) -> np.ndarray:
+        read.append((round(len(mel) / 16_000, 1), drop is so_far.drop))
+        return mel
+
+    engine._decoder, engine._pieces, engine._encoder = _Decoder(), ["\u2581Ngo", "zi"], encode
+    speech = np.random.default_rng(3).normal(0, 0.1, 70 * 16_000).astype(np.float32)
+    for pause in (28.0, 56.0):
+        speech[int(pause * 16_000):int((pause + 0.2) * 16_000)] = 0
+
+    def hear(seconds: int, louder: float = 1.0) -> str:
+        read.clear()
+        return engine.transcribe(AudioSegment(speech[:seconds * 16_000] * np.float32(louder), 16_000), so_far).text
+
+    assert (hear(20), read) == ("Ngozi", [(20.0, True)])
+    assert (hear(40), read) == ("Ngozi Ngozi", [(28.1, False), (11.9, True)])
+    assert (hear(70), read) == ("Ngozi Ngozi Ngozi", [(28.0, False), (13.9, True)])
+    assert (hear(70, louder=1.5), read) == ("Ngozi Ngozi Ngozi", [(28.1, False), (28.0, False), (13.9, True)])
+    so_far.drop.value = 1
+    assert (hear(70), read) == ("", [])
 
 
 @pytest.mark.parametrize("content", ["nothing", "another format", "no tensors"])

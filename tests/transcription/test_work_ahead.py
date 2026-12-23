@@ -67,8 +67,9 @@ class Dictation:
 
     def __init__(
         self, engine: Engine, prepare: Callable[[AudioSegment], AudioSegment] = lambda audio: audio, tail: float = 0.0,
+        only_at_pauses: bool = False,
     ) -> None:
-        self.ahead = WorkAhead(engine, prepare, tail=tail)
+        self.ahead = WorkAhead(engine, prepare, tail=tail, only_at_pauses=only_at_pauses)
         self.ahead.start()
         self.recording: list[np.ndarray] = []
 
@@ -131,6 +132,25 @@ def test_someone_who_never_pauses_is_read_every_second_and_a_half() -> None:
 
     assert engine.lengths == [24, 48]
     dictation.ahead.cancel(wait=True)
+
+
+def test_an_engine_that_reads_only_at_pauses_waits_for_one_and_stops_as_soon_as_the_speaker_goes_on() -> None:
+    engine = Engine()
+    engine.held = True
+    dictation = Dictation(engine, only_at_pauses=True)
+
+    dictation.hear(VOICE, 60)
+    dictation.hear(ROOM, KEPT)
+    engine.wait_for_runs(1)
+    dictation.hear(VOICE, 5)
+    engine.held = False
+    dictation.hear(ROOM, KEPT)
+    engine.wait_for_runs(2)
+    _, text = dictation.stop()
+
+    assert text == "69 blocks"
+    assert engine.lengths == [62, 69]
+    assert engine.dropped == [True, False]
 
 
 def test_a_slow_card_gets_as_long_a_rest_as_each_run_took() -> None:

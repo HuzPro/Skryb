@@ -612,7 +612,10 @@ class RecordAndTranscribeUseCase:
         if getattr(self._engine, "works_ahead", False) is not True:
             self._recorder.start_recording()
             return
-        ahead = WorkAhead(self._read, self._prepare_audio)
+        ahead = WorkAhead(
+            self._read, self._prepare_audio,
+            only_at_pauses=getattr(self._engine, "works_ahead_only_at_pauses", False),
+        )
         self._recorder.start_recording(on_frame=ahead.feed)
         ahead.start()
         self._ahead = ahead

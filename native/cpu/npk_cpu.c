@@ -630,7 +630,8 @@ static void reserve(Pk* p, int T) {
     p->cap = cap;
 }
 
-EXPORT int pk_encode(Pk* p, const float* mel, int frames, float* out) {
+/* No frames at all once *drop is 1: the speaker went on, or the text is not needed. */
+EXPORT int pk_encode(Pk* p, const float* mel, int frames, float* out, const volatile int* drop) {
     const int T = HALVE(HALVE(HALVE(frames)));
     memset(p->us, 0, sizeof p->us);
     reserve(p, T);
@@ -638,6 +639,7 @@ EXPORT int pk_encode(Pk* p, const float* mel, int frames, float* out) {
     run(p, subsample, (T + SUB - 1) / SUB, T_SUB);
     gemm(p, &p->subout, T, p->x, D + PAD, STORE, 0, T_SUB);
     for (int i = 0; i < LAYERS; i++) {
+        if (drop && *drop) return 0;
         const Layer* l = p->layer = &p->L[i];
         norms(p, i ? &p->L[i - 1].ln_out : NULL, &l->ln_ff1, &l->ff1a);
         feed_forward(p, &l->ff1a, &l->ff1b);

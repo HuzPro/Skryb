@@ -81,4 +81,4 @@ def transcribe_with_terms(
     if isinstance(engine, HotwordTranscriber):
         # The newest: a name just added because it came out wrong has to work the next time it is said.
         engine.set_hotwords([term.written for term in terms[-HOTWORD_LIMIT:]])
-    return engine.transcribe(audio)
+    return engine.transcribe(audio) if so_far is None else engine.transcribe(audio, so_far)

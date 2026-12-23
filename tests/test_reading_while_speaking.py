@@ -258,6 +258,20 @@ def test_closing_the_app_mid_recording_stops_the_reading_before_the_engine_goes(
     assert working_when_disposed == [0]
 
 
+def test_an_engine_that_reads_only_at_pauses_is_left_alone_while_they_talk_on() -> None:
+    desk = Desk()
+    desk.engine.works_ahead_only_at_pauses = True
+    desk.skryb.on_hotkey_activated()
+    desk.microphone.hears(0.2, 60)
+    desk.microphone.hears(0.002, 40)
+    desk.engine.wait_for_calls(1)
+
+    desk.skryb.on_hotkey_activated()
+
+    assert [audio.sample_count // BLOCK for audio in desk.engine.read] == [62]
+    assert desk.typed.outputs == ["62 blocks"]
+
+
 def test_an_engine_too_slow_for_it_is_left_alone_until_the_stop_key() -> None:
     desk = Desk()
     desk.engine.works_ahead = False
