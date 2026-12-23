@@ -24,8 +24,6 @@ once every length is up.
 """
 
 import logging
-import shutil
-import stat
 import sys
 import threading
 import time
@@ -39,7 +37,7 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.backend_imports import make_engine_dependency_error
 from skryb.transcription.engine import TranscriptionEngine
-from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+from skryb.transcription.hf_model_manager import delete_folder, loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_tdt_dll
 from skryb.transcription.openvino_devices import CPU, NPU, NPU_CONFIG, compared_before, same_output, saved_as, trusted
 from skryb.transcription.openvino_int8_weights import compress_encoder, opset
@@ -552,7 +550,7 @@ def _write_int8_encoder(openvino: object, exported: Path, ir_path: Path) -> None
 def delete_cache_directory(directory: Path) -> None:
     """Delete *directory*, whose blobs OpenVINO marks read-only; a failure is logged, never raised."""
     try:
-        _delete_read_only_tree(directory)
+        delete_folder(directory)
     except OSError:
         _logger.warning("Could not delete the old compiled encoder in %s", directory, exc_info=True)
 
@@ -564,15 +562,6 @@ def _delete_staged_leftovers(export_dir: Path) -> None:
             leftover.unlink()
         except OSError:
             _logger.warning("Could not delete %s", leftover, exc_info=True)
-
-
-def _delete_read_only_tree(directory: Path) -> None:
-    if not directory.is_dir():
-        return
-    # Adds the write bit only: a directory that lost its execute bit could no longer be emptied.
-    for path in directory.rglob("*"):
-        path.chmod(path.stat().st_mode | stat.S_IWRITE)
-    shutil.rmtree(directory)
 
 
 def set_numpy_blas_threads(count: int) -> int | None:

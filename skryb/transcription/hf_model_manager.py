@@ -1,5 +1,8 @@
 import json
+import logging
+import secrets
 import shutil
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
@@ -14,9 +17,24 @@ from skryb.transcription.model_info import ModelInfo
 from skryb.transcription.model_manager import ModelManager
 
 
+_logger = logging.getLogger(__name__)
+
 _CONFIG_FILENAME = "config.json"
 _SHARD_INDEX_FILENAME = "model.safetensors.index.json"
 _PACKED_ARCHIVE_SUFFIX = ".tar.zst"
+_DELETED_PREFIX = ".deleting-"
+
+
+def delete_folder(folder: Path) -> None:
+    """Delete *folder*, if it is there, with the read-only files OpenVINO leaves in it: Windows deletes no such file."""
+    if not folder.is_dir():
+        return
+    for path in folder.rglob("*"):
+        # A link needs no write bit, and what it points to can be missing after an interrupted download.
+        if not path.is_symlink():
+            # Adds the write bit only: a folder that lost its execute bit could no longer be emptied.
+            path.chmod(path.stat().st_mode | stat.S_IWRITE)
+    shutil.rmtree(folder)
 
 
 def repo_has_loadable_snapshot(repo_dir: Path, revision: str = "") -> bool:
@@ -206,6 +224,7 @@ class HuggingFaceModelManager(ModelManager):
     def download(self, name: str) -> DownloadHandle:
         info = self._models[name]
         self._license_policy.assert_accepted(info)
+        self._clear_deleted()
         resolved = self._resolver.resolve(info.repo_id, info.revision)
         job = ModelDownloadJob(
             job_id=name,
@@ -224,9 +243,20 @@ class HuggingFaceModelManager(ModelManager):
     # ------------------------------------------------------------------
 
     def delete(self, name: str) -> None:
+        """Delete a download, or raise PermissionError and leave it whole while an engine has its files open."""
         model_dir = self._model_cache_dir(name)
         if model_dir.exists():
-            shutil.rmtree(model_dir)
+            # Windows won't move a folder with an open file in it, where deleting one stops halfway.
+            model_dir.rename(self._models_dir / f"{_DELETED_PREFIX}{secrets.token_hex(4)}")
+        self._clear_deleted()
+
+    def _clear_deleted(self) -> None:
+        """Delete every folder a delete moved aside. What a virus scanner still holds stays for the next time."""
+        for folder in self._models_dir.glob(f"{_DELETED_PREFIX}*"):
+            try:
+                delete_folder(folder)
+            except OSError:
+                _logger.warning("Could not delete all of %s yet", folder, exc_info=True)
 
     def get_model_path(self, name: str) -> Path | None:
         if self.is_installed(name):

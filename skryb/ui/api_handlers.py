@@ -750,7 +750,12 @@ class CoreApi:
             self._service.delete_model(name)
         except ValueError as exc:
             raise ApiError(
-                409, f"You're using {name}. Switch to another model before you delete it.",
+                409, f"You're using {model_label(name)}. Switch to another model before you delete it.",
+            ) from exc
+        except PermissionError as exc:
+            raise ApiError(
+                409, f"{model_label(name)} is helping with what's running now, so nothing was deleted. "
+                     "Switch to another model or end the meeting, then delete it.",
             ) from exc
         return _ACCEPTED
 

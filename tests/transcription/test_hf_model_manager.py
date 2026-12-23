@@ -1,4 +1,6 @@
 import json
+import stat
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -439,6 +441,61 @@ class TestHuggingFaceModelManagerOperations:
 
         assert model_dir.exists() is False
         assert manager.is_installed(_PINNED_MODEL.name) is False
+
+    def test_a_model_that_ran_on_an_intel_npu_goes_with_the_read_only_files_compiled_for_it(self, tmp_path: Path) -> None:
+        model_dir = _write_nemo_snapshot(tmp_path)
+        compiled = next((model_dir / "snapshots").iterdir()) / ".openvino" / "compiled" / "1676111272740885876.blob"
+        compiled.parent.mkdir(parents=True)
+        compiled.write_bytes(b"compiled")
+        compiled.chmod(stat.S_IREAD)
+
+        _make_manager(tmp_path).delete(_NEMO_MODEL.name)
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="only Windows holds on to a folder with an open file in it")
+    def test_a_model_whose_files_an_engine_has_open_is_refused_and_left_whole(self, tmp_path: Path) -> None:
+        model_dir = _write_nemo_snapshot(tmp_path)
+        before = sorted(model_dir.rglob("*"))
+
+        with open(next(model_dir.rglob("*.nemo")), "rb"), pytest.raises(PermissionError):
+            _make_manager(tmp_path).delete(_NEMO_MODEL.name)
+
+        assert sorted(model_dir.rglob("*")) == before
+
+    def test_a_model_with_a_link_to_a_file_that_never_arrived_can_be_deleted(self, tmp_path: Path) -> None:
+        model_dir = _write_nemo_snapshot(tmp_path)
+        try:
+            (model_dir / "snapshots" / "abc123" / "tokenizer.json").symlink_to(model_dir / "blobs" / "never-arrived")
+        except OSError:
+            pytest.skip("Windows makes links only in its Developer Mode")
+
+        _make_manager(tmp_path).delete(_NEMO_MODEL.name)
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("next_step", ["delete", "download"])
+    def test_what_a_virus_scanner_holds_does_not_stop_a_delete_and_goes_with_the_next_delete_or_download(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, next_step: str,
+    ) -> None:
+        resolver = MagicMock()
+        resolver.resolve.return_value = ResolvedRepo(requested_revision="", canonical_commit="abc123", files=[])
+        manager = _make_manager(tmp_path, resolver=resolver)
+
+        def held(folder: Path) -> None:
+            raise PermissionError(13, "The process cannot access the file", str(folder))
+
+        with monkeypatch.context() as scanning:
+            scanning.setattr("skryb.transcription.hf_model_manager.shutil.rmtree", held)
+            for _ in range(2):
+                _write_nemo_snapshot(tmp_path)
+                manager.delete(_NEMO_MODEL.name)
+        assert not _model_dir(tmp_path).exists() and len(list(tmp_path.iterdir())) == 2
+        assert "Could not delete all of" in caplog.text
+
+        getattr(manager, next_step)(_NEMO_MODEL.name)
+
+        assert list(tmp_path.iterdir()) == []
 
     def test_should_implement_model_manager_interface(self, tmp_path: Path) -> None:
         assert isinstance(_make_manager(tmp_path), ModelManager)
