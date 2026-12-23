@@ -144,7 +144,7 @@ export function MeetingCoachSettings() {
   return (
     <Section
       title="Meeting coach"
-      note="Claude can help during a meeting and write a summary afterwards. It uses your own Claude account, so you pay for it, and the meeting's text is sent to Anthropic. Nothing is sent until you turn this on or ask for a summary."
+      note="Claude can help during a meeting and write a summary afterwards. It uses your own Claude account, so you pay for it, and sends the meeting's text and your notes to Anthropic. Nothing is sent until you turn this on or ask for a summary."
     >
       <Rows>
         <Row
