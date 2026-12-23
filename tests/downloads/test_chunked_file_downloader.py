@@ -414,11 +414,10 @@ class TestChunkedFileDownloaderMidStreamError:
                 pause_event=threading.Event(),
             )
 
-        # Second run with extended bodies for resumed tail of the failed chunk
-        first_piece_len = max((chunk_size) // 2, 1)
-        resumed_start = chunk_size + first_piece_len
-        resumed_end = 2 * chunk_size - 1
-        bodies[(resumed_start, resumed_end)] = body[resumed_start : resumed_end + 1]
+        # The failure may stop any of the other three halfway too, so every tail can be asked for.
+        for start, end in list(bodies):
+            bodies[(start + chunk_size // 2, end)] = body[start + chunk_size // 2 : end + 1]
+        resumed_start, resumed_end = chunk_size + chunk_size // 2, 2 * chunk_size - 1
 
         downloader.download(
             plan=plan,
