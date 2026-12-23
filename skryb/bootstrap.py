@@ -817,16 +817,7 @@ def _prepare_audio(config: JsonConfigAdapter, audio: AudioSegment) -> AudioSegme
 def _microphone_menu(
     config: JsonConfigAdapter, microphones: Microphones,
 ) -> tuple[list[tuple[str, str]], str]:
-    names = microphones.names(rescan=True)
-    labels = microphones.labels(names)
-    return [(name, labels.get(name, name)) for name in names], _chosen_microphone(config)
-
-
-def _choose_microphone(config: JsonConfigAdapter, tell_the_window: Callable[[], None], name: str) -> None:
-    config.set("audio.input_device", name)
-    config.save()
-    tell_the_window()
-    _logger.info("Microphone set to %r.", name or "the Windows default")
+    return list(microphones.connected_now().items()), _chosen_microphone(config)
 
 
 def _language_menu(config: JsonConfigAdapter, settings: SettingsService) -> tuple[list[tuple[str, str]], str]:
@@ -1971,7 +1962,7 @@ def build_app(
             on_paste_last_clicked=record_and_transcribe_use_case.paste_last,
             on_copy_last_clicked=record_and_transcribe_use_case.copy_last,
             list_microphones=functools.partial(_microphone_menu, config, microphones),
-            on_microphone_chosen=functools.partial(_choose_microphone, config, api.publish_settings),
+            on_microphone_chosen=lambda name: action_dispatcher.dispatch(functools.partial(api.choose_microphone, name)),
             choice_menus=(
                 ChoiceMenu(
                     "Language",
@@ -2067,6 +2058,7 @@ def build_app(
         _warm_dictation_libraries_in_background,
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,
+        microphones.names_and_labels,  # the tray menu shows the full names last read
         stagger_seconds=0.06,
     )
     milestone("build-app-done")

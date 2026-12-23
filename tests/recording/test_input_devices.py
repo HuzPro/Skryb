@@ -386,6 +386,43 @@ def crowded_device_query():
     return devices, _MME
 
 
+class TestTheMenuByTheClock:
+    """It asks on the GUI thread, so it can wait neither for a re-scan nor for a microphone that is just opening."""
+
+    CUT, FULL = "Microphone (Maono PD300X Microp", "Microphone (Maono PD300X Microphone)"
+
+    def _connected(self, monkeypatch, *names: str) -> None:
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: (0, list(names)))
+
+    def test_lists_what_windows_has_right_now_by_the_full_names_last_read(self, monkeypatch):
+        microphones = Microphones(query=_query)
+        microphones.names_and_labels()
+
+        self._connected(monkeypatch, "Mikrofon (Gerät für Café ✓)", self.CUT, "Headset (Jabra Evolve 20 MS Ste", self.CUT)
+
+        assert microphones.connected_now() == {
+            "Mikrofon (Gerät für Café ✓)": "Mikrofon (Gerät für Café ✓)", self.CUT: self.FULL,
+            "Headset (Jabra Evolve 20 MS Ste": "Headset (Jabra Evolve 20 MS Ste",
+        }
+        self._connected(monkeypatch)
+        assert microphones.connected_now() == {}
+
+    def test_never_asks_portaudio_which_may_be_busy_for_seconds(self, monkeypatch):
+        asked: list[str] = []
+        microphones = Microphones(query=lambda: asked.append("query") or _query(), refresh=lambda: asked.append("re-scan"))
+        microphones.labels([self.CUT])
+        asked.clear()
+        self._connected(monkeypatch, self.CUT)
+
+        assert microphones.connected_now() == {self.CUT: self.FULL}
+        assert asked == []
+
+    def test_where_windows_cannot_be_asked_portaudio_is(self, monkeypatch):
+        monkeypatch.setattr(input_devices, "_windows_inputs", lambda: None)
+
+        assert list(Microphones(query=_query).connected_now()) == input_device_names(_query)
+
+
 class TestPreferredMicrophones:
     def test_the_first_connected_one_in_the_list_wins_by_its_full_name(self):
         preferred = [

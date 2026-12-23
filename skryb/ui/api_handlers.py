@@ -497,6 +497,13 @@ class CoreApi:
         with self._lock:
             self._save(change(self._service.current_draft()))
 
+    def choose_microphone(self, name: str) -> None:
+        """Save a microphone picked outside the window. The next recording opens it, so it can be picked during one."""
+        with self._lock:
+            self._service.choose_microphone(name)
+            self.publish_settings()
+        _logger.info("Microphone set to %r.", name or "the Windows default")
+
     def _save(self, draft: SettingsDraft) -> tuple[ChangeSet, bool]:
         """Save *draft* and put it into effect; the changes, and whether a model is loading for them."""
         _check_shortcuts(draft.hotkey_bindings)

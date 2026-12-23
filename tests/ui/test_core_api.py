@@ -526,6 +526,42 @@ def test_a_choice_made_outside_the_window_is_refused_when_a_save_in_it_would_be(
     assert rig.saved == []
 
 
+def test_a_microphone_picked_outside_the_window_is_saved_even_mid_recording_and_reaches_an_open_window(rig: Rig) -> None:
+    stream = rig.events()
+    rig.state_machine.transition_to(AppState.RECORDING)
+
+    rig.api.choose_microphone("Mikrofon – Büro 🎙")
+
+    pushed = stream.until("settings")
+    stream.close()
+    assert pushed["input_device"] == rig.config.get("audio.input_device") == "Mikrofon – Büro 🎙"
+    assert pushed["hotkey_bindings"] == _settings(rig)["hotkey_bindings"]
+
+
+def test_a_microphone_picked_while_the_window_saves_waits_for_it_so_that_neither_is_lost(rig: Rig) -> None:
+    saving, go_on = threading.Event(), threading.Event()
+
+    def in_the_middle_of_a_save(draft: SettingsDraft) -> SettingsDraft:
+        saving.set()
+        assert go_on.wait(5)
+        return replace(draft, question_marks=False)
+
+    window = threading.Thread(target=rig.api.change_settings, args=(in_the_middle_of_a_save,))
+    menu = threading.Thread(target=rig.api.choose_microphone, args=("Headset (Jabra Evolve 20 MS Ste",))
+    window.start()
+    assert saving.wait(5)
+    menu.start()
+    menu.join(0.2)
+    waited = menu.is_alive()
+    go_on.set()
+    window.join(5)
+    menu.join(5)
+
+    assert waited
+    assert rig.config.get("audio.input_device") == "Headset (Jabra Evolve 20 MS Ste"
+    assert rig.config.get("transcription.question_marks") is False
+
+
 def test_settings_export_and_import_round_trip_through_a_file_and_apply_at_once(
     rig: Rig, tmp_path: Path,
 ) -> None:

@@ -336,10 +336,22 @@ class Microphones:
         self._query = query
         self._refresh = refresh
         self._meter: Any = None
+        self._full_names: dict[str, str] = {}
+
+    def connected_now(self) -> dict[str, str]:
+        """The name and the label of each microphone Windows has right now, without waiting for PortAudio.
+
+        The menu by the clock asks on the GUI thread. A re-scan would hold that up, and so would a
+        microphone that is just being opened. The labels are those last read, so a microphone that
+        PortAudio hasn't seen yet goes by the name Windows cuts short.
+        """
+        inputs = _windows_inputs()
+        names = self.names() if inputs is None else inputs[1]
+        return {name: self._full_names.get(name, name) for name in names if name}
 
     def labels(self, names: Sequence[str]) -> dict[str, str]:
         try:
-            return full_names(names, self._query)
+            return self._remembered(full_names(names, self._query))
         except Exception:  # fall back to the names as the device reports them
             _logger.debug("Looking up full microphone names failed.", exc_info=True)
             return {name: name for name in names}
@@ -371,7 +383,11 @@ class Microphones:
     def _read_names_and_labels(self) -> tuple[list[str], dict[str, str]]:
         devices, host_api = self._query()
         names = _input_names_from(devices, host_api)
-        return names, _full_names_from(names, devices)
+        return names, self._remembered(_full_names_from(names, devices))
+
+    def _remembered(self, labels: dict[str, str]) -> dict[str, str]:
+        self._full_names.update(labels)
+        return labels
 
     def start_meter(self, name: str, on_level: Callable[[float], None]) -> None:
         """Report the loudness of ``name`` (0..1) until ``stop_meter``; raises when it won't open."""

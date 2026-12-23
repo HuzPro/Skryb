@@ -437,6 +437,10 @@ class SettingsService:
             document["people"] = [term_json(term) for term in load_terms(self._people_path)]
         path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    def choose_microphone(self, name: str) -> None:
+        self._config.set("audio.input_device", name)
+        self._config.save()
+
     def reset_pill_position(self) -> None:
         save_pill_position(self._config, DEFAULT_PILL_POSITION)
 
