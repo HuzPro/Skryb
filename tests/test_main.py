@@ -584,8 +584,9 @@ class TestTorchPrewarmGate:
 
 
 def test_what_the_start_says_reaches_the_session_log_although_the_app_runs_this_module_under_another_name(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(logging.getLogger("skryb"), "propagate", True)  # caplog listens at the root; the real log doesn't
     as_the_app_runs_it = runpy.run_path(sys.modules[main.__module__].__file__, run_name="not skryb.something")
 
     with caplog.at_level(logging.INFO, logger="skryb"):  # the logger the session log listens to
