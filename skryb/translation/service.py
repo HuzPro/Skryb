@@ -194,5 +194,6 @@ class TranslationService:
             return ("--device", npu[0]), Device("NPU", npu[1].split(" - ", 1)[-1].strip())
         if not listed:
             raise ServerError(f"Skryb couldn't find an {_GPU_MAKERS[path.name]} graphics card to translate on.")
-        key, name, _mib = max(listed, key=lambda device: device[2])
+        card = self._hardware().device_name  # one built into the processor can claim more memory than the card has
+        key, name, _mib = max(listed, key=lambda device: (device[1] == card, device[2]))
         return ("--device", key), Device("GPU", name)

@@ -166,6 +166,16 @@ def test_the_model_leaves_memory_after_five_quiet_minutes_except_on_an_npu() -> 
     assert [" ".join(path.flags).partition("--sleep-idle-seconds ")[2] for path in (AMD, NVIDIA, CPU, NPU)] == ["300", "300", "300", ""]
 
 
+def test_the_model_runs_on_the_card_skryb_uses_even_when_the_processors_own_graphics_claim_more_memory(tmp_path: Path) -> None:
+    listed = [("ROCm0", "AMD Radeon(TM) Graphics", 24300), ("ROCm1", "a test device", 8176)]
+    with FakeLlamaServer() as fake:
+        translation, _downloads, servers = service(tmp_path, fake, devices=listed)
+        installed(tmp_path / "models", AMD)
+        translation.annotate(LINE)
+        launch = servers[0].launches[0]
+    assert launch.flags[-2:] == ("--device", "ROCm1")
+
+
 def test_a_gpu_build_that_finds_no_gpu_says_so_and_never_falls_back_to_the_processor(tmp_path: Path) -> None:
     with FakeLlamaServer() as fake:
         translation, _downloads, _servers = service(tmp_path, fake, devices=[])
