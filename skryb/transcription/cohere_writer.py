@@ -123,6 +123,8 @@ class CohereWriter:
                     scores[self._no_words] = -np.inf
                 best = int(scores.argmax())
                 likely = self._likely_names(scores) if not written or best in self._starts_word else []
+                if not written and best in self._no_words:  # nobody speaks, or a text whose first word has no piece with the mark
+                    likely = [(name, limit) for name, limit in likely if name[0] == best]
                 for token in self._best_name(read_behind, scores, likely, written) or [best]:
                     if token == self._end:
                         return written

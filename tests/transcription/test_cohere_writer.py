@@ -86,7 +86,8 @@ def _one_by_one(prompt: list[int], budget: int, names: tuple[str, ...] = ()) -> 
     while len(written) < budget:
         token = int(_scores(prompt + written).argmax())
         if not written or _PIECES[token].startswith("▁"):
-            name = _name_by_the_rule(names, prompt + written)
+            nobody_speaks = not written and _PIECES[token] in ("▁", "<|endoftext|>")
+            name = _name_by_the_rule(() if nobody_speaks else names, prompt + written)
             if name:
                 written += name
                 continue
@@ -177,6 +178,22 @@ def test_a_name_with_a_letter_the_model_has_no_piece_for_is_listened_for_in_its_
     writer.listen_for(["Zøe"])
 
     assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "Zøe"
+
+
+@pytest.mark.parametrize("nothing", ["▁", "<|endoftext|>"])
+def test_no_name_is_written_where_the_model_hears_nobody(writer, nothing: str) -> None:
+    writer.listen_for(_NAMES)
+    engine = _Engine(_written_after({"": {nothing: 0.7, "▁Ada": 0.2, "▁the": 0.1}}))
+
+    assert writer.text(writer.write(engine.read, [1, 2], 40)) == "" and len(engine.reads) <= 2
+
+
+def test_a_text_can_begin_with_a_name_whose_first_letter_has_no_piece_with_a_word_mark(writer) -> None:
+    """Such a text begins with the same lone mark as silence does."""
+    after = {"": {"▁": 0.9, "▁Ada": 0.1}, "▁": {"b": 0.6, "<0xC3>": 0.4}, "▁<0xC3>": {"<0xB8>": 1}, "▁<0xC3><0xB8>": {"b": 1}}
+    writer.listen_for(["Ada", "øb"])
+
+    assert writer.text(writer.write(_Engine(_written_after(after)).read, [1, 2], 40)) == "øb"
 
 
 def test_a_name_is_not_taken_from_the_list_twice_in_a_row(writer) -> None:
