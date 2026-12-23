@@ -88,6 +88,11 @@ class RunningApp:
         app.call("GET", "/api/app")
         return app
 
+    def state(self) -> str:
+        """What the app is doing: loading, idle, recording, transcribing or error."""
+        info = self.call("GET", "/api/app")
+        return str(info.get("state")) if isinstance(info, dict) else "error"
+
     def call(self, method: str, path: str, body: object = None) -> object:
         import urllib.error
         import urllib.request

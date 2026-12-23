@@ -67,6 +67,18 @@ prints in your bug report.
 - **Stays out of the way.** There's an icon by the clock, and a small pill on the
   screen while you dictate. The window is only running while it's open.
 
+## Dictate from a Stream Deck, a mouse button or a script
+
+Have the button open `%LOCALAPPDATA%\Programs\Skryb\python\Skryb.exe` with one of
+these after it:
+
+- `dictate` starts a dictation or ends the one you're in, like your shortcut.
+- `dictate start`, `dictate stop` and `dictate cancel` only ever do that one thing.
+
+In a terminal or a script it's `skryb dictate`. `skryb dictate status` prints
+what Skryb is doing: `loading`, `idle`, `recording`, `transcribing` or `error`.
+Skryb has to be running.
+
 ## Meetings from a terminal or an AI assistant
 
 You can read saved meetings without opening Skryb:

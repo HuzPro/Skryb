@@ -2,8 +2,10 @@
 
 import json
 import logging
+import threading
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1043,3 +1045,33 @@ def test_the_api_server_reuses_one_http_11_connection_across_multiple_requests(r
         assert conn.sock is not None
     finally:
         conn.close()
+
+
+# -- dictating from another program -----------------------------------------------
+
+
+def test_another_program_can_dictate_while_settings_are_being_saved(make_rig: Callable[..., Rig]) -> None:
+    saving, saved, asked = threading.Event(), threading.Event(), []
+
+    def slow_save(_changes: object) -> None:
+        saving.set()
+        assert saved.wait(10)
+
+    rig = make_rig(on_save=slow_save, dictation={"start": lambda: asked.append("start")})
+    draft = {**_settings(rig), "boost_quiet_speech": False}
+    save = threading.Thread(target=rig.call, args=("PUT", "/api/settings", draft))
+    save.start()
+    try:
+        assert saving.wait(10)
+        assert rig.call("POST", "/api/dictation/start") == (204, None)
+        assert asked == ["start"]
+    finally:
+        saved.set()
+        save.join()
+
+
+def test_something_skryb_cannot_do_with_a_dictation_is_refused(make_rig: Callable[..., Rig]) -> None:
+    rig = make_rig(dictation={"start": lambda: None})
+
+    assert rig.call("POST", "/api/dictation/explode") == (404, {"error": "Skryb can't do that with a dictation."})
+    assert rig.call("POST", "/api/dictation/start", token="")[0] == 401

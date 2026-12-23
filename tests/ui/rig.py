@@ -122,6 +122,7 @@ class Rig:
         free_bytes: int = 500_000_000_000,
         memory_bytes: int | None = 32_000_000_000,
         trial: Any = None,
+        dictation: dict[str, Callable[[], None]] | None = None,
     ) -> None:
         self.config = FakeConfig({
             "transcription.model_size": PARAKEET,
@@ -205,6 +206,7 @@ class Rig:
                 enabled=lambda: self.config.get("telemetry.enabled", False) is True,
             ),
             coach=coach(self.config, self.hub) if coach is not None else None,
+            dictation=dictation or {},
         ).serve_on(self.server)
 
     def _count_stop(self) -> None:

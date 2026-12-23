@@ -786,6 +786,20 @@ def _choose_microphone(config: JsonConfigAdapter, name: str) -> None:
     _logger.info("Microphone set to %r.", name or "the Windows default")
 
 
+def _dictation_actions(use_case: RecordAndTranscribeUseCase) -> dict[str, Callable[[], None]]:
+    """What `skryb dictate` can ask for. The shortcut's press starts a dictation, or ends the one going on."""
+    def start() -> None:
+        if not use_case.is_recording():
+            use_case.on_hotkey_activated()
+
+    return {
+        "toggle": use_case.on_hotkey_activated,
+        "start": start,
+        "stop": use_case.on_hotkey_deactivated,
+        "cancel": use_case.on_cancel,
+    }
+
+
 def _cancel_with_escape(use_case: RecordAndTranscribeUseCase) -> bool:
     """Esc cancels a recording in progress, and only then is it swallowed."""
     if not use_case.is_recording():
@@ -1754,8 +1768,9 @@ def build_app(
             live_folder=functools.partial(live_meeting_folder, meetings),
             is_recording=meetings.is_recording_meeting,
         ),
+        dictation=_dictation_actions(record_and_transcribe_use_case),
     )
-    # For `skryb transcribe`, which hands a file to this copy; removed on quit.
+    # For `skryb dictate` and `skryb transcribe`, which reach this copy; removed on quit.
     app_address = AppAddress(address_path())
 
     def present_running_shell(page: str) -> bool:

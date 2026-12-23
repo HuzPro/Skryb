@@ -10,9 +10,10 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
+from types import MappingProxyType
 from typing import Protocol, TypeVar
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
@@ -285,8 +286,10 @@ class CoreApi:
         trial: DictationTrial | None = None,
         memory_bytes: Callable[[], int | None] = total_memory_bytes,
         free_bytes: Callable[[Path], int] = free_bytes_at,
+        dictation: Mapping[str, Callable[[], None]] = MappingProxyType({}),
     ) -> None:
         self._coach = coach
+        self._dictation = dictation
         self._intelligence = intelligence
         self._models_dir = models_dir
         self._trial = trial
@@ -369,8 +372,10 @@ class CoreApi:
         ]
         # Meetings and translation keep their own order: stopping a meeting waits for its last lines, and a
         # translation for the model, neither of which may hold up settings. Telemetry arrives all the time
-        # and must never wait behind a save. Setup's try-it take waits for its model in the same way.
+        # and must never wait behind a save. Setup's try-it take waits for its model in the same way, and
+        # someone who starts to dictate is already talking.
         trying: list[Route] = [("POST", "/api/setup/try", self._try_dictation)] if self._trial is not None else []
+        trying.append(("POST", "/api/dictation/{action}", self._dictate))
         return [
             (method, path, handler if method == "GET" else self._one_at_a_time(handler))
             for method, path, handler in table
@@ -552,6 +557,14 @@ class CoreApi:
             self._service.set_diagnostics_directory(str(folder))
         except OSError as exc:
             raise ApiError(400, f"Couldn't change the folder. {exc}") from exc
+        return _NO_CONTENT
+
+    def _dictate(self, request: ApiRequest) -> ApiResponse:
+        """`skryb dictate`: what the dictation shortcut, the pill and Esc do, for other programs."""
+        act = self._dictation.get(request.params["action"])
+        if act is None:
+            raise ApiError(404, "Skryb can't do that with a dictation.")
+        act()
         return _NO_CONTENT
 
     def _setup_done(self, _request: ApiRequest) -> ApiResponse:

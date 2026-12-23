@@ -1,4 +1,4 @@
-"""``skryb meetings``, ``skryb mcp`` and ``skryb transcribe``: Skryb from a terminal or an agent.
+"""``skryb dictate``, ``skryb meetings``, ``skryb mcp`` and ``skryb transcribe``: Skryb from a terminal or an agent.
 
 ``skryb.__main__`` hands these over before the app starts anything, so they import none of it.
 The CLI is the user at their own terminal, so unlike the MCP server it reads meetings whether or
@@ -43,8 +43,13 @@ def run(arguments: list[str]) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="skryb", description="Skryb's meetings, from the command line.")
+    parser = argparse.ArgumentParser(prog="skryb", description="Skryb from the command line.")
     commands = parser.add_subparsers(required=True, metavar="command")
+
+    dictate = commands.add_parser("dictate", help="start or stop a dictation in the running app")
+    dictate.add_argument("action", nargs="?", choices=("toggle", "start", "stop", "cancel", "status"), default="toggle",
+                         help="default: toggle, which starts or stops like your shortcut")
+    dictate.set_defaults(handler=_dictate)
 
     meetings = commands.add_parser("meetings", help="list, search and print saved meetings")
     actions = meetings.add_subparsers(required=True, metavar="action")
@@ -78,6 +83,16 @@ def _parser() -> argparse.ArgumentParser:
     transcribe.add_argument("-o", "--output", type=Path, help="write the transcript here instead of printing it")
     transcribe.set_defaults(handler=_transcribe)
     return parser
+
+
+def _dictate(options: argparse.Namespace) -> int:
+    from skryb.agents.running_app import RunningApp
+
+    app = RunningApp.find()
+    if options.action == "status":
+        return _print(f"{app.state()}\n")
+    app.call("POST", f"/api/dictation/{options.action}")
+    return 0
 
 
 def _library() -> MeetingLibrary:
