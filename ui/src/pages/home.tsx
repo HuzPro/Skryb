@@ -170,7 +170,7 @@ function UsageSection() {
   if (!usage) {
     return (
       <Section title="Your dictation">
-        <p className="text-[12.5px] text-muted-foreground">Loading…</p>
+        <p className={cn(TEXT_INSET, "text-[12.5px] text-muted-foreground")}>Loading…</p>
       </Section>
     );
   }

@@ -636,8 +636,8 @@ class Core:
                     "engine": {"ready": not first_run, "loading": False, "error": None,
                                "model": "" if first_run else "parakeet-ultra",
                                "device": None if first_run else "NPU", "device_note": None},
-                    "first_run": first_run, "diagnostics_directory": "D:\\VoiceToText_logs",
-                    "history_directory": "D:\\VoiceToText_logs", "pill_default_position": [0.5, 1.0],
+                    "first_run": first_run, "diagnostics_directory": "D:\\Skryb logs",
+                    "history_directory": "D:\\Skryb logs", "pill_default_position": [0.5, 1.0],
                     "update": {"state": "up_to_date", "version": "", "bytes_done": 0, "bytes_total": 0, "error": ""},
                     "meeting_recording": False}
         self.gpu = gpu
