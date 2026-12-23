@@ -40,6 +40,9 @@ class TranscriptionEngine(ABC):
         """Whether the next ``transcribe`` loads the model again first."""
         return False
 
+    def recording_begins(self) -> None:
+        """Have back what Windows may have dropped from memory, by the time the text's turn comes. Must return at once."""
+
     def warmup(self) -> None:
         """Run one inference pass to compile kernels and warm allocators.
 
