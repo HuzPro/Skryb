@@ -5,6 +5,8 @@
 ;   PayloadDir  - staged payload: one whole version of Skryb with a Python of
 ;                 its own (version\), and the launcher (bin\)
 ;   NeededMB    - the room that takes on the disk
+;   LeftUpTo035, PythonUpTo035 - what older setups put into {app} and what is
+;                 in the Python they brought, for the uninstaller
 ;
 ; Setup brings all of Skryb and downloads nothing. It unpacks the new version
 ; into a folder of its own, {app}\<version>, and changes no file of a Skryb
@@ -41,6 +43,10 @@ AppPublisher={#AppName}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+; No question about a folder that is there already: either the Skryb in it is updated, or Skryb gets
+; one of its own in it (KeepToItsOwnFolder). The last page before setup begins says where it goes.
+DirExistsWarning=no
+AlwaysShowDirOnReadyPage=yes
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=lowest
@@ -75,10 +81,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Put Skryb on the desktop"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
-Source: "{#PayloadDir}\version\*"; DestDir: "{code:VersionFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion uninsneveruninstall
-Source: "{#PayloadDir}\bin\skryb.cmd"; DestDir: "{app}\bin"
-; Skryb repaints it in the colour chosen in Settings.
+; These two come first, because a folder is known for Skryb's by them, and setup can be ended right
+; after. Skryb repaints the icon in the colour chosen in Settings.
 Source: "..\brand\skryb.ico"; DestDir: "{app}"; Flags: onlyifdoesntexist
+Source: "{#PayloadDir}\version\skryb_host.dll"; DestDir: "{code:VersionFolder}"; Flags: ignoreversion uninsneveruninstall
+Source: "{#PayloadDir}\version\*"; Excludes: "\skryb_host.dll"; DestDir: "{code:VersionFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion uninsneveruninstall
+Source: "{#PayloadDir}\bin\skryb.cmd"; DestDir: "{app}\bin"
 
 [Icons]
 ; Skryb.exe runs whichever version is in use (native/host/skryb.c), and no update moves it. Before the
@@ -97,8 +105,14 @@ Filename: "{app}\python\{#AppName}.exe"; WorkingDir: "{app}"; Description: "Star
 Type: files; Name: "{autodesktop}\{#AppName}.lnk"
 Type: files; Name: "{group}\{#AppName}.lnk"
 Type: dirifempty; Name: "{group}"
-; The versions Skryb was updated to since, and what the installs up to 0.35 downloaded, are in no list of setup's.
-Type: filesandordirs; Name: "{app}"
+; Never all of {app}: up to 0.35 setup took any folder that was typed, so somebody may keep other things in this one.
+; DeleteSkryb takes the versions, what is left of 0.35 and what a setup left that was ended.
+Type: files; Name: "{app}\starts.txt"
+Type: files; Name: "{app}\starts.txt.tmp"
+Type: files; Name: "{app}\skryb.ico"
+Type: files; Name: "{app}\skryb.ico.tmp"
+Type: dirifempty; Name: "{app}\bin"
+Type: dirifempty; Name: "{app}"
 ; What WebView2 keeps for the window. It means nothing to a later install, unlike the settings, the History and the models.
 Type: filesandordirs; Name: "{localappdata}\com.skryb.ui"
 
@@ -185,6 +199,60 @@ begin
     Exit;
   ShownPercent := Percent;
   WriteProgress('copying', Percent, '');
+end;
+
+{ --- a folder of its own -------------------------------------------------- }
+
+function HoldsAnything(const Folder: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := False;
+  if not FindFirst(AddBackslash(Folder) + '*', Found) then
+    Exit;
+  try
+    repeat
+      Result := (Found.Name <> '.') and (Found.Name <> '..');
+    until Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+{ One that works, that somebody moved here by hand, or that a setup left when it
+  was ended halfway. Up to 0.35 the icon came late, and up to 0.2 there was
+  none. A folder called "python" is no sign: it can be somebody's own. }
+function SkrybIsIn(const Folder: String): Boolean;
+begin
+  Result := FileExists(AddBackslash(Folder) + 'skryb.ico')
+    or FileExists(AddBackslash(Folder) + 'python\{#AppName}.exe')
+    or DirExists(AddBackslash(Folder) + 'python\Lib\site-packages\skryb');
+end;
+
+{ Whoever types D:\Programs, or gives it with /DIR=, has other things in there.
+  Only "Browse" adds "\Skryb" by itself. }
+procedure KeepToItsOwnFolder();
+var
+  Folder: String;
+begin
+  Folder := WizardDirValue();
+  while HoldsAnything(Folder) and not SkrybIsIn(Folder) do
+    Folder := AddBackslash(Folder) + '{#AppName}';
+  WizardForm.DirEdit.Text := Folder;
+end;
+
+{ For the folder from the command line or of the last install, which can come
+  without the page that asks for one. }
+procedure InitializeWizard();
+begin
+  KeepToItsOwnFolder();
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  if CurPageID = wpSelectDir then
+    KeepToItsOwnFolder();
+  Result := True;
 end;
 
 { --- one Setup at a time ------------------------------------------------- }
@@ -733,6 +801,75 @@ begin
   end;
 end;
 
+{ --- uninstalling -------------------------------------------------------- }
+
+{ Names or patterns in Skryb's folder, with a comma between two. DelTree follows
+  no link to another folder. RemoveDir would take one away even if there is
+  something in that folder. }
+procedure DeleteThese(const Names: String; AlsoWhatIsInThem: Boolean);
+var
+  List: TStringList;
+  Index: Integer;
+  Path: String;
+begin
+  List := TStringList.Create;
+  try
+    List.CommaText := Names;
+    for Index := 0 to List.Count - 1 do
+    begin
+      Path := ExpandConstant('{app}\') + List[Index];
+      DelTree(Path, False, True, AlsoWhatIsInThem);
+      if DirExists(Path) and not HoldsAnything(Path) then
+        RemoveDir(Path);
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+{ "0.36.0" or "0.36.0.2" with Skryb in it, and not another program's "20.1.0". }
+function IsAVersion(const Name: String): Boolean;
+var
+  Index: Integer;
+begin
+  Result := (Name[1] <> '.') and FileExists(ExpandConstant('{app}\') + Name + '\skryb_host.dll');
+  for Index := 1 to Length(Name) do
+    if Pos(Name[Index], '0123456789.') = 0 then
+      Result := False;
+end;
+
+{ By name, as tidy_up in skryb/core/installed_versions.py. }
+procedure DeleteSkryb();
+var
+  App: String;
+  Found: TFindRec;
+begin
+  App := ExpandConstant('{app}\');
+  if FindFirst(App + '*', Found) then
+  try
+    repeat
+      if IsAVersion(Found.Name) then
+        DelTree(App + Found.Name, True, True, True)
+      else if WildcardMatch(Found.Name, 'unins???.dat') and (Found.SizeLow = 0) then
+      begin  { of a setup that was ended, and it knows of nothing to uninstall }
+        DeleteFile(App + Found.Name);
+        DeleteFile(App + ChangeFileExt(Found.Name, '.exe'));
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+  if DirExists(App + 'python\Lib\site-packages\skryb') then
+    DeleteThese('{#PythonUpTo035}', True)
+  else if not FileExists(App + 'python\python.exe') then  { it would be somebody's own Python }
+    DeleteFile(App + 'python\python3.dll');
+  if FileExists(App + 'tools\release\notices.py') then
+    DeleteThese('{#LeftUpTo035}', False);
+  DeleteThese('is-*.tmp,bin\is-*.tmp,python\is-*.tmp', False);
+  DeleteThese('skryb-deleted-*,python\skryb-deleted-*,python\{#AppName}.exe*,python\skryb-cli.exe*', True);
+  DeleteThese('python', False);
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := IsItsTurn();
@@ -748,5 +885,6 @@ begin
       uninstaller doesn't close any. }
     WaitForHeldFiles();
     RemoveBinFromPath();
+    DeleteSkryb();
   end;
 end;

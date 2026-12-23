@@ -11,6 +11,9 @@ has come up.
 
 Up to 0.35 all of Skryb was in {app}\python. That folder is the version before then, and what it holds of PyTorch, OpenVINO
 and AMD's runtime stays there for as long as something needs it.
+
+Up to 0.35 setup also took any folder that was typed, with whatever was in it: a "python" there can be somebody's own, or have
+their scripts in it. So here only what is Skryb's is deleted, by name.
 """
 
 import contextlib
@@ -20,7 +23,7 @@ import re
 import shutil
 import sys
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 
 from skryb.core.text_file import put_on_disk, write_whole
@@ -35,16 +38,31 @@ _WINDOW = "Lib/site-packages/skryb/ui-bin/skryb_ui.dll"
 _STARTS = "starts.txt"
 _TRIED = "tried"
 _WORKS = "works"
-_DELETED = "deleted-"
+_DELETED = "skryb-deleted-"
 _LOOKED_AT_BY_035 = "python3.dll"
 _PYTHON_OF_035 = (3, 12)
 _STAYS_FOR_NOW = "An older Skryb in %s is still in use, so it stays for now."
 _A_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?")
-_LEFT_BY_SETUPS_UP_TO_035 = (
-    "requirements", "tools", "wheels", "installed.ini", "LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt",
-    # Beside a PyTorch that is still in use: Skryb itself, and AMD's compiler of 1.7 GB, which PyTorch does without.
-    "python/Lib/site-packages/skryb", "python/Lib/site-packages/_rocm_sdk_core/lib/llvm",
+_PYTHONS_OWN = "python312.dll"
+_HALF_A_FILE = "is-*.tmp"  # which a setup was writing when it was ended
+# The uninstaller goes by these two lists as well (release/installer.py). A folder in the first one goes only when it's empty.
+_THE_REST_IS_THERE = "tools/release/notices.py"
+LEFT_BY_SETUPS_UP_TO_035 = (
+    *(f"{folder}/{_HALF_A_FILE}" for folder in ("wheels", "requirements", "tools/release")),
+    f"{PROGRAMS}/Scripts/*.exe", f"{PROGRAMS}/Scripts/.empty", f"{PROGRAMS}/Scripts",
+    "wheels/skryb-*.whl", "wheels",
+    "requirements/requirements-amd.txt", "requirements/requirements-cpu.txt", "requirements/requirements-nvidia.txt",
+    "requirements/requirements-all.txt", "requirements/requirements.txt", "requirements",
+    "installed.ini", "LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt",
+    "tools/release/__pycache__/*.cpython-312.pyc", "tools/release/__pycache__", "tools/release/__init__.py", "tools/release/startup_file.py",
+    _THE_REST_IS_THERE, "tools/release", "tools",
 )
+PYTHON_UP_TO_035 = (
+    "DLLs", "Lib", "include", "libs", "share", "tcl", "LICENSE.txt", "python.exe", "python.pdb", "python3.dll", "python3.pdb",
+    _PYTHONS_OWN, "python312.pdb", "python312.zip", "pythonw.exe", "pythonw.pdb", "vcruntime140.dll", "vcruntime140_1.dll",
+)
+# 1.7 GB, and a PyTorch that is still in use does without it.
+_AMDS_COMPILER = "_rocm_sdk_core/lib/llvm"
 # Ten seconds for a virus scanner, or for a settings window that is closing.
 _TRIES, _SECONDS_BETWEEN_TRIES = 40, 0.25
 # A folder no start was ever meant to use is from a Setup that was ended. One that is still unpacking is younger.
@@ -61,10 +79,15 @@ def packages_of_035(version: Path = Path(sys.prefix)) -> Path:
     return version.parent / PROGRAMS / "Lib" / "site-packages"
 
 
+def have_skryb(packages: Path) -> bool:
+    """Or else they are those of somebody's own Python."""
+    return (packages / "skryb").is_dir()
+
+
 def use_packages_of_035(version: Path = Path(sys.prefix)) -> None:
     """Have this process find PyTorch or OpenVINO where a Skryb up to 0.35 has them. What this one came with goes first."""
     packages = packages_of_035(version)
-    if sys.version_info[:2] == _PYTHON_OF_035 and (version / _HOST).is_file() and packages.is_dir():
+    if sys.version_info[:2] == _PYTHON_OF_035 and (version / _HOST).is_file() and have_skryb(packages):
         sys.path.append(str(packages))
 
 
@@ -85,6 +108,11 @@ def take_over(new: Path) -> None:
     """Have every start from now on run *new*, and go back to the version that works today if it never comes up."""
     app = new.parent
     before = _the_one_that_works(app)
+    if program(SKRYB, new).exists() and not (app / _STARTS).exists() and not have_skryb(packages_of_035(new)):
+        # A setup up to 0.35 was ended halfway. By these two, which came late, what it left is known for Skryb's.
+        (packages_of_035(new) / "skryb").mkdir(parents=True)
+        (app / _THE_REST_IS_THERE).parent.mkdir(parents=True, exist_ok=True)
+        (app / _THE_REST_IS_THERE).touch()
     write_whole(app / _STARTS, "".join(f"{name}\n" for name in (new.name, before) if name))
     (app / PROGRAMS).mkdir(exist_ok=True)
     try:
@@ -146,7 +174,7 @@ def tidy_up(keep: Collection[Path] = (), version: Path = Path(sys.prefix)) -> No
         for folder in _no_longer_started(app, version, starts):
             _delete_at_once(folder)
         if _same(version / "programs" / SKRYB, program(SKRYB, version)):  # else its own Setup is putting 0.35 back there
-            _delete_035(app, {program(SKRYB, version), program(IN_A_TERMINAL, version), *keep})
+            _delete_035(app, keep)
 
 
 def _have_the_disk_hold(folder: Path) -> None:
@@ -184,7 +212,7 @@ def _the_one_that_works(app: Path) -> str:
     """The version to go back to, or "" where Skryb is installed for the first time."""
     listed = [name for name in _read_starts(app) if (app / name / _HOST).is_file()]
     works = [name for name in listed if (app / name / _WORKS).exists()]
-    if (app / PROGRAMS / "pythonw.exe").is_file():
+    if all((app / PROGRAMS / file).is_file() for file in ("pythonw.exe", "Lib/site-packages/skryb/__init__.py")):
         # It starts itself, and not what is listed, where its own Setup was run again to go back to it.
         starts_itself = not any(_same(app / PROGRAMS / SKRYB, app / name / "programs" / SKRYB) for name in listed)
         works.insert(0 if starts_itself else len(works), PROGRAMS)
@@ -230,7 +258,7 @@ def _no_longer_started(app: Path, version: Path, starts: list[str]) -> Iterator[
     for folder in app.iterdir():
         if folder.name.startswith(_DELETED) or folder.name in starts[1:] and folder.name != PROGRAMS:
             yield folder
-        elif _A_VERSION.fullmatch(folder.name) and folder != version:
+        elif _A_VERSION.fullmatch(folder.name) and (folder / _HOST).is_file() and folder != version:  # of Skryb, and not of Node.js
             if time.time() - folder.stat().st_mtime > _FORGOTTEN_AFTER_SECONDS:
                 yield folder
 
@@ -247,35 +275,54 @@ def _delete_at_once(folder: Path) -> None:
 
 
 def _delete_035(app: Path, keep: Collection[Path]) -> None:
-    its_python = app / PROGRAMS / "python312.dll"
-    _delete(its_python)
-    if its_python.exists():  # Windows keeps what a program has loaded: an agent still talks to that Skryb
-        _logger.info(_STAYS_FOR_NOW, app / PROGRAMS)
-        return
-    _delete_all_but(app / PROGRAMS, keep)
-    for name in _LEFT_BY_SETUPS_UP_TO_035:
-        _delete(app / name)
+    python, packages = app / PROGRAMS, app / PROGRAMS / "Lib" / "site-packages"
+    left = [path for pattern in (f"{SKRYB}.*", f"{IN_A_TERMINAL}.*", f"{_DELETED}*", _HALF_A_FILE) for path in python.glob(pattern)]
+    if have_skryb(packages):
+        _delete(python / _PYTHONS_OWN)
+        if (python / _PYTHONS_OWN).exists():  # Windows keeps what a program has loaded: an agent still talks to that Skryb
+            _logger.info(_STAYS_FOR_NOW, python)
+            return
+        left += [python / name for name in PYTHON_UP_TO_035]
+    # Skryb itself goes last: it says that the rest is Skryb's too, at the next start as well if this one ends here.
+    itself = packages / "skryb" / "__init__.py"
+    _delete_all_but([itself, *keep], left)
+    if packages in keep:
+        _delete_all_but([itself], [packages / "skryb"])
+        _delete(packages / _AMDS_COMPILER)
+    if not keep and have_skryb(packages):
+        _delete_all_but([], [python / "Lib"])
+    if (app / _THE_REST_IS_THERE).exists():  # and once it's gone, files with such names are somebody's own
+        _delete_by_name(app, LEFT_BY_SETUPS_UP_TO_035)
 
 
-def _delete_all_but(folder: Path, keep: Collection[Path]) -> None:
+def _delete_all_but(keep: Collection[Path], entries: Iterable[Path]) -> None:
     """Skryb goes on meanwhile and may ask for a library, so what tells Python that it is there goes before the library."""
-    for entry in sorted(folder.iterdir(), key=lambda entry: entry.suffix != ".dist-info"):
+    for entry in sorted(entries, key=lambda entry: entry.suffix != ".dist-info"):
         if entry in keep:
             continue
         if any(entry in kept.parents for kept in keep):
-            _delete_all_but(entry, keep)
+            _delete_all_but(keep, entry.iterdir())
         elif entry.is_dir():
             _delete_at_once(entry)
         else:
             _delete(entry)
 
 
-def _delete(path: Path) -> None:
-    if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
-    else:
+def _delete_by_name(app: Path, names: Iterable[str]) -> None:
+    for path in (path for name in names for path in app.glob(name)):
         with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)
+            if not path.is_dir():
+                path.unlink()
+            elif not any(path.iterdir()):
+                path.rmdir()
+
+
+def _delete(path: Path) -> None:
+    """A link to another folder goes, and nothing in that one."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 @contextlib.contextmanager

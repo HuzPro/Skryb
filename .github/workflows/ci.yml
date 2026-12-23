@@ -549,6 +549,11 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # People keep other things beside Skryb, and nothing but Skryb may ever go.
+      - name: Install, update and uninstall it among other things
+        timeout-minutes: 10
+        run: python scripts/check_setup.py dist
+
   # That installer, walked through as a person would on a new PC, with nothing replaced: the
   # real setup, window and models, real key presses, and a sound cable for a microphone.
   # tests/walk/ is the list of what is walked. Any error that Skryb logs, answers or shows on

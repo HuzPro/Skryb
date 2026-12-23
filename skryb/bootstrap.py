@@ -44,7 +44,7 @@ from skryb.core.exceptions import (
     EngineWarmupError,
     GpuEngineError,
 )
-from skryb.core.installed_versions import packages_of_035, tidy_up
+from skryb.core.installed_versions import have_skryb, packages_of_035, tidy_up
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths, local_data_dir
 from skryb.core.release_update import (
@@ -307,7 +307,7 @@ def _tidy_up_later(
     def tidy_up_now() -> None:
         try:
             needed = libraries_of_035_in_use(config, models_dir, hardware_detector.peek())
-            if packages_of_035().is_dir():
+            if have_skryb(packages_of_035()):
                 _logger.info("Still needed of an older Skryb's libraries: %s", ", ".join(path.name for path in needed) or "nothing")
             tidy_up(needed)
         except OSError:
