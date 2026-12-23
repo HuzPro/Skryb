@@ -158,6 +158,32 @@ def test_openvino_keeps_the_model_in_the_file_we_say_and_opens_it_again_after_a_
     np.testing.assert_array_equal(again([np.ones((1, 64), np.float32)])[0], expected)
 
 
+def test_a_saved_model_openvino_can_no_longer_open_is_compiled_again_and_that_shows(tmp_path: Path) -> None:
+    openvino = pytest.importorskip("openvino")
+    from openvino import opset13 as ops
+
+    x = ops.parameter([1, 8], np.float32, name="x")
+    path = tmp_path / "tiny.xml"
+    openvino.save_model(openvino.Model([ops.relu(x)], [x], "tiny"), str(path))
+    options, saved = saved_as(tmp_path / "compiled", path, "CPU", {})
+
+    def compile_and_compare() -> None:
+        compiled = openvino.Core().compile_model(str(path), "CPU", options)
+        trusted(saved, lambda: compiled([np.arange(8, dtype=np.float32)[None]])[0], lambda: np.arange(8, dtype=np.float32)[None])
+
+    compile_and_compare()
+    assert compared_before(saved)
+    when = saved.stat().st_mtime_ns
+    saved.chmod(0o666)
+    saved.write_bytes(b"made by another driver")
+    os.utime(saved, ns=(when, when))
+    assert compared_before(saved), "nothing shows yet"
+
+    openvino.Core().compile_model(str(path), "CPU", options)
+
+    assert saved.stat().st_size > 100 and not compared_before(saved)
+
+
 _RIGHT = np.random.default_rng(3).normal(0, 3, (4, 256)).astype(np.float32)
 _WRONG = -_RIGHT
 

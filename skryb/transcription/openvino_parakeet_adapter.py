@@ -244,10 +244,9 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         """The first length on the first device that takes it, or the CPU's any-length encoder when none does."""
         refused = None
         for device, way in _tries(core, ir_path, npu_problem):
-            # One compared on an earlier start is checked just after it goes live, outside the start-up second.
-            check = not compared_before(_options(ir_path, device, FIRST_BUCKET_FRAMES, way)[1])
             try:
-                first = compile_length(core, model, ir_path, device, FIRST_BUCKET_FRAMES, way, check=check)
+                # One compared on an earlier start is checked just after it goes live, outside the start-up second.
+                first = compile_length(core, model, ir_path, device, FIRST_BUCKET_FRAMES, way, check=False)
             except RuntimeError as refusal:
                 refused = device, refusal
                 _logger.warning("The %s could not run the encoder %s", device, "folded" if way else "whole", exc_info=True)
@@ -275,16 +274,19 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         """Whether the first length computes what the CPU does; when it doesn't, the CPU takes over."""
         try:
             with self._turn:
-                encoder.check(*self._cpu_parts)
+                if self._disposed:
+                    return False
+                parts = self._cpu_parts
+                encoder.check(*parts)
         except RuntimeError as problem:
-            cpu = npu.with_encoder(self._cpu_after_refusal(*self._cpu_parts, encoder.asked, problem))
+            cpu = npu.with_encoder(self._cpu_after_refusal(*parts, encoder.asked, problem))
             self._go_live(cpu, every_length=True)
             return False
         return True
 
     def _add_other_lengths(self, encoder: "CompiledEncoder", core: object, model: object, ir_path: Path) -> None:
         for frames in self._lengths:
-            if frames == FIRST_BUCKET_FRAMES:
+            if frames == FIRST_BUCKET_FRAMES or self._disposed:
                 continue
             try:
                 encoder.add(frames, compile_length(core, model, ir_path, encoder.asked, frames, encoder.way))
@@ -377,6 +379,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         with self._turn:
             self._disposed = True
             self._model, stand_in, self._stand_in = None, self._stand_in, None
+            self._cpu_parts = None
             if self._blas_threads_before is not None:
                 set_numpy_blas_threads(self._blas_threads_before)
                 self._blas_threads_before = None
@@ -603,11 +606,15 @@ def compile_length(
     core: object, model: object, ir_path: Path, device: str, frames: int, way: dict[str, str] = _WHOLE, *,
     check: bool = True, folder: Path | None = None,
 ) -> object:
-    """*model*, read from *ir_path*, compiled for *device* at *frames* feature frames (0: any length) and checked."""
+    """*model*, read from *ir_path*, compiled for *device* at *frames* feature frames (0: any length) and checked.
+
+    Without *check* that is left to the caller, unless OpenVINO has just compiled it: it does so again when it can't open
+    the file it saved, such as after a driver update.
+    """
     options, saved = _options(ir_path, device, frames, way, folder)
     with surviving(device, saved):
         compiled = core.compile_model(at_length(model, frames) if frames else model.clone(), device, options)
-        if check:
+        if check or not compared_before(saved):
             _check(core, model, ir_path, device, frames, compiled, way, folder)
     return compiled
 

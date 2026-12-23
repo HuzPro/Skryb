@@ -6,6 +6,7 @@ weights on a real NPU stay a manual check (scripts/check_npu.py).
 """
 
 import importlib.util
+import os
 import subprocess
 import sys
 import threading
@@ -199,9 +200,10 @@ class _FakeCore:
 
     def __init__(
         self, behaviour: dict[str, str], *, seconds: float = 0.0, first_seconds: float | None = None,
-        rest_gate: threading.Event | None = None,
+        rest_gate: threading.Event | None = None, new_driver: bool = False,
     ) -> None:
         self._behaviour = behaviour
+        self._new_driver = new_driver
         self.available_devices = list(behaviour)
         self.compiled: list[tuple[str, int]] = []
         self.configs: list[dict] = []
@@ -237,11 +239,14 @@ class _FakeCore:
             behaviour = behaviour.removesuffix(" folded") if "NPUW_FOLD" in config else "ok"
         if behaviour == "refuse" or behaviour == f"refuse {frames}":
             raise RuntimeError(f"{device} cannot compile this graph")
-        # The real one saves what it compiled, which is what the engine's note about the comparison goes by.
+        # The real one saves what it compiled, and over a file it can't open, such as after a driver update. The
+        # engine's note about the comparison goes by the file's time.
         saved = Path(config["CACHE_DIR"]) / f"{config['CACHE_BLOB_ID']}.blob"
         saved.parent.mkdir(parents=True, exist_ok=True)
-        if not saved.exists():
+        if self._new_driver or not saved.exists():
+            when = saved.stat().st_mtime_ns + 1_000_000 if saved.exists() else time.time_ns()
             saved.write_bytes(b"compiled")
+            os.utime(saved, ns=(when, when))
         if behaviour == "nan":
             return _FakeCompiled(device, value=np.nan)
         return {"wrong": _WrongCompiled, "fails on padding": _FailsOnPadding}.get(behaviour, _HonestCompiled)(device)
@@ -332,7 +337,6 @@ def test_openvinos_model_converter_which_reports_usage_to_google_never_loads() -
 
 class TestDeletingACacheFolder:
     def test_a_read_only_cache_folder_is_deleted_whole(self, tmp_path) -> None:
-        import os
         import stat
 
         from skryb.transcription.openvino_parakeet_adapter import delete_cache_directory
@@ -560,16 +564,19 @@ class TestStartingUp:
 
         assert engine.encoder_device == "NPU"
 
-    def test_disposing_during_the_bring_up_keeps_the_npu_from_going_live_afterwards(self, engine_on, quick_startup) -> None:
+    def test_disposing_during_the_bring_up_keeps_the_npu_from_going_live_afterwards_and_ends_it_early(
+        self, engine_on, quick_startup,
+    ) -> None:
         core = _FakeCore({"NPU": "ok", "CPU": "ok"}, seconds=0.05, first_seconds=0.3)
         engine, _, made = engine_on(core)
         engine.load_model()
 
         engine.dispose()
-        _eventually(lambda: len(core.compiled) == len(BUCKET_FRAMES))
-        time.sleep(0.05)
+        _eventually(lambda: engine._npu_settled)
 
         assert not engine.is_model_loaded() and made[0].disposed
+        assert core.compiled == [("NPU", FIRST_BUCKET_FRAMES)]
+        assert engine._failure is None
 
 
 class TestTidyingUp:
@@ -577,7 +584,6 @@ class TestTidyingUp:
     def test_what_older_versions_and_a_cut_short_conversion_left_is_deleted_once_the_model_is_up(
         self, engine_on, tmp_path, devices,
     ) -> None:
-        import os
         import stat
 
         engine, _, _ = engine_on(_FakeCore(devices))
@@ -624,6 +630,28 @@ class TestWhenTheNpuWillNotRunIt:
 
         whole = [False] * len(BUCKET_FRAMES)
         assert folded == [[True, *whole], whole]
+
+    @pytest.mark.parametrize(("devices", "ends_up_on"), [
+        ({"NPU": "wrong folded", "GPU": "ok", "CPU": "ok"}, "NPU"),
+        ({"NPU": "wrong", "GPU": "ok", "CPU": "ok"}, "GPU"),
+        ({"NPU": "wrong", "CPU": "ok"}, "CPU"),
+    ])
+    def test_a_driver_update_that_breaks_the_npu_never_gets_to_write_a_word_and_the_next_best_way_takes_over(
+        self, engine_on, monkeypatch, devices: dict[str, str], ends_up_on: str,
+    ) -> None:
+        before, _, _ = engine_on(_FakeCore({"NPU": "ok", "CPU": "ok"}))
+        before.load_model()
+        _eventually(lambda: before._npu_settled)
+        after, _, _ = engine_on(_FakeCore(devices, new_driver=True))
+        live, go_live = [], after._go_live
+        monkeypatch.setattr(after, "_go_live", lambda npu, **how: live.append(npu) or go_live(npu, **how))
+
+        after.load_model()
+        _eventually(lambda: after._npu_settled)
+
+        assert after.encoder_device == ends_up_on
+        taken = [compiled for npu in live for compiled in npu._encoder._compiled_by_frames.values()]
+        assert taken and not any(isinstance(compiled, _WrongCompiled) for compiled in taken)
 
     def test_an_npu_that_overflows_to_nan_hands_the_model_to_the_cpu(self, engine_on) -> None:
         engine, _, _ = engine_on(_FakeCore({"NPU": "nan", "CPU": "ok"}))
