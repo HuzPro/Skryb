@@ -432,7 +432,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The whole history and its tags, to list what changed since the last release.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Download installer artifact
         uses: actions/download-artifact@v4
@@ -451,6 +454,15 @@ jobs:
         env:
           VERSION: ${{ needs.gate.outputs.version }}
         run: python -m release.latest_manifest "$VERSION" artifacts
+
+      - name: List what changed
+        id: changes
+        run: |
+          {
+            echo "text<<END_OF_CHANGES"
+            python -m release.changes
+            echo "END_OF_CHANGES"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -476,3 +488,5 @@ jobs:
 
             **Already have Skryb?** It finds this version by itself. Click
             **Restart and update** in Settings.
+
+            ${{ steps.changes.outputs.text }}
