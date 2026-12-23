@@ -299,11 +299,11 @@ class LiveCoachSession:
         try:
             reply = self._invoke_provider(provider, system_prompt, request_messages, model)
         except CoachProviderError as exc:
-            self._record_provider_error(exc)
+            self._record_provider_error(exc, model)
             return False
         except Exception as exc:
             _logger.exception("Unexpected error during meeting coach check")
-            self._record_provider_error(CoachProviderError(f"The coach had a problem. {exc}", retryable=True))
+            self._record_provider_error(CoachProviderError(f"The coach had a problem. {exc}", retryable=True), model)
             return False
         self._apply_reply(reply, highest_id=highest_id, is_first=is_first, user_turn=delta_turn, manual=manual)
         return True
@@ -484,14 +484,7 @@ class LiveCoachSession:
                 manual=manual,
                 changed_points=changed_points,
             )
-            self.state.usage.add(
-                reply.model,
-                input_tokens=reply.usage.input_tokens,
-                cache_write_tokens=reply.usage.cache_write_tokens,
-                cache_read_tokens=reply.usage.cache_read_tokens,
-                output_tokens=reply.usage.output_tokens,
-                count_check=True,
-            )
+            self.state.usage.add(reply.model, reply.usage, count_check=True)
             self.state.last_checked_at = self._clock().isoformat(timespec="seconds")
             self.state.error = ""
 
@@ -587,10 +580,12 @@ class LiveCoachSession:
                 break
         self.state.suggestions = fresh
 
-    def _record_provider_error(self, exc: CoachProviderError) -> None:
+    def _record_provider_error(self, exc: CoachProviderError, model: str) -> None:
         with self._lock:
             if self._stopping.is_set():
                 return
+            if exc.usage is not None:
+                self.state.usage.add(model, exc.usage, count_check=False)
             self.state.error = str(exc)
             if exc.auth_failed or not exc.retryable:
                 self.state.active = False

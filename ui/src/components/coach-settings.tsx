@@ -21,10 +21,14 @@ const DEFAULT_COACH: CoachSettings = {
 };
 
 const MODELS: { value: CoachModel; label: string }[] = [
-  { value: "claude-sonnet-5-5", label: "Sonnet 5.5, cheapest" },
+  { value: "claude-sonnet-5-6", label: "Sonnet 5.6, cheapest" },
   { value: "claude-opus-5-5", label: "Opus 5.5" },
+  { value: "claude-opus-5-6", label: "Opus 5.6, newest" },
   { value: "claude-fable-5-2", label: "Fable 5.2, best" },
 ];
+
+// The models Anthropic only runs when it may keep what they are sent; it keeps nothing by default with the others.
+const KEPT_30_DAYS: readonly CoachModel[] = ["claude-opus-5-6", "claude-fable-5-2"];
 
 const INTERVALS: { value: string; label: string }[] = [
   { value: "15", label: "Every 15 seconds" },
@@ -231,7 +235,10 @@ export function MeetingCoachSettings() {
 
         <Row
           title="Model"
-          description="An hour costs about $0.60 with Sonnet, $1.20 with Opus and $1.65 with Fable."
+          description={
+            "An hour costs about $0.60 with Sonnet, $1.20 with Opus and $1.65 with Fable." +
+            (KEPT_30_DAYS.includes(draft.model) ? " With this model, Anthropic keeps the meeting's text for 30 days." : "")
+          }
         >
           <Select
             label="Coach model"

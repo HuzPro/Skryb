@@ -330,14 +330,7 @@ class CoachCoordinator:
             keep_previous=target_folder / PREVIOUS_SUMMARY_MD,
         )
         if coach_state is not None:
-            coach_state.usage.add(
-                reply.model,
-                input_tokens=reply.usage.input_tokens,
-                cache_write_tokens=reply.usage.cache_write_tokens,
-                cache_read_tokens=reply.usage.cache_read_tokens,
-                output_tokens=reply.usage.output_tokens,
-                count_check=False,
-            )
+            coach_state.usage.add(reply.model, reply.usage, count_check=False)
             save_coach_state(target_folder, coach_state)
         return reply.markdown
 

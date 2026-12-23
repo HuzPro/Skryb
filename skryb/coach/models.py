@@ -8,8 +8,10 @@ from dataclasses import dataclass, field
 
 from skryb.core.config import ConfigurationStore
 
-COACH_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")
+COACH_MODELS = ("claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2")
 DEFAULT_COACH_MODEL = "claude-opus-5-5"
+# Models no longer offered, and the one at the same price that took their place.
+_REPLACED_MODELS = {"claude-sonnet-5-5": "claude-sonnet-5-6"}
 DEFAULT_INTERVAL_SECONDS = 25
 MIN_INTERVAL_SECONDS = 10
 MAX_INTERVAL_SECONDS = 120
@@ -25,20 +27,18 @@ COACH_JSON = "coach.json"
 COACH_DRAFT_JSON = "coach_draft.json"
 
 # USD per million tokens (5-minute ephemeral prompt caching).
-# Cache reads are 0.025x input on Fable 5.2 and 0.05x on Opus 5.5 and Sonnet 5.5.
+# Cache reads are 0.025x input on Fable 5.2 and 0.05x on Opus and Sonnet.
 # Haiku 5.5 stays in the table to price older records; it jumps 5x above 100K input tokens.
 _MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
     # (input, cache_write_5m, cache_read, output)
     "claude-fable-5-2": (8.00, 10.00, 0.20, 40.00),
+    "claude-opus-5-6": (4.00, 5.00, 0.20, 20.00),
     "claude-opus-5-5": (4.00, 5.00, 0.20, 20.00),
+    "claude-sonnet-5-6": (2.00, 2.50, 0.10, 10.00),
     "claude-sonnet-5-5": (2.00, 2.50, 0.10, 10.00),
     "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
 }
-_MODEL_EFFORT: dict[str, str] = {
-    "claude-sonnet-5-5": "low",
-    "claude-opus-5-5": "low",
-    "claude-fable-5-2": "medium",
-}
+_MODEL_EFFORT: dict[str, str] = {"claude-fable-5-2": "medium"}
 _SPACE = re.compile(r"\s+")
 _PUNCT = re.compile(r"[^\w\s]")
 
@@ -61,7 +61,8 @@ def coach_settings_from(config: ConfigurationStore) -> CoachSettings:
     """Read coach settings from *config*, falling back to safe defaults for missing or bad values."""
     enabled = config.get("coach.enabled", False) is True
     model = config.get("coach.model", DEFAULT_COACH_MODEL)
-    if not isinstance(model, str) or model not in COACH_MODELS:
+    model = _REPLACED_MODELS.get(model, model) if isinstance(model, str) else DEFAULT_COACH_MODEL
+    if model not in COACH_MODELS:
         model = DEFAULT_COACH_MODEL
     raw_interval = config.get("coach.interval_seconds", DEFAULT_INTERVAL_SECONDS)
     interval = _clamp_interval(raw_interval)
@@ -235,29 +236,20 @@ class CoachUsage:
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
 
-    def add(
-        self,
-        model: str,
-        *,
-        input_tokens: int,
-        cache_write_tokens: int,
-        cache_read_tokens: int,
-        output_tokens: int,
-        count_check: bool = True,
-    ) -> float:
+    def add(self, model: str, used: TokenUsage, *, count_check: bool) -> float:
         delta = estimate_cost_usd(
             model,
-            input_tokens=input_tokens,
-            cache_write_tokens=cache_write_tokens,
-            cache_read_tokens=cache_read_tokens,
-            output_tokens=output_tokens,
+            input_tokens=used.input_tokens,
+            cache_write_tokens=used.cache_write_tokens,
+            cache_read_tokens=used.cache_read_tokens,
+            output_tokens=used.output_tokens,
         )
         if count_check:
             self.checks += 1
-        self.input_tokens += max(0, input_tokens)
-        self.cache_write_tokens += max(0, cache_write_tokens)
-        self.cache_read_tokens += max(0, cache_read_tokens)
-        self.output_tokens += max(0, output_tokens)
+        self.input_tokens += max(0, used.input_tokens)
+        self.cache_write_tokens += max(0, used.cache_write_tokens)
+        self.cache_read_tokens += max(0, used.cache_read_tokens)
+        self.output_tokens += max(0, used.output_tokens)
         self.estimated_cost_usd = round(self.estimated_cost_usd + delta, 6)
         return delta
 

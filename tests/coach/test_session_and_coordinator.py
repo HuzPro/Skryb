@@ -382,6 +382,38 @@ def test_rate_limits_back_off_and_spend_cap_auto_pauses_the_coach(tmp_path: Path
     assert snap["active"] is False
 
 
+def test_an_answer_the_coach_cannot_read_still_counts_towards_the_spending_limit(tmp_path: Path) -> None:
+    folder = tmp_path / "2026-12-19 11-00"
+    folder.mkdir()
+    provider = _FakeProvider()
+    clock = _Clock()
+    session = LiveCoachSession(
+        folder.name,
+        folder,
+        CoachBrief(context="Budget call", points=(CoachPoint(id="p1", text="Sign off"),)),
+        settings=lambda: CoachSettings(enabled=True, model="claude-opus-5-5", interval_seconds=10, max_cost_usd=0.25),
+        provider_factory=lambda: provider,
+        publish=lambda _e: None,
+        monotonic=clock,
+        start_worker=False,
+    )
+    session.on_entry({"id": 0, "key": "them:0", "start": 5.0, "text": _twenty_words()})
+
+    for _ in range(2):
+        provider.next_replies.append(
+            CoachProviderError("Couldn't read it.", retryable=True, usage=TokenUsage(input_tokens=30_000, output_tokens=1_000)),
+        )
+        session.run_once()
+        clock.advance(600)
+    usage = session.snapshot()["usage"]
+    assert usage["estimated_cost_usd"] == pytest.approx(0.28)  # two answers at $0.14 on Opus
+    assert usage["checks"] == 0
+
+    assert session.run_once() is False
+    assert session.snapshot()["status"] == "cap_reached"
+    assert len(provider.check_calls) == 2
+
+
 def test_coordinator_attaches_draft_renames_cleanly_and_only_auto_summarizes_when_toggled_on(tmp_path: Path) -> None:
     meetings_root = tmp_path / "Meetings"
     meetings_root.mkdir()

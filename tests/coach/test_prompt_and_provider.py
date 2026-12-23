@@ -13,6 +13,7 @@ from skryb.coach.models import (
     DEFAULT_MAX_COST_USD,
     CoachPoint,
     CoachState,
+    TokenUsage,
     TranscriptLine,
     coach_settings_from,
     effort_for_model,
@@ -238,6 +239,28 @@ def test_anthropic_provider_sends_model_effort_higher_summary_limit_and_handles_
     assert "cut off" in str(truncated_err.value).lower()
 
 
+@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
+def test_an_answer_that_stops_early_is_thrown_away_but_its_cost_is_reported(stop_reason: str) -> None:
+    complete = '{"point_updates":[],"suggestions":[]}'
+    body = {
+        "stop_reason": stop_reason,
+        "content": [{"type": "text", "text": complete[:9] if stop_reason == "max_tokens" else complete}],
+        "usage": {"input_tokens": 900, "cache_read_input_tokens": 4_000, "output_tokens": 60},
+    }
+    provider = AnthropicApiProvider("sk-ant-test-key", post=lambda *_a, **_kw: _FakeResponse(200, body))
+
+    with pytest.raises(CoachProviderError) as stopped:
+        provider.check(
+            system_prompt=COACH_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": "check"}],
+            schema=COACH_RESPONSE_SCHEMA,
+            model="claude-sonnet-5-6",
+        )
+
+    assert stopped.value.usage == TokenUsage(input_tokens=900, cache_read_tokens=4_000, output_tokens=60)
+    assert stopped.value.retryable is (stop_reason != "refusal")
+
+
 def test_reply_parser_clamps_suggestions_handles_fences_unicode_and_ignores_bad_rows() -> None:
     raw = """```json
     {
@@ -361,3 +384,7 @@ def test_cost_estimation_covers_sonnet_opus_fable_and_legacy_haiku_falls_back_to
     migrated = coach_settings_from(_FakeConfig({"coach.model": "claude-haiku-5-5"}))  # type: ignore[arg-type]
     assert migrated.model == DEFAULT_COACH_MODEL == "claude-opus-5-5"
     assert migrated.max_cost_usd == DEFAULT_MAX_COST_USD == 2.5
+
+    replaced = coach_settings_from(_FakeConfig({"coach.model": "claude-sonnet-5-5"}))  # type: ignore[arg-type]
+    assert replaced.model == "claude-sonnet-5-6"
+    assert coach_settings_from(_FakeConfig({"coach.model": ["claude-sonnet-5-5"]})).model == DEFAULT_COACH_MODEL  # type: ignore[arg-type]

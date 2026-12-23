@@ -44,7 +44,7 @@ export interface AgentSettings {
   dictation_history: boolean;
 }
 
-export type CoachModel = "claude-sonnet-5-5" | "claude-opus-5-5" | "claude-fable-5-2";
+export type CoachModel = "claude-sonnet-5-6" | "claude-opus-5-5" | "claude-opus-5-6" | "claude-fable-5-2";
 
 export interface CoachSettings {
   enabled: boolean;

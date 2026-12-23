@@ -19,10 +19,11 @@ _SUMMARY_TIMEOUT_SECONDS = 75.0
 _TEST_TIMEOUT_SECONDS = 15.0
 _CHECK_MAX_TOKENS = 2048
 _SUMMARY_MAX_TOKENS = 8192
+_UNREADABLE = "Skryb couldn't read Claude's answer. It will ask again at the next check."
 
 
 class CoachProviderError(Exception):
-    """A provider call failed; *message* is safe to show to the user."""
+    """A provider call failed; *message* is safe to show to the user, *usage* is what the failed answer still cost."""
 
     def __init__(
         self,
@@ -31,11 +32,13 @@ class CoachProviderError(Exception):
         retryable: bool = False,
         auth_failed: bool = False,
         status_code: int | None = None,
+        usage: TokenUsage | None = None,
     ) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.auth_failed = auth_failed
         self.status_code = status_code
+        self.usage = usage
 
 
 class CoachProvider(Protocol):
@@ -105,13 +108,16 @@ class AnthropicApiProvider:
             },
         }
         data = self._send(payload, timeout=_CHECK_TIMEOUT_SECONDS)
+        usage = _extract_usage(data)
         if data.get("stop_reason") == "refusal":
             raise CoachProviderError(
                 "Claude refused to answer this time.",
                 retryable=False,
+                usage=usage,
             )
+        if data.get("stop_reason") == "schema_enforcement_failed":
+            raise CoachProviderError(_UNREADABLE, retryable=True, usage=usage)
         raw_text = _extract_text(data)
-        usage = _extract_usage(data)
         try:
             updates, suggestions = parse_coach_reply(raw_text)
         except (ValueError, KeyError) as exc:
@@ -119,11 +125,9 @@ class AnthropicApiProvider:
                 raise CoachProviderError(
                     "Claude's answer was cut off. Skryb will ask again at the next check.",
                     retryable=True,
+                    usage=usage,
                 ) from exc
-            raise CoachProviderError(
-                "Skryb couldn't read Claude's answer. It will ask again at the next check.",
-                retryable=True,
-            ) from exc
+            raise CoachProviderError(_UNREADABLE, retryable=True, usage=usage) from exc
         return CoachReply(
             raw_text=raw_text,
             point_updates=updates,
