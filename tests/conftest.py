@@ -20,6 +20,11 @@ os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 for _variable in ("NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL",
                   "NPK_CPU_DLL", "QASR_CPU_DLL"):
     os.environ[_variable] = os.path.join(os.path.dirname(__file__), "native engines are not used in tests", _variable)
+if sys.platform == "win32":
+    import ctypes
+
+    # A start-up that fails in a test would otherwise open this window on the desktop and wait for someone to close it.
+    ctypes.windll.user32.MessageBoxW = lambda *_arguments: 0
 
 import pytest
 
