@@ -16,6 +16,7 @@ import pytest
 
 from tests.fakes.installs import without_openvino
 from tests.fakes.hardware import FakeHardwareDetector
+from tests.fakes.locked_files import lock
 from tests.ui.rig import GATED, GATED_LICENCE, NEMOTRON, PARAKEET, QWEN, Rig, add_gated_model
 from skryb.core.events import DownloadProgressEvent, EngineLoadCompletedEvent, EngineLoadFailedEvent, EngineLoadStartedEvent
 from skryb.core.release_update import UpdateStatus
@@ -1015,6 +1016,19 @@ def test_the_dictionary_round_trips_with_the_people_and_terms_list_and_rebuilds_
 
     assert rig.call("GET", "/api/dictionary") == (200, _DICTIONARY)
     assert [changes.output_changed for changes in rig.saved] == [True]
+
+
+@pytest.mark.parametrize("name", ["dictionary.json", "people.json"])
+def test_words_or_names_that_cant_be_opened_just_now_are_not_shown_as_an_empty_list_the_window_would_save(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    rig.call("PUT", "/api/dictionary", _DICTIONARY)
+
+    with monkeypatch.context() as patch:
+        lock(patch, name)
+        assert rig.call("GET", "/api/dictionary")[0] == 500
+
+    assert rig.call("GET", "/api/dictionary") == (200, _DICTIONARY)
 
 
 def test_each_rule_shows_how_many_times_it_has_fired(rig: Rig) -> None:

@@ -9,6 +9,7 @@ import pytest
 from tests.fakes.dispatcher import DeferredActionDispatcher, InlineActionDispatcher
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
+from tests.fakes.locked_files import lock
 from tests.settings.fakes import FakeConfig, FakeModelManager
 from skryb.core.config import ConfigurationStore
 from skryb.core.event_bus import SimpleEventBus
@@ -598,6 +599,20 @@ class TestSettingsTransfer:
             )
             assert people.suggestions == (Suggestion("Skrib", "Skryb"),)
 
+    @pytest.mark.parametrize("name", ["dictionary.json", "people.json"])
+    def test_an_export_fails_rather_than_leave_out_words_or_names_that_cant_be_opened_just_now(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str,
+    ) -> None:
+        service = _service_on(tmp_path)
+        service.save_dictionary_rules(DictionaryConfig(rules=(LiteralRule(("btw",), "by the way"),)))
+        update_people(tmp_path / "people.json", lambda people: replace(people, terms=(Term("Priya"),)))
+        lock(monkeypatch, name)
+
+        with pytest.raises(PermissionError):
+            service.export_settings(tmp_path / "settings.json")
+
+        assert not (tmp_path / "settings.json").exists()
+
     def test_a_file_from_before_words_were_in_it_leaves_them_alone_and_none_end_up_in_the_settings(
         self, tmp_path: Path,
     ) -> None:
@@ -656,7 +671,7 @@ class TestSettingsTransfer:
         path = tmp_path / "settings.json"
         path.write_text(json.dumps(value), encoding="utf-8")
 
-        with pytest.raises(TypeError, match="JSON object"):
+        with pytest.raises(ValueError, match="JSON object"):
             service.import_settings(path)
 
         assert config.save_count == 0

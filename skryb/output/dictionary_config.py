@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import cast
 
+from skryb.core.text_file import read_before_saving, read_patiently, write_whole
+
 _logger = logging.getLogger(__name__)
 # The settings window rewrites dictionary.json from the API's threads; each rewrite holds this for its
 # whole read and write.
@@ -72,40 +74,45 @@ def texting_words(rules: Sequence[DictionaryRule]) -> frozenset[str]:
 
 
 def load_dictionary(path: Path) -> DictionaryConfig:
-    if not path.exists():
-        return DictionaryConfig()
     try:
-        document: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return _read_dictionary(path)
+    except FileNotFoundError:
+        return DictionaryConfig()
+    except (OSError, ValueError) as exc:
         _logger.warning("Dictionary ignored: %s", exc)
         return DictionaryConfig()
+
+
+def _read_dictionary(path: Path) -> DictionaryConfig:
+    """Raises ``ValueError`` for a file that is no dictionary, and ``OSError`` for one that can't be opened."""
+    document: object = json.loads(read_patiently(path))
     if not isinstance(document, dict):
-        _logger.warning("Dictionary ignored: root must be a JSON object")
-        return DictionaryConfig()
+        raise ValueError("root must be a JSON object")
     raw = cast(dict[object, object], document)
-    if "version" not in raw:
-        return _migrate_v1(raw)
-    return _load_v2(raw)
+    return _load_v2(raw) if "version" in raw else _migrate_v1(raw)
+
+
+def dictionary_to_edit(path: Path) -> DictionaryConfig:
+    """The dictionary for the window, which saves back all of what it was given.
+
+    Raises ``OSError`` when the file can't be opened just now: given as empty, it would be saved as empty.
+    """
+    with _WRITE_LOCK:
+        return read_before_saving(path, _read_dictionary, DictionaryConfig())
 
 
 def save_dictionary(path: Path, config: DictionaryConfig) -> None:
     with _WRITE_LOCK:
+        read_before_saving(path, _read_dictionary, config)
         _write_dictionary(path, config)
 
 
 def update_dictionary(
     path: Path, change: Callable[[DictionaryConfig], DictionaryConfig],
 ) -> bool:
-    """Apply ``change`` to the saved dictionary; ``True`` if it was rewritten.
-
-    A file that cannot be read as a dictionary is left alone rather than
-    replaced by one holding only the change.
-    """
+    """Apply ``change`` to the saved dictionary; ``True`` if it was rewritten."""
     with _WRITE_LOCK:
-        if path.exists() and not _is_readable_dictionary(path):
-            _logger.warning("Dictionary not updated: '%s' is not a readable dictionary", path)
-            return False
-        current = load_dictionary(path)
+        current = read_before_saving(path, _read_dictionary, DictionaryConfig())
         updated = change(current)
         if updated == current:
             return False
@@ -113,25 +120,8 @@ def update_dictionary(
         return True
 
 
-def _is_readable_dictionary(path: Path) -> bool:
-    try:
-        document: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(document, dict):
-        return False
-    raw = cast(dict[object, object], document)
-    return "version" not in raw or _is_version_two(raw.get("version"))
-
-
 def _write_dictionary(path: Path, config: DictionaryConfig) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.with_suffix(".tmp")
-    staged.write_text(
-        json.dumps(dictionary_to_json(config), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    staged.replace(path)
+    write_whole(path, json.dumps(dictionary_to_json(config), ensure_ascii=False, indent=2) + "\n")
 
 
 def dictionary_to_json(config: DictionaryConfig) -> dict[str, object]:
@@ -167,16 +157,14 @@ def _migrate_v1(document: dict[object, object]) -> DictionaryConfig:
 
 def _load_v2(document: dict[object, object]) -> DictionaryConfig:
     if not _is_version_two(document.get("version")):
-        _logger.warning("Dictionary ignored: version must be 2")
-        return DictionaryConfig()
+        raise ValueError("version must be 2")
     raw_options = document.get("options")
     raw_rules = document.get("rules")
     if not isinstance(raw_options, dict) or not isinstance(raw_rules, list):
-        _logger.warning("Dictionary ignored: options and rules have invalid types")
-        return DictionaryConfig()
+        raise ValueError("options and rules have invalid types")
     options = _load_options(cast(dict[object, object], raw_options))
     if options is None:
-        return DictionaryConfig()
+        raise ValueError("an option is neither true nor false")
     rules: list[DictionaryRule] = []
     for index, raw_rule in enumerate(cast(list[object], raw_rules)):
         rule = _load_rule(raw_rule, index)

@@ -47,7 +47,7 @@ from skryb.people.terms import (
     PeopleList,
     accept_suggestion,
     dismiss_suggestion,
-    load_people,
+    people_to_edit,
     update_people,
     with_terms,
 )
@@ -471,7 +471,7 @@ class CoreApi:
     # -- settings --------------------------------------------------------------
 
     def _get_dictionary(self, _request: ApiRequest) -> ApiResponse:
-        people = load_people(self._people_path) if self._people_path is not None else PeopleList()
+        people = people_to_edit(self._people_path) if self._people_path is not None else PeopleList()
         return ApiResponse(200, dictionary_json(self._service.dictionary_rules(), people, self._fired))
 
     def _fired(self, rule: DictionaryRule) -> int:
@@ -589,7 +589,7 @@ class CoreApi:
         before = self._service.current_draft()
         try:
             self._service.import_settings(path)
-        except (OSError, TypeError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             raise ApiError(400, f"Couldn't import those settings. {exc}") from exc
         changes = ChangeSet.between(before, self._service.current_draft())
         # The file's words and names are not part of the draft, and they work from the next dictation on.

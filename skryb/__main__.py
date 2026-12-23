@@ -323,7 +323,7 @@ def _consume_torch_prewarm(prewarm: Future[ModuleType]) -> None:
 class _Startup:
     """What ``main`` settles before the GUI thread has anything to build."""
 
-    __slots__ = ("config", "model_was_configured", "registry", "await_torch_prewarm")
+    __slots__ = ("config", "model_was_configured", "registry", "await_torch_prewarm", "old_settings")
 
     def __init__(
         self,
@@ -332,11 +332,13 @@ class _Startup:
         model_was_configured: bool,
         registry: EngineRegistry,
         await_torch_prewarm: Callable[[], None],
+        old_settings: str = "",
     ) -> None:
         self.config = config
         self.model_was_configured = model_was_configured
         self.registry = registry
         self.await_torch_prewarm = await_torch_prewarm
+        self.old_settings = old_settings
 
 
 def _prepare_startup(paths: AppPaths) -> _Startup:
@@ -357,7 +359,7 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
     )
 
     config = JsonConfigAdapter(paths.config_path)
-    config.load()
+    old_settings = _load_settings(config, paths)
     model_was_configured = isinstance(config.get("transcription.model_size"), str)
     milestone("config-loaded")
     migrate_removed_models(config, lambda: _best_model_left(config, paths.models_dir))
@@ -370,7 +372,25 @@ def _prepare_startup(paths: AppPaths) -> _Startup:
         await_torch_prewarm=_start_torch_prewarm_if_needed(
             config, registry, paths.models_dir,
         ),
+        old_settings=old_settings,
     )
+
+
+def _load_settings(config: JsonConfigAdapter, paths: AppPaths) -> str:
+    """Load the settings, or the defaults when the file can't be read; returns the name that file is kept under then."""
+    try:
+        config.load()
+        return ""
+    except ValueError:
+        logging.getLogger(__name__).exception("The settings can't be read, so Skryb starts with its defaults")
+    from skryb.core.text_file import put_aside
+
+    old_settings = put_aside(paths.config_path).name
+    config.load()
+    # With a model that is already here, or setup would open to download one.
+    config.set("transcription.model_size", _best_model_left(config, paths.models_dir))
+    config.save()
+    return old_settings
 
 
 def _best_model_left(config: ConfigurationStore, models_dir: Path) -> str:
@@ -542,6 +562,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
         second_launches=second_launches,
         # The copy it replaced has just checked.
         check_for_updates=not restarted,
+        old_settings=startup.old_settings,
     )
     app.run()
 

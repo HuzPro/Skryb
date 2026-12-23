@@ -69,7 +69,7 @@ def config_path() -> Path:
 def read_config(path: Path | None = None) -> dict[str, object]:
     """The saved settings, read afresh; a missing or unreadable file reads as nothing saved."""
     try:
-        raw: object = json.loads((path or config_path()).read_text(encoding="utf-8"))
+        raw: object = json.loads((path or config_path()).read_bytes())
     except (OSError, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}

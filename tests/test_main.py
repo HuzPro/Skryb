@@ -674,6 +674,43 @@ def test_closing_setup_while_a_model_downloads_ends_skryb_at_once(tmp_path: Path
     assert (ended.returncode, ended.stdout, ended.stderr) == (0, "", "")
 
 
+def _run_on_stand_ins(paths: AppPaths | SimpleNamespace, startup: _Startup) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """``_run`` with every model installed: how it built the model manager, setup and the app."""
+    manager = MagicMock()
+    manager.is_installed.return_value = True
+    with (
+        patch("skryb.core.win32_event_loop.create_gui_loop", return_value=MagicMock()),
+        patch("skryb.__main__._start_api_server"),
+        patch("skryb.__main__._start_engine_preload"),
+        patch("skryb.downloads.download_manager.DownloadManager"),
+        patch(
+            "skryb.transcription.engine_factory.create_model_manager",
+            return_value=manager,
+        ) as create_model_manager,
+        patch("skryb.__main__._run_first_time_setup") as first_run_setup,
+        patch("skryb.bootstrap.build_app") as build_app,
+        patch("skryb.core.single_instance.LaunchSignal"),
+    ):
+        _run(paths, startup)
+
+    return create_model_manager, first_run_setup, build_app
+
+
+@windows_startup_only
+def test_after_settings_that_cant_be_read_skryb_opens_without_setup_and_can_say_where_the_old_file_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("skryb.__main__._hardware_without_pytorch", lambda _config: None)
+    monkeypatch.setattr("skryb.__main__._start_torch_prewarm_if_needed", lambda *_: lambda: None)
+    paths = AppPaths(base=tmp_path)
+    paths.config_path.write_bytes(bytes(2048))
+
+    _, first_run_setup, build_app = _run_on_stand_ins(paths, _prepare_startup(paths))
+
+    first_run_setup.assert_not_called()
+    assert (tmp_path / build_app.call_args.kwargs["old_settings"]).read_bytes() == bytes(2048)
+
+
 @windows_startup_only
 class TestOneLicensePolicyForTheProcess:
     """First-run setup and ``build_app`` each build their own model
@@ -683,8 +720,6 @@ class TestOneLicensePolicyForTheProcess:
     """
 
     def _run_with_first_time_setup(self, tmp_path: Path) -> tuple:
-        manager = MagicMock()
-        manager.is_installed.return_value = True
         paths = SimpleNamespace(
             config_path=Path("config.json"),
             models_dir=tmp_path,
@@ -692,22 +727,7 @@ class TestOneLicensePolicyForTheProcess:
             diagnostics_dir=tmp_path / "diagnostics",
             is_first_run=lambda: True,
         )
-
-        with (
-            patch("skryb.core.win32_event_loop.create_gui_loop", return_value=MagicMock()),
-            patch("skryb.__main__._start_api_server"),
-            patch("skryb.downloads.download_manager.DownloadManager"),
-            patch(
-                "skryb.transcription.engine_factory.create_model_manager",
-                return_value=manager,
-            ) as create_model_manager,
-            patch("skryb.__main__._run_first_time_setup") as first_run_setup,
-            patch("skryb.bootstrap.build_app") as build_app,
-            patch("skryb.core.single_instance.LaunchSignal"),
-        ):
-            _run(paths, _startup())
-
-        return create_model_manager, first_run_setup, build_app
+        return _run_on_stand_ins(paths, _startup())
 
     def test_should_hand_the_same_policy_to_every_collaborator(
         self, tmp_path: Path,

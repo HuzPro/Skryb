@@ -10,6 +10,7 @@ from typing import cast
 from skryb.core.build_info import app_version as _fast_app_version
 from skryb.core.config import ConfigurationStore, ConfigValue
 from skryb.core.startup_log import session_id
+from skryb.core.text_file import read_patiently, write_whole
 
 _HISTORY_FILE_NAME = "config-history.jsonl"
 _HISTORY_LINE_LIMIT = 200
@@ -108,9 +109,9 @@ DEFAULT_CONFIG = {
 
 
 def load_json_object(path: Path) -> dict[str, object]:
-    raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    raw = cast(object, json.loads(read_patiently(path)))  # bytes, as an editor may have saved it as UTF-16
     if not isinstance(raw, dict):
-        raise TypeError(f"'{path}' must contain a JSON object")
+        raise ValueError(f"'{path}' must contain a JSON object")
     return cast(dict[str, object], raw)
 
 
@@ -220,11 +221,7 @@ class JsonConfigAdapter(ConfigurationStore):
     def save(self) -> None:
         with self._lock:
             previous = self._history_baseline()
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps(self._data, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            write_whole(self._path, json.dumps(self._data, indent=2, ensure_ascii=False))
             self._dirty = False
             self._loaded_from_disk = True
             self._record_history(previous)

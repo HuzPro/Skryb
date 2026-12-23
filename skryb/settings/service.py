@@ -34,6 +34,7 @@ from skryb.history.retention import history_retention_days
 from skryb.output.dictionary_config import (
     DictionaryConfig,
     dictionary_from_json,
+    dictionary_to_edit,
     dictionary_to_json,
     save_dictionary,
     update_dictionary,
@@ -41,8 +42,7 @@ from skryb.output.dictionary_config import (
 )
 from skryb.output.output_mode import OutputMode
 from skryb.output.paste_method import paste_method_overrides
-from skryb.output.text_filter_decorator import load_dictionary
-from skryb.people.terms import joined, load_terms, term_json, terms_from_json, update_people, with_terms
+from skryb.people.terms import joined, people_to_edit, term_json, terms_from_json, update_people, with_terms
 from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.recording.preferences import (
     RecordingPreferences,
@@ -433,7 +433,7 @@ class SettingsService:
         document = self._config.get_all()
         document["dictionary"] = dictionary_to_json(self.dictionary_rules())
         if self._people_path is not None:
-            document["people"] = [term_json(term) for term in load_terms(self._people_path)]
+            document["people"] = [term_json(term) for term in people_to_edit(self._people_path).terms]
         path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def choose_microphone(self, name: str) -> None:
@@ -477,7 +477,7 @@ class SettingsService:
     # ------------------------------------------------------------------
 
     def dictionary_rules(self) -> DictionaryConfig:
-        return load_dictionary(self._dictionary_path)
+        return dictionary_to_edit(self._dictionary_path)
 
     def save_dictionary_rules(self, dictionary: DictionaryConfig) -> None:
         save_dictionary(self._dictionary_path, dictionary)

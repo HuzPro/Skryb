@@ -1481,6 +1481,7 @@ def build_app(
     preload: EnginePreload | None = None,
     second_launches: SecondLaunches | None = None,
     check_for_updates: bool = False,
+    old_settings: str = "",
 ) -> SystemTrayApp:
     milestone("build-app-started")
     bring_up_to_date(config)
@@ -1849,6 +1850,13 @@ def build_app(
         skin=functools.partial(load_pill_skin, config),
     )
     event_bus.subscribe(SessionChangedEvent, functools.partial(_hold_notices_while_locked, notice))
+    if old_settings:
+        gui_dispatcher.dispatch(functools.partial(
+            notice.show,
+            f"Skryb couldn't read your settings, so it started with its defaults. The old file is kept as {old_settings}.",
+            [("Open settings", functools.partial(show_page, "settings"))],
+            warning=True, extra_seconds=20.0,
+        ))
 
     def always_paste_in(process: str, text: str) -> None:
         _always_paste_in(config, process)

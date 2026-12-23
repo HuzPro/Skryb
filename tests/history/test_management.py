@@ -143,7 +143,7 @@ def test_a_deletion_blanks_that_line_s_text_and_leaves_every_other_line_alone(
 def test_a_log_that_cannot_be_swapped_keeps_its_text_and_its_entry(
     tmp_path, monkeypatch,
 ) -> None:
-    from skryb.diagnostics import jsonl
+    from skryb.core import text_file
 
     start = _NOW - timedelta(hours=2)
     session = _write_session(tmp_path, _session_name(start, 20), [
@@ -154,8 +154,8 @@ def test_a_log_that_cannot_be_swapped_keeps_its_text_and_its_entry(
     def locked(_source, _target) -> None:
         raise PermissionError("The process cannot access the file")
 
-    monkeypatch.setattr(jsonl.os, "replace", locked)
-    monkeypatch.setattr(jsonl, "_REPLACE_RETRY_SECONDS", 0)
+    monkeypatch.setattr(text_file.os, "replace", locked)
+    monkeypatch.setattr(text_file, "_RETRY_SECONDS", 0)
 
     deleted = delete_entries(tmp_path, load_history(tmp_path), _NOW)
 

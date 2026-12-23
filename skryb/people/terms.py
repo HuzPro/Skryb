@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
+from skryb.core.text_file import read_before_saving, read_patiently, write_whole
 from skryb.output.dictionary_config import LiteralRule
 
 _logger = logging.getLogger(__name__)
@@ -52,15 +53,19 @@ class PeopleList:
 def load_people(path: Path) -> PeopleList:
     """The saved list; a part that cannot be read is skipped rather than losing the rest."""
     try:
-        document: object = json.loads(path.read_text(encoding="utf-8"))
+        return _read_people(path)
     except FileNotFoundError:
         return PeopleList()
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         _logger.warning("People and terms list ignored: %s", exc)
         return PeopleList()
+
+
+def _read_people(path: Path) -> PeopleList:
+    """Raises ``ValueError`` for a file that is no such list, and ``OSError`` for one that can't be opened."""
+    document: object = json.loads(read_patiently(path))
     if not isinstance(document, dict):
-        _logger.warning("People and terms list ignored: it is not a JSON object")
-        return PeopleList()
+        raise ValueError("it is not a JSON object")
     raw = cast(dict[str, object], document)
     return PeopleList(
         terms=_tidy([term for row in _rows(raw, "people") if (term := _term(row)) is not None]),
@@ -77,10 +82,16 @@ def load_terms(path: Path) -> tuple[Term, ...]:
     return load_people(path).terms
 
 
+def people_to_edit(path: Path) -> PeopleList:
+    """The list for the window. Raises ``OSError`` where ``load_people`` gives an empty one, which would be saved as empty."""
+    with _WRITE_LOCK:
+        return read_before_saving(path, _read_people, PeopleList())
+
+
 def update_people(path: Path, change: Callable[[PeopleList], PeopleList]) -> PeopleList:
     """Apply *change* to the saved list and save it when it changed; returns the list as it now stands."""
     with _WRITE_LOCK:
-        current = load_people(path)
+        current = read_before_saving(path, _read_people, PeopleList())
         updated = change(current)
         if updated != current:
             _write(path, updated)
@@ -95,10 +106,7 @@ def _write(path: Path, people: PeopleList) -> None:
         "dismissed": [list(pair) for pair in people.dismissed],
         "vocabulary_imported": people.vocabulary_imported,
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.with_suffix(".tmp")
-    staged.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    staged.replace(path)
+    write_whole(path, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
 
 
 def term_json(term: Term) -> dict[str, object]:

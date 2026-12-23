@@ -2,20 +2,16 @@ import json
 import os
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+
+from skryb.core.text_file import replace_patiently
 
 # One lock per file, shared by every writer in the process: history
 # deletion rewrites the session log the diagnostics writer is still
 # appending to, and two handles in append mode can overwrite each other.
 _FILE_LOCKS: dict[str, threading.Lock] = {}
 _FILE_LOCKS_GUARD = threading.Lock()
-
-# A reader holding the file open (the history window loading it, a virus
-# scanner) makes Windows refuse the replace for a moment.
-_REPLACE_ATTEMPTS = 20
-_REPLACE_RETRY_SECONDS = 0.05
 
 
 def _lock_for(path: Path) -> threading.Lock:
@@ -65,7 +61,7 @@ class JsonlWriter:
             lines = self._path.read_bytes().splitlines(keepends=True)
             temporary = self._write_temporary(b"".join(edit(lines)))
             try:
-                _replace_patiently(temporary, self._path)
+                replace_patiently(temporary, self._path)
             except OSError:
                 temporary.unlink(missing_ok=True)
                 raise
@@ -79,14 +75,3 @@ class JsonlWriter:
             stream.flush()
             os.fsync(stream.fileno())
         return Path(name)
-
-
-def _replace_patiently(source: Path, target: Path) -> None:
-    for attempt in range(_REPLACE_ATTEMPTS):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError:
-            if attempt == _REPLACE_ATTEMPTS - 1:
-                raise
-            time.sleep(_REPLACE_RETRY_SECONDS)
