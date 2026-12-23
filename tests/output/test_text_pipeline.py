@@ -1089,6 +1089,60 @@ class TestNumbersAreTypedBeforeDictionaryRules:
         assert "three" not in typed and "five" not in typed
 
 
+class TestNumbersSaidInHalves:
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("My monitor is fourteen forty p", "My monitor is 1440 p"),
+        ("We opened in twenty twenty six.", "We opened in 2026. "),
+        ("Nineteen eighty four is on my desk", "1984 is on my desk"),
+        ("It costs one thirty one a month", "It costs 131 a month"),
+        ("Buy a two fifty dollar gift card", "Buy a 250 dollar gift card"),
+        ("She bought an RTX fifty ninety", "She bought an RTX 5090"),
+        ("The code is four seven one", "The code is 471"),
+        ("Meet in room two oh five", "Meet in room 205"),
+        ("Update to zero dot one seven dot one", "Update to 0.17.1"),
+    ])
+    def test_a_number_said_in_two_halves_or_digit_by_digit_is_one_number(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(numbers=True)) == typed
+
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("Meet me at nine thirty", "Meet me at 9:30"),
+        ("Open from two thirty to four forty five", "Open from 2:30 to 4:45"),
+        ("The call is ten fifteen pm", "The call is 10:15 pm"),
+    ])
+    def test_a_time_of_day_gets_a_colon(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(numbers=True)) == typed
+
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("It takes ten twenty hours", "It takes 10 20 hours"),
+        ("Give it five ten minutes", "Give it 5 10 minutes"),
+        ("Some eight ten people came", "Some 8 10 people came"),
+        ("The odds are fifty fifty", "The odds are 50 50"),
+        ("We won twenty one seventeen", "We won 21 17"),
+        ("Count one two three", "Count 1 2 3"),
+        ("fourteen forty sixteen", "14 40 16"),
+    ])
+    def test_guesses_odds_scores_and_counting_stay_separate_numbers(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(numbers=True)) == typed
+
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("Let's do one thirty minute call", "Let's do 1 30 minute call"),
+        ("Move it to one thirty minute call", "Move it to 1 30 minute call"),
+        ("Let's do one thirty-minute call", "Let's do one thirty-minute call"),
+        ("Book two twenty minute sessions", "Book 2 20 minute sessions"),
+        ("I have five twenty dollar bills", "I have 5 20 dollar bills"),
+    ])
+    def test_a_few_things_of_so_many_minutes_or_dollars_each_stay_two_numbers(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(numbers=True)) == typed
+
+    def test_halves_stay_words_when_number_formatting_is_off(self) -> None:
+        assert _batch("My monitor is fourteen forty p") == "My monitor is fourteen forty p"
+
+    def test_a_long_dictation_joins_every_one(self) -> None:
+        typed = _batch(" ".join(["Naïve café, fourteen forty p at nine thirty."] * 2000), options=DictionaryOptions(numbers=True))
+
+        assert typed.count("Naïve café, 1440 p at 9:30.") == 2000
+
+
 class TestSpokenVersionNumbers:
     @pytest.mark.parametrize(("spoken", "typed"), [
         ("Version zero point three point one or something.", "Version 0.3.1 or something. "),

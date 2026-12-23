@@ -185,6 +185,30 @@ _DOTTED_NUMBER_PATTERN = re.compile(
     rf"(?<![\w.]){_PART}(?:\s+(?:point|dot)\s+{_PART})+(?!\w|\.\d)", re.IGNORECASE,
 )
 _DIGIT_WORDS = frozenset({"zero", *_UNIT_WORDS.split("|")})
+_TWO_DIGITS = (
+    rf"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:{_UNIT_WORDS}))?"
+    r"|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+)
+# One number read in two halves: "fourteen forty" is 1440, "twenty twenty six" 2026, "one thirty one" 131.
+# alpha2digit reads each half on its own ("14 40").
+_NUMBER_IN_HALVES = re.compile(
+    rf"(?P<before>(?:[\w'’]+[ ]+)?)(?<![\w.-])(?P<a>{_TWO_DIGITS}|{_UNIT_WORDS})[ ]+(?P<b>{_TWO_DIGITS})(?![\w-])"
+    rf"(?![ ]+(?:hundred|thousand|million|billion|point|dot|{_UNIT_WORDS}|{_TWO_DIGITS})(?!\w))(?=(?P<after>[ ]*[\w.]*))",
+    re.IGNORECASE,
+)
+_NUMBER_WORD_BEFORE = re.compile(rf"(?:{_TWO_DIGITS}|{_UNIT_WORDS}|zero|hundred|thousand|million|point|dot)[ ]*$", re.IGNORECASE)
+_CLOCK_BEFORE = frozenset({"at", "by", "until", "till", "to", "from", "around", "before", "after", "about"})
+_ONE_THING_BEFORE = frozenset({"a", "an", "the", "my", "your", "his", "her", "this", "that", "number", "rtx", "gtx", "rx"})
+_CLOCK_AFTER = re.compile(r"[ap]\.?m\b", re.IGNORECASE)
+_SINGULAR_UNITS = frozenset({
+    "second", "minute", "hour", "day", "week", "month", "year", "dollar", "pound", "euro", "rupee", "cent", "percent",
+    "inch", "foot", "yard", "mile", "meter", "metre", "kilometer", "kilometre", "page", "person", "man", "woman",
+})
+_DIGIT_RUN = re.compile(rf"(?<![\w-])(?:zero|{_UNIT_WORDS})(?:[ ]+(?:zero|oh|{_UNIT_WORDS})){{2,}}(?![\w-])", re.IGNORECASE)
+_DIGITS_IN_A_VERSION = re.compile(
+    rf"(?<=\b(?:dot) )(?:zero|{_UNIT_WORDS})(?: (?:zero|{_UNIT_WORDS}))+(?= (?:dot|point)\b)"
+    rf"|(?<=\bpoint )(?:zero|{_UNIT_WORDS})(?: (?:zero|{_UNIT_WORDS}))+(?= (?:dot|point)\b)", re.IGNORECASE,
+)
 # Spans shielded from alpha2digit so idioms, plural quantities, and large scale words keep
 # readable prose form instead of expanding into bare zero strings ("1.7 1000000000", "100 of emails").
 _PROTECTED_NUMBER_SPANS = re.compile(
@@ -806,8 +830,49 @@ def _convert_number_run(piece: str) -> str:
         return piece
     from text_to_num import alpha2digit
 
-    normalized = _A_SCALE.sub(_replace_a_scale, piece)
+    joined = _DIGIT_RUN.sub(_join_digits, _DIGITS_IN_A_VERSION.sub(_join_digits_always, piece))
+    normalized = _A_SCALE.sub(_replace_a_scale, _NUMBER_IN_HALVES.sub(_join_halves, joined))
     return alpha2digit(_DOTTED_NUMBER_PATTERN.sub(_format_dotted_number, normalized), "en")
+
+
+def _join_halves(match: re.Match[str]) -> str:
+    before = match["before"]
+    first, second = int(_digits_of(match["a"])), int(_digits_of(match["b"]))
+    word = before.strip().casefold()
+    if _NUMBER_WORD_BEFORE.search(before) or _counts_things(first, word, match["after"]):
+        return match.group(0)
+    if first <= 12 and second < 60 and (word in _CLOCK_BEFORE or _CLOCK_AFTER.match(match["after"].strip())):
+        return f"{before}{first}:{second}"
+    if _are_two_numbers(first, second, word):
+        return match.group(0)
+    return f"{before}{first}{second}"
+
+
+def _counts_things(first: int, word_before: str, after: str) -> bool:
+    """"two twenty minute sessions" are two of 20 minutes each, but "a two fifty dollar card" is one card."""
+    return first <= 12 and word_before not in {"a", "an"} and after.strip(" .").casefold() in _SINGULAR_UNITS
+
+
+def _are_two_numbers(first: int, second: int, word_before: str) -> bool:
+    """"ten twenty hours" and "eight ten people" are guesses, "fifty fifty" odds, "twenty one seventeen" a score."""
+    if first == second:
+        return first != 20
+    if first > 20 and first % 10 and second < first:
+        return True
+    is_range = first < second <= 2 * first and (first % 5 == second % 5 == 0 or first <= 12 and second - first <= 3)
+    is_year = first == 20 and word_before in {"in", "by", "since", "of", "year", "until", "before", "after"}
+    return is_range and not is_year and word_before not in _ONE_THING_BEFORE
+
+
+def _join_digits_always(match: re.Match[str]) -> str:
+    return "".join(_digits_of("zero" if word.casefold() == "oh" else word) for word in match.group(0).split())
+
+
+def _join_digits(match: re.Match[str]) -> str:
+    """"four seven one" as 471; counting ("one two three") stays apart."""
+    digits = _join_digits_always(match)
+    counting = all(int(b) - int(a) == 1 for a, b in zip(digits, digits[1:]))
+    return match.group(0) if counting else digits
 
 
 def _replace_a_scale(match: re.Match[str]) -> str:
