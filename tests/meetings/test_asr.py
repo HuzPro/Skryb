@@ -281,11 +281,11 @@ def test_a_meeting_with_its_own_copy_never_holds_up_dictation() -> None:
 
 
 class _FakeNpuDiarizer(LevelLabeller):
-    def __init__(self, snapshot: Path, device: str = "NPU", fail: bool = False) -> None:
+    def __init__(self, snapshot: Path, finished: bool = False, device: str = "NPU", fail: bool = False) -> None:
         if fail:
             raise RuntimeError("the NPU driver is too old")
         super().__init__(0.01)
-        self.snapshot, self.device, self.disposed = snapshot, device, False
+        self.snapshot, self.finished, self.device, self.disposed = snapshot, finished, device, False
 
     def dispose(self) -> None:
         self.disposed = True
@@ -305,8 +305,8 @@ def test_without_a_gpu_the_npu_diarizer_tells_the_speakers_apart(monkeypatch: py
 
 
 @pytest.mark.parametrize("npu", [
-    lambda snapshot: _FakeNpuDiarizer(snapshot, fail=True),
-    lambda snapshot: _FakeNpuDiarizer(snapshot, device="CPU"),
+    lambda *given: _FakeNpuDiarizer(*given, fail=True),
+    lambda *given: _FakeNpuDiarizer(*given, device="CPU"),
 ])
 def test_without_a_gpu_or_a_working_npu_voices_are_not_told_apart_and_the_window_says_so(monkeypatch: pytest.MonkeyPatch, npu) -> None:
     monkeypatch.setattr(asr, "gpu_available", lambda: False)
@@ -359,10 +359,15 @@ def test_on_an_rx_9060_xt_the_native_diarizer_tells_the_speakers_apart(monkeypat
 
 
 @pytest.mark.parametrize("finished", [True, False])
-def test_the_native_diarizer_is_told_whether_the_recording_is_finished(monkeypatch: pytest.MonkeyPatch, finished: bool) -> None:
+@pytest.mark.parametrize("dll", [Path("nd.dll"), None], ids=["graphics card", "NPU"])
+def test_the_diarizer_is_told_whether_the_recording_is_finished(
+    monkeypatch: pytest.MonkeyPatch, dll: Path | None, finished: bool,
+) -> None:
     monkeypatch.setattr(asr, "NativeDiarizer", _FakeNativeDiarizer)
+    monkeypatch.setattr(asr, "OpenVinoDiarizer", _FakeNpuDiarizer)
+    monkeypatch.setattr(asr, "gpu_available", lambda: False)
     models, _built = _models(FakeQwen())
-    models._native_diarizer = lambda: Path("nd.dll")
+    models._native_diarizer = lambda: dll
 
     labeller, _ = models.speaker_labeller(finished=finished)
 

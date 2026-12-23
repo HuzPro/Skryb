@@ -133,8 +133,8 @@ class MeetingModels:
         return Vad()
 
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]:
-        """Who is talking on the speakers, and a warning when that cannot be told. The native diarizer goes
-        through a *finished* recording in bigger steps, about 8 times faster; the others label it as if live."""
+        """Who is talking on the speakers, and a warning when that cannot be told. The native diarizer and the NPU's go
+        through a *finished* recording in bigger steps, about 8 times faster on a card; PyTorch's labels it as if live."""
         if not self._borrowed_engine_is_prompted():
             self._own_engine()
         if self._urdu:
@@ -147,17 +147,17 @@ class MeetingModels:
             except TranscriptionError as error:
                 _logger.warning("The native diarizer didn't load, so the PyTorch one runs: %s", error)
         if not gpu_available():
-            return self._npu_diarizer()
+            return self._npu_diarizer(finished)
         self._diarizer = Diarizer(self._diarizer_snapshot())
         return self._diarizer, None
 
-    def _npu_diarizer(self) -> tuple[Labeller, str | None]:
+    def _npu_diarizer(self, finished: bool) -> tuple[Labeller, str | None]:
         """Without a GPU the model step runs on an Intel NPU through OpenVINO; on the CPU alone it falls far
         behind live audio, so then everyone on the call is one speaker."""
         if importlib.util.find_spec("openvino") is None:
             return Vad(), NO_GPU_WARNING
         try:
-            self._diarizer = OpenVinoDiarizer(self._diarizer_snapshot())
+            self._diarizer = OpenVinoDiarizer(self._diarizer_snapshot(), finished)
         except Exception:
             _logger.warning("The NPU diarizer didn't load, so speakers are not told apart", exc_info=True)
             return Vad(), NO_GPU_WARNING

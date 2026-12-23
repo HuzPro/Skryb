@@ -17,6 +17,7 @@ from skryb.meetings.diarization import (
     slaney_mel_filters,
     speaker_cache_settings,
 )
+from skryb.meetings.openvino_diarizer import OFFLINE, STEP_ROWS
 from skryb.meetings.segmenter import SILENCE
 
 # The checkpoint's own values (nvidia/Nemotron-3-Diarization config.json and processor_config.json).
@@ -136,6 +137,16 @@ class TestDiarizerStream:
         assert len(labels) == pytest.approx(20000, abs=8)
         assert set(labels) == {5, SILENCE}
 
+    def test_an_engine_can_have_a_finished_recording_cut_to_sizes_of_its_own(self, tmp_path: Path) -> None:
+        step = _RecordingStep(speaker=5)
+        stream = DiarizerStream(_snapshot(tmp_path), step, finished=True, offline=OFFLINE)
+
+        labels = stream.push(_speech(60.0), last=True)
+
+        assert step.calls[:-1] == [(265 * 8, 1)] * 2
+        assert step.calls[-1][1] == 0
+        assert len(labels) == pytest.approx(6000, abs=8)
+
     def test_audio_already_scored_is_let_go_of(self, tmp_path: Path) -> None:
         stream = DiarizerStream(_snapshot(tmp_path), _RecordingStep(speaker=0))
 
@@ -182,6 +193,18 @@ class TestSpeakerCache:
             cache.update(step_input, _logits(len(step_input), {step % 3: slice(0, len(step_input))}), np.zeros(512), 340)
 
         assert max(rows) == 264 + 40 + 380
+        assert cache.is_compressed and cache.num_cache_frames == 264
+
+    def test_the_offline_chunks_for_the_npu_never_outgrow_its_fixed_graph(self) -> None:
+        cache = SpeakerCache(speaker_cache_settings({"streaming_config": _STREAMING, **OFFLINE}, True))
+
+        rows = []
+        for step in range(172):  # an hour of 21.1 s chunks, three people taking turns
+            step_input = np.concatenate([cache.get_embeds(), _embeds(265, step * 264)])
+            rows.append(len(step_input))
+            cache.update(step_input, _logits(len(step_input), {step % 3: slice(0, len(step_input))}), np.zeros(512), 264)
+
+        assert max(rows) == 264 + 265 <= STEP_ROWS
         assert cache.is_compressed and cache.num_cache_frames == 264
 
     def test_chunks_fill_the_fifo_before_anything_reaches_the_cache(self) -> None:

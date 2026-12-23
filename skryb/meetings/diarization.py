@@ -38,11 +38,13 @@ class DiarizerStream:
 
     *step* runs the model on one chunk's mel features and returns the logits of its own frames; it is given
     how many trailing encoder frames are look-ahead only (none for the last chunk). For a *finished* recording it
-    cuts the model's offline chunks, 27 s with 3 s of look-ahead, instead of a live meeting's 0.7 s with 0.3 s.
+    cuts the model's offline chunks, 27 s with 3 s of look-ahead, instead of a live meeting's 0.7 s with 0.3 s;
+    *offline* gives other sizes for them.
     """
 
     def __init__(
         self, snapshot: Path, step: Callable[[np.ndarray, int], np.ndarray], finished: bool = False,
+        offline: dict[str, int] | None = None,
     ) -> None:
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         processor = json.loads((snapshot / "processor_config.json").read_text(encoding="utf-8"))
@@ -50,7 +52,7 @@ class DiarizerStream:
         self.factor = int(config["audio_config"]["subsampling_factor"])
         chunk, lookahead = processor["streaming_modes"][processor["streaming_mode"]]
         if finished:
-            chunk, lookahead = config["chunk_length"], config["chunk_right_context"]
+            chunk, lookahead = ((offline or config)[name] for name in ("chunk_length", "chunk_right_context"))
         self._chunk, self._lookahead = int(chunk), int(lookahead)
         self._step_model = step
         self._audio = np.zeros(0, np.float32)
