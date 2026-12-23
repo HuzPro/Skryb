@@ -30,7 +30,8 @@ from skryb.transcription.engine import TranscriptionEngine  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_adapter import PASS_WIDTH, OpenVinoQwen3AsrAdapter, _Decoder  # noqa: E402
 from skryb.transcription.openvino_graph import Safetensors, opset, widen_bf16  # noqa: E402
 from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
-    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, WINDOW_FRAMES, build_audio, build_decoder, window_tokens,
+    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, build_audio, build_decoder,
+    window_tokens,
 )
 from skryb.transcription.result import TranscriptionResult  # noqa: E402
 from skryb.transcription.speculative_draft import Draft  # noqa: E402
@@ -403,6 +404,39 @@ def test_an_update_replaces_only_the_decoder_and_deletes_the_old_one(models_dir,
 
     assert engine.is_model_loaded() and not any(path.exists() for path in old)
     assert (files / ENCODER_FILENAME).stat().st_mtime_ns == encoder
+
+
+def test_after_an_update_the_old_decoder_takes_dictation_while_the_new_one_gets_ready_for_the_next_start(
+    models_dir, tmp_path, monkeypatch,
+) -> None:
+    computer, may_build = _WithAnNpu(), threading.Event()
+    monkeypatch.setattr(adapter_module, "import_openvino", lambda: computer)
+    monkeypatch.setattr(adapter_module, "build", lambda *where: may_build.wait(20) and build(*where))
+    root = tmp_path / "models"
+    shutil.copytree(models_dir, root, ignore=shutil.ignore_patterns(".openvino"))
+    files = next(root.glob("*/snapshots/*")) / ".openvino"
+    build(openvino, files.parent, files)
+    old, new = files / REPLACED_DECODER_FILENAME, files / DECODER_FILENAME
+    for suffix in (".xml", ".bin"):
+        new.with_suffix(suffix).rename(old.with_suffix(suffix))
+    clip = AudioSegment(_speechlike(5.0, seed=4), 16000)
+    updated = OpenVinoQwen3AsrAdapter(root, _REPO)
+
+    updated.load_model()
+    text = updated.transcribe(clip).text
+
+    assert text != "" and updated.encoder_device == "NPU" and not new.is_file()
+    may_build.set()
+    _eventually(lambda: len([*files.glob("compiled/*.compared")]) == 2, 60)
+    assert updated.transcribe(clip).text == text
+    updated.dispose()
+    gc.collect()
+    computer.compiled.clear()
+    next_start = OpenVinoQwen3AsrAdapter(root, _REPO)
+    next_start.load_model()
+    assert next_start.transcribe(clip).text == text
+    assert sorted(computer.compiled) == [(ENCODER_FILENAME, "NPU"), (DECODER_FILENAME, "NPU")], "nothing left to compare"
+    assert not old.is_file()
 
 
 def test_compiled_files_an_older_version_left_are_deleted_even_when_read_only(models_dir, snapshot, monkeypatch) -> None:

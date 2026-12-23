@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.exceptions import TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
@@ -135,24 +136,55 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         started_at = time.monotonic()
         openvino = import_openvino()
         snapshot = loadable_snapshot_dir(self._model_dir, self._repo_id, self._revision)
-        files = snapshot / EXPORT_DIRECTORY_NAME
-        if not (files / DECODER_FILENAME).is_file() or not (files / ENCODER_FILENAME).is_file():
-            _logger.info("Building %s's OpenVINO graphs (once per download) in %s", self.name, files)
-            build_started = time.monotonic()
-            build(openvino, snapshot, files)
-            _logger.info("Built in %.1fs", time.monotonic() - build_started)
         self._core, self._ops, self._refused = openvino.Core(), opset(openvino), {}
-        self._embedding, self._files = _load_embedding(snapshot), files
+        self._embedding, self._files = _load_embedding(snapshot), snapshot / EXPORT_DIRECTORY_NAME
         with ThreadPoolExecutor(1) as beside:
             tokenizer = beside.submit(_tokenizer, snapshot)
-            self._bring_up()
+            if self._goes_on_with_the_old_decoder():
+                ThreadedActionDispatcher().dispatch(lambda: self._prepare_the_new_decoder(openvino, snapshot))
+            else:
+                self._build_and_bring_up(openvino, snapshot)
             self._tokenizer, self._eos = tokenizer.result()
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
-        for stale in _STALE_CACHE_DIRECTORY_NAMES:
-            delete_cache_directory(files / stale)
-        delete_graph(files / REPLACED_DECODER_FILENAME)
         if self._language == "en":
             self._ask_for_drafter()
+
+    def _build_and_bring_up(self, openvino: object, snapshot: Path) -> None:
+        """Both graphs, built when they aren't there yet. What they replaced is deleted."""
+        if not (self._files / DECODER_FILENAME).is_file() or not (self._files / ENCODER_FILENAME).is_file():
+            _logger.info("Building %s's OpenVINO graphs (once per download) in %s", self.name, self._files)
+            build_started = time.monotonic()
+            build(openvino, snapshot, self._files)
+            _logger.info("Built in %.1fs", time.monotonic() - build_started)
+        self._bring_up()
+        for stale in _STALE_CACHE_DIRECTORY_NAMES:
+            delete_cache_directory(self._files / stale)
+        delete_graph(self._files / REPLACED_DECODER_FILENAME)
+
+    def _goes_on_with_the_old_decoder(self) -> bool:
+        """Whether an update left the NPU's old decoder, so that dictation needn't wait over a minute for the new one."""
+        if (self._files / DECODER_FILENAME).is_file() or not (self._files / REPLACED_DECODER_FILENAME).is_file():
+            return False
+        try:
+            self._bring_up_as_before_the_update()
+        except RuntimeError:  # no NPU, or it refuses the decoder
+            return False
+        return True
+
+    def _bring_up_as_before_the_update(self) -> None:
+        """OpenVINO finds what it compiled then by the options, so these are the ones of Skryb 0.32."""
+        saved = {"CACHE_DIR": str(self._files / "compiled-npu")}
+        config = {name: value for name, value in _NPU_DECODER_CONFIG.items() if name not in NPU_CONFIG}
+        self._encoder = self._core.compile_model(str(self._files / ENCODER_FILENAME), NPU, saved)
+        decoder = self._core.compile_model(str(self._files / REPLACED_DECODER_FILENAME), NPU, {**config, **saved})
+        self._decoder, self._device, self._audio_device = _Decoder(decoder, on_npu=True), NPU, NPU
+
+    def _prepare_the_new_decoder(self, openvino: object, snapshot: Path) -> None:
+        """For the next start, which waits for whatever isn't done when this fails or Skryb is closed before."""
+        build(openvino, snapshot, self._files)
+        self._compiled_on(NPU, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
+        self._compiled_on(NPU, self._files / DECODER_FILENAME, _NPU_DECODER_CONFIG, self._word_scores)
+        _logger.info("%s's new decoder is ready for the next start", self.name)
 
     def _ask_for_drafter(self) -> None:
         # On the CPU a pass costs more the more tokens it checks, and the smaller engine takes as long as it saves.
