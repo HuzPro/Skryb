@@ -90,6 +90,24 @@ class _SharedDownloadState:
             return next(c for c in self.sidecar.chunks if c.index == index)
 
 
+def _pieces_of(target: Path) -> tuple[Path, Path]:
+    """Where *target*'s pieces are kept until all have come, and the record of which have."""
+    return target.with_suffix(target.suffix + ".part"), target.with_suffix(target.suffix + ".part.meta")
+
+
+def bytes_brought(target: Path) -> int:
+    """How much of *target* an interrupted download has left to go on from."""
+    part_path, meta_path = _pieces_of(target)
+    try:
+        return Sidecar.load(meta_path).bytes_done if part_path.exists() else 0
+    except (OSError, SidecarCorruptError, SidecarVersionError):
+        return 0
+
+
+def disk_is_full(error: BaseException | None) -> bool:
+    return isinstance(error, OSError) and error.errno == errno.ENOSPC
+
+
 def _create_part_file(part_path: Path, size: int) -> None:
     """An empty file whose ranges can arrive in any order.
 
@@ -142,8 +160,7 @@ class ChunkedFileDownloader:
         cancel_event: threading.Event,
         pause_event: threading.Event,
     ) -> None:
-        part_path = plan.target.with_suffix(plan.target.suffix + ".part")
-        meta_path = plan.target.with_suffix(plan.target.suffix + ".part.meta")
+        part_path, meta_path = _pieces_of(plan.target)
         plan.target.parent.mkdir(parents=True, exist_ok=True)
 
         head = self._retrying(lambda: self._http.head(plan.url), plan.url, cancel_event)
@@ -291,10 +308,9 @@ class ChunkedFileDownloader:
         shared.checkpoint(part_path, meta_path)
 
         for future in futures:
-            if not future.cancelled() and future.exception() is not None:
-                raise FileDownloadError(
-                    f"Chunk download failed: {future.exception()}"
-                )
+            failure = None if future.cancelled() else future.exception()
+            if failure is not None:
+                raise failure if disk_is_full(failure) else FileDownloadError(f"Chunk download failed: {failure}")
 
         if pause_event.is_set():
             raise FileDownloadError("Paused")
@@ -325,6 +341,8 @@ class ChunkedFileDownloader:
                     shared, on_progress, cancel_event, pause_event,
                 )
             except Exception as exc:
+                if disk_is_full(exc):  # waiting makes no room
+                    raise
                 failure = exc
             after = shared.chunk(chunk.index)
             if after.is_complete or cancel_event.is_set() or pause_event.is_set():

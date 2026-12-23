@@ -13,6 +13,7 @@ from skryb.core.events import (
     DownloadProgressEvent,
     DownloadStateChangedEvent,
 )
+from skryb.downloads.chunked_file_downloader import disk_is_full
 from skryb.downloads.state import DownloadState, DownloadStats
 
 _logger = logging.getLogger(__name__)
@@ -217,6 +218,14 @@ class DownloadManager:
                 eta_seconds=_current_eta(active),
             )
 
+    def others_to_come(self, job_id: str) -> int:
+        """How many bytes the downloads running beside *job_id* have yet to bring."""
+        with self._lock:
+            return sum(
+                max(0, active.bytes_total - active.bytes_done) for active in self._jobs.values()
+                if active.state is DownloadState.DOWNLOADING and active.job.job_id != job_id
+            )
+
     # ------------------------------------------------------------------
     # Worker entry point
     # ------------------------------------------------------------------
@@ -238,9 +247,10 @@ class DownloadManager:
             elif active.pause_event.is_set():
                 self._transition(active, DownloadState.PAUSED)
             else:
+                full = "The disk is full. Free up some space, then try again."
                 self._transition(active, DownloadState.FAILED)
                 self._event_bus.publish(
-                    DownloadFailedEvent(job_id=active.job.job_id, error=str(exc))
+                    DownloadFailedEvent(job_id=active.job.job_id, error=full if disk_is_full(exc) else str(exc))
                 )
             return
 

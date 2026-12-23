@@ -1,5 +1,7 @@
+import shutil
 import threading
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -186,6 +188,30 @@ class TestModelDownloadJobPostInstall:
 
 
 class TestModelDownloadJobErrors:
+    @pytest.mark.parametrize(("others", "said"), [
+        (0, "You need 11.6 GB free for this, and there's 11.4 GB at {folder}. Free up some space, then try again."),
+        (2_400_000_000, "You need 11.6 GB free for this, and there's 9.0 GB at {folder} once the other downloads are in. "
+                        "Free up some space, then try again."),
+    ])
+    def test_a_model_the_disk_has_no_room_for_is_refused_with_the_numbers_before_anything_is_fetched(
+        self, tmp_path, monkeypatch, others, said,
+    ):
+        monkeypatch.setattr(shutil, "disk_usage", lambda _folder: SimpleNamespace(free=11_480_000_000))
+        downloader = MagicMock()
+        job = ModelDownloadJob(
+            job_id="x", repo_id="r", commit_sha="s",
+            files=[ResolvedFile(filename="config.json", size=1_200, url="u/c"),
+                   ResolvedFile(filename="model-1.safetensors", size=6_000_000_000, url="u/1"),
+                   ResolvedFile(filename="model-2.safetensors", size=5_520_000_000, url="u/2")],
+            models_dir=tmp_path, file_downloader=downloader, others_to_come=lambda: others,
+        )
+
+        with pytest.raises(ModelDownloadError) as refused:
+            job.run(on_progress=lambda d, t: None, cancel_event=threading.Event(), pause_event=threading.Event())
+
+        assert str(refused.value) == said.format(folder=tmp_path)
+        downloader.download.assert_not_called()
+
     def test_should_wrap_file_downloader_errors(self, tmp_path):
         resolved = [ResolvedFile(filename="a", size=1, url="u/a")]
         downloader = MagicMock()

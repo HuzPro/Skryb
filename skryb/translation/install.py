@@ -17,7 +17,7 @@ from typing import Protocol
 
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
 from skryb.downloads.hf_repo_resolver import ResolvedFile
-from skryb.downloads.model_download_job import ModelDownloadJob
+from skryb.downloads.model_download_job import ModelDownloadJob, no_other_downloads
 from skryb.translation.models import Archive, TranslationModel, TranslationPath
 
 INSTALL_JOB_ID = "translation"
@@ -55,10 +55,14 @@ def installed(models_dir: Path, path: TranslationPath) -> bool:
 class InstallJob:
     """Shaped like a download-manager job, so it gets the app's progress events, pause and cancel."""
 
-    def __init__(self, models_dir: Path, path: TranslationPath, downloader: FileDownloader) -> None:
+    def __init__(
+        self, models_dir: Path, path: TranslationPath, downloader: FileDownloader,
+        others_to_come: Callable[[], int] = no_other_downloads,
+    ) -> None:
         self._models_dir = models_dir
         self._path = path
         self._downloader = downloader
+        self._others_to_come = others_to_come
 
     @property
     def job_id(self) -> str:
@@ -102,7 +106,7 @@ class InstallJob:
         return ModelDownloadJob(
             job_id=INSTALL_JOB_ID, repo_id=model.repo_id, commit_sha=model.revision,
             files=[ResolvedFile(model.file_name, model.size, model.url)],
-            models_dir=self._models_dir, file_downloader=self._downloader,
+            models_dir=self._models_dir, file_downloader=self._downloader, others_to_come=self._others_to_come,
         )
 
     def _fetch(

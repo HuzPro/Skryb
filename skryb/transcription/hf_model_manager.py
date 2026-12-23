@@ -233,6 +233,7 @@ class HuggingFaceModelManager(ModelManager):
             files=resolved.files,
             models_dir=self._models_dir,
             file_downloader=self._file_downloader,
+            others_to_come=lambda: self._download_manager.others_to_come(name),
         )
         if name in self._post_install:
             job.post_install = self._post_install[name]

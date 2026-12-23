@@ -41,6 +41,8 @@ class Downloads(Protocol):
 
     def enqueue(self, job: DownloadJob) -> object: ...
 
+    def others_to_come(self, job_id: str) -> int: ...
+
 
 def chunked_downloader() -> FileDownloader:
     import requests
@@ -101,7 +103,9 @@ class TranslationService:
         """Download this computer's model and build, unless they are here; also clears a failure to start."""
         self._failure = ""
         if not self.installed():
-            self._downloads.enqueue(InstallJob(self._models_dir, self.path, self._make_downloader()))
+            self._downloads.enqueue(InstallJob(
+                self._models_dir, self.path, self._make_downloader(), lambda: self._downloads.others_to_come(install.INSTALL_JOB_ID),
+            ))
 
     def annotate(self, line: str) -> Translation:
         """*line* in English with a gloss under each word; ``ServerError`` when that can't be done."""

@@ -378,6 +378,8 @@ class TestHuggingFaceModelManagerOperations:
         assert job.job_id == _NEMO_MODEL.name
         assert job.repo_id == "example/nemo"
         assert job.commit_sha == "sha123"
+        assert job.others_to_come() is download_manager.others_to_come.return_value
+        download_manager.others_to_come.assert_called_once_with(_NEMO_MODEL.name)
         assert handle is expected_handle
 
     def test_download_should_request_the_models_pinned_revision(

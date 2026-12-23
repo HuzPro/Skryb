@@ -8,6 +8,7 @@ import pytest
 
 from skryb.core.event_bus import SimpleEventBus
 from skryb.downloads.download_manager import DownloadJob
+from skryb.downloads.model_download_job import ModelDownloadError
 from skryb.transcription.engine_types import HardwareKind, HardwareProfile
 from skryb.translation import install
 from skryb.translation.llama_server import Endpoint, LlamaServer, ServerError, ServerLaunch
@@ -26,10 +27,15 @@ Devices = list[tuple[str, str, int]]
 class Downloads:
     def __init__(self) -> None:
         self.jobs: list[DownloadJob] = []
+        self.others = 0
 
     def enqueue(self, job: DownloadJob) -> object:
         self.jobs.append(job)
         return job
+
+    def others_to_come(self, job_id: str) -> int:
+        assert job_id == "translation"
+        return self.others
 
 
 class Server(LlamaServer):
@@ -121,6 +127,18 @@ def test_nothing_is_downloaded_until_install_is_asked_for_and_then_only_once_ins
         installed(tmp_path / "models", AMD)
         translation.install()
         assert len(downloads.jobs) == 1 and translation.installed()
+
+
+def test_the_model_is_not_fetched_into_room_that_another_download_still_needs(tmp_path: Path) -> None:
+    with FakeLlamaServer() as fake:
+        translation, downloads, _servers = service(tmp_path, fake)
+        runtime = install.runtime_exe(tmp_path / "models", AMD)
+        runtime.parent.mkdir(parents=True)
+        runtime.write_bytes(b"MZ")
+        translation.install()
+        downloads.others = 10**18
+        with pytest.raises(ModelDownloadError, match="once the other downloads are in"):
+            downloads.jobs[0].run(lambda done, total: None, threading.Event(), threading.Event())
 
 
 def test_a_line_before_the_model_is_downloaded_is_refused_with_a_sentence(tmp_path: Path) -> None:

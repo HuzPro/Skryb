@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import math
 import shutil
 import threading
 from dataclasses import dataclass, field
@@ -7,7 +8,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Protocol
 
-from skryb.downloads.chunked_file_downloader import FileDownloadPlan
+from skryb.downloads.chunked_file_downloader import FileDownloadPlan, bytes_brought, disk_is_full
 from skryb.downloads.hf_repo_resolver import ResolvedFile
 
 
@@ -27,6 +28,10 @@ PostInstallStep = Callable[[Path], None]
 
 def _no_post_install(snapshot: Path) -> None:
     """Default for models usable exactly as downloaded."""
+
+
+def no_other_downloads() -> int:
+    return 0
 
 
 class _FileDownloader(Protocol):
@@ -52,6 +57,10 @@ class ModelDownloadJob:
     before it keeps a failing step from discarding gigabytes of correctly
     downloaded weights: the snapshot stays installed and the step is
     retried by whoever needs its output.
+
+    ``others_to_come`` is how many bytes the other downloads running have
+    yet to bring. Their files take up room only as they fill, so what the
+    disk calls free is partly theirs.
     """
 
     job_id: str
@@ -61,6 +70,7 @@ class ModelDownloadJob:
     models_dir: Path
     file_downloader: _FileDownloader
     post_install: PostInstallStep = _no_post_install
+    others_to_come: Callable[[], int] = no_other_downloads
     _bytes_done: int = field(default=0, init=False)
     _fetched: bool = field(default=False, init=False)
     _progress_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
@@ -92,6 +102,7 @@ class ModelDownloadJob:
         total = self.total_bytes
         snapshot = self.snapshot_dir
         snapshot.mkdir(parents=True, exist_ok=True)
+        self._check_room()
 
         for resolved in self.files:
             if cancel_event.is_set():
@@ -100,7 +111,7 @@ class ModelDownloadJob:
                 raise ModelDownloadError("Paused")
             target = snapshot / resolved.filename
             # A download picked up again after a stop keeps the files it already finished, whole 5 GB shards included.
-            if resolved.size and target.is_file() and target.stat().st_size == resolved.size:
+            if self._is_here(resolved):
                 self._on_file_progress(resolved.size, total, on_progress)
                 continue
             self._fetched = True
@@ -117,6 +128,8 @@ class ModelDownloadJob:
                     pause_event=pause_event,
                 )
             except Exception as exc:
+                if disk_is_full(exc):
+                    raise
                 raise ModelDownloadError(
                     f"Failed to download {resolved.filename}: {exc}"
                 ) from exc
@@ -136,6 +149,25 @@ class ModelDownloadJob:
         for folder in (self.snapshot_dir.parent, self.refs_main.parent, self.repo_dir):
             with contextlib.suppress(OSError):  # an older version of the model is in it
                 folder.rmdir()
+
+    def _is_here(self, resolved: ResolvedFile) -> bool:
+        target = self.snapshot_dir / resolved.filename
+        return bool(resolved.size) and target.is_file() and target.stat().st_size == resolved.size
+
+    def _check_room(self) -> None:
+        missing = sum(
+            max(0, resolved.size - bytes_brought(self.snapshot_dir / resolved.filename))
+            for resolved in self.files if not self._is_here(resolved)
+        )
+        others = self.others_to_come()
+        free = max(0, shutil.disk_usage(self.snapshot_dir).free - others)
+        if free < missing:
+            beside = " once the other downloads are in" if others else ""
+            raise ModelDownloadError(
+                f"You need {math.ceil(missing / 1e8) / 10} GB free for this, "
+                f"and there's {math.floor(free / 1e8) / 10} GB at {self.models_dir}{beside}. "
+                "Free up some space, then try again."
+            )
 
     def _is_finished(self) -> bool:
         return self.refs_main.is_file() and self.refs_main.read_text().strip() == self.commit_sha

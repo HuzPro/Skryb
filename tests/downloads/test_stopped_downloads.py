@@ -1,16 +1,21 @@
 """Cancel gives the room back; whatever else stops a download leaves its pieces, and the next try goes on from them.
+One that the disk has no room for stops at once and says so.
 
 The real downloader, job and manager against a stand-in for the server, which slows to a drip partway through.
 """
 
+import errno
+import shutil
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from skryb.core.event_bus import SimpleEventBus
+from skryb.core.events import DownloadFailedEvent
 from skryb.downloads.chunked_file_downloader import ChunkedFileDownloader, HeadResult
 from skryb.downloads.download_manager import DownloadHandle, DownloadManager
 from skryb.downloads.hf_repo_resolver import ResolvedFile
@@ -31,6 +36,7 @@ class Server:
         self.sent = 0
         self.drips_after: int | None = FIRST_SHARD_AND_SOME
         self.hangs_up = False
+        self.fills_the_disk = False
 
     def head(self, url: str) -> HeadResult:
         return HeadResult(content_length=len(FILES[url]), etag="v1", accept_ranges="bytes")
@@ -42,6 +48,8 @@ class Server:
                 time.sleep(0.002)
                 if self.hangs_up:
                     raise ConnectionResetError("The connection was closed.")
+                if self.fills_the_disk:  # as writing the piece would
+                    raise OSError(errno.ENOSPC, "No space left on device")
             piece = FILES[url][start:min(end + 1, start + (1 if dripping else 16_384))]
             start += len(piece)
             self.sent += len(piece)
@@ -57,14 +65,20 @@ class Desk:
     def __init__(self, models_dir: Path, server: Server) -> None:
         self.models_dir = models_dir
         self.server = server
-        self.manager = DownloadManager(event_bus=SimpleEventBus())
+        self.failures: list[str] = []
+        self.retry_delays: tuple[float, ...] = ()
+        bus = SimpleEventBus()
+        bus.subscribe(DownloadFailedEvent, lambda event: self.failures.append(event.error))  # type: ignore[attr-defined]
+        self.manager = DownloadManager(event_bus=bus)
 
-    def download(self, commit: str = "c0mm1t", post_install: Callable[[Path], None] = lambda _snapshot: None) -> DownloadHandle:
+    def download(
+        self, post_install: Callable[[Path], None] = lambda _snapshot: None, model: str = "asr",
+    ) -> DownloadHandle:
         return self.manager.enqueue(ModelDownloadJob(
-            job_id="example-asr", repo_id="example/asr", commit_sha=commit,
-            files=[ResolvedFile(name, len(data), name) for name, data in FILES.items()],
-            models_dir=self.models_dir, file_downloader=ChunkedFileDownloader(http=self.server, retry_delays=()),
-            post_install=post_install,
+            job_id=f"example-{model}", repo_id=f"example/{model}", commit_sha="c0mm1t",
+            files=[ResolvedFile(name, len(data), name) for name, data in FILES.items()], models_dir=self.models_dir,
+            file_downloader=ChunkedFileDownloader(http=self.server, retry_delays=self.retry_delays),
+            post_install=post_install, others_to_come=lambda: self.manager.others_to_come(f"example-{model}"),
         ))
 
     def halfway(self) -> DownloadHandle:
@@ -102,6 +116,11 @@ def _lose_the_connection(desk: Desk, handle: DownloadHandle) -> DownloadState:
     return DownloadState.FAILED
 
 
+def _fill_the_disk(desk: Desk, handle: DownloadHandle) -> DownloadState:
+    desk.server.fills_the_disk = True
+    return DownloadState.FAILED
+
+
 def _quit(desk: Desk, handle: DownloadHandle) -> DownloadState:
     desk.manager.shutdown()
     return DownloadState.PAUSED
@@ -123,7 +142,7 @@ def test_cancelling_a_download_running_paused_or_failed_leaves_nothing_of_it_on_
     assert desk.on_disk() == 0
 
 
-@pytest.mark.parametrize("stop", [_pause, _lose_the_connection, _quit])
+@pytest.mark.parametrize("stop", [_pause, _lose_the_connection, _fill_the_disk, _quit])
 def test_a_download_stopped_any_other_way_goes_on_from_where_it_was_even_after_a_restart(
     desk: Desk, stop: Callable[[Desk, DownloadHandle], DownloadState],
 ) -> None:
@@ -204,3 +223,54 @@ def test_cancelling_a_download_of_a_model_that_was_here_all_along_keeps_it(desk:
     until(lambda: again.state() is DownloadState.CANCELLED)
     snapshot = desk.models_dir / "models--example--asr" / "snapshots" / "c0mm1t"
     assert {path.name for path in snapshot.iterdir()} == set(FILES)
+
+
+def _leave_free(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    monkeypatch.setattr(shutil, "disk_usage", lambda _folder: SimpleNamespace(free=free))
+
+
+def test_a_disk_that_fills_up_stops_the_download_at_once_and_says_what_to_do(desk: Desk) -> None:
+    desk.retry_delays = (60.0,)
+    handle = desk.halfway()
+
+    desk.server.fills_the_disk = True
+
+    until(lambda: desk.failures != [])
+    assert handle.state() is DownloadState.FAILED
+    assert desk.failures == ["The disk is full. Free up some space, then try again."]
+
+
+def test_a_second_download_that_fits_only_without_the_first_is_refused_until_the_first_is_out_of_its_way(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = desk.halfway()
+    _leave_free(monkeypatch, TOTAL + 100_000)
+
+    second = desk.download(model="diarizer")
+
+    until(lambda: desk.failures != [])
+    assert second.state() is DownloadState.FAILED and first.state() is DownloadState.DOWNLOADING
+    assert desk.failures[0].endswith(
+        f"at {desk.models_dir} once the other downloads are in. Free up some space, then try again."
+    )
+    first.pause()
+    until(lambda: first.state() is DownloadState.PAUSED)
+    desk.server.drips_after = None
+    again = desk.download(model="diarizer")
+    until(lambda: again.state() is DownloadState.COMPLETED)
+
+
+@pytest.mark.parametrize(("missing_room", "ends"), [(0, DownloadState.COMPLETED), (1, DownloadState.FAILED)])
+def test_a_download_going_on_needs_room_only_for_what_has_not_come_yet(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, missing_room: int, ends: DownloadState,
+) -> None:
+    handle = desk.halfway()
+    handle.pause()
+    until(lambda: handle.state() is DownloadState.PAUSED)
+    _leave_free(monkeypatch, TOTAL - handle.stats().bytes_done - missing_room)
+    desk.server.drips_after = None
+
+    again = desk.download()
+
+    until(lambda: again.state() is ends)
+    assert desk.on_disk() > 0
