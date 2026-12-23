@@ -2090,6 +2090,9 @@ def build_app(
         lambda: _warm_engine_after_ready(record_and_transcribe_use_case.current_engine()),
         diagnostics.start_background_housekeeping,
         history_service.warm_cache_in_background,
+        lambda: action_dispatcher.dispatch(functools.partial(
+            _bring_back_unfinished, config, paths, diagnostics, record_and_transcribe_use_case, event_bus,
+        )),
         meeting_api.warm_cache_in_background,
         lambda: action_dispatcher.dispatch(
             functools.partial(
@@ -2106,9 +2109,6 @@ def build_app(
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,
         microphones.names_and_labels,  # the tray menu shows the full names last read
-        lambda: action_dispatcher.dispatch(functools.partial(
-            _bring_back_unfinished, config, paths, diagnostics, record_and_transcribe_use_case, event_bus,
-        )),
         stagger_seconds=0.06,
     )
     milestone("build-app-done")

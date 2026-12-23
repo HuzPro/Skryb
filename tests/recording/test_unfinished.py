@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from skryb.core import text_file
 from skryb.recording import unfinished
 from skryb.recording.audio_segment import AudioSegment
 from skryb.recording.unfinished import UnfinishedRecording, bring_back, delete_unfinished, unfinished_file
@@ -147,7 +148,7 @@ def test_what_goes_into_a_password_box_never_touches_the_disk(tmp_path: Path) ->
 
 @pytest.mark.parametrize("piece_seconds", [A_MOMENT, 60.0])
 def test_a_recording_that_ends_in_a_password_box_goes_at_the_stop_key_without_a_word(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, piece_seconds: float,
+    tmp_path: Path, app_caplog: pytest.LogCaptureFixture, piece_seconds: float,
 ) -> None:
     written = threading.Event()
     asked: list[bool] = []
@@ -169,7 +170,7 @@ def test_a_recording_that_ends_in_a_password_box_goes_at_the_stop_key_without_a_
     _until(lambda: not path.exists())
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
     assert not path.exists()
-    assert caplog.records == []
+    assert app_caplog.records == []
 
 
 def test_switching_off_save_my_dictations_in_the_middle_of_one_deletes_what_is_on_disk(tmp_path: Path) -> None:
@@ -199,7 +200,7 @@ def test_nothing_is_kept_for_somebody_who_does_not_save_their_dictations(tmp_pat
 
 @pytest.mark.parametrize("pieces_before", [0, 3])
 def test_a_full_disk_costs_the_file_and_one_line_in_the_log_and_the_dictation_goes_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, pieces_before: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture, pieces_before: int,
 ) -> None:
     pieces: list[int] = []
 
@@ -216,7 +217,7 @@ def test_a_full_disk_costs_the_file_and_one_line_in_the_log_and_the_dictation_go
         _until(lambda piece=piece: len(pieces) == piece + 1)
 
     _say(recording, _sound(0.5))
-    _until(lambda: caplog.records != [])
+    _until(lambda: app_caplog.records != [])
     _until(lambda: not path.exists())
     _say(recording, _sound(5.0))
     recording.end()
@@ -224,7 +225,31 @@ def test_a_full_disk_costs_the_file_and_one_line_in_the_log_and_the_dictation_go
 
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
     assert not path.exists()
-    assert ["No space left on device" in record.message for record in caplog.records] == [True]
+    assert ["No space left on device" in record.getMessage() for record in app_caplog.records] == [True]
+
+
+@pytest.mark.parametrize("stays_open", [False, True])
+def test_a_virus_scanner_that_looks_at_the_file_as_the_text_comes_only_delays_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture, stays_open: bool,
+) -> None:
+    unlink, refused = Path.unlink, []
+
+    def unlink_if_closed(path: Path, missing_ok: bool = False) -> None:
+        if stays_open or len(refused) < 5:
+            refused.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_if_closed)
+    monkeypatch.setattr(text_file, "_RETRY_SECONDS", 0)
+    recording, path = _begin(tmp_path)
+    _say(recording, _sound(1.0))
+    _until(path.exists)
+
+    recording.discard()
+
+    _until(lambda: app_caplog.records != [] if stays_open else not path.exists())
+    assert len(app_caplog.records) == stays_open
 
 
 def test_the_text_never_waits_for_a_disk_that_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -346,7 +371,7 @@ def test_a_recording_cut_off_in_the_middle_of_a_sample_comes_back_up_to_there(tm
 
 
 def test_one_that_cannot_be_opened_holds_up_none_of_the_others(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path, app_caplog: pytest.LogCaptureFixture,
 ) -> None:
     history, morning = History(tmp_path), datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
     _left_behind(tmp_path, _sound(3.0), morning)
@@ -357,7 +382,7 @@ def test_one_that_cannot_be_opened_holds_up_none_of_the_others(
 
     assert newest is not None and newest[1] == 4.0
     assert [audio.duration_seconds for audio, _at in history.entries] == [3.0, 4.0]
-    assert len(caplog.records) == 1
+    assert len(app_caplog.records) == 1
 
 
 def test_deleting_takes_everything_or_only_what_is_older(tmp_path: Path) -> None:
