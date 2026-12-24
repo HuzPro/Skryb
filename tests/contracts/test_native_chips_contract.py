@@ -81,7 +81,7 @@ def test_the_launcher_uses_the_card_and_the_copy_of_amds_runtime_that_passed_the
 
 def test_every_engine_checks_itself_on_the_card_before_it_misses_its_model() -> None:
     """A card is first tried by loading each engine without a model: driver_hardware_detector.try_card."""
-    assert "if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->s = open_card();" in _read("engine/engine.hip")
+    assert "if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) open_card(e->s);" in _read("engine/engine.hip")
     for engine in (_read("parakeet/engine.hip"), _read("diar/engine.hip")):
         assert engine.index("gpu_self_check(s)") < engine.rindex('"cannot open "')
 
