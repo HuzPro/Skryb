@@ -29,7 +29,7 @@ from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.qwen3_asr_prompt import prompt_text
 from skryb.transcription.qwen3_asr_vocabulary import Vocabulary
 from skryb.transcription.result import TranscriptionResult
-from skryb.transcription.roman_urdu import romanize
+from skryb.transcription.roman_urdu import heard_language, romanize
 
 if TYPE_CHECKING:
     import numpy as np
@@ -570,7 +570,7 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
         finished_text = self._finish(raw_text, language)
         return TranscriptionResult(
             text=finished_text,
-            language=language or "",
+            language=language or heard_language(raw_text),
             language_probability=0.0,
             transcription_seconds=time.perf_counter() - started_at,
             question_probability=self._last_question_probability,

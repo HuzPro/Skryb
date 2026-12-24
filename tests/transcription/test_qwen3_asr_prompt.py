@@ -8,6 +8,7 @@ import pytest
 
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import native_qwen3_asr_adapter
+from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
 from skryb.transcription.native_qwen3_asr_adapter import NativeQwen3AsrAdapter
 from skryb.transcription.qwen3_asr_adapter import Qwen3AsrAdapter
 from skryb.transcription.qwen3_asr_prompt import PromptedTranscriber, prompt_text
@@ -90,6 +91,20 @@ def test_the_native_engine_is_handed_the_prompts_token_ids_and_its_hindi_comes_b
     prefix, suffix = prompt_text("Names and terms that may come up: Omar.", "hi")
     assert lib.prefix == _characters(prefix) and lib.suffix == _characters(suffix)
     assert result.text == "main kal tak bhej dunga"
+
+
+@pytest.mark.parametrize(("writes", "told", "language"), [
+    ("कल मिलते हैं।", None, "hi"), ("نلتقي غدا.", None, ""), ("We meet tomorrow.", None, ""), ("कल मिलते हैं।", "ar", "ar"),
+])
+def test_left_to_find_out_the_language_the_engines_say_when_it_was_urdu_or_hindi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writes: str, told: str | None, language: str,
+) -> None:
+    card, processor = NativeQwen3AsrAdapter(tmp_path), CpuQwen3AsrAdapter(tmp_path, "qwen")
+    card._lib, card._handle, card._tokenizer = _PromptedQasr(writes), 1, _characters  # type: ignore[assignment]
+    processor._decoder = object()  # type: ignore[assignment]
+    monkeypatch.setattr(processor, "_transcribe_piece", lambda *_: writes)
+
+    assert [engine.transcribe_prompted(_CLIP, None, told).language for engine in (card, processor)] == [language] * 2
 
 
 def test_an_older_native_engine_still_transcribes_the_clip_and_says_once_how_to_get_names_passed_on(

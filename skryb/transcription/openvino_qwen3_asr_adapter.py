@@ -51,7 +51,7 @@ from skryb.transcription.qwen3_asr_adapter import fold_loops, is_looping, new_to
 from skryb.transcription.qwen3_asr_prompt import ASR_TEXT_MARK, LANGUAGE_NAMES, NOBODY, SURE_OF_NOBODY, prompt_text
 from skryb.transcription.qwen3_asr_vocabulary import Vocabulary
 from skryb.transcription.result import TranscriptionResult
-from skryb.transcription.roman_urdu import romanize
+from skryb.transcription.roman_urdu import heard_language, romanize
 from skryb.transcription.speculative_draft import Draft
 from skryb.transcription.whisper_features import log_mel_features
 
@@ -316,7 +316,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         return TranscriptionResult(
             # Qwen3-ASR has no Urdu: it writes spoken Urdu in Hindi script.
             text=romanize(fold_loops(text)),
-            language=language or "",
+            language=language or heard_language(text),
             language_probability=0.0,
             transcription_seconds=time.monotonic() - started_at,
         )

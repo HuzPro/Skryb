@@ -9,6 +9,7 @@ hear nothing of it.
 import functools
 import logging
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from typing import Protocol, cast, runtime_checkable
 
 from skryb.people.terms import Term
@@ -30,6 +31,9 @@ MIN_HINT_SECONDS = 2.0
 # With 69 names Parakeet got 42 of 106 right, with 19 it got 25, and no other word got worse. 330 took twice as long and
 # got 37.
 HOTWORD_LIMIT = 70
+# Cohere doesn't know Urdu and takes 1 to 3 of 100 recordings of it for Arabic. It was this sure in 10 of 120 such cases, and in 1,514 of
+# 1,803 that were Arabic.
+_SURE_OF_ARABIC = 0.9999
 
 
 @runtime_checkable
@@ -128,18 +132,30 @@ def _tell(engine: object, terms: Sequence[Term], language: str) -> None:
         engine.set_language(language)
 
 
+def may_be_urdu(result: TranscriptionResult, language: str) -> bool:
+    """Whether a text in Arabic may have been Urdu, though its words are in no doubt. Not where Arabic is the *language* that is set."""
+    return result.language == "ar" != language and result.language_probability < _SURE_OF_ARABIC
+
+
 def read_again(
-    engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], result: TranscriptionResult,
+    engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], result: TranscriptionResult, language: str,
     dropped: Callable[[], bool] = lambda: False, patience: float | None = None,
 ) -> TranscriptionResult:
     """What *engine*'s second reader makes of *audio*, for a *result* that is in doubt. That stays where there is no such reader or its
-    text doesn't come within *patience*."""
+    text doesn't come within *patience*.
+
+    Qwen3-ASR is told the language the first model heard. Only if that is Arabic, and another *language* is set, it finds out by itself,
+    and unless it hears Urdu the text stays: in Arabic it makes as many mistakes as the first model or more.
+    """
     if engine.second_reader is None:
         return result
-    again = TextSoFar()
+    is_it_urdu, again = result.language == "ar" != language, TextSoFar()
     try:
-        return engine.second_reader.read(
-            lambda other: transcribe_with_terms(other, audio, terms, result.language, again), dropped, patience,
-        ) or result
+        heard = engine.second_reader.read(
+            lambda other: transcribe_with_terms(other, audio, terms, "" if is_it_urdu else result.language, again), dropped, patience,
+        )
     finally:
         again.drop.value = 1  # if it still reads, nobody waits for that any more, and it slows the next dictation down
+    if heard is not None and is_it_urdu and heard.language != "hi":
+        return replace(result, unsure=False)
+    return heard or result

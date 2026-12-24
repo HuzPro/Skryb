@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from skryb.people.hints import (
-    MIN_HINT_SECONDS, echoes_hint, expect_with_terms, hint_text, read_again, transcribe_with_hint, transcribe_with_terms, with_names,
+    MIN_HINT_SECONDS, echoes_hint, expect_with_terms, hint_text, may_be_urdu, read_again, transcribe_with_hint, transcribe_with_terms,
+    with_names,
 )
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
@@ -23,12 +24,14 @@ def _clip(seconds: float) -> AudioSegment:
     return AudioSegment(np.full(int(seconds * _RATE), 0.01, dtype=np.float32), _RATE)
 
 
-def _result(text: str) -> TranscriptionResult:
-    return TranscriptionResult(text=text, language="en", language_probability=0.0, transcription_seconds=0.1)
+def _result(text: str, language: str = "en", language_probability: float = 0.0, unsure: bool = False) -> TranscriptionResult:
+    return TranscriptionResult(text, language, language_probability, transcription_seconds=0.1, unsure=unsure)
 
 
 class FakeQwen(TranscriptionEngine):
     """Answers with what was said, or with *with_a_hint* when it gets one."""
+
+    heard = "en"
 
     def __init__(self, said: str = "Skryb pasted it.", with_a_hint: str | None = None) -> None:
         self.said, self.with_a_hint = said, said if with_a_hint is None else with_a_hint
@@ -45,7 +48,7 @@ class FakeQwen(TranscriptionEngine):
 
     def transcribe_prompted(self, audio: AudioSegment, context: str | None, language: str | None) -> TranscriptionResult:
         self.calls.append((round(audio.duration_seconds, 2), context, language))
-        return _result(self.with_a_hint if context else self.said)
+        return _result(self.with_a_hint if context else self.said, self.heard)
 
     def dispose(self) -> None:
         return None
@@ -197,14 +200,41 @@ def test_an_engine_that_writes_several_lines_at_once_gets_the_names_and_the_lang
 def test_what_is_in_doubt_is_read_again_with_the_same_names_in_the_same_language_and_stays_where_nobody_can() -> None:
     engine, qwen, doubted = FakePhonon(), QwenReadingAhead("Skryb pasted it."), _result("Scribe basted it.")
 
-    assert read_again(engine, _clip(3), _TERMS, doubted) is doubted
+    assert read_again(engine, _clip(3), _TERMS, doubted, "de") is doubted
 
     engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
-    assert read_again(engine, _clip(3), _TERMS, doubted, patience=10).text == "Skryb pasted it."
+    assert read_again(engine, _clip(3), _TERMS, doubted, "de", patience=10).text == "Skryb pasted it."
     assert qwen.calls == [(3.0, _HINT, "en")]
 
     engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: False, patience=10)
-    assert read_again(engine, _clip(3), _TERMS, doubted) is doubted
+    assert read_again(engine, _clip(3), _TERMS, doubted, "de") is doubted
+
+
+@pytest.mark.parametrize(("language", "chance", "is_set", "maybe"), [
+    ("ar", 0.995, "en", True), ("ar", 0.99995, "en", False), ("ar", 0.995, "ar", False), ("de", 0.995, "en", False),
+])
+def test_arabic_the_model_is_not_quite_sure_of_may_be_urdu_unless_it_is_the_language_that_is_set(
+    language: str, chance: float, is_set: str, maybe: bool,
+) -> None:
+    assert may_be_urdu(_result("كال صباح ملته هين.", language, chance), is_set) is maybe
+
+
+@pytest.mark.parametrize(("heard", "is_set", "told", "text"), [
+    ("hi", "en", None, "Kal subah milte hain."),
+    ("", "en", None, "كال صباح ملته هين."),  # it was Arabic after all, or anything but Urdu
+    ("ar", "ar", "ar", "Kal subah milte hain."),
+])
+def test_what_may_be_urdu_in_arabic_letters_stays_unless_qwen_finds_out_by_itself_that_it_is(
+    heard: str, is_set: str, told: str | None, text: str,
+) -> None:
+    qwen, engine = QwenReadingAhead("Kal subah milte hain."), FakePhonon()
+    qwen.heard = heard
+    engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=10, kept=0.1)
+
+    read = read_again(engine, _clip(3), (), _result("كال صباح ملته هين.", "ar", 0.995, unsure=True), is_set)
+
+    assert (read.text, read.unsure) == (text, False)
+    assert qwen.calls == [(3.0, None, told)]
 
 
 def test_dictation_with_an_empty_list_asks_qwen_without_a_hint() -> None:

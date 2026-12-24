@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,7 @@ _TOOK_OVER = (
 _FINE = ("Let's look at the quarterly numbers.", -0.03, 20)  # a line, how likely Cohere finds it, and its pieces
 _MADE_UP = ("Cull suba no budget take bridge day now.", -0.4, 20)  # what it makes of a sentence in Urdu
 _IN_URDU = "Main kal tak woh sheet bhej dunga."
+_IN_ARABIC_LETTERS = ("مين كل تك وه شيت بهيج دونغا.", -0.1, 12)
 
 
 class FakeCohere(TranscriptionEngine):
@@ -88,10 +90,12 @@ class FakeCohere(TranscriptionEngine):
 class _ReadsAgain(FakeQwen):
     """Qwen3-ASR as the second reader: it is told when nobody waits for its text any more."""
 
+    hears = ""
+
     def transcribe_prompted(
         self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
     ) -> TranscriptionResult:
-        return super().transcribe_prompted(audio, context, language)
+        return replace(super().transcribe_prompted(audio, context, language), language=language or self.hears)
 
 
 class _SlowQwen(FakeQwen):
@@ -378,7 +382,7 @@ def test_a_dictation_that_needs_qwen_goes_before_the_line_it_is_reading_and_that
     with ThreadPoolExecutor(1) as pool:
         line = pool.submit(Meeting(cohere).write)
         assert qwen.reads.wait(10)
-        dictated = read_again(cohere, dictation, (), doubted)
+        dictated = read_again(cohere, dictation, (), doubted, "en")
         assert (dictated.text, line.result(30)) == (qwen.text, qwen.text)
 
     assert [seconds for seconds, _context, _language in qwen.calls] == [3.0, 1.0, 3.0]
@@ -421,6 +425,20 @@ def test_once_the_urdu_model_is_there_it_hears_lines_with_less_doubt_too_and_qwe
         meeting.write()
 
     assert len(qwen.calls) == 1 and len(FakeApex.built[0].heard) == 2
+
+
+@pytest.mark.parametrize(("hears", "text", "asked", "loaded"), [("hi", _IN_URDU, 1, 1), ("", _IN_ARABIC_LETTERS[0], 3, 0)])
+def test_a_line_in_arabic_letters_goes_to_the_urdu_model_once_qwen_finds_out_by_itself_that_it_is_urdu(
+    hears: str, text: str, asked: int, loaded: int,
+) -> None:
+    cohere = FakeCohere(_IN_ARABIC_LETTERS, language="ar")
+    qwen = _with_qwen(cohere, _IN_URDU)
+    qwen.hears = hears
+    meeting = Meeting(cohere)
+    FakeApex.lines = [_IN_URDU] * 3
+
+    assert [meeting.write() for _ in range(3)] == [text] * 3
+    assert qwen.calls == [(3.0, None, None)] * asked and len(FakeApex.built) == loaded
 
 
 def test_a_doubted_line_in_which_the_urdu_model_hears_no_urdu_stays_as_it_came() -> None:
