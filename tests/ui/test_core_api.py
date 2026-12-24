@@ -1,5 +1,6 @@
 """The UI contract, end to end over loopback HTTP, against real services on fakes."""
 
+import importlib.util
 import json
 import logging
 import socket
@@ -730,6 +731,22 @@ def test_jais_is_listed_only_for_who_has_it_or_while_an_arabic_meeting_fetches_i
     assert listed(rig)
     rig.bus.publish(DownloadStateChangedEvent(job_id="jais-asr", state="cancelled"))
     assert not listed(rig)
+
+
+@pytest.mark.parametrize("openvino_is_left_from_an_older_skryb", [False, True])
+def test_on_a_processor_without_avx2_qwen_is_listed_only_where_openvino_is_here_to_run_it(
+    make_rig, tmp_path, monkeypatch, openvino_is_left_from_an_older_skryb: bool,
+) -> None:
+    left = {"openvino": SimpleNamespace()} if openvino_is_left_from_an_older_skryb else {}
+    monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", {name: tmp_path / f"{name}_cpu_sse41.dll" for name in ("npk", "ct")}.get)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: left.get(name))
+    rig = make_rig(hardware=FakeHardwareDetector(HardwareProfile(kind="cpu", device_name="", gfx_arch=None)))
+
+    listed = {model["name"] for model in rig.call("GET", "/api/models")[1]}
+
+    assert (QWEN in listed) is openvino_is_left_from_an_older_skryb
+    assert {"phonon-2.5-english", PARAKEET, NANO} <= listed
 
 
 def test_first_run_setup_lists_this_computers_default_model_first(make_rig) -> None:

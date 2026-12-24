@@ -31,7 +31,6 @@ _NO_CARD = HardwareProfile("cpu", "CPU", None)
 _CORE_ULTRA = HardwareProfile("cpu", "CPU", None, has_npu=True)
 _RX_9070 = HardwareProfile("amd_rocm", "AMD Radeon RX 9070", "gfx1201")
 _RX_6600 = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032")
-_ON_A_PROCESSOR = ("npk_cpu_avx2.dll", "qasr_cpu_avx2.dll")
 _WITHOUT_AVX2 = {"npk": Path("npk_cpu_sse41.dll"), "ct": Path("ct_cpu_sse41.dll")}.get
 
 
@@ -75,16 +74,17 @@ def test_only_a_model_that_nothing_else_runs_here_brings_it_along(model: str, ha
     assert runs_only_on_openvino(ALL_MODELS[model], hardware) is only_there
 
 
-@pytest.mark.parametrize("pytorch_is_left_from_an_older_skryb", [False, True])
-def test_on_a_processor_without_avx2_qwen_brings_it_along_unless_pytorch_is_here_to_run_it_and_the_small_models_never_do(
-    monkeypatch: pytest.MonkeyPatch, pytorch_is_left_from_an_older_skryb: bool,
+@pytest.mark.parametrize(("left_from_an_older_skryb", "needed_for_qwen"), [(None, False), ("torch", False), ("openvino", True)])
+def test_on_a_processor_without_avx2_no_dictation_model_brings_it_along_and_it_stays_for_whoever_has_qwen_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left_from_an_older_skryb: str | None, needed_for_qwen: bool,
 ) -> None:
+    left = {left_from_an_older_skryb: MagicMock()}
     monkeypatch.setattr(engine_factory, "native_cpu_dll", _WITHOUT_AVX2)
-    if pytorch_is_left_from_an_older_skryb:
-        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "torch" else None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: left.get(name))
+    _here(tmp_path, "qwen3-asr-1.7b")
 
-    assert runs_only_on_openvino(ALL_MODELS["qwen3-asr-1.7b"], _NO_CARD) is not pytorch_is_left_from_an_older_skryb
-    for name in ("phonon-2.5-english", "parakeet-ultra"):
+    assert openvino_is_needed(FakeConfig({}), tmp_path, _NO_CARD) is needed_for_qwen
+    for name in ("phonon-2.5-english", "parakeet-ultra", "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"):
         assert not runs_only_on_openvino(ALL_MODELS[name], _NO_CARD)
 
 

@@ -94,11 +94,9 @@ class TestWhatRunsHere:
     """Setup brings Skryb's own engines. PyTorch and OpenVINO come later, with a model or not at all."""
 
     @staticmethod
-    def _available(monkeypatch, *missing: str, processor_has_avx2: bool = True) -> dict[str, bool]:
+    def _available(monkeypatch, *missing: str, on_the_processor: tuple[str, ...] = ("npk", "ct", "qasr", "nd")) -> dict[str, bool]:
         monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
-        monkeypatch.setattr(
-            engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if processor_has_avx2 or name in ("npk", "ct") else None,
-        )
+        monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if name in on_the_processor else None)
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: None if name in missing else MagicMock())
         return {descriptor.engine_id: descriptor.available for descriptor in descriptors_here()}
 
@@ -116,11 +114,18 @@ class TestWhatRunsHere:
         assert with_pytorch["nano_parakeet"] and with_pytorch["qwen3_asr"] and not with_pytorch["openvino_parakeet"]
         assert with_openvino["openvino_parakeet"] and with_openvino["openvino_qwen3_asr"] and not with_openvino["nano_parakeet"]
 
-    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_on_openvinos(self, monkeypatch):
-        available = self._available(monkeypatch, "torch", "openvino", processor_has_avx2=False)
+    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_only_where_openvino_is(self, monkeypatch):
+        without = self._available(monkeypatch, "torch", "openvino", on_the_processor=("npk", "ct"))
+        with_openvino = self._available(monkeypatch, "torch", on_the_processor=("npk", "ct"))
 
-        assert available["cpu_parakeet"] and available["cpu_cohere"] and not available["openvino_parakeet"]
-        assert available["openvino_qwen3_asr"] and not available["cpu_qwen3_asr"]
+        assert without["cpu_parakeet"] and without["cpu_cohere"] and not without["openvino_parakeet"]
+        assert not any(without[engine] for engine in ("cpu_qwen3_asr", "openvino_qwen3_asr"))
+        assert with_openvino["openvino_qwen3_asr"]  # for whoever has had Qwen there
+
+    def test_where_none_of_skrybs_own_engines_runs_openvino_comes_along_with_parakeet_and_qwen(self, monkeypatch):
+        available = self._available(monkeypatch, "torch", "openvino", on_the_processor=())
+
+        assert available["openvino_parakeet"] and available["openvino_qwen3_asr"]
 
 
 class TestTheNpuEngine:
