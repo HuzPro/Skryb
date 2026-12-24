@@ -74,7 +74,7 @@ def results(amd: dict) -> dict[str, list[dict]]:
         **{f"model {name}": [{"model": name, "pack": pack}] for name, pack in amd["packs"].items()},
         "card": [{"checked": name, "passed": True, "said": "cannot open no model"} for name in ("qasr", "npk", "nd")],
         "cohere": read["cohere"] + size, "nano": read["nano"] + size,
-        "cohere-habits": copy.deepcopy([fact for fact in habits if not fact.keys() & {"several", "line"}]),
+        "cohere-habits": copy.deepcopy(habits),
         "second-reader": [*second, {"left_by_second": 3, "same": True}],
         "cohere-small": copy.deepcopy(amd["shipped"]["cohere"]) + size + [*no_room, {"left_by_second": 0, "same": True}],
         "qwen": read["qwen"] + size, "qwen-habits": habits, "qwen-no-copy": _reads("alone"),

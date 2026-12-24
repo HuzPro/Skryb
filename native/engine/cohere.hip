@@ -34,6 +34,7 @@ constexpr int kMostScored = 64;   // tokens in one call that are asked what come
 constexpr int kPass = 8;          // tokens read at once: the most the kernels for a few rows take
 constexpr int kHead = 128;        // width of a decoder's head
 constexpr int kKeys = 128;        // rows of sound one wave looks through; more are split among several
+constexpr int kStretch = 4;       // encoder layers sent to the card together
 
 __device__ __forceinline__ float f(bf16 x) { return (float)x; }
 __device__ __forceinline__ bf16 b(float x) { return (bf16)x; }
@@ -183,6 +184,14 @@ struct Damaged : std::runtime_error {
     explicit Damaged(const std::string& what) : std::runtime_error("damaged: " + what) {}
 };
 
+// Memory of texts that are being written: what was read of each, and what the decoder looks at of its sound.
+struct Texts {
+    int places = 0;
+    bf16 *self_kv = nullptr, *cross_kv = nullptr;  // [layer][keys, then values][place][row][heads of kHead]
+    int heard[kPass] = {};                         // rows made of the last piece of sound at each place
+};
+struct Next { int place, token, at; };  // a token of one of several lines, and where in it
+
 struct Tensor { uint64_t from, bytes, to; };  // in the file, and for a matrix also in WeightBlocks
 bool is_matrix(const std::string& name) {
     return name == "words" || name.ends_with(".bf16") || (name.ends_with(".q") && name != "head.q");
@@ -204,19 +213,25 @@ struct CtEngine {
 
     // x: what runs through the layers, a row per place in time or per token. h, g: what a layer makes of it.
     bf16 *x, *h, *g, *features;
-    bf16 *self_kv, *cross_kv;  // [layer][keys, then values][row][heads of kHead]
+    Texts alone, lines;  // one that has the engine to itself, and several of a recording at once
     float *sound, *mel, *part_o, *part_ml, *scores;
-    AttnTile* tiles;  // the encoder's, then from kHeard / 16 on the decoder's
+    AttnTile *tiles, *line_tiles;  // the encoder's, then from kHeard / 16 on the decoder's; and those of the lines
     int* ids;
-    int heard = 0;  // rows made of the last piece of sound
+    hipEvent_t ends[2] = {};  // of the last two stretches of encoder layers
     std::string error;
 
     void load(const char* path);
-    int listen(const float* samples, int n, float* out, const volatile int* drop);
+    int listen(Texts& to, int place, const float* samples, int n, float* out, const volatile int* drop);
     int read(const int* tokens, int n, int start, int rows, float* out);
+    int read_lines(const Next* given, int n, float* out);
+    bool make_room_for_lines();
+    void free_lines();
     ~CtEngine() {
         if (s) (void)hipStreamSynchronize(s);
+        for (hipEvent_t end : ends) if (end) (void)hipEventDestroy(end);
         for (void* p : memory) (void)hipFree(p);
+        (void)hipFree(lines.self_kv);
+        (void)hipFree(lines.cross_kv);
     }
 
    private:
@@ -276,36 +291,65 @@ struct CtEngine {
                               0, 0, 1.f / std::sqrt((float)head)}, head);
         add_to_x(l.out, out, rows);
     }
-    void look_back(const Look& l, bf16* kv, int rows, int at) {
+    // What a pass reads: a row for each token, of one text from position *at* on, or of any of several *lines*. Then every row has *parts*
+    // tiles of its own to look at its sound with.
+    struct Pass { int rows, at, parts; const AttnTile* tiles; const Next* lines; };
+
+    void look_back(const Look& l, int layer, const Pass& p) {
+        const Texts& of = p.lines ? lines : alone;
         const int q = heads * kHead, kvw = kv_heads * kHead;
-        bf16* v = kv + (size_t)(kMostTokens + kPass) * kvw;
-        rms_norm(s, x, hidden, l.norm, h, rows, hidden);
-        store(l.in, h, rows, g);
-        qk_norm_rope(s, g, l.qn, l.kn, kv, v, rows, at, turn_text, heads, kv_heads);
-        decode_attention(s, AttnArgs{g, q + 2 * kvw, kHead, kv, kvw, kHead, v, kvw, kHead, h, q, kHead, heads / kv_heads, nullptr, 0, heads,
-                                     1, at, 1.f / std::sqrt((float)kHead), part_o, part_ml}, rows);
-        add_to_x(l.out, h, rows);
+        const size_t text = (size_t)(kMostTokens + kPass) * kvw;
+        bf16 *k = of.self_kv + (size_t)layer * 2 * of.places * text, *v = k + of.places * text;
+        rms_norm(s, x, hidden, l.norm, h, p.rows, hidden);
+        store(l.in, h, p.rows, g);
+        const AttnArgs a{g, q + 2 * kvw, kHead, k, kvw, kHead, v, kvw, kHead, h, q, kHead, heads / kv_heads, nullptr, 0, heads,
+                         1, p.at, 1.f / std::sqrt((float)kHead), part_o, part_ml};
+        if (p.lines) {
+            Rows apart{};
+            for (int r = 0; r < p.rows; r++) {
+                apart.k[r] = k + p.lines[r].place * text;
+                apart.v[r] = v + p.lines[r].place * text;
+                apart.pos[r] = p.lines[r].at;
+            }
+            qk_norm_rope(s, g, l.qn, l.kn, apart, p.rows, turn_text, heads, kv_heads);
+            decode_attention(s, a, apart, p.rows);
+        } else {
+            qk_norm_rope(s, g, l.qn, l.kn, k, v, p.rows, p.at, turn_text, heads, kv_heads);
+            decode_attention(s, a, p.rows);
+        }
+        add_to_x(l.out, h, p.rows);
     }
-    void look_at_sound(const Look& l, const bf16* kv, int rows) {
-        const int q = heads * kHead, parts = cdiv(heard, kKeys);
-        rms_norm(s, x, hidden, l.norm, h, rows, hidden);
-        store(l.in, h, rows, g);
-        qk_norm_rope(s, g, l.qn, l.qn, nullptr, nullptr, rows, 0, no_turn, heads, 0);
-        const AttnArgs a{g, q, kHead, kv, q, kHead, kv + (size_t)kHeard * q, q, kHead, h, q, kHead, 1, tiles + kHeard / 16, parts, heads,
-                         0, 0, 1.f / std::sqrt((float)kHead), parts > 1 ? part_o : nullptr, part_ml};
+    void look_at_sound(const Look& l, int layer, const Pass& p) {
+        const Texts& of = p.lines ? lines : alone;
+        const int q = heads * kHead;
+        const size_t sounds = (size_t)of.places * kHeard * q;
+        const bf16* k = of.cross_kv + (size_t)layer * 2 * sounds;
+        rms_norm(s, x, hidden, l.norm, h, p.rows, hidden);
+        store(l.in, h, p.rows, g);
+        qk_norm_rope(s, g, l.qn, l.qn, nullptr, nullptr, p.rows, 0, no_turn, heads, 0);
+        const AttnArgs a{g, q, kHead, k, q, kHead, k + sounds, q, kHead, h, q, kHead, 1, p.tiles, p.parts * (p.lines ? p.rows : 1), heads,
+                         0, 0, 1.f / std::sqrt((float)kHead), p.lines || p.parts > 1 ? part_o : nullptr, part_ml};
         attention(s, a, kHead);
-        if (parts > 1) attention_combine(s, a, rows, parts);
-        add_to_x(l.out, h, rows);
+        if (p.lines) attention_combine_apart(s, a, p.rows, p.parts);
+        else if (p.parts > 1) attention_combine(s, a, p.rows, p.parts);
+        add_to_x(l.out, h, p.rows);
     }
     // Reads up to kPass tokens; x then holds what the model makes of each.
-    void pass(const int* tokens, int rows, int at) {
-        embed(s, tokens, words, nullptr, 0, x, rows, hidden);
+    void pass(const int* tokens, const Pass& p) {
+        embed(s, tokens, words, nullptr, 0, x, p.rows, hidden);
         for (int i = 0; i < layers; i++) {
-            look_back(write[i].self, self_kv + (size_t)i * 2 * (kMostTokens + kPass) * kv_heads * kHead, rows, at);
-            look_at_sound(write[i].cross, cross_kv + (size_t)i * 2 * kHeard * heads * kHead, rows);
-            feed_forward(write[i].ff, rows);
+            look_back(write[i].self, i, p);
+            look_at_sound(write[i].cross, i, p);
+            feed_forward(write[i].ff, p.rows);
         }
     }
+    // Every token's score for coming next after so many rows of x, *first* and those behind it.
+    void score(int first, int rows, float* to) {
+        rms_norm(s, x + (size_t)first * hidden, hidden, text_norm, h, rows, hidden);
+        gemm_f32(s, h, hidden, words, rows, vocab, hidden, to);
+    }
+    size_t text_bytes(int places) const { return (size_t)layers * 2 * places * (kMostTokens + kPass) * kv_heads * kHead * sizeof(bf16); }
+    size_t sound_bytes(int places) const { return (size_t)layers * 2 * places * kHeard * heads * kHead * sizeof(bf16); }
 };
 
 void CtEngine::load(const char* path) {
@@ -371,13 +415,17 @@ void CtEngine::load(const char* path) {
     features = room<bf16>((size_t)kFrames * kBands);
     mel = room<float>((size_t)kFrames * kBands);
     sound = room<float>((size_t)kFrames * kHop);
-    self_kv = room<bf16>((size_t)layers * 2 * (kMostTokens + kPass) * kv_heads * kHead);
-    cross_kv = room<bf16>((size_t)layers * 2 * kHeard * heads * kHead);
-    part_o = room<float>((size_t)kDecSplits * heads * kPass * kHead);  // which holds four parts of 16 rows as well
-    part_ml = room<float>((size_t)kDecSplits * heads * kPass * 2);
+    alone.self_kv = (bf16*)room<char>(text_bytes(1));
+    alone.cross_kv = (bf16*)room<char>(sound_bytes(1));
+    alone.places = 1;
+    const size_t most_parts = (size_t)kPass * cdiv(kHeard, kKeys);  // of what a pass looks at: some for each line, in 16 rows each
+    part_o = room<float>(most_parts * heads * 16 * kHead);          // which holds the kDecSplits parts of kPass rows as well
+    part_ml = room<float>(most_parts * heads * 16 * 2);
     scores = room<float>((size_t)kMostScored * vocab);
     tiles = room<AttnTile>(2 * kHeard / 16);
+    line_tiles = room<AttnTile>(cdiv(kMostScored, kPass) * most_parts);
     ids = room<int>(kMostTokens + 1);
+    for (hipEvent_t& end : ends) HIP_OK(hipEventCreateWithFlags(&end, hipEventDisableTiming));
 
     reading.upload([&](uint64_t at, uint64_t) -> std::pair<char*, uint64_t> {
         at += kHeader;
@@ -469,8 +517,8 @@ void CtEngine::load(const char* path) {
     HIP_OK(hipStreamSynchronize(s));
 }
 
-int CtEngine::listen(const float* samples, int n, float* out, const volatile int* drop) {
-    heard = 0;
+int CtEngine::listen(Texts& to, int place, const float* samples, int n, float* out, const volatile int* drop) {
+    to.heard[place] = 0;
     if (n < 2 * kHop || n > kFrames * kHop) return 0;
     const int frames = n / kHop, once = halved(frames), twice = halved(once), rows = halved(twice);
     std::vector<float> with_hiss(n);  // for digital silence: the model never saw it, and without any noise it makes something up
@@ -493,8 +541,13 @@ int CtEngine::listen(const float* samples, int n, float* out, const volatile int
     halve_kernel<<<dim3(kBands / 8, rows), kChannels, 0, s>>>(Seen{g, kBands / 4}, twice, kBands / 4, dw2, dw2_bias, h);
     store(pw2, h, rows * (kBands / 8), g, ACT_SILU);
     store(sub, g, rows, x);
-    for (const Hear& l : hear) {
-        if (drop && *drop) return 0;
+    for (size_t i = 0; i < hear.size(); i++) {
+        const Hear& l = hear[i];
+        const hipEvent_t end = ends[i / kStretch % 2];
+        if (i % kStretch == 0) {
+            HIP_OK(hipEventSynchronize(end));  // so never more than two stretches are waiting on the card when it is dropped
+            if (drop && *drop) return 0;
+        }
         feed_forward(l.ff1, rows);
         look_around(l.att, rows);
         rms_norm(s, x, width, l.conv_norm, h, rows, width);
@@ -502,13 +555,15 @@ int CtEngine::listen(const float* samples, int n, float* out, const volatile int
         gated_conv_kernel<<<dim3(width / 256, rows), 256, 0, s>>>(g, rows, width, l.w, l.bias, h);
         add_to_x(l.out, h, rows);
         feed_forward(l.ff2, rows);
+        if (i % kStretch == kStretch - 1) HIP_OK(hipEventRecord(end, s));
     }
     rms_norm(s, x, width, heard_norm, h, rows, width);
     store(bridge, h, rows, x);
+    const size_t one = (size_t)kHeard * heads * kHead;
     for (int i = 0; i < layers; i++) {
-        bf16* k = cross_kv + (size_t)i * 2 * kHeard * heads * kHead;
+        bf16* k = to.cross_kv + ((size_t)i * 2 * to.places + place) * one;
         store(write[i].kv, x, rows, g);
-        qk_norm_rope(s, g, write[i].cross.kn, write[i].cross.kn, k, k + (size_t)kHeard * heads * kHead, rows, 0, no_turn, 0, heads);
+        qk_norm_rope(s, g, write[i].cross.kn, write[i].cross.kn, k, k + to.places * one, rows, 0, no_turn, 0, heads);
     }
     if (out) {
         std::vector<uint16_t> bits((size_t)rows * hidden);
@@ -519,10 +574,11 @@ int CtEngine::listen(const float* samples, int n, float* out, const volatile int
             std::memcpy(out + i, &wide, 4);
         }
     }
-    return heard = rows;
+    return to.heard[place] = rows;
 }
 
 int CtEngine::read(const int* tokens, int n, int start, int rows, float* out) {
+    const int heard = alone.heard[0];
     if (!heard || rows < 1 || rows > std::min(n, kMostScored) || start < 0 || start > kMostTokens - n) return 0;
     // The kernels round a single row in another way than two to eight of them. So a last token that would be alone gets company, itself, and
     // every token has the same scores to the last bit however many are read with it: a right draft can never change a word.
@@ -531,14 +587,66 @@ int CtEngine::read(const int* tokens, int n, int start, int rows, float* out) {
     send(ids, given.data(), given.size());
     for (int at = 0, unscored = n - rows; at < n; at += kPass) {
         const int here = std::min(kPass, n - at), first = std::max(0, unscored - at);
-        pass(ids + at, std::max(here, 2), start + at);
-        if (first >= here) continue;
-        rms_norm(s, x + (size_t)first * hidden, hidden, text_norm, h, here - first, hidden);
-        gemm_f32(s, h, hidden, words, here - first, vocab, hidden, scores + (size_t)(at + first - unscored) * vocab);
+        pass(ids + at, {std::max(here, 2), start + at, cdiv(heard, kKeys), tiles + kHeard / 16, nullptr});
+        if (first < here) score(first, here - first, scores + (size_t)(at + first - unscored) * vocab);
     }
     HIP_OK(hipMemcpyAsync(out, scores, (size_t)rows * vocab * 4, hipMemcpyDeviceToHost, s));
     HIP_OK(hipStreamSynchronize(s));
     return rows;
+}
+
+int CtEngine::read_lines(const Next* given, int n, float* out) {
+    if (n < 1 || n > kMostScored) return 0;
+    std::vector<Next> all(given, given + n);
+    for (const Next& row : all)
+        if (row.place < 0 || row.place >= lines.places || !lines.heard[row.place] || row.at < 0 || row.at >= kMostTokens) return 0;
+    if (n % kPass == 1) all.push_back({all.back().place, all.back().token, all.back().at + 1});  // company, as in read()
+    std::vector<int> tokens;
+    std::vector<AttnTile> look;
+    std::vector<Pass> passes;
+    for (size_t first = 0; first < all.size(); first += kPass) {
+        const Next* row = &all[first];
+        Pass p{(int)std::min<size_t>(kPass, all.size() - first), 0, 0, line_tiles + look.size(), row};
+        for (int r = 0; r < p.rows; r++) {
+            tokens.push_back(row[r].token);
+            p.parts = std::max(p.parts, cdiv(lines.heard[row[r].place], kKeys));
+        }
+        for (int part = 0; part < p.parts; part++)
+            for (int r = 0; r < p.rows; r++) {
+                const int from = row[r].place * kHeard, end = from + lines.heard[row[r].place];
+                look.push_back({0, kPass, std::min(from + part * kKeys, end), std::min(from + (part + 1) * kKeys, end)});
+            }
+        passes.push_back(p);
+    }
+    send(ids, tokens.data(), tokens.size());
+    send(line_tiles, look.data(), look.size());
+    for (size_t i = 0; i < passes.size(); i++) {
+        const int first = (int)i * kPass;
+        pass(ids + first, passes[i]);
+        score(0, std::min(kPass, n - first), scores + (size_t)first * vocab);
+    }
+    HIP_OK(hipMemcpyAsync(out, scores, (size_t)n * vocab * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipStreamSynchronize(s));
+    return n;
+}
+
+bool CtEngine::make_room_for_lines() {
+    if (lines.places) return true;
+    void *text = nullptr, *sound_ = nullptr;
+    if (room_on_card() < (long long)(text_bytes(kPass) + sound_bytes(kPass))) return false;
+    if (hipMalloc(&text, text_bytes(kPass)) != hipSuccess || hipMalloc(&sound_, sound_bytes(kPass)) != hipSuccess) {
+        (void)hipFree(text);
+        return false;
+    }
+    lines = {kPass, (bf16*)text, (bf16*)sound_};
+    return true;
+}
+
+void CtEngine::free_lines() {
+    HIP_OK(hipStreamSynchronize(s));
+    const Texts gone = std::exchange(lines, {});
+    HIP_OK(hipFree(gone.self_kv));
+    HIP_OK(hipFree(gone.cross_kv));
 }
 
 // ---- what the app calls ----
@@ -575,13 +683,34 @@ __declspec(dllexport) CtEngine* ct_open(const char* path, char* err, int err_len
 // unless it is NULL. None for less than two frames or more than kFrames, or once *drop is 1: nobody needs the text any more. Without *out*
 // it doesn't wait for the card. -1 if the card failed: ct_error says how.
 __declspec(dllexport) int ct_listen(CtEngine* e, const float* samples, int n, float* out, const volatile int* drop) {
-    return guarded(e, [&] { return e->listen(samples, n, out, drop); });
+    return guarded(e, [&] { return e->listen(e->alone, 0, samples, n, out, drop); });
 }
 
 // Reads n tokens at positions start .. start + n - 1, over whatever was read there and behind it before, and gives every token's score for
 // coming next after each of the last *rows* of them: [rows][vocab]. 0 if that is more than kMostTokens or kMostScored, or there is no sound.
 __declspec(dllexport) int ct_read(CtEngine* e, const int* tokens, int n, int start, int rows, float* scores) {
     return guarded(e, [&] { return e->read(tokens, n, start, rows, scores); });
+}
+
+// Several lines of a recording at once: a pass reads the next token of up to eight of them, in little more time than one takes. Each line comes
+// out as it does alone, to the last bit. ct_listen and ct_read can be called in between; the lines stay as they are meanwhile.
+// ct_listen for the line at *place*, 0 to 7. -2: there is no memory for lines beside the model.
+__declspec(dllexport) int ct_line_listen(CtEngine* e, int place, const float* samples, int n, const volatile int* drop) {
+    return guarded(e, [&] {
+        if (place < 0 || place >= kPass) return 0;
+        return e->make_room_for_lines() ? e->listen(e->lines, place, samples, n, nullptr, drop) : -2;
+    });
+}
+
+// Reads n tokens, at most kMostScored, each {place, token, position}, those of a line in their order. Gives every token's score for coming
+// next after each of them: [n][vocab]. 0 if there are more, or one is of no line or behind kMostTokens.
+__declspec(dllexport) int ct_lines_read(CtEngine* e, const int* tokens, int n, float* scores) {
+    return guarded(e, [&] { return e->read_lines((const Next*)tokens, n, scores); });
+}
+
+// Gives the lines' memory back, whether they have ended or not.
+__declspec(dllexport) int ct_lines_free(CtEngine* e) {
+    return guarded(e, [&] { return e->free_lines(), 0; });
 }
 
 __declspec(dllexport) int ct_vocabulary(CtEngine* e) { return e->vocab; }

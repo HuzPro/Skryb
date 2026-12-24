@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 _FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
 _INTS = np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")
 _SAMPLE_RATE = 16_000
-_LONGEST_SECONDS = 35
+LONGEST = 35 * _SAMPLE_RATE  # more is read in parts
 _WITHOUT_SPACES = ("ja", "zh")
 _LOUD = 0.5
 
@@ -121,7 +121,7 @@ class CohereAdapter(TranscriptionEngine):
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         started_at = time.monotonic()
         so_far = so_far or TextSoFar()
-        parts = split_at_pauses(audio.data, _LONGEST_SECONDS * _SAMPLE_RATE)
+        parts = split_at_pauses(audio.data, LONGEST)
         written = list(self._read_on(parts, self._language, clean, so_far))
         across = lambda around, at: "".join(self._texts(self._read_on([around], written[~at].language, clean, so_far, at)))
         texts = mended(self._texts(written), parts, across)
@@ -161,9 +161,15 @@ class CohereAdapter(TranscriptionEngine):
     def _written(self, samples: np.ndarray, language: str | None, clean: bool, draft: list[int], drop: ctypes.c_int) -> Written:
         if not self._engine.listen(samples, drop):
             return Written([])
-        budget, prompt = min(new_token_budget(samples.size / _SAMPLE_RATE), MOST_WRITTEN), self._writer.prompt(language, clean)
-        voice = cache(partial(_chances_of_a_voice, samples))
+        prompt, budget, voice = self._what_the_writer_is_told(samples, language, clean)
         return self._writer.write(self._engine.read, prompt, budget, draft, lambda: bool(drop.value), voice)
+
+    def _what_the_writer_is_told(
+        self, samples: np.ndarray, language: str | None, clean: bool,
+    ) -> tuple[list[int], int, Callable[[], np.ndarray]]:
+        """The prompt, how many tokens there are at most, and the chance of a voice in each window, should it ask."""
+        budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MOST_WRITTEN)
+        return self._writer.prompt(language, clean), budget, cache(partial(_chances_of_a_voice, samples))
 
     def dispose(self) -> None:
         if self.second_reader is not None:

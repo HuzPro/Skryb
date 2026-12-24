@@ -3,6 +3,8 @@
 import ctypes
 import json
 import logging
+import random
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -35,7 +37,12 @@ class _Card:
         self.trouble: list[bytes] = []  # why the next loads fail
         self.broken = False
         self._words = 0
-        calls = (self._open, self._listen, self._read, self._vocabulary, self._error, self._close)
+        self.lines: dict[int, _LineOnCard] = {}  # by their places
+        self.begun: list[int] = []  # the words of each line, in the order they were listened to
+        self.passes = self.lines_freed = 0
+        self.has_room, self.after_reading = True, lambda: None
+        calls = (self._open, self._listen, self._read, self._line_listen, self._lines_read, self._lines_free, self._vocabulary, self._error,
+                 self._close)
         self.lib = SimpleNamespace(**{f"ct{call.__name__}": _as_function(call) for call in calls})
 
     def _open(self, path: bytes, why: object, _size: int) -> int | None:
@@ -53,14 +60,37 @@ class _Card:
 
     def _read(self, _handle: int, tokens: np.ndarray, count: int, start: int, wanted: int, scores: np.ndarray) -> int:
         self.reads.append(count)
-        scores[:] = -20  # it has no doubt about its words, so nobody asks whether there is a voice
         for row in range(wanted):
-            written = start + count - wanted + row + 1 - _PROMPT
-            scores[row, _FIRST_WORD + written if written < self._words else _END] = 9
-            scores[row, _PIECES.index("▁Zo")] = 7
-            if tokens[count - wanted + row] == _PIECES.index("▁Zo"):
-                scores[row, _PIECES.index("ë")] = 10
+            at = count - wanted + row
+            scores[row] = _what_comes_next(self._words, tokens[at], start + at)
         return wanted
+
+    def _line_listen(self, _handle: int, place: int, _samples: np.ndarray, count: int, drop: object) -> int:
+        if not self.has_room:
+            return -2
+        heard = 0 if drop.value or count < 320 else count // 1280 + 1
+        if heard:
+            self.lines[place] = _LineOnCard(count // _RATE)
+            self.begun.append(count // _RATE)
+        return heard
+
+    def _lines_read(self, _handle: int, rows: np.ndarray, count: int, scores: np.ndarray) -> int:
+        if self.broken:
+            return -1
+        assert 0 < count <= 64
+        self.passes += -(-count // 8)
+        for row, (place, token, position) in enumerate(rows):
+            line = self.lines[place]
+            assert position <= len(line.tokens)  # nothing is left out
+            line.tokens[position:] = [token]
+            scores[row] = _what_comes_next(line.words, token, position)
+        self.after_reading()
+        return count
+
+    def _lines_free(self, _handle: int) -> int:
+        self.lines_freed += 1
+        self.lines.clear()
+        return 0
 
     def _vocabulary(self, _handle: int) -> int:
         return len(_PIECES)
@@ -70,6 +100,21 @@ class _Card:
 
     def _close(self, handle: int) -> None:
         self.closed.append(handle)
+
+
+class _LineOnCard:
+    def __init__(self, words: int) -> None:
+        self.words, self.tokens = words, []
+
+
+def _what_comes_next(words: int, token: int, position: int) -> np.ndarray:
+    scores = np.full(len(_PIECES), -20, np.float32)  # it has no doubt about its words, so nobody asks whether there is a voice
+    written = position + 1 - _PROMPT
+    scores[_FIRST_WORD + written if written < words else _END] = 9
+    scores[_PIECES.index("▁Zo")] = 7
+    if token == _PIECES.index("▁Zo"):
+        scores[_PIECES.index("ë")] = 10
+    return scores
 
 
 def _as_function(call: object) -> object:
@@ -282,3 +327,150 @@ def test_on_nvidia_it_looks_for_the_nvidia_build(tmp_path: Path, monkeypatch: py
         adapter.load_model()
 
     assert "qasr_cuda.dll" in caplog.text
+
+
+def _lines(*seconds: float) -> list[AudioSegment]:
+    return [_speech(length) for length in seconds]
+
+
+def _asked_for(
+    adapter: NativeCohereAdapter, lines: Sequence[AudioSegment], so_far: TextSoFar | None = None, names: Sequence[str] = (),
+) -> list[str]:
+    """Every line's text, asked for one after the other the way a file's lines are."""
+    texts = []
+    for at, line in enumerate(lines):
+        adapter.set_hotwords(names)
+        adapter.set_language("en")
+        adapter.expect([(known, None, "en") for known in lines[at:at + 1 + adapter.lines_ahead]])
+        texts.append(adapter.transcribe(line, so_far).text)
+    return texts
+
+
+def _alone(snapshot: Path, lines: Sequence[AudioSegment], names: Sequence[str] = ()) -> list[str]:
+    adapter = _loaded(snapshot)
+    adapter.set_hotwords(names)
+    return [adapter.transcribe(line).text for line in lines]
+
+
+def test_eight_lines_are_written_in_as_many_passes_as_the_longest_one_needs(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    lines = _lines(4, 9, 1, 7, 9, 2, 6, 3)
+
+    texts = _asked_for(_loaded(tmp_path), lines)
+
+    assert card.reads == [] and card.passes == 8 * _PROMPT // 8 + 9
+    assert texts == _alone(tmp_path, lines)
+
+
+def test_two_hundred_lines_come_out_in_order_and_once_each_from_passes_that_are_mostly_full(
+    tmp_path: Path, card: _Card, packed: list[int],
+) -> None:
+    seconds = random.Random(4).choices(range(1, 9), k=200)
+    lines = _lines(*seconds)
+
+    texts = _asked_for(_loaded(tmp_path), lines)
+
+    assert card.begun == seconds and card.reads == []
+    assert sum(_PROMPT + words for words in seconds) / card.passes > 6.5
+    assert texts == _alone(tmp_path, lines)
+
+
+@pytest.mark.parametrize("name", ["Zoë", "Zoë" + "o" * 20, "Ngozi"])
+def test_lines_written_at_once_try_the_listed_names_as_they_do_alone(tmp_path: Path, card: _Card, packed: list[int], name: str) -> None:
+    """The long one makes the lines want more tokens than the card reads in one call."""
+    lines = _lines(3, 5, 2, 8, 8, 1, 4, 6, 7, 2)
+
+    texts = _asked_for(_loaded(tmp_path), lines, names=["Ada", name])
+
+    assert card.reads == []
+    assert texts == _alone(tmp_path, lines, ["Ada", name])
+    assert any("Zoë" in text for text in texts) == (name == "Zoë")
+
+
+def test_a_dictation_goes_first_with_its_own_names_and_the_lines_go_on_with_theirs(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    lines, waits = _lines(6, 6, 6), TextSoFar()
+    adapter = _loaded(tmp_path)
+    in_two_readings = iter((0, 1))
+    card.after_reading = lambda: setattr(waits.drop, "value", next(in_two_readings, 0))
+    adapter.set_hotwords(["Zoë"])
+    adapter.expect([(line, None, "en") for line in lines])
+
+    adapter.transcribe(lines[0], waits)
+    assert waits.drop.value and len(card.begun) == 3
+
+    adapter.set_hotwords(["Ada"])
+    assert adapter.transcribe(_speech(5)).text == "1 2 3 4 5"
+    waits.drop.value = 0
+    assert _asked_for(adapter, lines, waits, ["Zoë"]) == _alone(tmp_path, lines, ["Zoë"])
+    assert card.begun == [6, 6, 6]
+
+
+def test_no_line_is_begun_while_a_dictation_waits(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    adapter, lines, waits = _loaded(tmp_path), _lines(6, 6, 6), TextSoFar()
+    adapter.expect([(line, None, "en") for line in lines])
+    waits.drop.value = 1
+
+    assert adapter.transcribe(lines[0], waits).text == ""
+    assert card.begun == [] and card.reads == []
+
+
+def test_on_a_card_without_memory_for_several_lines_each_is_written_alone(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    card.has_room = False
+
+    assert _asked_for(_loaded(tmp_path), _lines(2, 1, 3)) == ["1 2", "1", "1 2 3"]
+
+
+def test_a_line_that_is_read_in_parts_and_one_without_a_sound_hold_up_no_other(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    lines = _lines(3, 40, 0.01, 5)
+
+    texts = _asked_for(_loaded(tmp_path), lines)
+
+    assert card.begun == [3, 5] and texts[2] == ""
+    assert texts == _alone(tmp_path, lines)
+
+
+def test_a_single_line_needs_no_memory_for_several(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    assert _asked_for(_loaded(tmp_path), _lines(4)) == ["1 2 3 4"]
+    assert card.begun == [] and card.passes == 0
+
+
+def test_lines_under_way_when_the_model_rests_are_begun_again_once_it_is_back(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    adapter, lines = _loaded(tmp_path), _lines(3, 9, 9)
+    adapter.expect([(line, None, "en") for line in lines])
+    adapter.transcribe(lines[0])
+
+    adapter.rest()
+    card.lines.clear()
+
+    assert _asked_for(adapter, lines[1:]) == [" ".join(map(str, range(1, 10)))] * 2
+    assert card.begun == [3, 9, 9, 9, 9]
+
+
+def test_a_line_written_ahead_is_written_again_once_the_list_of_names_has_changed(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    adapter, lines = _loaded(tmp_path), _lines(2, 5, 5)
+    adapter.expect([(line, None, "en") for line in lines])
+    adapter.transcribe(lines[0])
+
+    assert _asked_for(adapter, lines[1:], names=["Zoë"]) == _alone(tmp_path, lines[1:], ["Zoë"])
+    assert card.begun == [2, 5, 5, 5, 5]
+
+
+def test_when_nothing_more_is_expected_the_memory_for_the_lines_goes_back(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    adapter = _loaded(tmp_path)
+    _asked_for(adapter, _lines(2, 5))
+    assert card.lines_freed == 0
+
+    adapter.expect(())
+
+    assert card.lines_freed == 1
+    adapter.dispose()
+    adapter.expect(())  # it went with the model
+    assert card.lines_freed == 1
+
+
+def test_a_card_that_stops_in_the_middle_of_several_lines_says_why(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    adapter, lines = _loaded(tmp_path), _lines(3, 3)
+    adapter.expect([(line, None, "en") for line in lines])
+    card.after_reading = lambda: setattr(card, "broken", True)
+
+    with pytest.raises(GpuEngineError, match="stopped with an error. The card was reset."):
+        adapter.transcribe(lines[0])
