@@ -1545,7 +1545,7 @@ def _still_writing(use_case: RecordAndTranscribeUseCase, meetings: MeetingRecord
 
 def _something_is_going_on(meetings: MeetingRecorder, hub: EventHub, updater: ReleaseUpdater | None) -> bool:
     """A meeting, a file, a download or an update, which the user may well want to look at again in a moment."""
-    updating = updater is not None and updater.status().state in ("downloading", "installing")
+    updating = updater is not None and (updater.is_installing() or updater.status().state == "downloading")
     return meetings.live() is not None or hub.is_downloading() or updating
 
 

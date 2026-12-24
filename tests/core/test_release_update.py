@@ -823,6 +823,17 @@ class TestInstallingTheNewest:
         assert hashlib.sha256((rig.updates_dir / "Skryb-Setup-0.18.1.exe").read_bytes()).hexdigest() == _SHA
         assert rig.updater.status().error.startswith("Couldn't download Skryb 0.19.0. ")
 
+    def test_counts_as_installing_while_it_still_asks_for_a_newer_one_and_no_longer_once_setup_has_stopped(self, tmp_path):
+        rig = _ready_on(tmp_path, "0.18.1")
+        rig.setup_writes, fetch, counted = [], rig.updater._fetch_latest, []
+        rig.updater._fetch_latest = lambda: counted.append(rig.updater.is_installing()) or fetch()
+
+        rig.updater.check_once()
+        rig.install_and_wait()
+
+        assert counted == [False, True], "a look for a newer one is no install"
+        assert rig.updater.status().state == "failed" and not rig.updater.is_installing()
+
     def test_checks_before_installing_with_automatic_checks_off(self, tmp_path):
         rig = _ready_on(tmp_path, "0.18.1")
         rig.enabled = False
