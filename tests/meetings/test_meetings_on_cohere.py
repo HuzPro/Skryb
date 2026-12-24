@@ -261,9 +261,9 @@ def test_the_ums_a_cohere_model_writes_in_english_are_left_out_and_nothing_else_
 # -- Urdu in an English meeting --------------------------------------------------------
 
 
-def _with_qwen(cohere: FakeCohere, text: str) -> FakeQwen:
+def _with_qwen(cohere: FakeCohere, text: str, kept: float = 0.1) -> FakeQwen:
     qwen = _ReadsAgain(text)
-    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
+    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=kept)
     return qwen
 
 
@@ -281,11 +281,24 @@ def test_a_doubted_line_is_read_by_qwen_and_when_that_finds_urdu_the_urdu_model_
     assert qwen.calls == [(3.0, "Names and terms that may come up: Northwind.", "en")]
 
 
-def test_without_the_urdu_model_a_doubted_line_stays_the_way_qwen_hears_it() -> None:
+def test_qwen_is_gone_from_memory_before_the_urdu_model_comes(monkeypatch: pytest.MonkeyPatch) -> None:
     cohere = FakeCohere(_MADE_UP)
-    _with_qwen(cohere, _IN_URDU)
+    qwen, was_gone = _with_qwen(cohere, _IN_URDU, kept=60), []
+    monkeypatch.setattr(asr, "RomanUrduAsr", lambda snapshot: was_gone.append(qwen.disposed) or FakeApex(snapshot))
+    FakeApex.lines = [_IN_URDU]
 
-    assert Meeting(cohere, urdu_model=False).write() == _IN_URDU
+    assert Meeting(cohere).write() == _IN_URDU
+    assert was_gone == [True]
+
+
+def test_without_the_urdu_model_doubted_lines_stay_the_way_qwen_hears_them_and_qwen_stays_for_the_next() -> None:
+    cohere = FakeCohere(_MADE_UP)
+    qwen = _with_qwen(cohere, _IN_URDU, kept=60)
+    meeting = Meeting(cohere, urdu_model=False)
+
+    assert [meeting.write() for _ in range(3)] == [_IN_URDU] * 3
+    assert not qwen.disposed
+    cohere.second_reader.dispose()
 
 
 def test_without_qwen_and_the_urdu_model_a_doubted_line_stays_as_it_came() -> None:

@@ -408,7 +408,10 @@ class MeetingModels:
         kept = None if self._kept_urdu is None else self._kept_urdu.take()
         if kept is not None:
             return kept
-        model = self._load_roman_urdu(self._roman_urdu_snapshot())
+        snapshot = self._roman_urdu_snapshot()
+        if (second_reader := (self._own or self._dictation_engine()).second_reader) is not None:
+            second_reader.rest()  # a small card has no room for both, and from now on the meeting asks the Urdu model
+        model = self._load_roman_urdu(snapshot)
         _logger.info("Loaded Whisper Hindi2Hinglish Apex %s.", why)
         return model
 
