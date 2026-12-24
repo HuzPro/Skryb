@@ -4,7 +4,7 @@ The model is made up: every token's score depends on all tokens before it, as a 
 """
 
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 
 import numpy as np
 import pytest
@@ -135,9 +135,9 @@ def test_a_right_draft_is_read_in_one_pass_and_looking_at_names_adds_none_but_th
     writer.listen_for(names)
     text = _one_by_one(prompt, 25, names)
 
-    def looked_at(*about, look=writer._best_name) -> list[int]:
+    def looked_at(*about, look=writer._best_name) -> Generator:
         before = len(engine.reads)
-        name = look(*about)
+        name = yield from look(*about)
         of_names.extend(engine.reads[before:])
         return name
 

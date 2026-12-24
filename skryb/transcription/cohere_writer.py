@@ -9,7 +9,7 @@ would rather have written at each of them adds up to the name's cost, and the ch
 import logging
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
@@ -55,8 +55,9 @@ _WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]|[\w'\u2019-]+")  # Japanese an
 
 _logger = logging.getLogger(__name__)
 
-# Reads tokens at a position, over what was read there and behind it before, and gives the scores of every token for coming next
-# after each of the last so many of them.
+# Tokens to read, the position to read them at, over what was read there and behind it before, and after how many of the last of them
+# the scores of every token for coming next are wanted.
+Asked = tuple[list[int], int, int]
 Read = Callable[[list[int], int, int], np.ndarray]
 
 
@@ -67,9 +68,25 @@ class Written(NamedTuple):
     draft: Sequence[int] = ()  # what the model would write again for the same sound, with the commas that were left out
 
 
+class Listed(NamedTuple):
+    """The names to listen for: the tokens of each and its limit, and every token that one of them may begin with."""
+
+    names: Sequence[tuple[list[int], int]] = ()
+    firsts: np.ndarray = np.empty(0, np.intp)
+    first_at: np.ndarray = np.empty(0, np.intp)
+
+    def likely(self, scores: np.ndarray) -> list[tuple[list[int], int]]:
+        """Each one whose beginning is likely here, whichever piece the model would begin it with."""
+        if not self.names:
+            return []
+        beginnings = np.maximum.reduceat(scores[self.firsts], self.first_at)
+        return [self.names[i] for i in np.flatnonzero(beginnings >= scores.max() - _NAME_START)]
+
+
 class CohereWriter:
     def __init__(self, pieces: Sequence[str]) -> None:
         self.names: tuple[str, ...] = ()
+        self.listed = Listed()  # the same names
         self._tokens = {piece: token for token, piece in enumerate(pieces)}
         self._bytes = list(map(_as_bytes, pieces))
         self._end, self._verbatim, self._clean = (self._tokens[f"<|{name}|>"] for name in ("endoftext", "verbatim", "clean"))
@@ -82,7 +99,6 @@ class CohereWriter:
         self._comma = self._tokens.get(",")
         self._hesitations = {token for piece, token in self._spoken.items() if _HESITATION.fullmatch(piece)}
         self._goes_on = {token for piece, token in self._spoken.items() if piece[:1].isalpha() and piece not in _ENDINGS}
-        self._listed: list[tuple[list[int], int]] = []  # the tokens of each name, and its limit
 
     def prompt(self, language: str | None, clean: bool) -> list[int]:
         """*clean* leaves out ums, false starts and "you know". Without a language the model works it out."""
@@ -99,9 +115,10 @@ class CohereWriter:
         spelled = ("".join(_WORD_MARK + word for word in name.split()) for name in names)
         cuts = {text: cut for text in spelled if 0 < len(text) <= _LONGEST_NAME and len(cut := self._cut(text)) <= _LONGEST_NAME}
         firsts = [[self._spoken[text[:end]] for end in range(1, len(text) + 1) if text[:end] in self._spoken] for text in cuts]
-        self._listed = [(cut, min(max(len(text), _LOWEST_LIMIT), _HIGHEST_LIMIT)) for text, cut in cuts.items()]
-        self._firsts = np.array([token for tokens in firsts for token in tokens], np.intp)
-        self._first_at = np.cumsum([0, *map(len, firsts)])[:-1]
+        self.listed = Listed(
+            [(cut, min(max(len(text), _LOWEST_LIMIT), _HIGHEST_LIMIT)) for text, cut in cuts.items()],
+            np.array([token for tokens in firsts for token in tokens], np.intp), np.cumsum([0, *map(len, firsts)])[:-1],
+        )
 
     def write(
         self, read: Read, prompt: list[int], budget: int, draft: Sequence[int] = (), dropped: Callable[[], bool] = lambda: False,
@@ -113,32 +130,50 @@ class CohereWriter:
         told, or isn't sure that there are words. Those it finds without a voice are made up. And once in about 1,500 recordings it writes
         nothing for a whole sentence. Where somebody speaks, it then has to begin with a word, and what was said comes out.
         """
-        written = self._write(read, prompt, budget, draft, dropped, voice)
+        text = self.steps(prompt, budget, voice, self.listed, draft, dropped)
+        step = next(text)
+        while not isinstance(step, Written):
+            step = text.send(read(*step))
+        return step
+
+    def steps(
+        self, prompt: list[int], budget: int, voice: Callable[[], np.ndarray], listed: Listed, draft: Sequence[int] = (),
+        dropped: Callable[[], bool] = lambda: False,
+    ) -> Generator[Asked | Written, np.ndarray, None]:
+        """``write`` for who reads for several texts at once: what it wants to read next, each time it gets the scores, and at last the text."""
+        yield (yield from self._write_or_again(prompt, budget, voice, listed, draft, dropped))
+
+    def _write_or_again(
+        self, prompt: list[int], budget: int, voice: Callable[[], np.ndarray], listed: Listed, draft: Sequence[int],
+        dropped: Callable[[], bool],
+    ) -> Generator[Asked, np.ndarray, Written]:
+        written = yield from self._write(prompt, budget, draft, dropped, voice, listed)
         if self.text(written.tokens) or dropped() or (voice() > _SURELY_A_VOICE).sum() < _FEWEST_WINDOWS:
             return written
         if self._clean in prompt:
             word_for_word = [self._verbatim if token == self._clean else token for token in prompt]
-            if self.text(self._write(read, word_for_word, budget, (), dropped, voice).tokens):  # nothing but ums, so rightly left out
+            heard = yield from self._write(word_for_word, budget, (), dropped, voice, listed)
+            if self.text(heard.tokens):  # nothing but ums, so rightly left out
                 return written
-        found = self._write(read, prompt, budget, (), dropped, voice, again=True)
+        found = yield from self._write(prompt, budget, (), dropped, voice, listed, again=True)
         return found if len(set(_WORD.findall(self.text(found.tokens).casefold()))) >= _FEWEST_WORDS else written
 
     def _write(
-        self, read: Read, prompt: list[int], budget: int, draft: Sequence[int], dropped: Callable[[], bool],
-        voice: Callable[[], np.ndarray], again: bool = False,
-    ) -> Written:
+        self, prompt: list[int], budget: int, draft: Sequence[int], dropped: Callable[[], bool], voice: Callable[[], np.ndarray],
+        listed: Listed, again: bool = False,
+    ) -> Generator[Asked, np.ndarray, Written]:
         ahead = Draft([*draft, self._end] if draft else [])
         written: list[int] = []
         steps: list[float] = []  # the log of the likeliest token's chance at each, but for names from the list
         halts: dict[int, np.ndarray] = {}  # the scores at each comma and "uh"
         held = 0  # how much of the prompt and the text the engine still has as it is
 
-        def read_behind(guess: list[int], wanted: int) -> np.ndarray:
+        def read_behind(guess: list[int], wanted: int) -> Generator[Asked, np.ndarray, np.ndarray]:
             """The last *wanted* scores with *guess* behind the text so far."""
             nonlocal held
             text = [*prompt, *written]
             start, held = min(held, len(text)), len(text)
-            return read([*text[start:], *guess], start, wanted)
+            return (yield [*text[start:], *guess], start, wanted)
 
         def so_far() -> Written:
             language = self._languages.get(prompt[-1])
@@ -148,7 +183,7 @@ class CohereWriter:
 
         while not dropped():
             guesses, began, opening = ahead.propose(_IN_ONE_PASS), len(written), not held
-            rows = read_behind(guesses, opening + 1 + len(guesses))
+            rows = yield from read_behind(guesses, opening + 1 + len(guesses))
             if opening:
                 named = self._surely_named(rows[0])
                 if named is not None and named != prompt[-1] and self._counts(named, (voice() > _SURELY_A_VOICE).sum()):
@@ -169,10 +204,10 @@ class CohereWriter:
                 if best not in self._no_words and all(token in self._no_words for token in written):  # its first word
                     if self._sure_of_silence(scores) > _DOUBT and voice().max(initial=0) < _MAYBE_A_VOICE:
                         return Written([])
-                likely = self._likely_names(scores) if not written or best in self._starts_word else []
+                likely = listed.likely(scores) if not written or best in self._starts_word else []
                 if not written and best in self._no_words:  # nobody speaks, or a text whose first word has no piece with the mark
                     likely = [(name, limit) for name, limit in likely if name[0] == best]
-                name = self._best_name(read_behind, scores, likely, written)
+                name = yield from self._best_name(read_behind, scores, likely, written)
                 if not name:
                     steps.append(_log_chance(scores, best))
                 for token in name or [best]:
@@ -219,24 +254,17 @@ class CohereWriter:
         chances = np.exp(scores - scores.max())
         return float(chances[self._no_words].sum() / chances.sum())
 
-    def _likely_names(self, scores: np.ndarray) -> list[tuple[list[int], int]]:
-        """Each name whose beginning is likely here, whichever piece the model would begin it with."""
-        if not self._listed:
-            return []
-        beginnings = np.maximum.reduceat(scores[self._firsts], self._first_at)
-        return [self._listed[i] for i in np.flatnonzero(beginnings >= scores.max() - _NAME_START)]
-
     def _best_name(
-        self, read_behind: Callable[[list[int], int], np.ndarray], scores: np.ndarray, likely: list[tuple[list[int], int]],
-        written: list[int],
-    ) -> list[int]:
+        self, read_behind: Callable[[list[int], int], Generator[Asked, np.ndarray, np.ndarray]], scores: np.ndarray,
+        likely: list[tuple[list[int], int]], written: list[int],
+    ) -> Generator[Asked, np.ndarray, list[int]]:
         """The tokens of the cheapest name, none if no name is near enough. One pass reads a name to its end."""
         best, cheapest = [], math.inf
         for name, limit in likely:
             cost, most = float(scores.max() - scores[name[0]]), min(limit, cheapest)
             if cost >= most:
                 continue
-            behind = read_behind(name, len(name))
+            behind = yield from read_behind(name, len(name))
             cost += sum(float(row.max() - row[token]) for row, token in zip(behind, name[1:], strict=False))
             if cost < most and int(behind[-1].argmax()) not in self._goes_on:
                 best, cheapest = name, cost

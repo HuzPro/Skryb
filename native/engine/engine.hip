@@ -29,6 +29,22 @@
 #include <utility>
 #include <vector>
 
+long long room_on_card() {
+    hipDeviceProp_t card{};
+    LUID id;
+    IDXGIFactory4* factory = nullptr;
+    IDXGIAdapter3* adapter = nullptr;
+    DXGI_QUERY_VIDEO_MEMORY_INFO share{};
+    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return -1;
+    std::memcpy(&id, card.luid, sizeof id);
+    const bool known = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+                       SUCCEEDED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter))) &&
+                       SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &share));
+    if (adapter) adapter->Release();
+    if (factory) factory->Release();
+    return known ? std::max(0ll, (long long)share.Budget - (long long)share.CurrentUsage) : -1;
+}
+
 namespace {
 
 constexpr uint64_t kHeader = 65536;
@@ -45,24 +61,6 @@ constexpr int kLineOwn = 632;     // of them for the line itself: 351 for 27 s o
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 int cdiv(int a, int b) { return (a + b - 1) / b; }
-
-// How much more of the card's memory Windows lets Skryb use now, or -1 if it doesn't say. Beyond its share, Windows moves some
-// of it to the PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs.
-long long room_on_card() {
-    hipDeviceProp_t card{};
-    LUID id;
-    IDXGIFactory4* factory = nullptr;
-    IDXGIAdapter3* adapter = nullptr;
-    DXGI_QUERY_VIDEO_MEMORY_INFO share{};
-    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return -1;
-    std::memcpy(&id, card.luid, sizeof id);
-    const bool known = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
-                       SUCCEEDED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter))) &&
-                       SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &share));
-    if (adapter) adapter->Release();
-    if (factory) factory->Release();
-    return known ? std::max(0ll, (long long)share.Budget - (long long)share.CurrentUsage) : -1;
-}
 
 struct Entry { uint64_t off, bytes; uint32_t host; };
 

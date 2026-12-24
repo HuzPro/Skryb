@@ -123,6 +123,8 @@ void decode_attention(hipStream_t s, const AttnArgs& a, int rows, const int* pos
 void decode_attention(hipStream_t s, const AttnArgs& a, const Rows& at, int rows);
 // Merges split-key partials for rows [0, rows) into a.o.
 void attention_combine(hipStream_t s, const AttnArgs& a, int rows, int splits, int head_dim = 128);
+// The same where every row has *splits* tiles of its own, for keys nobody else looks at: tile split * rows + row is row's. Heads of 128.
+void attention_combine_apart(hipStream_t s, const AttnArgs& a, int rows, int splits);
 void quantize_q4(hipStream_t s, const bf16* w, int N, int K, uint4* q, f16* scale);
 void quantize_q4_from_q8(hipStream_t s, const Q8& w, int N, int K, uint4* q, f16* scale);
 // One activation row times 4-bit weights, same epilogue rules as gemm.
@@ -138,6 +140,9 @@ void pair_logits(hipStream_t s, const bf16* x, int M, const bf16* W, int id0, in
 void pair_logits_q8(hipStream_t s, const bf16* x, int M, const Q8& W, int id0, int id1, float* out, int d = 2048);
 // Opens *s* and, once per DLL, card and driver, runs gpu_self_check. In engine.hip.
 void open_card(Stream& s);
+// How much more of the card's memory Windows lets Skryb use now, or -1 if it doesn't say. Beyond its share, Windows moves some
+// of it to the PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs. In engine.hip.
+long long room_on_card();
 // Runs the GEMM paths and attention on small random inputs against a CPU reference; empty when they agree,
 // else what was off. Engines call it at load, so a GPU these kernels misbehave on refuses to load instead of
 // transcribing nonsense.

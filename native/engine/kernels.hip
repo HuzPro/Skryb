@@ -712,14 +712,16 @@ __global__ __launch_bounds__(32) void attn_kernel(AttnArgs a) {
 
 // grid (rows, heads), block D. A split holding only masked keys has m = -inf and adds exactly nothing,
 // so the result does not depend on how many trailing splits a call happens to include.
-template <int D>
+// APART: every row has tiles of its own, the first one of each row come first, then the second ones.
+template <int D, bool APART>
 __global__ __launch_bounds__(D) void attn_combine_kernel(AttnArgs a, int splits) {
     const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
+    auto part = [&](int sp) { return ((size_t)(APART ? sp * (a.n_tiles / splits) + r : sp) * a.n_heads + h) * 16 + r; };
     float mx = NEG_INF;
-    for (int sp = 0; sp < splits; sp++) mx = fmaxf(mx, a.part_ml[(((size_t)sp * a.n_heads + h) * 16 + r) * 2]);
+    for (int sp = 0; sp < splits; sp++) mx = fmaxf(mx, a.part_ml[part(sp) * 2]);
     float lsum = 0.f, osum = 0.f;
     for (int sp = 0; sp < splits; sp++) {
-        const size_t i = ((size_t)sp * a.n_heads + h) * 16 + r;
+        const size_t i = part(sp);
         const float m = a.part_ml[i * 2];
         if (m == NEG_INF) continue;
         const float wgt = expf(m - mx);
@@ -1249,8 +1251,12 @@ void decode_attention(hipStream_t s, const AttnArgs& a, const Rows& at, int rows
 }
 
 void attention_combine(hipStream_t s, const AttnArgs& a, int rows, int splits, int head_dim) {
-    if (head_dim == 64) attn_combine_kernel<64><<<dim3(rows, a.n_heads), 64, 0, s>>>(a, splits);
-    else attn_combine_kernel<128><<<dim3(rows, a.n_heads), 128, 0, s>>>(a, splits);
+    if (head_dim == 64) attn_combine_kernel<64, false><<<dim3(rows, a.n_heads), 64, 0, s>>>(a, splits);
+    else attn_combine_kernel<128, false><<<dim3(rows, a.n_heads), 128, 0, s>>>(a, splits);
+}
+
+void attention_combine_apart(hipStream_t s, const AttnArgs& a, int rows, int splits) {
+    attn_combine_kernel<128, true><<<dim3(rows, a.n_heads), 128, 0, s>>>(a, splits);
 }
 
 void quantize_q4(hipStream_t s, const bf16* w, int N, int K, uint4* q, f16* scale) {
