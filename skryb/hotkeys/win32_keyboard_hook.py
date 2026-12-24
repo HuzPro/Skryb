@@ -12,7 +12,7 @@ from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
 from skryb.hotkeys.keys import VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT
 from skryb.hotkeys.win32_raw_keyboard import WM_INPUT, Stroke, Win32RawKeyboard
-from skryb.output.win32_key_sender import SKRYB_INPUT_TAG, window_in_front_refuses_keys, windows_tells_of_keys
+from skryb.output.win32_key_sender import SKRYB_INPUT_TAG, window_in_front_refuses_keys
 
 
 _logger = logging.getLogger(__name__)
@@ -367,7 +367,7 @@ class Win32KeyboardHook(Win32LowLevelHook):
         self._asked: list[_Asked] = []
         # When a key came that only one of the two has told of so far, which one it is, and whether that was the hook.
         self._told_once: deque[tuple[int, int, bool]] = deque(maxlen=1000)
-        # Keys that went down where Skryb couldn't hear it, or may have. Until they come up they only repeat.
+        # Keys that were down before Skryb could hear of it. Until they come up they only repeat.
         self._down_before: set[int] = set()
 
     def _pump(self) -> None:
@@ -377,22 +377,16 @@ class Win32KeyboardHook(Win32LowLevelHook):
 
     def _install_hook(self) -> None:
         if self._hook is None:
-            self._down_before = self._down_unheard(_KEYBOARD)
+            self._down_before = {vk for vk in _KEYBOARD if _user32.GetAsyncKeyState(vk) & _DOWN_NOW}
         super()._install_hook()
 
     def _look(self) -> None:
         super()._look()
-        self._down_before = self._down_unheard(self._down_before)
+        # One may have come up where Skryb hears nothing, such as over an administrator window.
+        self._down_before = {vk for vk in self._down_before if _user32.GetAsyncKeyState(vk) & _DOWN_NOW}
         # Another program's hook may still pass a key on, but what was typed is not to be kept for long.
         lately = (told for told in self._told_once if _ms_since(told[0]) < _MINUTE_MS)
         self._told_once = deque(lately, self._told_once.maxlen)
-
-    @staticmethod
-    def _down_unheard(before: Iterable[int]) -> set[int]:
-        """Those that are still down, or every key where one can go down or come up without a word, such as over an administrator window."""
-        if not windows_tells_of_keys():
-            return set(_KEYBOARD)
-        return {vk for vk in before if _user32.GetAsyncKeyState(vk) & _DOWN_NOW}
 
     def _dispatch(self, message: int, l_param: int) -> bool:
         if message not in _KEY_MESSAGES:

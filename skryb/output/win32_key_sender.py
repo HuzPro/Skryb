@@ -144,13 +144,6 @@ def window_in_front_refuses_keys() -> bool:
     return not _user32.PostMessageW(window, question, 0, 0) and _last_error() == _ERROR_ACCESS_DENIED
 
 
-def windows_tells_of_keys() -> bool:
-    """Not at the lock screen, in Windows' own prompts or over a program that runs above Skryb. Skryb's hook hears of none there either."""
-    ctypes.set_last_error(0)
-    _user32.GetAsyncKeyState(_VK_NONE)
-    return _last_error() != _ERROR_ACCESS_DENIED
-
-
 def send_menu_mask() -> None:
     """Tap a key that does nothing, so releasing a held Win or Alt is not a
     lone tap that opens the Start menu or the focused app's menu bar."""
