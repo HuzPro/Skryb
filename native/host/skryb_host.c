@@ -489,7 +489,8 @@ static void record_running_pid(const wchar_t *appdata)
         return;
     if (_snwprintf(pid_path, MAX_PATH, L"%s\\Skryb\\running.pid", appdata) < 0)
         return;
-    h = CreateFileW(pid_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* Shared, or Windows refuses it while another launch reads the number of the copy before this one. */
+    h = CreateFileW(pid_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         WriteFile(h, text, (DWORD)n, &written, NULL);
         CloseHandle(h);

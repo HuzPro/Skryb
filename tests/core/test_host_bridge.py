@@ -82,3 +82,9 @@ def test_skryb_exe_has_every_function_python_asks_for_and_no_longer_shortcut_tha
     assert "skryb_host_held_shortcut" in asked_for
     assert asked_for <= set(re.findall(r"^HOST_EXPORT .*?(skryb_host_\w+)\(", host, re.MULTILINE))
     assert f"#define MAX_KEYS_PER_BINDING {host_bridge._MOST_KEYS_IN_A_SHORTCUT}\n" in host
+
+
+def test_a_start_notes_its_number_even_while_another_start_reads_the_last_one() -> None:
+    """Windows opens no file for writing that somebody reads, unless the one who writes shares it. Then nobody could end this Skryb if it hangs."""
+    host = (Path(__file__).resolve().parents[2] / "native" / "host" / "skryb_host.c").read_text(encoding="utf-8")
+    assert "CreateFileW(pid_path, GENERIC_WRITE, FILE_SHARE_READ, " in host
