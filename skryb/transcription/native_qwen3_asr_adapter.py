@@ -3,7 +3,7 @@
 The engine is a DLL of hand-written kernels for the RX 9060 XT (gfx1200).
 It reads one packed file laid out exactly as it sits in VRAM. That file is
 built once from the downloaded snapshot, inside the snapshot it came from
-(``snapshots/<sha>/.qasr``), the way Phonon-2 unpacks next to its archive.
+(``snapshots/<sha>/.qasr``).
 """
 
 from __future__ import annotations

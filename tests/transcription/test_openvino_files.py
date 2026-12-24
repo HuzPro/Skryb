@@ -198,6 +198,22 @@ def test_once_nothing_needs_it_the_download_is_deleted_unless_this_run_has_loade
     assert list(tmp_path.iterdir()) == []
 
 
+def test_what_it_made_of_the_models_goes_with_it_and_their_downloads_stay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(sys.modules, "openvino", raising=False)
+    ultra, phonon = (tmp_path / f"models--{name}" / "snapshots" / "abc" for name in ("ultra", "phonon"))
+    for snapshot in (ultra, phonon):
+        (snapshot / ".openvino" / "compiled-lengths").mkdir(parents=True)
+        (snapshot / ".openvino" / "compiled-lengths" / "1.blob").write_bytes(b"compiled")
+        (snapshot / "config.json").write_text("{}", encoding="utf-8")
+
+    delete_unneeded_openvino(tmp_path, needed=True)
+    assert (ultra / ".openvino").exists() and (phonon / ".openvino").exists()
+
+    delete_unneeded_openvino(tmp_path, needed=False)
+    assert [path.name for snapshot in (ultra, phonon) for path in snapshot.iterdir()] == ["config.json", "config.json"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["models--phonon", "models--ultra"]
+
+
 def test_every_file_of_it_is_for_setups_python_and_can_be_checked() -> None:
     files = json.loads(FILES.read_text(encoding="utf-8"))
 

@@ -19,7 +19,7 @@ from skryb.core.config import ConfigurationStore
 from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader
 from skryb.transcription.engine_selector import rank_engines
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.hf_model_manager import delete_whole
+from skryb.transcription.hf_model_manager import delete_inside_downloads, delete_whole
 from skryb.transcription.model_info import ALL_MODELS, DEFAULT_MODEL, ModelInfo, get_model_info
 from skryb.transcription.pytorch_files import FOR_THIS_PYTHON, is_downloaded
 
@@ -79,9 +79,13 @@ def use_downloaded_openvino(models_dir: Path) -> None:
 
 
 def delete_unneeded_openvino(models_dir: Path, needed: bool) -> None:
-    """Delete the downloaded OpenVINO once nothing here runs on it. One that this process has loaded stays until the next start."""
+    """Delete the downloaded OpenVINO once nothing here runs on it, and what it made of the models, up to 5 GB for each.
+
+    One that this process has loaded stays until the next start.
+    """
     if not needed and "openvino" not in sys.modules:
         delete_whole(models_dir / "openvino", models_dir)
+        delete_inside_downloads(".openvino", models_dir)
 
 
 def _folder(models_dir: Path) -> Path:
