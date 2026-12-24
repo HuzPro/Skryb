@@ -67,19 +67,35 @@ struct Q8 { const int8_t* q; const f16* s; };
 // The longest row gemv_q4 stages: kept for callers referencing the old constant.
 constexpr int kMaxQ4K = 10240;
 
+// An engine's own stream on the card, and what its split products are added up in. Several engines of one DLL can be at work at the same
+// time, so none of that is shared. It lasts as long as the engine, and is given back once the card is done with it.
+class Stream {
+   public:
+    Stream() = default;
+    Stream(const Stream&) = delete;
+    ~Stream();
+    void open();
+    operator hipStream_t() const { return s; }
+    float* parts(size_t floats) const;
+
+   private:
+    hipStream_t s = nullptr;
+    float* room = nullptr;
+};
+
 // C[M][N] = A[M][K] * W[N][K]^T, K a multiple of 32 (8 when M <= 8).
-void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e);
+void gemm(const Stream& s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e);
 // The same for up to 64 rows, as fp32 [M][N]: a token's score, say, with every digit it has.
 void gemm_f32(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, float* out);
 // C[M][N] = A[M][K] * dequant(W)[N][K]^T, K a multiple of 32.
-void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e);
+void gemm_q8(const Stream& s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e);
 // The same from 4-bit weights, unpacked inside the kernel.
-void gemm_q4(hipStream_t s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e);
+void gemm_q4(const Stream& s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e);
 // 3x3 stride-2 pad-1 conv over channels-last [chunk][ih][iw][480] input, as an implicit GEMM.
-void conv3x3_480(hipStream_t s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e);
+void conv3x3_480(const Stream& s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e);
 // Kernel-3 pad-1 1D conv over channels-last [t_in][C] input as an implicit GEMM: W is [N][K] with
 // k = tap * C + ci, zero past 3 * C (K rounded up to 32); output row t reads input rows stride * t - 1 + tap.
-void conv1d_k3(hipStream_t s, const bf16* in, int t_in, int C, int stride, const bf16* W, int M, int N, int K, const Epi& e);
+void conv1d_k3(const Stream& s, const bf16* in, int t_in, int C, int stride, const bf16* W, int M, int N, int K, const Epi& e);
 // First conv (1 input channel) straight from the log-mel, channels-last [chunk][64][50][480] out, GELU applied.
 void conv1(hipStream_t s, const bf16* melT, int fpad, int chunk0, int chunks, const bf16* w, const bf16* b, bf16* out);
 // Whisper-style log-mel: out [128][fpad] bf16, frames >= frames are zero.
@@ -120,9 +136,9 @@ void argmax_ids(hipStream_t s, unsigned long long* keys, int* ids, int rows);
 // fp32 logits of two tokens for each of M normalised rows: out[2 m + j] = x[m] . W[id_j].
 void pair_logits(hipStream_t s, const bf16* x, int M, const bf16* W, int id0, int id1, float* out, int d = 2048);
 void pair_logits_q8(hipStream_t s, const bf16* x, int M, const Q8& W, int id0, int id1, float* out, int d = 2048);
-// Picks the card, makes a stream on it and, once per DLL, card and driver, runs gpu_self_check. In engine.hip.
-hipStream_t open_card();
+// Opens *s* and, once per DLL, card and driver, runs gpu_self_check. In engine.hip.
+void open_card(Stream& s);
 // Runs the GEMM paths and attention on small random inputs against a CPU reference; empty when they agree,
 // else what was off. Engines call it at load, so a GPU these kernels misbehave on refuses to load instead of
 // transcribing nonsense.
-std::string gpu_self_check(hipStream_t s);
+std::string gpu_self_check(const Stream& s);

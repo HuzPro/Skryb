@@ -59,7 +59,7 @@ void read_to_device(const char* path, uint64_t start, uint64_t bytes, char* dev)
 }  // namespace
 
 struct NdEngine {
-    hipStream_t s{};
+    Stream s;
     std::unordered_map<std::string, bf16*> weights;  // bf16 copies of the fp32 checkpoint
     char* arena = nullptr;
     bf16* upsampler = nullptr;  // [1536][3 * 192], tap-major
@@ -96,8 +96,7 @@ struct NdEngine {
 void NdEngine::load(const char* path, const char* const* names, const uint64_t* offsets, int count) {
     const auto t0 = Clock::now();
     if (layers <= 0 || count <= 0) throw std::runtime_error("no model");
-    HIP_OK(hipSetDevice(0));
-    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    s.open();
     if (const std::string bad = gpu_self_check(s); !bad.empty()) throw std::runtime_error("GPU self-check failed: " + bad);
     uint64_t start = UINT64_MAX;
     for (int i = 0; i < count; i++) start = std::min(start, offsets[i]);
@@ -258,10 +257,9 @@ ND_API const char* nd_stats(NdEngine* e) { return e->stats.c_str(); }
 
 ND_API void nd_free(NdEngine* e) {
     if (!e) return;
-    (void)hipDeviceSynchronize();
+    if (e->s) (void)hipStreamSynchronize(e->s);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     for (void* p : {(void*)e->arena, (void*)e->upsampler, (void*)e->inv_freq}) if (p) (void)hipFree(p);
-    if (e->s) (void)hipStreamDestroy(e->s);
     delete e;
 }
 

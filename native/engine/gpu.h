@@ -20,7 +20,6 @@ typedef __half f16;
 #define hipDeviceProp_t cudaDeviceProp
 #define hipDeviceGetAttribute cudaDeviceGetAttribute
 #define hipDeviceAttributeMultiprocessorCount cudaDevAttrMultiProcessorCount
-#define hipDeviceSynchronize cudaDeviceSynchronize
 #define hipMalloc cudaMalloc
 #define hipFree cudaFree
 #define hipMemGetInfo cudaMemGetInfo
