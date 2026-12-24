@@ -305,22 +305,35 @@ class MeetingModels:
         return urdu_spelling(line)
 
     def release(self) -> None:
-        if isinstance(self._diarizer, (NativeDiarizer, OpenVinoDiarizer)):
-            self._diarizer.dispose()
-        self._diarizer = None
-        if isinstance(self._roman_urdu, NpuRomanUrduAsr):
-            self._roman_urdu.dispose()
-        elif self._roman_urdu is not None and self._finished and self._kept_urdu is not None and gpu_available():
-            self._kept_urdu.keep(self._roman_urdu)
-        self._roman_urdu = None
-        if self._several_at is not None and self._several_at is not self._own:
+        """Let go of everything. What fails at that, as on a card that failed before, holds up neither the rest nor the meeting's end."""
+        for let_go in (self._drop_diarizer, self._drop_roman_urdu, self._drop_lines, self._drop_own, release_gpu):
+            try:
+                let_go()
+            except Exception:
+                _logger.warning("A model of the meeting didn't end well", exc_info=True)
+
+    def _drop_diarizer(self) -> None:
+        diarizer, self._diarizer = self._diarizer, None
+        if isinstance(diarizer, (NativeDiarizer, OpenVinoDiarizer)):
+            diarizer.dispose()
+
+    def _drop_roman_urdu(self) -> None:
+        urdu, self._roman_urdu = self._roman_urdu, None
+        if isinstance(urdu, NpuRomanUrduAsr):
+            urdu.dispose()
+        elif urdu is not None and self._finished and self._kept_urdu is not None and gpu_available():
+            self._kept_urdu.keep(urdu)
+
+    def _drop_lines(self) -> None:
+        several_at, self._several_at = self._several_at, None
+        if several_at is not None and several_at is not self._own:
             with self._turn():
-                self._several_at.expect(())  # it stays with dictation, without the memory that takes
-        self._several_at = None
-        if self._own is not None:
-            self._own.dispose()
-            self._own = None
-        release_gpu()
+                several_at.expect(())  # it stays with dictation, without the memory that takes
+
+    def _drop_own(self) -> None:
+        own, self._own = self._own, None
+        if own is not None:
+            own.dispose()
 
     def _can_borrow(self, engine: TranscriptionEngine) -> bool:
         """Whether dictation's engine has the model a meeting runs."""

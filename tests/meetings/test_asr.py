@@ -643,6 +643,35 @@ def test_without_a_gpu_an_urdu_meeting_runs_the_roman_urdu_model_on_the_npu_and_
     assert isinstance(npu, _FakeNpuApex) and npu.heard == [3.0] and npu.disposed
 
 
+def test_a_meeting_lets_go_of_every_model_and_ends_although_each_of_them_fails_at_that(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, fake in (("NativeDiarizer", _FakeNativeDiarizer), ("RomanUrduAsr", _FakeNpuApex), ("NpuRomanUrduAsr", _FakeNpuApex)):
+        monkeypatch.setattr(asr, name, fake)
+    FakeApex.lines = ["So the rota goes into LedgerLine first."] * 2
+    dictation, own, tried = _LinesQwen(), FakeQwen("own copy"), []
+    models, _ = _models(dictation, own=own, language="ur")
+    models._native_diarizer = lambda: Path("nd.dll")
+    labeller, _ = models.speaker_labeller()
+    models.expect([_CLIP])
+    models.transcribe(_CLIP, ())
+    models._dictation_engine = FakeParakeet
+    models.transcribe(_CLIP, ())
+
+    def failing(what: str) -> Callable[..., None]:
+        def let_go(*_: object) -> None:
+            tried.append(what)
+            raise RuntimeError("hipStreamSynchronize(s): the graphics driver was reset")
+
+        return let_go
+
+    labeller.dispose, FakeApex.built[0].dispose = failing("the speaker labels"), failing("the Urdu model")
+    dictation.expect, own.dispose = failing("the lines dictation's model had"), failing("its own copy")
+    monkeypatch.setattr(asr, "release_gpu", failing("PyTorch's memory"))
+
+    models.release()
+
+    assert tried == ["the speaker labels", "the Urdu model", "the lines dictation's model had", "its own copy", "PyTorch's memory"]
+
+
 def test_a_roman_urdu_model_that_fails_on_the_npu_runs_on_pytorch_instead(monkeypatch: pytest.MonkeyPatch) -> None:
     _without_a_gpu(monkeypatch)
 

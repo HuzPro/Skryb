@@ -26,6 +26,7 @@ from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.meetings.fakes import LevelLabeller
 from tests.meetings.test_asr import FakeApex, FakeParakeet, FakeQwen, _FakeNativeDiarizer
+from tests.meetings.test_file_session import Rig, _two_people
 from tests.transcription.test_native_cohere_adapter import _loaded, _speech, card, packed  # noqa: F401
 
 BIG, NANO, QWEN, JAIS = "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "qwen3-asr-1.7b", "jais-asr"
@@ -371,13 +372,14 @@ def test_an_arabic_meeting_tells_cohere_so_and_no_other_model_hears_its_lines() 
 # -- a card that doesn't run the meeting's own model -------------------------------------
 
 
+def _refuse(*_: object, **__: object) -> None:
+    raise _FULL
+
+
 class _Refused(FakeQwen):
     def __init__(self, at: str) -> None:
         super().__init__("From the card.")
-        setattr(self, at, self._refuse)
-
-    def _refuse(self, *_: object, **__: object) -> None:
-        raise _FULL
+        setattr(self, at, _refuse)
 
 
 def test_where_the_card_has_no_room_the_processor_writes_the_meeting_and_the_window_is_told() -> None:
@@ -421,6 +423,25 @@ def test_jais_asr_never_moves_to_the_processor_where_a_meeting_would_take_hours(
         meeting.write()
 
     assert meeting.built == [(JAIS, "card")]
+
+
+class _AtOnce(FakeCohere):
+    """The graphics card's, which hears which lines of a file come next."""
+
+    lines_ahead = 15
+
+    def expect(self, lines: Sequence[object]) -> None: ...
+
+
+def test_a_file_ends_as_saved_although_the_card_cant_even_give_back_the_memory_its_lines_took(tmp_path: Path) -> None:
+    cohere = _AtOnce("Bake Board first.")
+    cohere.expect = lambda lines: None if lines else _refuse()
+    file = Rig(tmp_path, _two_people(4), models=Meeting(cohere).models)
+
+    file.run()
+
+    assert file.session.status == "Saved" and file.session.warning is None
+    assert [entry.text for entry in file.session.transcript.entries] == ["Bake Board first."] * 4
 
 
 # -- which engine runs it ---------------------------------------------------------------
