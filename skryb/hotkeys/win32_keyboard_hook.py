@@ -418,6 +418,7 @@ class Win32KeyboardHook(Win32LowLevelHook):
         message = self._raw_keyboard.next_until(first.info.time) if self._raw_keyboard is not None else None
         if message is not None:
             self._raw_input_came(message)
+            _user32.DispatchMessageW(message)
         elif first in self._asked:
             self._asked.remove(first)
             first.swallowed = self._handle_then_observe(first.is_key_down, first.info)

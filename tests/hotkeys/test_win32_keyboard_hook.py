@@ -251,6 +251,7 @@ class FakeWindows:
         self.seconds_passed = 0.0
         self.raw_input: list[Stroke] = []
         self.typed: list[tuple[int, bool]] = []
+        self.taken_back: list[Stroke] = []
         # What Windows itself does something with when it goes down. It tells the hooks of it, but not raw input.
         self.does_something_with: set[int] = set()
         self._waits_for_the_thread: Callable[[], None] | None = None
@@ -351,6 +352,10 @@ class FakeWindows:
 
     def GetForegroundWindow(self):  # noqa: N802
         return self.window_in_front
+
+    def DispatchMessageW(self, message):  # noqa: N802
+        self.taken_back.append(message)
+        return 0
 
 
 class RawKeyboard:
@@ -531,6 +536,17 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert left_behind_by(b"CORRECT9HORSE") == left_behind_by(b"STAPLER2PLANE")
         assert app_caplog.text == ""
+
+    def test_windows_gets_all_raw_input_back_that_was_read(self, monkeypatch):
+        """Microsoft asks for that, so that Windows can clear it away."""
+        listener = Listener(monkeypatch, _toggle())
+        for number in range(300):
+            listener.windows.key_no_hook_is_asked_about(_X, down=number % 2 == 0)
+        waiting = list(listener.windows.raw_input)
+
+        listener.windows.key(_Q, down=True)
+
+        assert listener.windows.taken_back == waiting
 
     @pytest.mark.parametrize("time_given", [
         pytest.param(lambda now, down: now + (not down), id="a release just ahead of Windows' clock"),
