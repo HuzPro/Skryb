@@ -434,6 +434,8 @@ class TestACrisperWhisperConfigMovesToTheBestModelLeft:
 
     @pytest.mark.parametrize(("kind", "native", "installed", "expected"), [
         ("amd_rocm", True, set(), "cohere-transcribe-2.0"),
+        ("nvidia_cuda", True, set(), "qwen3-asr-1.7b"),  # no Cohere model has run on one yet
+        ("nvidia_cuda", True, {"cohere-transcribe-2.0-nano", "qwen3-asr-1.7b"}, "cohere-transcribe-2.0-nano"),
         ("nvidia_cuda", True, {"parakeet-ultra"}, "parakeet-ultra"),
         ("nvidia_cuda", True, {"phonon-2.5-english", "qwen3-asr-1.7b"}, "qwen3-asr-1.7b"),
         ("amd_rocm", True, {"qwen3-asr-1.7b", "cohere-transcribe-2.0-nano"}, "cohere-transcribe-2.0-nano"),
