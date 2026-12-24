@@ -385,7 +385,8 @@ class Win32KeyboardHook(Win32LowLevelHook):
         # One may have come up where Skryb hears nothing, such as over an administrator window.
         self._down_before = {vk for vk in self._down_before if _user32.GetAsyncKeyState(vk) & _DOWN_NOW}
         # Another program's hook may still pass a key on, but what was typed is not to be kept for long.
-        lately = (told for told in self._told_once if _ms_since(told[0]) < _MINUTE_MS)
+        now = _kernel32.GetTickCount()
+        lately = (told for told in self._told_once if (now - told[0]) % (1 << 32) < _MINUTE_MS)
         self._told_once = deque(lately, self._told_once.maxlen)
 
     def _dispatch(self, message: int, l_param: int) -> bool:

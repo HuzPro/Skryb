@@ -530,12 +530,13 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert listener.dictation == ["starts", "ends", "starts"]
 
-    def test_which_keys_were_typed_is_forgotten_after_a_minute_and_never_logged(self, monkeypatch, app_caplog):
+    @pytest.mark.parametrize("seconds", [pytest.param(61, id="a minute"), pytest.param(9 * 3600, id="a night asleep")])
+    def test_which_keys_were_typed_is_forgotten_after_a_minute_and_never_logged(self, monkeypatch, app_caplog, seconds):
         def left_behind_by(word: bytes) -> dict[str, object]:
             listener = Listener(monkeypatch, _toggle())
             for number, vk in enumerate(word):
                 listener.tap(vk, held_up=listener.windows.key_no_hook_is_asked_about, at=(vk, True) if number % 3 == 1 else None)
-            listener.windows._pass_time(61_000)
+            listener.windows._pass_time(seconds * 1000)
             listener.hook._look()
             return {name: kept for name, kept in vars(listener.hook).items() if isinstance(kept, (deque, list, set, int))}
 
