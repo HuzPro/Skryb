@@ -163,11 +163,24 @@ def test_setup_marks_the_model_picked_for_this_pc_and_only_that_one(
     make_rig, tmp_path, monkeypatch, hardware: FakeHardwareDetector, windows: set[str], pick: str,
 ) -> None:
     monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
     monkeypatch.setattr("skryb.ui.api_handlers.windows_languages", lambda: windows)
 
     models = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path, hardware=hardware))
 
     assert [name for name, model in models.items() if model["recommended"]] == [pick]
+
+
+def test_beside_a_card_that_skrybs_own_engine_doesnt_know_a_cohere_model_can_be_picked_and_runs_on_the_processor(
+    make_rig, tmp_path, monkeypatch,
+) -> None:
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
+    rig = make_rig(first_run=True, installed=(), models_dir=tmp_path, hardware=FakeHardwareDetector(OLDER_RADEON))
+
+    runs_on = rig.call("GET", f"/api/engines?model={MEDIUM}")[1]["candidates"]
+
+    assert _models(rig)[MEDIUM]["blocked"] is None
+    assert [(engine["label"], engine["reason"]) for engine in runs_on] == [("Processor", "Best for your processor.")]
 
 
 def test_a_model_no_engine_can_run_here_says_why_and_what_to_use_instead(tmp_path) -> None:
@@ -180,7 +193,7 @@ def test_a_model_that_is_packed_once_it_is_here_needs_the_room_for_that_too(tmp_
     def fits(free_bytes: int) -> bool:
         return not model_fit(ALL_MODELS[MEDIUM], MEDIUM, runs_here=True, models_dir=tmp_path, free_bytes=free_bytes).reason
 
-    assert (fits(3_380_000_000), fits(3_400_000_000)) == (False, True)
+    assert (fits(3_400_000_000), fits(3_420_000_000)) == (False, True)
 
 
 def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tmp_path) -> None:

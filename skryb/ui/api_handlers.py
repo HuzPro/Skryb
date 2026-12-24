@@ -741,7 +741,7 @@ class CoreApi:
             return bool(self._service.engine_candidates_for(name))
 
         hardware = self._service.detected_hardware()
-        pick = None if hardware is None else default_model_for(hardware.kind, windows_languages(), runs_here)
+        pick = None if hardware is None else default_model_for(hardware.kind, windows_languages(), self._service.engine_candidates_for)
         free = self._free_models_bytes()
         fits = {
             name: model_fit(ALL_MODELS[name], pick, runs_here=runs_here(name), models_dir=self._models_dir, free_bytes=free)

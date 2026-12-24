@@ -6,7 +6,7 @@ from typing import get_args
 
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
-from skryb.transcription.engine_types import EngineId, HardwareKind
+from skryb.transcription.engine_types import EngineCandidate, EngineId, HardwareKind
 
 _logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ class ModelInfo:
     needs_pytorch: bool = False
     # The one file with weights to fetch, from a repo that has them in more than one form.
     weights: str = ""
-    # What is made of it once and kept beside it, which takes room on the disk too.
+    # What is made of it once and kept beside it, which takes room on the disk too: in millions of bytes, as ``size_mb``.
     packed_mb: int = 0
 
     def __post_init__(self) -> None:
@@ -166,7 +166,7 @@ COHERE_MODELS: dict[str, ModelInfo] = {
         name=COHERE,
         label="Cohere Transcribe 2.0",
         size_mb=4299,
-        packed_mb=2138,
+        packed_mb=2243,
         description="The fewest mistakes in our English tests. Knows 14 languages.",
         repo_id="CohereLabs/cohere-transcribe-2.0",
         revision="e7a14c47621a0b2f905fe22e42f601ac0e218201",
@@ -180,7 +180,7 @@ COHERE_MODELS: dict[str, ModelInfo] = {
         name=COHERE_NANO,
         label="Cohere Transcribe 2.0 Nano",
         size_mb=916,
-        packed_mb=473,
+        packed_mb=497,
         description="Fast on any PC, in 14 languages.",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
         revision="d99838e261282b5198596c33d7a106ca66230ff0",
@@ -200,12 +200,17 @@ _STARTS_WITH: Mapping[HardwareKind, str] = MappingProxyType({
 })
 
 
-def default_model_for(hardware: HardwareKind, speaks: Iterable[str], runs_here: Callable[[str], bool]) -> str:
+def default_model_for(
+    hardware: HardwareKind, speaks: Iterable[str], engines_for: Callable[[str], Iterable[EngineCandidate]],
+) -> str:
     """The model a fresh install starts with, and the one setup recommends, on a Windows that *speaks* these languages."""
     wanted = _STARTS_WITH.get(hardware, COHERE_NANO)
-    if wanted == COHERE_NANO and not ONLY_ULTRA_KNOWS.isdisjoint(speaks):
+    if wanted != COHERE_NANO:
+        return wanted
+    if not ONLY_ULTRA_KNOWS.isdisjoint(speaks):
         return DEFAULT_MODEL
-    if runs_here(wanted):
+    # Beside a card, Nano on the processor doesn't count: Parakeet Ultra can use that card.
+    if any(hardware == "cpu" or engine.engine_id == "native_cohere" for engine in engines_for(wanted)):
         return wanted
     return CPU_DEFAULT_MODEL if hardware == "cpu" else DEFAULT_MODEL
 

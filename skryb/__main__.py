@@ -415,7 +415,7 @@ def _model_to_start_with(hardware: HardwareProfile, registry: EngineRegistry) ->
 
     return default_model_for(
         hardware.kind, windows_languages(),
-        runs_here=lambda name: bool(rank_engines(get_model_info(name), hardware, registry.all_descriptors())),
+        engines_for=lambda name: rank_engines(get_model_info(name), hardware, registry.all_descriptors()),
     )
 
 
