@@ -43,8 +43,14 @@ export function withLanguage(settings: Settings, language: string, models: Model
 /** The line under Language: what it does for a Cohere model, or what to download for the `missing` ones, which no downloaded model hears. */
 export function languageNote(modelInUse: string, missing: string[], models: Model[]): string | undefined {
   if (isCohere(modelInUse)) return "The one you speak most. Skryb notices when you speak another one.";
-  const hears = models.findLast((model) => missing.some((language) => model.languages.includes(language)));
-  return hears && `For a language you can't pick, download ${isCohere(hears.name) ? "a Cohere model" : hears.label} first.`;
+  const known = (model: Model) => missing.filter((language) => model.languages.includes(language)).length;
+  const most = Math.max(0, ...models.map(known));
+  const first = models.findLast((model) => most && known(model) === most);
+  if (!first) return undefined;
+  const others = LANGUAGES.filter(({ value }) => missing.includes(value) && !first.languages.includes(value)).map(
+    ({ value, label }) => ` ${label} needs ${models.findLast((model) => model.languages.includes(value))?.label}.`,
+  );
+  return `For a language you can't pick, download ${isCohere(first.name) ? "a Cohere model" : first.label} first.${others.join("")}`;
 }
 
 /** A model that doesn't hear the language that is set gets one it does. */
