@@ -46,8 +46,8 @@ _DOWN_NOW = 0x8000
 # Raw input can take a right one for the left one.
 _LEFT_ONE = {VK_RSHIFT: VK_LSHIFT, VK_RCONTROL: VK_LCONTROL, VK_RMENU: VK_LMENU}
 
-# Windows waits at least three times as long before it goes on without the hook.
-_LATE_MS = 100
+# Until then Windows still waits for the hook: it goes on without it after 300 ms at the earliest.
+_LATE_MS = 250
 _MINUTE_MS = 60_000
 
 _READY_TIMEOUT_SECONDS = 2.0
@@ -364,14 +364,23 @@ class Win32KeyboardHook(Win32LowLevelHook):
         self._asked: list[_Asked] = []
         # When a key came that only one of the two has told of so far, which one it is, and whether that was the hook.
         self._told_once: deque[tuple[int, int, bool]] = deque(maxlen=1000)
+        # Keys that were down before Skryb could hear of it. Until they come up they only repeat.
+        self._down_before: set[int] = set()
 
     def _pump(self) -> None:
         if self._raw_keyboard is not None:
             self._raw_keyboard.listen()
         super()._pump()
 
+    def _install_hook(self) -> None:
+        if self._hook is None:
+            self._down_before = {vk for vk in _KEYBOARD if _user32.GetAsyncKeyState(vk) & _DOWN_NOW}
+        super()._install_hook()
+
     def _look(self) -> None:
         super()._look()
+        # One may have come up where Skryb hears nothing, such as over an administrator window.
+        self._down_before = {vk for vk in self._down_before if _user32.GetAsyncKeyState(vk) & _DOWN_NOW}
         # Another program's hook may still pass a key on, but what was typed is not to be kept for long.
         lately = (told for told in self._told_once if _ms_since(told[0]) < _MINUTE_MS)
         self._told_once = deque(lately, self._told_once.maxlen)
@@ -427,7 +436,9 @@ class Win32KeyboardHook(Win32LowLevelHook):
             self._put_in_a_new_hook("after missed input")
 
     def _counts(self, vk: int, is_key_down: bool, time: int, *, by_hook: bool) -> bool:
-        """The first of the two to tell of a key does."""
+        """The first of the two to tell of a key does, unless that one was down before and only repeats."""
+        if not is_key_down:
+            self._down_before.discard(vk)
         key = _LEFT_ONE.get(vk, vk)
         told_before = (time, key, not by_hook) in self._told_once
         if told_before:
@@ -436,7 +447,8 @@ class Win32KeyboardHook(Win32LowLevelHook):
         counts = not told_before or (not is_key_down and vk in self._down)
         if counts:
             self._told_once.append((time, key, by_hook))
-        return counts
+        only_repeats = is_key_down and vk in self._down_before and vk not in self._down
+        return counts and not only_repeats
 
     def _noted_by_windows(self) -> dict[int, int] | None:
         # No window has the focus while the lock screen or a Windows prompt is up. Over an
@@ -448,12 +460,12 @@ class Win32KeyboardHook(Win32LowLevelHook):
     def _handle_then_observe(
         self, is_key_down: bool, info: _KBDLLHOOKSTRUCT,
     ) -> bool:
-        counts = self._counts(info.vkCode, is_key_down, info.time, by_hook=True)
         windows_has_it_down = bool(_user32.GetAsyncKeyState(info.vkCode) & _DOWN_NOW)
         late_by = _ms_since(info.time)
-        # One that was down before this hook was in only repeats. Once the answer is late, Windows has this press down.
-        repeats = is_key_down and windows_has_it_down and late_by < _LATE_MS and info.vkCode not in self._down
-        suppress = counts and not repeats and self._hand_over(is_key_down, info.vkCode, late_by / 1000)
+        if is_key_down and late_by < _LATE_MS:  # once the answer is late, it is this very press that Windows has down
+            (self._down_before.add if windows_has_it_down else self._down_before.discard)(info.vkCode)
+        counts = self._counts(info.vkCode, is_key_down, info.time, by_hook=True)
+        suppress = counts and self._hand_over(is_key_down, info.vkCode, late_by / 1000)
         # The program in front has the press if the answer came too late. Without the release the key would stay down.
         if windows_has_it_down and not is_key_down:
             suppress = False

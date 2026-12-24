@@ -908,6 +908,60 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
 
         assert dictation == ["starts", "ends"]
 
+    _WAYS_TO_HEAR_IT = {
+        "in time": FakeWindows.key,
+        **{f"{ms} ms late": functools.partial(FakeWindows.key, answered_after_ms=ms) for ms in (120, 245, 299)},
+        "too late": FakeWindows.key_answered_too_late,
+        "never, for the hook is gone": functools.partial(FakeWindows.key_no_hook_is_asked_about, waits_ms=0),
+        "never, for its thread stands still": FakeWindows.key_no_hook_is_asked_about,
+    }
+
+    @pytest.fixture
+    def listener(self, monkeypatch) -> Listener:
+        return Listener(monkeypatch, HoldStrategy((from_vk(VK_RCONTROL),)))
+
+    @staticmethod
+    def _repeats_and_then_a_press(listener: Listener, how: Callable[..., None]) -> None:
+        for _repeat in range(30):
+            how(listener.windows, VK_RCONTROL, down=True)
+            listener.its_thread_goes_on()
+        assert listener.dictation == []
+
+        for down in (False, True, False):
+            how(listener.windows, VK_RCONTROL, down=down)
+            listener.its_thread_goes_on()
+        assert listener.dictation == ["starts", "ends"]
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_its_repeats_are_no_press_however_skryb_hears_of_them_and_the_next_press_is_one(self, listener, how):
+        listener.windows.hooks.clear()
+        listener.hook._hook = None
+        listener.windows.key(VK_RCONTROL, down=True)
+        listener.windows.raw_input.clear()
+        listener.hook._install_hook()
+
+        self._repeats_and_then_a_press(listener, how)
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_nor_are_those_of_one_that_went_down_over_an_administrator_window(self, listener, how):
+        listener.windows.notes[VK_RCONTROL] = -0x7FFF
+        listener.windows.key(VK_RCONTROL, down=True)
+
+        self._repeats_and_then_a_press(listener, how)
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_the_next_press_counts_of_one_that_came_up_over_an_administrator_window(self, listener, how):
+        listener.windows.notes[VK_RCONTROL] = -0x7FFF
+        listener.windows.key(VK_RCONTROL, down=True)
+        listener.its_thread_goes_on()
+        listener.windows.notes[VK_RCONTROL] = 0
+        listener.hook._look()
+
+        how(listener.windows, VK_RCONTROL, down=True)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+
 
 class TestAHookThatWindowsStoppedCalling:
     @pytest.fixture
