@@ -36,8 +36,12 @@ _MOST_TENSORS = (_HEADER - 20) // _ENTRY.size
 _ALIGN = 4096
 _THREADS = 4
 _WEIGHTS_AT_ONCE = 250_000  # just under 1 MB in fp32: Windows hands out larger arrays page by page
+# A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
+_FROM_DISK_SECONDS = 40e-6
 # Startup and a settings change can load the same model at once.
 _ONE_PACK_AT_A_TIME = threading.Lock()
+# A recording with Qwen3-ASR begins with two looks. At the same time, each would take the other for a slow disk.
+_ONE_LOOK_AT_A_TIME = threading.Lock()
 _THIS_PROCESS = ctypes.c_void_p(-1)
 _PAGE_READONLY, _FILE_MAP_READ = 0x02, 0x04
 # Windows' number for a damaged file, which an engine raises for one that doesn't hold what it reads.
@@ -162,9 +166,9 @@ def read_in_one_go(path: Path, since: str | None = None) -> bool:
 
 @contextmanager
 def _mapped(path: Path) -> Iterator[tuple[int, int]]:
-    """Where the bytes of *path* are, and how many. Nothing in Python may read them there, nor map them with np.memmap: both
-    keep Python's lock while Windows waits for the disk, a second on a busy one, and nothing in Skryb goes on meanwhile.
-    Windows gives the keyboard hook 0.3 s for each key."""
+    """Where the bytes of *path* are, and how many. Read them there only with a call that lets go of Python's lock, as
+    ctypes.memmove does. NumPy keeps it, in np.memmap too, while Windows waits for the disk, a second on a busy one, and
+    nothing in Skryb goes on meanwhile. Windows gives the keyboard hook 0.3 s for each key."""
     import msvcrt
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -187,12 +191,18 @@ def _mapped(path: Path) -> Iterator[tuple[int, int]]:
 
 
 def _is_in_memory(start: int, size: int) -> bool:
-    """Judged by one page in every MB. Asking for all of 2 GB keeps a core busy for 0.1 s even when all of it is there."""
-    asked = range(start, start + size, 1 << 20)
-    pages = (ctypes.c_size_t * 2 * len(asked))(*((page, 0) for page in asked))  # a PSAPI_WORKING_SET_EX_INFORMATION for each
-    ctypes.windll.kernel32.K32QueryWorkingSetEx(_THIS_PROCESS, pages, ctypes.sizeof(pages))
-    # Bit 0: this process has the page. Bits 22 and 23 say 1 of any other that is in memory, and 0 if it isn't or Windows won't tell.
-    return all(answer & 1 or answer >> 22 & 3 == 1 for _, answer in pages)
+    """Judged by how long one page in every MB takes: Windows tells only administrators where a page is, and asking for all of
+    2 GB keeps a core busy for 0.1 s even when all of it is there. A page also takes long while another thread has Python's
+    lock, as when a recording begins, so four in an MB have to. That is enough: Windows drops a file in long stretches."""
+    end, byte = start + size, ctypes.create_string_buffer(1)
+
+    def takes_long(page: int) -> bool:
+        started_at = time.perf_counter()
+        ctypes.memmove(byte, page, 1)
+        return time.perf_counter() - started_at > _FROM_DISK_SECONDS
+
+    with _ONE_LOOK_AT_A_TIME:
+        return not any(all(map(takes_long, range(mb, min(mb + (1 << 20), end), 1 << 18))) for mb in range(start, end, 1 << 20))
 
 
 def _place_of(tensor: str, path: Path) -> int:
