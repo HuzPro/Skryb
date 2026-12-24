@@ -101,7 +101,8 @@ Without AVX2 the other three don't run, and Skryb keeps to OpenVINO for Qwen3-AS
 yet: it was timed on two cores of a Ryzen 5 7600, and Intel's SDE found no instruction in it that a Celeron N4020 lacks.
 
 At load the engine multiplies one block of the real weights and compares it with plain C; if that fails, or memory runs
-out, the load fails and Skryb takes the next engine.
+out, the load fails and Skryb takes the next engine. `sse41` has to do the same with weights it makes up before Skryb counts
+on it at all (`works_here`). If it can't, Skryb brings OpenVINO along with the model instead.
 
 The app loads `npk_cpu_*.dll`, `qasr_cpu_*.dll`, `ct_cpu_*.dll` and `nd_cpu_*.dll` from `skryb/transcription` when installed,
 then the build folder; `NPK_CPU_DLL`, `QASR_CPU_DLL`, `CT_CPU_DLL` and `ND_CPU_DLL` override both.

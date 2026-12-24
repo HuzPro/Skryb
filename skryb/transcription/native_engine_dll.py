@@ -9,6 +9,7 @@ Kept free of heavy imports: the engine registry asks at startup.
 
 import ctypes
 import importlib.util
+import logging
 import os
 import struct
 import sys
@@ -19,6 +20,8 @@ from pathlib import Path
 from skryb.core.installed_versions import packages_of_035
 from skryb.core.paths import AppPaths
 from skryb.transcription.engine_types import HipRuntime
+
+_logger = logging.getLogger(__name__)
 
 SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 HIP_DLL = "amdhip64_7.dll"
@@ -76,6 +79,8 @@ def native_tdt_dll(environ: Mapping[str, str] = os.environ) -> Path | None:
 _CPU_BUILD_FOLDER = Path(__file__).resolve().parents[2] / "native" / "cpu" / "build"
 # Best first. A processor with AVX-512 can lack AVX-VNNI: Ice Lake and Zen 4 do.
 _CPU_BUILDS = {0: ("sse41",), 1: ("avx2",), 2: ("avxvnni", "avx2"), 3: ("avx512", "avx2")}
+# None of the processors that get this one has run it yet, so it is asked for a few sums first.
+_NOT_TRIED_YET = "sse41"
 
 
 def native_cpu_dll(engine: str, environ: Mapping[str, str] = os.environ) -> Path | None:
@@ -86,9 +91,26 @@ def native_cpu_dll(engine: str, environ: Mapping[str, str] = os.environ) -> Path
         name = f"{engine}_cpu_{build}.dll"
         found = _find_dll(
             environ, f"{engine.upper()}_CPU_DLL", Path(__file__).with_name(name), _CPU_BUILD_FOLDER / name, cuda=False)
-        if found is not None:
+        if found is not None and (build != _NOT_TRIED_YET or _works_here(found)):
             return found
     return None
+
+
+@cache
+def _works_here(dll: Path) -> bool:
+    """Whether *dll* gets sums right on this processor. One that doesn't is as good as none: OpenVINO comes along with the model."""
+    try:
+        works = _gets_sums_right(dll)
+    except (OSError, AttributeError):  # an instruction this processor lacks is an OSError, too
+        _logger.warning("%s doesn't run on this processor", dll.name, exc_info=True)
+        return False
+    if not works:
+        _logger.warning("%s gets its sums wrong on this processor", dll.name)
+    return works
+
+
+def _gets_sums_right(dll: Path) -> bool:
+    return bool(ctypes.CDLL(str(dll)).works_here())
 
 
 @cache

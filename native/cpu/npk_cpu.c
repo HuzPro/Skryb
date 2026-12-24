@@ -547,6 +547,19 @@ static int adds_up(const Lin* l) {
     return 1;
 }
 
+/* The same with weights made up here, for Skryb to ask before there is a model. */
+EXPORT int works_here(void) {
+    enum { GROUPS = 16 };
+    uint8_t q4[128 * GROUPS];
+    int8_t lut[256];
+    float s[64], z[64], b[64];
+    for (int i = 0; i < 128 * GROUPS; i++) q4[i] = (uint8_t)(i * 37);
+    for (int i = 0; i < 256; i++) lut[i] = (int8_t)(i * 7 % 16);
+    for (int k = 0; k < 64; k++) s[k] = 0.001f * (float)(k + 1), z[k] = (float)(100 - 9 * k), b[k] = 0.1f * (float)k;
+    const Lin l = {.q4 = q4, .lut = lut, .s = s, .z = z, .b = b, .blocks = 1, .groups = GROUPS, .small = NO_VNNI};
+    return adds_up(&l);
+}
+
 EXPORT void pk_close(Pk* p) {
     stop_threads((Pool*)p);
     float* f[] = {p->x, p->h, p->g, p->Q, p->K, p->V, p->P, p->rs, p->rz, (float*)p->q};

@@ -290,6 +290,7 @@ def test_each_processor_gets_the_build_it_runs_best(tmp_path, monkeypatch, level
         (tmp_path / f"npk_cpu_{build}.dll").touch()
     monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: level)
     monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
+    monkeypatch.setattr(native_engine_dll, "_gets_sums_right", lambda _dll: True)
 
     found = native_engine_dll.native_cpu_dll("npk", environ={})
 
@@ -303,6 +304,17 @@ def test_a_processor_whose_best_build_is_missing_gets_the_one_every_processor_ru
     monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
 
     assert native_engine_dll.native_cpu_dll("npk", environ={}) == tmp_path / "npk_cpu_avx2.dll"
+
+
+@pytest.mark.parametrize("answer", ["wrong", "none, for the file is damaged"])
+def test_a_build_no_processor_of_its_kind_has_run_yet_is_left_out_where_it_gets_its_sums_wrong(tmp_path, monkeypatch, answer) -> None:
+    (tmp_path / "npk_cpu_sse41.dll").write_bytes(b"MZ damaged")
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 0)
+    monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
+    if answer == "wrong":
+        monkeypatch.setattr(native_engine_dll, "_gets_sums_right", lambda _dll: False)
+
+    assert native_engine_dll.native_cpu_dll("npk", environ={}) is None
 
 
 @pytest.mark.parametrize("engine", [CpuParakeetAdapter(Path("not read")), CpuQwen3AsrAdapter(Path("not read"), "a/model")])
@@ -363,14 +375,23 @@ def random_model(tmp_path_factory) -> Path:
     return packed_once(tmp_path_factory.mktemp("random") / "parakeet.bin", _random_model)
 
 
-def _hears(build: str, model: Path, mel: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
-    """What *build* makes of a sound's features. A processor runs every build up to its best, but AVX-VNNI's only if that is it."""
+def _dll_of(build: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A processor runs every build up to its best, but AVX-VNNI's only if that is it."""
     monkeypatch.delenv("TDT_CPU_DLL", raising=False)
     level = native_engine_dll._ask_cpu_level(dll) if (dll := native_engine_dll.native_tdt_dll()) else 0
     dll = native_engine_dll._CPU_BUILD_FOLDER / f"npk_cpu_{build}.dll"
     if not dll.is_file() or build not in ("sse41", *native_engine_dll._CPU_BUILDS[level]):
         pytest.skip(f"native/cpu isn't built, or this processor doesn't run {build}")
-    engine = _Encoder(dll, model)
+    return dll
+
+
+@pytest.mark.parametrize("build", ["sse41", "avx2", "avxvnni", "avx512"])
+def test_every_build_gets_its_sums_right_when_skryb_asks(monkeypatch, build: str) -> None:
+    assert native_engine_dll._gets_sums_right(_dll_of(build, monkeypatch))
+
+
+def _hears(build: str, model: Path, mel: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    engine = _Encoder(_dll_of(build, monkeypatch), model)
     heard = engine(mel)
     engine.close()
     return heard
