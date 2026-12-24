@@ -413,9 +413,13 @@ def notepad() -> int:
     time.sleep(0.5)
     box = user32.FindWindowExW(hwnd, None, "Edit", None)
     user32.SendMessageW(box, 0x000C, 0, ctypes.create_unicode_buffer(""))  # WM_SETTEXT
-    click(120, 300)  # left of Skryb's window, which may be open in the middle
-    until(lambda: user32.GetForegroundWindow() == hwnd, 5, "Notepad in front")
+    click_into_notepad()
     return box
+
+
+def click_into_notepad() -> None:
+    click(120, 300)  # left of Skryb's window, which may be open in the middle
+    until(lambda: user32.GetForegroundWindow() == windows("Notepad")[0][0], 5, "Notepad in front")
 
 
 def text_in(box: int) -> str:
@@ -456,6 +460,31 @@ def text_that_lands(box: int, seconds: float = 30) -> str:
     until(lambda: text_in(box), seconds, "a text in Notepad")
     time.sleep(1.5)
     return text_in(box)
+
+
+_PASSWORD_BOX = """
+Add-Type -AssemblyName System.Windows.Forms
+$window = New-Object Windows.Forms.Form -Property @{ Text = 'Sign in'; StartPosition = 'Manual'; Location = '480, 160'; TopMost = $true }
+$window.Controls.Add((New-Object Windows.Forms.TextBox -Property @{ UseSystemPasswordChar = $true; Dock = 'Top' }))
+[void]$window.ShowDialog()
+"""
+
+
+@contextmanager
+def a_password_box() -> Iterator[None]:
+    """Meanwhile there is a small window with one, and the cursor is in it."""
+    script = OUT / "password-box.ps1"
+    script.write_text(_PASSWORD_BOX, encoding="utf-8")
+    powershell = Path(os.environ["WINDIR"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    open_as_a_person(shortcut_to(powershell, f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}"'))
+    hwnd, (left, top, _, _) = until(lambda: windows(title="Sign in"), 30, "The window with the password box")[0]
+    time.sleep(0.5)
+    click(left + 80, top + 42)
+    until(lambda: user32.GetForegroundWindow() == hwnd, 5, "The password box in front")
+    try:
+        yield
+    finally:
+        user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)
 
 
 def clipboard() -> str:

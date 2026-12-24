@@ -318,8 +318,9 @@ def read_or_remember(
         found = prefetcher.consume() if prefetcher is not None else None
         if found is None:
             found = read_twice(read, wait)()
-        memory.in_password_box = found is PASSWORD_BOX
         trace = current_trace()
+        # What was said into a password box stays one when the caret has moved on, so this text goes into another.
+        memory.in_password_box = found is PASSWORD_BOX or (trace is not None and trace.secret)
         if trace is not None:
             trace.secret = memory.in_password_box
         remembered = memory.context()

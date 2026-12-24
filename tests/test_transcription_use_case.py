@@ -1,5 +1,6 @@
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC
 from unittest.mock import MagicMock, patch
 
@@ -33,6 +34,7 @@ from skryb.downloads.failure import IN_THE_LOGS
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import current_trace
 from skryb.recording.audio_segment import AudioSegment, save_recording
+from skryb.recording.unfinished import UnfinishedRecording
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 
@@ -67,6 +69,7 @@ def _build_use_case(
     warn_before_cap_seconds: float = 0.0,
     live_text: bool = False,
     into_password_box: bool = False,
+    unfinished_recording: Callable[[], UnfinishedRecording] = UnfinishedRecording,
 ):
     event_bus = SimpleEventBus()
     state_machine = AppStateMachine(event_bus, initial_state=initial_state)
@@ -85,6 +88,7 @@ def _build_use_case(
         warn_before_cap_seconds=lambda: warn_before_cap_seconds,
         is_streaming_mode=lambda: live_text,
         into_password_box=lambda: into_password_box,
+        unfinished_recording=unfinished_recording,
     )
     return use_case, recorder, engine, output, event_bus, state_machine
 
@@ -1125,6 +1129,61 @@ class TestIntoAPasswordBox:
         assert len(logged) == (2 if "again" in heard else 1)
         for trace in (call.kwargs["trace"] for call in logged):
             assert (trace is not None and trace.secret) is into_password_box
+
+    @pytest.mark.parametrize("in_one", [[True], [False, True], [False, False]], ids=["as it began", "as it ended", "never"])
+    @pytest.mark.parametrize("then", [
+        "it fails", "it fails, and again when it is tried again", "nothing is heard", "it is cancelled", "it is typed elsewhere",
+    ])
+    def test_what_was_said_with_the_caret_in_one_is_not_kept_though_the_caret_is_elsewhere_by_then(self, tmp_path, in_one, then):
+        looks = iter(in_one)
+        use_case, recorder, engine, *_ = _build_use_case(
+            unfinished_recording=lambda: UnfinishedRecording(tmp_path / "it.pcm", secret=lambda: next(looks)),
+        )
+        recorder.stop_recording.return_value = _make_audio()
+        if "fails" in then:
+            engine.transcribe.side_effect = RuntimeError("Out of memory")
+        else:
+            engine.transcribe.return_value = _make_result("" if then == "nothing is heard" else "blue horse seven")
+
+        use_case.on_hotkey_activated()
+        if then == "it is cancelled":
+            use_case.on_cancel()
+        else:
+            use_case.on_hotkey_activated()
+        if "again" in then:
+            use_case.retry_last_recording()
+
+        traces = [call.kwargs["trace"] for call in use_case._diagnostics.transcription_finished.call_args_list]
+        left_out = [trace is not None and trace.secret for trace in traces]
+        left_out += [call.args == (None,) for call in use_case._diagnostics.recording_cancelled.call_args_list]
+        assert left_out == [any(in_one)] * (2 if "again" in then else 1)
+
+    def test_the_text_does_not_wait_for_a_box_that_takes_long_to_say_what_it_is(self, tmp_path):
+        typed, looks, order = threading.Event(), iter([False, True]), []
+
+        def slow_box() -> bool:
+            in_one = next(looks)
+            if in_one:
+                typed.wait(10)
+                order.append("the box answers")
+            return in_one
+
+        def type_it(_text: str) -> None:
+            order.append("the text is typed")
+            typed.set()
+
+        use_case, recorder, engine, output, *_ = _build_use_case(
+            unfinished_recording=lambda: UnfinishedRecording(tmp_path / "it.pcm", secret=slow_box),
+        )
+        recorder.stop_recording.return_value = _make_audio()
+        engine.transcribe.return_value = _make_result("blue horse seven")
+        output.output.side_effect = type_it
+
+        use_case.on_hotkey_activated()
+        use_case.on_hotkey_activated()
+
+        assert order == ["the text is typed", "the box answers"]
+        assert use_case._diagnostics.transcription_finished.call_args.kwargs["trace"].secret
 
 
 class TestCancel:

@@ -176,6 +176,38 @@ def test_a_recording_that_ends_in_a_password_box_goes_at_the_stop_key_without_a_
     assert app_caplog.records == []
 
 
+def test_whoever_keeps_a_recording_can_wait_until_it_is_known_whether_it_ended_in_a_password_box(tmp_path: Path) -> None:
+    looks, box_answers = iter([False, True]), threading.Event()
+
+    def slow_box() -> bool:
+        in_one = next(looks)
+        return in_one and box_answers.wait(10)
+
+    recording, _path = _begin(tmp_path, secret=slow_box, piece_seconds=60.0)
+    _say(recording, _sound(2.0))
+    recording.end()
+    assert not recording.was_secret(wait=False)
+
+    threading.Timer(0.05, box_answers.set).start()
+    assert recording.was_secret()
+    recording.discard()
+    assert recording.was_secret()
+
+
+def test_a_full_disk_makes_nobody_forget_that_a_recording_ended_in_a_password_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
+) -> None:
+    looks = iter([False, True])
+    monkeypatch.setattr(unfinished, "put_on_disk", MagicMock(side_effect=OSError(errno.ENOSPC, "No space left on device")))
+    recording, _path = _begin(tmp_path, secret=lambda: next(looks))
+    _say(recording, _sound(2.0))
+    _until(lambda: app_caplog.records != [])
+
+    recording.end()
+
+    assert recording.was_secret()
+
+
 def test_switching_off_save_my_dictations_in_the_middle_of_one_deletes_what_is_on_disk(tmp_path: Path) -> None:
     saving = [True]
     recording, path = _begin(tmp_path, wanted=lambda: saving[0])

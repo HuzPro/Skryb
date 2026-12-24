@@ -19,7 +19,7 @@ class DictationTrace:
     typed: str | None = None
     # The text the engine produced before the text pipeline ran.
     raw: str | None = None
-    # It goes into a password box, so nobody keeps it.
+    # It was said into a password box or goes into one, so nobody keeps it.
     secret: bool = False
     # What the engine says it is written in.
     language: str | None = None

@@ -380,6 +380,14 @@ class TestReadOrRemember:
         assert marked == [(True, True), (False, False)]
         assert waits == []
 
+    def test_what_was_said_into_a_password_box_stays_one_to_keep_nowhere_when_it_is_typed_into_another_box(self, memory):
+        context = read_or_remember(lambda: CaretContext("Hello ", "", ""), memory, lambda: None)
+        begin_trace().secret = True
+
+        assert context() == CaretContext("Hello ", "", "")
+
+        assert end_trace().secret and memory.in_password_box
+
     def test_what_was_typed_or_pasted_into_a_password_box_does_not_change_the_next_dictation_into_it(self, typing_memory):
         type_text(typing_memory, "correct")
 
