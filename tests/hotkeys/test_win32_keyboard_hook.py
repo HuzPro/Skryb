@@ -532,6 +532,28 @@ class TestAKeyThatWindowsDidNotWaitFor:
         assert left_behind_by(b"CORRECT9HORSE") == left_behind_by(b"STAPLER2PLANE")
         assert app_caplog.text == ""
 
+    @pytest.mark.parametrize("time_given", [
+        pytest.param(lambda now, down: now + (not down), id="a release just ahead of Windows' clock"),
+        pytest.param(lambda now, down: now + 5000 * down, id="a press ahead of it"),
+        pytest.param(lambda now, down: now + (1 << 31) * (not down), id="far off"), pytest.param(lambda _now, _down: 1 << 30, id="always the same"),
+    ])
+    @pytest.mark.parametrize("told", [FakeWindows._a_hook_keeps, FakeWindows._hand_on])
+    def test_holds_end_when_the_key_comes_up_whatever_time_a_program_gives_to_the_keys_it_presses(self, monkeypatch, told, time_given):
+        timers = FakeTimers()
+        shortcut = HoldStrategy(
+            (from_vk(VK_RCONTROL),), double_tap_locks=True,
+            clock=lambda: listener.windows.seconds_passed, make_timer=timers.make,
+        )
+        listener = Listener(monkeypatch, shortcut)
+
+        for _hold in range(3):
+            for down in (True, False):
+                listener.windows._pass_time(1500)
+                told(listener.windows, (VK_RCONTROL, down, time_given(listener.windows.now, down) % (1 << 32)))
+                listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"] * 3
+
     def test_a_failure_with_one_such_key_does_not_end_the_thread_that_hears_the_next(self, monkeypatch, app_caplog):
         listener = Listener(monkeypatch, _toggle())
         monkeypatch.setattr(listener.hook._raw_keyboard, "read", MagicMock(side_effect=OSError("invalid handle")))

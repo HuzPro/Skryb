@@ -49,6 +49,7 @@ _LEFT_ONE = {VK_RSHIFT: VK_LSHIFT, VK_RCONTROL: VK_LCONTROL, VK_RMENU: VK_LMENU}
 # Until then Windows still waits for the hook: it goes on without it after 300 ms at the earliest.
 _LATE_MS = 250
 _MINUTE_MS = 60_000
+_HOUR_MS = 60 * _MINUTE_MS
 
 _READY_TIMEOUT_SECONDS = 2.0
 _JOIN_TIMEOUT_SECONDS = 2.0
@@ -127,7 +128,9 @@ _times_put_back = itertools.count(1)
 
 
 def _ms_since(time: int) -> int:
-    return (_kernel32.GetTickCount() - time) % (1 << 32)
+    """0 for one that is still to come or long gone: a program can give any time to the keys it presses."""
+    ms = (_kernel32.GetTickCount() - time) % (1 << 32)
+    return ms if ms < _HOUR_MS else 0
 
 
 class Win32LowLevelHook(ABC):
