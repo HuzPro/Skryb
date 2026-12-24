@@ -22,7 +22,7 @@ from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import cpu_pack_file, cpu_qwen3_asr_pack, native_engine_dll
-from skryb.transcription.cpu_pack_file import PackWriter, fetch, packed_once, read_in_one_go, read_pack
+from skryb.transcription.cpu_pack_file import PackWriter, fetch, in_order, packed_once, read_in_one_go, read_pack
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter, _Encoder
 from skryb.transcription.cpu_parakeet_pack import linear
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
@@ -312,6 +312,24 @@ def test_a_pack_is_fetched_when_a_megabyte_takes_as_long_as_from_a_disk_and_not_
 
     assert len(looks) == looked_at
     assert fetched == [(start, size)] * is_fetched
+
+
+@pytest.mark.parametrize(("threads", "at_a_time"), [(2, 2), (16, 4)])
+def test_no_more_parts_of_a_model_are_packed_at_a_time_than_the_processor_has_threads(monkeypatch, threads: int, at_a_time: int) -> None:
+    monkeypatch.setattr(cpu_pack_file.os, "cpu_count", lambda: threads)
+    all_at_work, in_memory, most, packed = threading.Barrier(at_a_time), set(), [], []
+
+    def made(part: int) -> int:
+        in_memory.add(part)
+        most.append(len(in_memory))
+        all_at_work.wait(10)
+        return part
+
+    for part in in_order(partial(made, part) for part in range(2 * at_a_time)):
+        packed.append(part)
+        in_memory.remove(part)
+
+    assert packed == list(range(2 * at_a_time)) and max(most) == at_a_time
 
 
 def test_two_packs_are_looked_at_one_after_the_other_as_their_threads_would_take_pythons_lock_from_each_other(tmp_path, monkeypatch) -> None:
