@@ -93,5 +93,6 @@ class EngineRegistry:
     def build(
         self, engine_id: EngineId, spec: EngineSpec,
     ) -> TranscriptionEngine:
-        builder = self._builders[engine_id]
-        return builder(spec)
+        engine = self._builders[engine_id](spec)
+        engine.model_name = spec.model_name
+        return engine

@@ -1,6 +1,7 @@
 """5. Meetings: a sound file and a live one, from the start until each is saved, with the real models of a PC without a graphics card."""
 
 import json
+import re
 import time
 import wave
 from pathlib import Path
@@ -10,7 +11,8 @@ from playwright.sync_api import expect
 
 from tools import (
     DAVID, ESC, LOUDSPEAKER, MICROPHONE, ZIRA, assert_same_words, choose_in_windows_file_dialog, dictate, go_to, icon_picture,
-    make_it_windows_own_microphone, menu_by_the_clock, notepad, open_skryb, press, say, step, text_that_lands, until, voice, what_the_loudspeaker_plays,
+    log, make_it_windows_own_microphone, menu_by_the_clock, notepad, open_skryb, press, save_settings, say, step, text_that_lands, until, voice,
+    wait_for_log, what_the_loudspeaker_plays,
 )
 
 REPORT = (
@@ -65,6 +67,12 @@ with step("A sound file becomes a saved meeting: every word, and the two voices 
     speakers = {line["speaker"] for line in meeting["entries"]}
     assert len(speakers) == 2, f"Two people spoke, and Skryb heard {len(speakers)}"
 
+with step("Dictation gets the model that wrote it down"):
+    go_to("Model", "Dictation").get_by_role("radio", name=re.compile(r"^Cohere Transcribe 2\.0 Nano.*installed$")).click()
+    before = len(log())
+    save_settings()
+    wait_for_log("[load_model cohere cpu]", before)
+
 with step("A live meeting shows both sides as they talk, and so does the icon"):
     go_to("History", "Meetings")
     go_to("Home", "Meetings")
@@ -95,6 +103,7 @@ with step("Stopped, it is saved with every word"):
     meeting = newest_meeting()
     assert_same_words(" ".join(line["text"] for line in sorted(meeting["entries"], key=lambda line: line["start"])), *(words for *_, words in THEM_AND_ME), MEANWHILE)
     until(lambda: icon_picture() == at_rest, 10, "The icon as it is at rest")
+    assert not any("for the meeting" in line for line in log()[before:]), "The meeting loaded a model of its own"
 
 with step("Both are in the list, and one can be opened and played"):
     go_to("History", "Meetings")

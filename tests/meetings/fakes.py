@@ -15,6 +15,7 @@ from PIL import Image
 from skryb.core.exceptions import ModelReloadError
 from skryb.meetings.capture import RATE
 from skryb.meetings.segmenter import SILENCE
+from skryb.people.terms import Term
 
 _VOICE_LEVELS = (0.2, 0.4, 0.6)
 # What each voice says, so the mic and the speakers never read as an echo of each other.
@@ -107,14 +108,14 @@ def _voice_of(level: float) -> int:
 
 class FakeModels:
     """Writes what each clip's voice says, or what ``texts`` says, in order. Its model is ``missing`` for so many tries and
-    wants to know as many lines of a file ``ahead``."""
+    wants to know as many lines of a file ``ahead``. There is ``news`` once it has written a line."""
 
     def __init__(
         self, texts: list[str] | None = None, *, fails: Exception | None = None, warning: str | None = None,
-        missing: float = 0, ahead: int = 0,
+        missing: float = 0, ahead: int = 0, news: str | None = None,
     ) -> None:
         self.texts = list(texts or [])
-        self.contexts: list[str | None] = []
+        self.told: list[list[str]] = []  # the names and terms handed over with each clip
         self.voice_asked = 0
         self.released = 0
         self.speakers: LevelLabeller | None = None
@@ -126,6 +127,7 @@ class FakeModels:
         self._expected: list[np.ndarray] = []
         self._fails = fails
         self._warning = warning
+        self._news = news
 
     def voice_detector(self) -> LevelLabeller:
         self.voice_asked += 1
@@ -146,15 +148,21 @@ class FakeModels:
     def expect(self, lines: Sequence[np.ndarray]) -> None:
         self._expected = list(lines)
 
-    def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+    def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         if self.missing > 0:
             self.missing -= 1
             raise ModelReloadError("Not enough graphics memory.")
-        self.contexts.append(context)
+        self.told.append([term.written for term in terms])
         self.known.append(len(self._expected))
         if self.texts:
             return self.texts.pop(0)
         return PHRASES[_voice_of(float(np.abs(audio).mean()))]
+
+    def take_news(self) -> str | None:
+        if not self.told:
+            return None
+        news, self._news = self._news, None
+        return news
 
     def release(self) -> None:
         self.released += 1

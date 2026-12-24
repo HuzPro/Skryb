@@ -53,7 +53,7 @@ describe("server events", () => {
       name: "qwen3-asr-1.7b", state: "completed", bytes_done: 1630, bytes_total: 1630, error: "",
     });
     expect(snapshot.models?.[1]).toMatchObject({ installed: true, download: null });
-    expect(refetch).toEqual(["models", "engines"]); // it can bring what another way to run needs
+    expect(refetch).toEqual(["models", "engines", "meetings"]); // it can bring what another way to run or a meeting needs
   });
 
   it("clears the bar of a cancelled download and keeps a failed one with its reason", () => {
@@ -66,7 +66,7 @@ describe("server events", () => {
   it("marks a deleted model not installed and asks for a fresh list", () => {
     const { snapshot, refetch } = reduceEvent({ models }, "download", { name: "parakeet-tdt-0.6b-v3", state: "deleted", bytes_done: 0, bytes_total: 0, error: "" });
     expect(snapshot.models?.[0]).toMatchObject({ installed: false, download: null });
-    expect(refetch).toEqual(["models", "engines"]);
+    expect(refetch).toEqual(["models", "engines", "meetings"]);
   });
 
   it("refetches the microphones when one is plugged in", () => {
@@ -80,9 +80,10 @@ describe("server events", () => {
     expect(reduceEvent({}, "download", { name: "x", state: "downloading", bytes_done: 1, bytes_total: 2, error: "" }).refetch).toEqual(["models", "engines"]);
   });
 
-  it("asks which ways to run there are once a model has loaded or failed", () => {
+  it("asks which ways to run there are, and what meetings need now, once a model has loaded or failed", () => {
     const after = (state: string) => reduceEvent({ app }, "engine", { state, error: null, model: "qwen3-asr-1.7b" }).refetch;
-    expect([after("loading"), after("ready"), after("failed")]).toEqual([[], ["engines"], ["engines"]]);
+    const all = ["engines", "models", "meetings"];
+    expect([after("loading"), after("ready"), after("failed")]).toEqual([[], all, all]);
   });
 
   it("ends on the last of a thousand progress events", () => {
@@ -123,6 +124,10 @@ describe("server events", () => {
     expect(reduceEvent({}, "settings", settings).snapshot.settings).toBe(settings);
   });
 
+  it("asks which models meetings need when a setting changes, as their language is one", () => {
+    expect(reduceEvent({ models }, "settings", {} as Settings).refetch).toEqual(["models", "meetings"]);
+  });
+
   it("refetches history after a new dictation or a wipe, not after a retry", () => {
     expect(reduceEvent({}, "history", { event: "changed" }).refetch).toEqual(["history"]);
     expect(reduceEvent({}, "history", { event: "deleted_all" }).refetch).toEqual(["history"]);
@@ -130,7 +135,7 @@ describe("server events", () => {
   });
 
   it("refetches engine candidates when the hardware probe reports", () => {
-    expect(reduceEvent({}, "hardware", { probe_pending: false }).refetch).toEqual(["engines", "models"]);
+    expect(reduceEvent({}, "hardware", { probe_pending: false }).refetch).toEqual(["engines", "models", "meetings"]);
   });
 
   it("changes nothing for heartbeats, meter levels and unknown events", () => {

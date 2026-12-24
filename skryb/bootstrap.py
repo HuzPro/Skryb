@@ -229,6 +229,7 @@ from skryb.transcription.model_info import (
     get_model_info,
     model_label,
     models_for_other_languages,
+    offered_for_meetings,
 )
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
@@ -1433,7 +1434,7 @@ def _build_meetings(
     on_session_stopping: Callable[[str], None] = lambda _id: None,
     on_session_saved: Callable[[str, str, Path, bool], None] = lambda _old, _new, _folder, _is_file: None,
 ) -> tuple[MeetingRecorder, MeetingModelFiles]:
-    """Meeting recording, sharing dictation's Qwen3-ASR when dictation has it loaded."""
+    """Meeting recording, sharing dictation's model where that writes meetings, too."""
     meeting_only = build_hf_model_manager(
         paths.models_dir, download_manager, license_policy, {info.name: info for info in (DIARIZER, SMALL_DIARIZER, ROMAN_URDU)},
         hardware_detector.peek,
@@ -1441,6 +1442,10 @@ def _build_meetings(
     meeting_only_downloads = DownloadCoordinator(meeting_only)
     files = MeetingModelFiles(
         language=lambda: meeting_settings_from(config).language,
+        dictation_model=lambda: use_case.current_engine().model_name or settings_service.selected_model(),
+        offered=lambda language: offered_for_meetings(
+            language, (here := hardware_detector.peek()) and here.kind, settings_service.engine_candidates_for,
+        ),
         diarizer=lambda: diarizer_for(hardware_detector.peek()),
         meeting_only=meeting_only.list_models,
         meeting_only_installed=meeting_only.is_installed,
@@ -1461,11 +1466,8 @@ def _build_meetings(
             language=settings.language,
             dictation_engine=use_case.current_engine,
             turn=use_case.meeting_turn,
-            build_asr=functools.partial(
-                build_meeting_asr, paths, registry, hardware_detector, license_policy,
-                model=files.asr_model(settings.language),
-            ),
-            asr_model=files.asr_model(settings.language),
+            asr_model=functools.partial(files.asr_model, settings.language),
+            build_asr=functools.partial(build_meeting_asr, paths, registry, hardware_detector, license_policy),
             diarizer_snapshot=functools.partial(diarizer_snapshot, paths.models_dir),
             roman_urdu_snapshot=functools.partial(roman_urdu_snapshot, paths.models_dir),
             native_diarizer=functools.partial(native_diarizer_for, hardware_detector),

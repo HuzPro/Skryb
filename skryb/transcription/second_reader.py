@@ -48,12 +48,14 @@ class SecondReader:
             return self._is_installed()
         return False
 
-    def read(self, transcribe: Reading, dropped: Callable[[], bool] = lambda: False) -> TranscriptionResult | None:
-        """What *transcribe* gets out of it. None once that takes longer than *patience* or is *dropped*, where it fails, and at once
-        while the model comes from a disk that is too slow for that."""
+    def read(
+        self, transcribe: Reading, dropped: Callable[[], bool] = lambda: False, patience: float | None = None,
+    ) -> TranscriptionResult | None:
+        """What *transcribe* gets out of it. None once that takes longer than *patience*, a dictation's if not given, or is
+        *dropped*, where it fails, and at once while the model comes from a disk that is too slow for that."""
         if not self.is_there():
             return None
-        reading, until = self._ask(transcribe), time.monotonic() + self._patience
+        reading, until = self._ask(transcribe), time.monotonic() + (self._patience if patience is None else patience)
         while not dropped() and max(time.monotonic(), self._near_at) < until:
             with suppress(TimeoutError):
                 return reading.result(_A_MOMENT)

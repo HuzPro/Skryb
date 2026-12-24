@@ -1,4 +1,4 @@
-"""What a meeting loads, how it shares Qwen3-ASR with dictation, and which model writes each line, without torch or a GPU."""
+"""What a meeting loads, how it shares a model with dictation, and which model writes each line, without torch or a GPU."""
 
 import threading
 import time
@@ -10,6 +10,7 @@ import pytest
 
 from skryb.meetings import asr
 from skryb.meetings.asr import ONE_SPEAKER_WARNING, MeetingModels
+from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_turns import EngineTurns
@@ -21,6 +22,8 @@ _CLIP = np.full(16000 * 3, 0.2, np.float32)
 
 
 class FakeQwen(TranscriptionEngine):
+    model_name = asr.QWEN3_ASR
+
     def __init__(self, text: str = "Haan theek hai.") -> None:
         self.text = text
         self.calls: list[tuple[float, str | None, str | None]] = []
@@ -65,6 +68,8 @@ class FakeApex:
 
 
 class FakeParakeet(TranscriptionEngine):
+    model_name = "parakeet-ultra"
+
     def load_model(self) -> None: ...
     def is_model_loaded(self) -> bool:
         return True
@@ -87,15 +92,22 @@ def no_torch(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeApex.built, FakeApex.lines = [], []
 
 
-def _models(dictation: TranscriptionEngine, own: FakeQwen | None = None, language: str = "en", turns: EngineTurns | None = None) -> tuple[MeetingModels, list[FakeQwen]]:
+def _qwen_writes_them(_dictation: str) -> str:
+    return asr.QWEN3_ASR
+
+
+def _models(
+    dictation: TranscriptionEngine, own: FakeQwen | None = None, language: str = "en", turns: EngineTurns | None = None,
+) -> tuple[MeetingModels, list[FakeQwen]]:
     built: list[FakeQwen] = []
 
-    def build() -> FakeQwen:
+    def build(model: str, on_the_processor: bool) -> FakeQwen:
+        assert (model, on_the_processor) == (asr.QWEN3_ASR, False)
         built.append(own or FakeQwen("own copy"))
         return built[-1]
 
     return MeetingModels(
-        language=language, dictation_engine=lambda: dictation, turn=(turns or EngineTurns()).meeting,
+        language=language, dictation_engine=lambda: dictation, turn=(turns or EngineTurns()).meeting, asr_model=_qwen_writes_them,
         build_asr=build, diarizer_snapshot=lambda: Path("snapshot"), roman_urdu_snapshot=lambda: Path("apex"),
     ), built
 
@@ -105,7 +117,7 @@ def test_a_meeting_borrows_dictations_qwen3_asr_instead_of_loading_a_second_copy
     models, built = _models(dictation)
 
     models.speaker_labeller()
-    text = models.transcribe(_CLIP, "Names and terms that may come up: Northwind.")
+    text = models.transcribe(_CLIP, [Term("Northwind")])
 
     assert text == "from the shared model"
     assert built == []
@@ -120,7 +132,7 @@ def test_when_dictation_uses_another_model_the_meeting_loads_its_own_and_unloads
     models.speaker_labeller()
     assert len(built) == 1 and built[0].loaded
 
-    assert models.transcribe(_CLIP, None) == "own copy"
+    assert models.transcribe(_CLIP, ()) == "own copy"
     models.release()
     assert built[0].disposed
 
@@ -152,7 +164,7 @@ def test_a_meetings_own_npu_engine_drafts_each_clip_with_dictations_engine_in_it
     models, _ = _models(dictation, own=own, turns=turns)
 
     models.speaker_labeller()
-    text = models.transcribe(_CLIP, None)
+    text = models.transcribe(_CLIP, ())
 
     assert text == "own copy"
     assert own.drafts == ["dictated"]
@@ -173,7 +185,7 @@ def test_qwen3_asr_is_asked_for_english_in_every_meeting_but_an_arabic_one(setti
     models, _built = _models(dictation, language=setting)
     FakeApex.lines = ["Let's look at the quarterly numbers."]
 
-    models.transcribe(_CLIP, None)
+    models.transcribe(_CLIP, ())
 
     assert dictation.calls[0][2] == "en"
 
@@ -183,7 +195,7 @@ def test_an_english_meeting_never_loads_the_roman_urdu_model() -> None:
     models, _built = _models(dictation, language="en")
 
     models.speaker_labeller()
-    text = models.transcribe(_CLIP, None)
+    text = models.transcribe(_CLIP, ())
 
     assert text == "Let's look at the quarterly numbers."
     assert FakeApex.built == []
@@ -195,7 +207,7 @@ def test_an_urdu_meeting_keeps_the_roman_urdu_line_spelled_the_urdu_way(setting:
     models, _built = _models(dictation, language=setting)
     FakeApex.lines = ["Vah kah rahe the ki yah free text box basically kaam nahin karta."]
 
-    text = models.transcribe(_CLIP, "Names and terms that may come up: Northwind.")
+    text = models.transcribe(_CLIP, [Term("Northwind")])
 
     assert text == "Woh kah rahe the ki yeh free text box basically kaam nahin karta."
     assert dictation.calls == []
@@ -215,7 +227,7 @@ def test_an_urdu_meeting_hands_english_empty_and_runaway_lines_to_qwen3_asr_with
     models, _built = _models(dictation, language="ur")
     FakeApex.lines = [apex_line]
 
-    text = models.transcribe(_CLIP, "Names and terms that may come up: LedgerLine.")
+    text = models.transcribe(_CLIP, [Term("LedgerLine")])
 
     assert text == "So the rota goes into LedgerLine first."
     assert dictation.calls == [(3.0, "Names and terms that may come up: LedgerLine.", "en")]
@@ -227,7 +239,7 @@ def test_an_urdu_meeting_loads_the_roman_urdu_model_once_at_the_start_and_lets_g
 
     models.speaker_labeller()
     for _ in range(3):
-        models.transcribe(_CLIP, None)
+        models.transcribe(_CLIP, ())
     assert len(FakeApex.built) == 1
     models.release()
 
@@ -271,7 +283,7 @@ def test_a_meeting_clip_waits_while_a_dictation_is_decoding_on_the_shared_model(
     finished = threading.Event()
 
     with turns.dictation():
-        clip = threading.Thread(target=lambda: (models.transcribe(_CLIP, None), finished.set()))
+        clip = threading.Thread(target=lambda: (models.transcribe(_CLIP, ()), finished.set()))
         clip.start()
         time.sleep(0.05)
         assert not finished.is_set()
@@ -285,7 +297,7 @@ def test_a_meeting_with_its_own_copy_never_holds_up_dictation() -> None:
     own.hold = threading.Event()
     models, _built = _models(FakeParakeet(), own=own, turns=turns)
     models.speaker_labeller()
-    clip = threading.Thread(target=models.transcribe, args=(_CLIP, None))
+    clip = threading.Thread(target=models.transcribe, args=(_CLIP, ()))
     clip.start()
     time.sleep(0.05)
 
@@ -334,7 +346,7 @@ def test_a_dictation_gets_the_shared_model_in_the_middle_of_a_meetings_line_whic
 
     dictation.on_step = somebody_dictates
 
-    assert models.transcribe(_CLIP, None) == "Let's look at the numbers."
+    assert models.transcribe(_CLIP, ()) == "Let's look at the numbers."
     assert log == ["a step of the line", "dictated", "a step of the line"]
 
 
@@ -357,7 +369,7 @@ def test_an_engine_that_writes_several_lines_at_once_hears_of_those_that_follow_
     assert models.lines_ahead() == 15
 
     models.expect([np.full(16000, 0.2, np.float32), np.full(32000, 0.2, np.float32)])
-    models.transcribe(_CLIP, hint)
+    models.transcribe(_CLIP, [Term("Northwind"), Term("Ngozi Adébáyọ̀")])
 
     assert dictation.expected == [[(3.0, hint, "en"), (1.0, None, "en"), (2.0, hint, "en")]]
 
@@ -374,7 +386,7 @@ def test_after_a_file_dictations_engine_keeps_none_of_its_lines_nor_their_memory
     dictation = _LinesQwen()
     models, _ = _models(dictation, turns=turns)
     models.expect([_CLIP])
-    models.transcribe(_CLIP, None)
+    models.transcribe(_CLIP, ())
     expect = dictation.expect
     dictation.expect = lambda lines: expect(lines) if turns._busy else pytest.fail("outside the meeting's turn")
 
@@ -386,7 +398,7 @@ def test_after_a_file_dictations_engine_keeps_none_of_its_lines_nor_their_memory
 def test_a_live_meeting_asks_for_no_turn_on_the_shared_model_once_it_has_ended() -> None:
     turns = EngineTurns()
     models, _ = _models(_LinesQwen(), turns=turns)
-    models.transcribe(_CLIP, None)
+    models.transcribe(_CLIP, ())
     turns.close()
 
     models.release()  # would wait for ever
@@ -396,13 +408,14 @@ def test_a_model_picked_for_dictation_in_the_middle_of_a_file_hears_of_every_lin
     engines: list[TranscriptionEngine] = [_LinesQwen("from the first"), FakeParakeet(), _LinesQwen("from the third")]
     own = _LinesQwen("from the meeting's own")
     models = MeetingModels(
-        language="en", dictation_engine=lambda: engines[0], turn=EngineTurns().meeting, build_asr=lambda: own,
+        language="en", dictation_engine=lambda: engines[0], turn=EngineTurns().meeting, asr_model=_qwen_writes_them,
+        build_asr=lambda **_: own,
         diarizer_snapshot=lambda: Path("snapshot"), roman_urdu_snapshot=lambda: Path("apex"),
     )
     third, texts = engines[2], []
     for behind in (2, 1, 0):
         models.expect([_CLIP] * behind)
-        texts.append(models.transcribe(_CLIP, None))
+        texts.append(models.transcribe(_CLIP, ()))
         engines.pop(0)
         engines.append(third)
 
@@ -623,7 +636,7 @@ def test_without_a_gpu_an_urdu_meeting_runs_the_roman_urdu_model_on_the_npu_and_
     models, _built = _models(FakeQwen(), language="ur")
 
     models.speaker_labeller()
-    models.transcribe(_CLIP, None)
+    models.transcribe(_CLIP, ())
     npu = FakeApex.built[0]
     models.release()
 
@@ -651,7 +664,7 @@ def test_an_arabic_meeting_asks_qwen3_asr_for_arabic_and_never_loads_the_roman_u
     FakeApex.built.clear()
 
     models.speaker_labeller()
-    texts = [models.transcribe(_CLIP, "Names and terms that may come up: Northwind.") for _ in range(3)]
+    texts = [models.transcribe(_CLIP, [Term("Northwind")]) for _ in range(3)]
 
     assert texts == ["خلنا نراجع الـ budget قبل الاجتماع."] * 3
     assert [call[2] for call in dictation.calls] == ["ar"] * 3
@@ -663,7 +676,7 @@ def test_an_arabic_meeting_asks_its_own_qwen3_asr_for_arabic_when_dictation_uses
     models, built = _models(FakeParakeet(), own=own, language="ar")
 
     models.speaker_labeller()
-    models.transcribe(_CLIP, None)
+    models.transcribe(_CLIP, ())
 
     assert built == [own] and own.calls[0][2] == "ar"
 
@@ -700,30 +713,29 @@ def test_an_english_meeting_lazily_loads_apex_on_urdu_and_promotes_after_two_con
     assert FakeApex.built == []
 
     # Turn 1: pure English stays Qwen-only, zero Apex load.
-    assert models.transcribe(_CLIP, None) == "Let's check the quarterly numbers."
+    assert models.transcribe(_CLIP, ()) == "Let's check the quarterly numbers."
     assert FakeApex.built == []
 
     # Turn 2: first Urdu turn lazily loads Apex and re-transcribes with Urdu spelling.
-    assert models.transcribe(_CLIP, None) == "Woh kah rahe the ki kal meeting hai."
+    assert models.transcribe(_CLIP, ()) == "Woh kah rahe the ki kal meeting hai."
     assert len(FakeApex.built) == 1
 
     # Turn 3: still Qwen-first after only 1 Urdu turn, so English skips Apex.
-    assert models.transcribe(_CLIP, None) == "Sounds good, send the deck over."
+    assert models.transcribe(_CLIP, ()) == "Sounds good, send the deck over."
     assert len(FakeApex.built[0].heard) == 1
 
     # Turn 4: second confirmed Urdu turn promotes the rest of the meeting to Apex-first.
-    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, ()) == "Main kal tak woh sheet bhej dunga."
     assert len(FakeApex.built[0].heard) == 2
 
     # Turn 5: now Apex-first, so Urdu does not even call Qwen3-ASR.
     qwen_calls_before = len(dictation.calls)
-    assert models.transcribe(_CLIP, None) == "Acha, kyunke hum pehle bhi yeh kar chuke hain."
+    assert models.transcribe(_CLIP, ()) == "Acha, kyunke hum pehle bhi yeh kar chuke hain."
     assert len(dictation.calls) == qwen_calls_before
 
     # Turn 6: Apex-first falls back to Qwen3-ASR with vocabulary hints on English turns.
-    hint = "Names and terms that may come up: Northwind."
-    assert models.transcribe(_CLIP, hint) == "Sure, let's ship it on Friday."
-    assert dictation.calls[-1] == (3.0, hint, "en")
+    assert models.transcribe(_CLIP, [Term("Northwind")]) == "Sure, let's ship it on Friday."
+    assert dictation.calls[-1] == (3.0, "Names and terms that may come up: Northwind.", "en")
 
     models.release()
     assert models._roman_urdu is None
@@ -742,13 +754,13 @@ def test_an_english_meeting_without_apex_installed_stays_on_qwen_without_downloa
         return asr.roman_urdu_snapshot(tmp_path)
 
     models = MeetingModels(
-        language="en", dictation_engine=lambda: dictation, turn=EngineTurns().meeting,
-        build_asr=lambda: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
+        language="en", dictation_engine=lambda: dictation, turn=EngineTurns().meeting, asr_model=_qwen_writes_them,
+        build_asr=lambda **_: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
         roman_urdu_snapshot=missing_snapshot,
     )
 
-    assert models.transcribe(_CLIP, None) == "hum kaam kar rahe hain."
-    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, ()) == "hum kaam kar rahe hain."
+    assert models.transcribe(_CLIP, ()) == "Main kal tak woh sheet bhej dunga."
     assert FakeApex.built == []
     assert checked == 1  # checked once on disk, then cached as unavailable
 
@@ -761,12 +773,12 @@ def test_an_english_meeting_ignores_an_incomplete_apex_snapshot_on_disk(tmp_path
 
     dictation = FakeQwen("Main kal tak woh sheet bhej dunga.")
     models = MeetingModels(
-        language="en", dictation_engine=lambda: dictation, turn=EngineTurns().meeting,
-        build_asr=lambda: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
+        language="en", dictation_engine=lambda: dictation, turn=EngineTurns().meeting, asr_model=_qwen_writes_them,
+        build_asr=lambda **_: FakeQwen(), diarizer_snapshot=lambda: Path("snapshot"),
         roman_urdu_snapshot=lambda: asr.roman_urdu_snapshot(tmp_path),
     )
 
-    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, ()) == "Main kal tak woh sheet bhej dunga."
     assert FakeApex.built == []
 
 
@@ -779,9 +791,9 @@ def test_a_false_positive_where_apex_hears_english_does_not_promote_an_english_m
     models, _built = _models(dictation, language="en")
     FakeApex.lines = ["nan", "Another market check."]
 
-    assert models.transcribe(_CLIP, None) == "The main par value is fine."
-    assert models.transcribe(_CLIP, None) == "Another main par check."
-    assert models.transcribe(_CLIP, None) == "Regular English line."
+    assert models.transcribe(_CLIP, ()) == "The main par value is fine."
+    assert models.transcribe(_CLIP, ()) == "Another main par check."
+    assert models.transcribe(_CLIP, ()) == "Regular English line."
     assert not models._urdu
     assert len(FakeApex.built) == 1 and len(FakeApex.built[0].heard) == 2
 
@@ -794,8 +806,8 @@ def test_a_lazy_apex_load_failure_keeps_an_english_meeting_running_on_qwen(monke
     dictation = FakeQwen("Main kal tak woh sheet bhej dunga.")
     models, _built = _models(dictation, language="en")
 
-    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
-    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, ()) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, ()) == "Main kal tak woh sheet bhej dunga."
     assert not models._urdu
 
 
@@ -804,5 +816,5 @@ def test_an_arabic_meeting_never_triggers_lazy_apex_even_on_roman_urdu_words() -
     models, _built = _models(dictation, language="ar")
 
     models.speaker_labeller()
-    assert models.transcribe(_CLIP, None) == "Main kal tak woh sheet bhej dunga."
+    assert models.transcribe(_CLIP, ()) == "Main kal tak woh sheet bhej dunga."
     assert FakeApex.built == []

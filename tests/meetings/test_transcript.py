@@ -12,7 +12,7 @@ from skryb.meetings.capture import RATE
 from skryb.meetings.query import read_meeting
 from skryb.meetings.segmenter import Segment
 from skryb.meetings.session import _Audio
-from skryb.meetings.transcript import Entry, Event, Transcript, asr_context, is_echo, is_speaker_key
+from skryb.meetings.transcript import Entry, Event, Transcript, is_echo, is_speaker_key, terms_here
 from skryb.people.terms import Term, update_people
 from skryb.translation.translator import Translation
 
@@ -210,7 +210,7 @@ def test_a_tracks_sound_is_cut_by_time_and_let_go_of_once_no_line_can_need_it() 
     assert len(old) == 0 and len(kept) == RATE
 
 
-# -- the names-and-terms hint ----------------------------------------------------
+# -- the names and terms a clip may hold -------------------------------------------
 
 
 def _people(tmp_path: Path, *terms: Term) -> Path:
@@ -219,39 +219,37 @@ def _people(tmp_path: Path, *terms: Term) -> Path:
     return path
 
 
-def test_entries_from_the_people_and_terms_list_become_the_hint_with_their_notes(tmp_path: Path) -> None:
-    people = _people(tmp_path, Term("Launch Board"), Term("BRIGHTLINE", note="the client"), Term("QuoteDesk"))
-    assert asr_context(people, {}) == "Names and terms that may come up: Launch Board, BRIGHTLINE (the client), QuoteDesk."
+def test_the_people_and_terms_list_goes_along_with_its_notes(tmp_path: Path) -> None:
+    listed = (Term("Launch Board"), Term("BRIGHTLINE", note="the client"), Term("QuoteDesk"))
+    assert terms_here(_people(tmp_path, *listed), {}) == list(listed)
 
 
 def test_speaker_names_typed_in_are_added_once(tmp_path: Path) -> None:
-    people = _people(tmp_path, Term("Leo Brandt"))
+    people = _people(tmp_path, Term("Leo Brandt", note="the client"))
     names = {"them:0": "Leo Brandt", "them:1": "leo brandt", "them:2": "نادیہ رحمان"}
-    assert asr_context(people, names) == "Names and terms that may come up: Leo Brandt, نادیہ رحمان."
+    assert terms_here(people, names) == [Term("Leo Brandt", note="the client"), Term("نادیہ رحمان")]
 
 
-def test_no_list_and_no_names_means_no_hint(tmp_path: Path) -> None:
-    assert asr_context(tmp_path / "missing.json", {}) is None
+def test_no_list_and_no_names_means_nothing_goes_along(tmp_path: Path) -> None:
+    assert terms_here(tmp_path / "missing.json", {}) == []
 
 
 def test_an_unreadable_list_still_gives_the_speaker_names(tmp_path: Path) -> None:
     people = tmp_path / "people.json"
     people.write_bytes("Zürich".encode("utf-16"))
-    assert asr_context(people, {"them:0": "Omar"}) == "Names and terms that may come up: Omar."
+    assert terms_here(people, {"them:0": "Omar"}) == [Term("Omar")]
 
 
 def test_a_list_edited_mid_meeting_applies_to_the_next_clip(tmp_path: Path) -> None:
     people = _people(tmp_path, Term("Northwind"))
-    assert asr_context(people, {}) == "Names and terms that may come up: Northwind."
+    assert terms_here(people, {}) == [Term("Northwind")]
     _people(tmp_path, Term("Northwind"), Term("Tallis"))
-    assert asr_context(people, {}) == "Names and terms that may come up: Northwind, Tallis."
+    assert terms_here(people, {}) == [Term("Northwind"), Term("Tallis")]
 
 
 def test_a_list_of_hundreds_of_entries_is_passed_whole(tmp_path: Path) -> None:
-    people = _people(tmp_path, *(Term(f"Term{i}") for i in range(500)))
-    hint = asr_context(people, {})
-    assert hint is not None
-    assert hint.count(", ") == 499 and hint.endswith("Term499.")
+    listed = [Term(f"Term{i}") for i in range(500)]
+    assert terms_here(_people(tmp_path, *listed), {}) == listed
 
 
 class Sent:

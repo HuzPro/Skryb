@@ -713,7 +713,7 @@ class TestTheProcessorEngine:
             descriptors=[
                 replace(d, available=True) if d.engine_id.startswith("openvino") else d for d in registry.all_descriptors()
             ],
-            builders={d.engine_id: lambda spec, name=d.engine_id: built.append(name) for d in registry.all_descriptors()},
+            builders={d.engine_id: lambda spec, name=d.engine_id: built.append(name) or MagicMock() for d in registry.all_descriptors()},
         )
         create_engine_for_active_model(
             _config(model_size=model, engine=engine), _paths(Path("no models")), recording, FakeHardwareDetector(hardware),

@@ -23,6 +23,7 @@ from skryb.core.events import (
     EngineLoadFailedEvent,
     EngineLoadStartedEvent,
     ModelDeletedEvent,
+    ModelDeletionStartedEvent,
     StateChangedEvent,
 )
 from skryb.core.exceptions import LicenseNotAcceptedError
@@ -313,6 +314,15 @@ class TestDeleteModel:
 
         assert len(received) == 1
         assert received[0].name == "test-model"
+
+    def test_whoever_has_a_model_open_hears_of_its_deletion_before_its_files_go(self):
+        service, _, manager, bus, _ = _build_service(installed={"test-model": True})
+        heard: list[list[str]] = []
+        bus.subscribe(ModelDeletionStartedEvent, lambda event: heard.append([event.name, *manager.delete_calls]))
+
+        service.delete_model("test-model")
+
+        assert heard == [["test-model"]]
 
     def test_should_not_publish_event_when_delete_rejected_for_active_model(self):
         service, _, _, bus, _ = _build_service(

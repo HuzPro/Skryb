@@ -195,7 +195,7 @@ COHERE_MODELS: dict[str, ModelInfo] = {
 
 # What a new install starts with. A PC that isn't in here gets Cohere's small model.
 _STARTS_WITH: Mapping[HardwareKind, str] = MappingProxyType({
-    "nvidia_cuda": DEFAULT_MODEL,  # no NVIDIA card has run a Cohere model yet
+    "nvidia_cuda": DEFAULT_MODEL,  # no NVIDIA card has run a Cohere model yet, so meetings don't ask for one there, either
     "cpu": CPU_DEFAULT_MODEL,
 })
 
@@ -215,6 +215,16 @@ def default_model_for(
     return CPU_DEFAULT_MODEL if hardware == "cpu" else DEFAULT_MODEL
 
 
+def offered_for_meetings(
+    language: str, hardware: HardwareKind | None, engines_for: Callable[[str], Iterable[EngineCandidate]],
+) -> str:
+    """What meetings in *language* ask for on a PC with no model that can write them: Cohere's small one, or Qwen3-ASR where that one
+    can't run. Where none has been tried yet it is the best of the others."""
+    if hardware is not None and _STARTS_WITH.get(hardware) == DEFAULT_MODEL:
+        return "jais-asr" if language == "ar" else "qwen3-asr-1.7b"
+    return COHERE_NANO if any(engines_for(COHERE_NANO)) else "qwen3-asr-1.7b"
+
+
 _QWEN3_ASR_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"native_qwen3_asr": 100, "cpu_qwen3_asr": 95, "openvino_qwen3_asr": 90, "qwen3_asr": 50},
 )
@@ -222,8 +232,8 @@ _QWEN3_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_qwen3_asr": 110},
 )
 
-# What writes meetings down, and reads a dictation again that a Cohere model is
-# unsure of. Run by this repo's own HIP engine (native/engine) on the RX 9060 XT, by its
+# What writes meetings down for whoever doesn't dictate with a Cohere model, and reads again what
+# one is unsure of. Run by this repo's own HIP engine (native/engine) on the RX 9060 XT, by its
 # own processor engine (native/cpu) on machines without a GPU, by OpenVINO on an
 # Intel NPU and by transformers everywhere else. Pinned because the packer's tensor
 # layout is written against this exact checkpoint.
@@ -253,8 +263,9 @@ _JAIS_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
 )
 
 # Jais-ASR (IFM / MBZUAI, Oct 2026), for Arabic. English words inside Arabic stay in English. Both Cohere models
-# make fewer mistakes with a fraction of its download, so only Arabic meetings, which can't use them yet, still offer
-# it. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against this checkpoint.
+# make fewer mistakes with a fraction of its download, in dictation and in meetings, so only Arabic meetings on an NVIDIA
+# card still offer it. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against
+# this checkpoint.
 JAIS_ASR_MODELS: dict[str, ModelInfo] = {
     "jais-asr": ModelInfo(
         name="jais-asr",

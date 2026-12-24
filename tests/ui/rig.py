@@ -124,6 +124,7 @@ class Rig:
         memory_bytes: int | None = 32_000_000_000,
         trial: Any = None,
         dictation: dict[str, Callable[[], None]] | None = None,
+        meetings: Any = None,
     ) -> None:
         self.config = FakeConfig({
             "transcription.model_size": PARAKEET,
@@ -210,6 +211,7 @@ class Rig:
             coach=coach(self.config, self.hub) if coach is not None else None,
             pytorch=pytorch(self.bus, self.hub) if pytorch is not None else None,
             dictation=dictation or {},
+            meetings=meetings,
         )
         self.api.serve_on(self.server)
 

@@ -109,6 +109,9 @@ class MeetingApi:
     def recording(self) -> bool:
         return self._recorder.is_recording()
 
+    def needs(self, model: str) -> bool:
+        return self._model_files.needs(model)
+
     def warm_cache_in_background(self) -> None:
         """Pre-load the NVMe meetings summary cache after startup reaches IDLE."""
         threading.Thread(

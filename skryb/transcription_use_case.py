@@ -20,6 +20,7 @@ from skryb.core.events import (
     MicrophoneFailedEvent,
     MicrophoneLateEvent,
     MicrophoneStoppedEvent,
+    ModelDeletionStartedEvent,
     NoLastDictationEvent,
     OftenUnsureEvent,
     RecordingCancelledEvent,
@@ -48,7 +49,7 @@ from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import DictationTrace, begin_trace, end_trace
 from skryb.output.handler import TextOutputHandler
 from skryb.output.last_dictation import LastDictation, UndoOutcome
-from skryb.people.hints import transcribe_with_terms
+from skryb.people.hints import read_again, transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment, load_recording
 from skryb.recording.recorder import AudioRecorder
@@ -243,7 +244,8 @@ class RecordAndTranscribeUseCase:
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
         event_bus.subscribe(MicrophoneStoppedEvent, self._on_microphone_stopped)
         event_bus.subscribe(SessionChangedEvent, self._on_session_changed)
-        event_bus.subscribe(EngineLoadStartedEvent, self._on_engine_load_started)
+        event_bus.subscribe(EngineLoadStartedEvent, self._let_the_second_model_go)
+        event_bus.subscribe(ModelDeletionStartedEvent, self._let_the_second_model_go)
 
     def on_hotkey_activated(self) -> None:
         self._dispatcher.dispatch(self._handle_activate)
@@ -344,14 +346,9 @@ class RecordAndTranscribeUseCase:
         with self._engine_in_use():
             engine = self._engine
             result = transcribe_with_terms(engine, heard, terms, language, so_far)
-        if not result.unsure or engine.second_reader is None:
+        if not result.unsure:
             return result
-        dropped, again = lambda: so_far is not None and bool(so_far.drop.value), TextSoFar()
-        reading = lambda other: transcribe_with_terms(other, heard, terms, result.language, again)
-        try:
-            return engine.second_reader.read(reading, dropped) or result
-        finally:
-            again.drop.value = 1  # if it still reads, nobody waits for that any more, and it slows the next dictation down
+        return read_again(engine, heard, terms, result, lambda: so_far is not None and bool(so_far.drop.value))
 
     def meeting_turn(self) -> AbstractContextManager[ctypes.c_int]:
         """A turn on the model for a line of a meeting, and how many dictations wait for its end. Each goes before the next line."""
@@ -576,8 +573,9 @@ class RecordAndTranscribeUseCase:
         _logger.info("Engine ready - firing queued hotkey.")
         self._dispatcher.dispatch(self._handle_activate)
 
-    def _on_engine_load_started(self, _event: EngineLoadStartedEvent) -> None:
-        """The model in use stays until the next one is loaded, but the one that reads after it gives its room to that one."""
+    def _let_the_second_model_go(self, _event: DomainEvent) -> None:
+        """The model in use stays until the next one is loaded, but the one that reads after it gives its room to that one.
+        It is also kept for a while after it has read something, and until it goes it can't be deleted."""
         if self._engine.second_reader is not None:
             self._engine.second_reader.rest()
 

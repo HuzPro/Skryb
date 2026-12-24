@@ -57,8 +57,8 @@ def kept() -> Iterator[KeptUrduModel]:
 def _models(kept: KeptUrduModel, language: str = "ur") -> MeetingModels:
     return MeetingModels(
         language=language, dictation_engine=lambda: FakeQwen("Haan theek hai, main kal aata hoon aur bhej deta hoon."),
-        turn=EngineTurns().meeting, build_asr=FakeQwen, diarizer_snapshot=lambda: Path("diarizer"),
-        roman_urdu_snapshot=lambda: Path("urdu"), kept_urdu=kept,
+        turn=EngineTurns().meeting, asr_model=lambda _dictation: FakeQwen.model_name, build_asr=lambda **_: FakeQwen(),
+        diarizer_snapshot=lambda: Path("diarizer"), roman_urdu_snapshot=lambda: Path("urdu"), kept_urdu=kept,
     )
 
 
@@ -66,7 +66,7 @@ def _transcribe(kept: KeptUrduModel, language: str = "ur", live: bool = False) -
     meeting = _models(kept, language)
     meeting.speaker_labeller(finished=not live)
     try:
-        return meeting.transcribe(VOICE_NOTE, None)
+        return meeting.transcribe(VOICE_NOTE, ())
     finally:
         meeting.release()
 

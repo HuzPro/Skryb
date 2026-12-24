@@ -127,10 +127,11 @@ class CohereAdapter(TranscriptionEngine):
         texts = mended(self._texts(written), parts, across)
         language = next((part.language for part in written if part.language), self._language or "en")
         between = "" if language in _WITHOUT_SPACES else " "
+        whole = written[0] if len(written) == 1 else Written([])  # a doubt is about one part, and another model does no better with all
         return TranscriptionResult(
             text=fold_loops(between.join(filter(None, texts))), language=language, language_probability=0.0,
             transcription_seconds=time.monotonic() - started_at,
-            unsure=len(written) == 1 and written[0].unsure,  # in a long recording it is a part, and another model does no better with all
+            unsure=whole.unsure, log_chance=whole.log_chance, pieces=whole.steps,
         )
 
     def _texts(self, written: "Iterable[Written]") -> list[str]:

@@ -225,4 +225,4 @@ class FileSession:
             segment = self._lines.write_next(self._ahead())
             self._written += 1
             done = segment.end / self._read_seconds * self._read_share
-            self._set_status("Transcribing", progress=round(min(1.0, max(done, self.progress or 0.0)), 3))
+            self._set_status("Transcribing", self._models.take_news(), round(min(1.0, max(done, self.progress or 0.0)), 3))

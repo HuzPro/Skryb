@@ -8,7 +8,7 @@ hear nothing of it.
 
 import functools
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol, cast, runtime_checkable
 
 from skryb.people.terms import Term
@@ -52,11 +52,16 @@ class _ReadsOn(Protocol):
     def transcribe(self, audio: AudioSegment, so_far: TextSoFar) -> TranscriptionResult: ...
 
 
-def hint_text(terms: Sequence[Term], names: Iterable[str] = ()) -> str | None:
-    """The hint for one clip: every entry with its note, then any *names* (a meeting's speakers) not in the list."""
-    items = [f"{term.written} ({term.note})" if term.note else term.written for term in terms]
+def with_names(terms: Sequence[Term], names: Iterable[str]) -> list[Term]:
+    """The list, then any *names* (a meeting's speakers) not in it."""
     known = {term.written.casefold() for term in terms}
-    items += [name for name in dict.fromkeys(n.strip() for n in names) if name and name.casefold() not in known]
+    others = dict.fromkeys(name.strip() for name in names)
+    return [*terms, *(Term(name) for name in others if name and name.casefold() not in known)]
+
+
+def hint_text(terms: Sequence[Term]) -> str | None:
+    """The hint for one clip: every entry with its note."""
+    items = [f"{term.written} ({term.note})" if term.note else term.written for term in terms]
     return f"{_PREAMBLE}: {', '.join(items)}." if items else None
 
 
@@ -87,10 +92,14 @@ def transcribe_with_hint(
     return transcribe(audio, None, language)
 
 
-def expect_with_hint(
-    engine: LinesTranscriber, lines: Sequence[AudioSegment], hint: str | None, language: str | None,
-) -> None:
-    """The lines ``transcribe_with_hint`` is called for next, so that *engine* can work on several at once."""
+def expect_with_terms(engine: LinesTranscriber, lines: Sequence[AudioSegment], terms: Sequence[Term], language: str) -> None:
+    """The lines ``transcribe_with_terms`` is called for next, so that *engine* can work on several at once.
+
+    One that takes no hint writes them with the names and the language it has now. Before the next of these calls a dictation may
+    have given it others.
+    """
+    _tell(engine, terms, language)
+    hint = hint_text(terms) if isinstance(engine, PromptedTranscriber) else None
     engine.expect([(line, _hint_for(line, hint), language) for line in lines])
 
 
@@ -106,9 +115,31 @@ def transcribe_with_terms(
     if isinstance(engine, PromptedTranscriber):
         # In a language it isn't held to it finds out by itself which one it is.
         return transcribe_with_hint(engine, audio, hint_text(terms), language if language in LANGUAGE_NAMES else None, so_far)
+    _tell(engine, terms, language)
+    return engine.transcribe(audio) if so_far is None else cast(_ReadsOn, engine).transcribe(audio, so_far)
+
+
+def _tell(engine: object, terms: Sequence[Term], language: str) -> None:
+    """Names and language for an engine that has to know them before it hears anything."""
     if isinstance(engine, HotwordTranscriber):
         # The newest: a name just added because it came out wrong has to work the next time it is said.
         engine.set_hotwords([term.written for term in terms[-HOTWORD_LIMIT:]])
     if isinstance(engine, LanguageTranscriber):
         engine.set_language(language)
-    return engine.transcribe(audio) if so_far is None else cast(_ReadsOn, engine).transcribe(audio, so_far)
+
+
+def read_again(
+    engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], result: TranscriptionResult,
+    dropped: Callable[[], bool] = lambda: False, patience: float | None = None,
+) -> TranscriptionResult:
+    """What *engine*'s second reader makes of *audio*, for a *result* that is in doubt. That stays where there is no such reader or its
+    text doesn't come within *patience*."""
+    if engine.second_reader is None:
+        return result
+    again = TextSoFar()
+    try:
+        return engine.second_reader.read(
+            lambda other: transcribe_with_terms(other, audio, terms, result.language, again), dropped, patience,
+        ) or result
+    finally:
+        again.drop.value = 1  # if it still reads, nobody waits for that any more, and it slows the next dictation down

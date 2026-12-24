@@ -52,8 +52,8 @@ class PromptedTranscriber(Protocol):
 ExpectedLine = tuple[AudioSegment, str | None, str | None]
 
 
-class LinesTranscriber(PromptedTranscriber, Protocol):
-    """One that writes several lines of a recording at once when it knows them ahead."""
+class LinesTranscriber(Protocol):
+    """An engine that writes several lines of a recording at once when it knows them ahead."""
 
     lines_ahead: int  # how many it wants to know of, besides the one it is asked for
 

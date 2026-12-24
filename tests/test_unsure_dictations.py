@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from skryb.core.events import EngineLoadStartedEvent, OftenUnsureEvent
+from skryb.core.events import DomainEvent, EngineLoadStartedEvent, ModelDeletionStartedEvent, OftenUnsureEvent
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.people.terms import Term
@@ -98,14 +98,17 @@ def test_a_second_reading_nobody_waits_for_any_more_stops_so_that_it_does_not_sl
     assert stopped.wait(10)
 
 
-def test_the_second_model_makes_room_as_soon_as_another_one_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("event", [EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"), ModelDeletionStartedEvent(name="qwen3-asr-1.7b")])
+def test_the_second_model_goes_as_soon_as_another_one_is_loaded_or_it_is_to_be_deleted(
+    monkeypatch: pytest.MonkeyPatch, event: DomainEvent,
+) -> None:
     monkeypatch.setattr(second_reader, "_LAST_READING_SECONDS", 60)
     qwen = _Qwen()
     desk = _Desk(_second(lambda: qwen))
     desk.dictate(unsure=True)
     assert not qwen.dispose_called
 
-    desk.events.publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+    desk.events.publish(event)
 
     assert qwen.dispose_called
 

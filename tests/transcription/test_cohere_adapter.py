@@ -35,7 +35,7 @@ class _Listener(CohereAdapter):
         self.read.append(samples.size // _RATE)
         self.told.append(language)
         words = [round(float(loudness) * 1000) - 1 for loudness in samples[::_RATE]]
-        return Written(words, "de", unsure=31 in words)
+        return Written(words, "de", unsure=31 in words, log_chance=-0.2, steps=len(words))
 
     def _text(self, tokens: list[int]) -> str:
         text = " ".join(_SAID[at] for at in tokens)
@@ -70,6 +70,7 @@ def test_only_a_recording_read_in_one_go_is_unsure(since: int, until: int, unsur
     result = _Listener().transcribe(AudioSegment(whole.data[since * _RATE:], _RATE))
 
     assert (result.unsure, result.language) == (unsure, "de")
+    assert (result.log_chance, result.pieces) == ((-0.2, until - since) if until - since <= 35 else (0.0, 0))
 
 
 def test_a_later_part_is_probably_in_the_language_of_the_one_before_it() -> None:

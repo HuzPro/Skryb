@@ -1,26 +1,31 @@
 """Everything a meeting loads when it starts and lets go of when it stops.
 
-Speech-to-text is Qwen3-ASR. When dictation already has it loaded, the
-meeting borrows that instance between dictations; otherwise it loads its
-own, on the engine Skryb picks for this computer, with dictation's engine
-drafting its text when it can use a draft (the NPU one). Urdu and Auto
-meetings hear each line with Whisper Hindi2Hinglish Apex first, since
-Qwen3-ASR has no Urdu, and keep Qwen3-ASR for the lines that come out English.
-Arabic meetings run Jais-ASR when it is downloaded, else ask Qwen3-ASR for Arabic.
+``MeetingModelFiles.asr_model`` says which model writes the lines down. When
+dictation already has that one loaded, a Cohere model or Qwen3-ASR, the meeting
+borrows that instance between dictations; otherwise it loads its own, on the
+engine Skryb picks for this computer, with dictation's engine drafting its text
+when it can use a draft (the NPU one). None of them knows Urdu, so Urdu and Auto
+meetings hear each line with Whisper Hindi2Hinglish Apex first, and only the
+lines that come out English go to the other model. An English meeting begins to
+do so when it hears Urdu.
 """
 
 import ctypes
+import functools
 import importlib.util
 import logging
 import re
+from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
-from skryb.core.exceptions import ConfigurationError, TranscriptionError
+from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
 from skryb.core.paths import AppPaths
+from skryb.downloads.failure import in_words
 from skryb.meetings.capture import RATE
 from skryb.meetings.cpu_diarizer import CpuDiarizer
 from skryb.meetings.diarization import NativeDiarizer
@@ -29,7 +34,9 @@ from skryb.meetings.models import (
     DIARIZER, JAIS_ASR, QWEN3_ASR, ROMAN_URDU, URDU_LANGUAGES,
     Diarizer, KeptUrduModel, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
 )
-from skryb.people.hints import expect_with_hint, transcribe_with_hint
+from skryb.output.text_pipeline import remove_fillers
+from skryb.people.hints import expect_with_terms, read_again, transcribe_with_terms
+from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_registry import EngineRegistry, EngineSpec
@@ -38,14 +45,23 @@ from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir, repo_has_loadable_snapshot
 from skryb.transcription.intel_npu import has_intel_npu
 from skryb.transcription.license_policy import LicensePolicy
-from skryb.transcription.model_info import get_model_info
+from skryb.transcription.model_info import COHERE_MODELS, get_model_info, model_label
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS, native_diarizer_dll
-from skryb.transcription.qwen3_asr_prompt import LinesTranscriber, PromptedTranscriber
+from skryb.transcription.qwen3_asr_prompt import LinesTranscriber
+from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize, urdu_spelling
 from skryb.transcription.work_ahead import TextSoFar
 
 # Confirmed Urdu turns in an English-mode meeting before switching the rest of the call to Apex-first routing.
 _URDU_PROMOTE_TURNS = 2
+# Of Urdu a Cohere model makes English that nobody said. Mostly it finds that less likely than this, as the average of the logs of so
+# many pieces or more. The first of the two signs is for loading a model to ask, the other for asking the Urdu model once it is there.
+_TO_LOAD_ONE, _TO_ASK = (-0.20, 16), (-0.15, 8)
+# Qwen3-ASR's text shows whether it was Urdu. Where there is none, the second such line among so many loads the Urdu model, which takes
+# 1.6 GB. In 10 of 39 public meetings in English that is for nothing, but it never took a line of them for Urdu.
+_DOUBTED_LINES, _AMONG = 2, 20
+# How long a line waits for Qwen3-ASR to load and read it, too. On a slow processor that took 45 s the first time ever, then 4 to 11.
+_SECOND_TEXT_SECONDS = 60.0
 _DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 # Roman Urdu words English doesn't use; "to", "na" and "ho" are English words too, so they don't count.
 _URDU_WORDS = re.compile(
@@ -59,14 +75,18 @@ _logger = logging.getLogger(__name__)
 
 def build_meeting_asr(
     paths: AppPaths, registry: EngineRegistry, hardware_detector: HardwareDetector, license_policy: LicensePolicy,
-    model: str = QWEN3_ASR,
+    model: str, on_the_processor: bool = False,
 ) -> TranscriptionEngine:
-    """*model* on the best engine for this computer: the native one on most graphics cards."""
+    """*model* on the best engine for this computer: the native one on most graphics cards, or the best one *on_the_processor*."""
     info = get_model_info(model)
     license_policy.assert_accepted(info)
     hardware = hardware_detector.detect()
-    engine_id = rank_engines(info, hardware, registry.all_descriptors())[0].engine_id
-    return registry.build(engine_id, EngineSpec(
+    if on_the_processor:
+        hardware = replace(hardware, kind="cpu", gfx_arch=None)
+    engines = rank_engines(info, hardware, registry.all_descriptors())
+    if not engines:
+        raise ConfigurationError(f"{info.label} can't run on this PC. Pick another model on the Model page.")
+    return registry.build(engines[0].engine_id, EngineSpec(
         model_name=info.name, repo_id=info.repo_id, device="cpu" if hardware.kind == "cpu" else "cuda",
         language="en", beam_size=1, model_dir=paths.models_dir, revision=info.revision, hardware_kind=hardware.kind,
     ))
@@ -86,8 +106,8 @@ def roman_urdu_snapshot(models_dir: Path) -> Path:
 def reads_as_urdu(line: str) -> bool:
     """Whether a line from the Roman Urdu model is Urdu worth keeping.
 
-    English lines go to Qwen3-ASR, which writes English far better. So do a
-    line that repeats one word over and over and the "nan" the model writes
+    English lines go to the other model, which writes English far better. So do
+    a line that repeats one word over and over and the "nan" the model writes
     for some short English clips.
     """
     return line.strip().lower() != "nan" and not _LOOP.search(line) and len(_URDU_WORDS.findall(line)) >= 2
@@ -111,21 +131,23 @@ class MeetingModels:
         language: str,
         dictation_engine: Callable[[], TranscriptionEngine],
         turn: Callable[[], AbstractContextManager[ctypes.c_int]],
-        build_asr: Callable[[], TranscriptionEngine],
+        asr_model: Callable[[str], str],
+        build_asr: Callable[..., TranscriptionEngine],
         diarizer_snapshot: Callable[[], Path],
         roman_urdu_snapshot: Callable[[], Path],
         native_diarizer: Callable[[], Path | None] = lambda: None,
-        asr_model: str = QWEN3_ASR,
         kept_urdu: KeptUrduModel | None = None,
     ) -> None:
         self._urdu = language in URDU_LANGUAGES
         self._lazy_urdu = language == "en"
         self._urdu_turns = 0
+        self._doubted: deque[bool] = deque(maxlen=_AMONG)  # whether each of the last lines was, and Qwen3-ASR didn't read it
         self._apex_unavailable = False
         self._asr_language = "ar" if language == "ar" else "en"
-        self._jais = asr_model == JAIS_ASR
         self._dictation_engine = dictation_engine
         self._turn = turn  # on dictation's engine, with how many dictations wait for its end
+        # By the model dictation has. A download or a deletion during the meeting changes nothing for it.
+        self._asr_model = functools.cache(asr_model)
         self._build_asr = build_asr
         self._diarizer_snapshot = diarizer_snapshot
         self._roman_urdu_snapshot = roman_urdu_snapshot
@@ -133,6 +155,7 @@ class MeetingModels:
         self._kept_urdu = kept_urdu
         self._finished = False
         self._own: TranscriptionEngine | None = None
+        self._news: str | None = None
         self._expected: Sequence[np.ndarray] = ()
         self._several_at: LinesTranscriber | None = None  # the engine that has written several lines at once
         self._diarizer: Labeller | None = None
@@ -142,15 +165,25 @@ class MeetingModels:
         return Vad()
 
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]:
-        """Who is talking on the speakers, and a warning when that cannot be told. All but PyTorch go through a *finished*
-        recording in bigger steps, about 8 times faster on a card; PyTorch labels it as if live."""
+        """Who is talking on the speakers, and what to warn of: that this can't be told, or what ``take_news`` has. All but
+        PyTorch go through a *finished* recording in bigger steps, about 8 times faster on a card; PyTorch labels it as if live."""
         self._finished = finished
         if self._kept_urdu is not None and not self._urdu and not (finished and self._lazy_urdu):
             self._kept_urdu.let_go()
-        if not self._borrowed_engine_is_prompted():
-            self._own_engine()
+        dictation = self._dictation_engine()
+        if not self._can_borrow(dictation):
+            self._own_engine(dictation.model_name)
         if self._urdu:
             self._roman_urdu_engine()
+        labeller, warning = self._labeller_for_this_pc(finished)
+        return labeller, " ".join(filter(None, (self.take_news(), warning))) or None
+
+    def take_news(self) -> str | None:
+        """What there is to say about the model that writes the lines, told once."""
+        news, self._news = self._news, None
+        return news
+
+    def _labeller_for_this_pc(self, finished: bool) -> tuple[Labeller, str | None]:
         native_dll = self._native_diarizer()
         if native_dll is not None:
             try:
@@ -191,45 +224,72 @@ class MeetingModels:
         """The lines that follow the next one ``transcribe`` is called for."""
         self._expected = lines
 
-    def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+    def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         audio = np.ascontiguousarray(audio, dtype=np.float32)
         if self._urdu:
             line = self._roman_urdu_engine().transcribe(audio)
             if reads_as_urdu(line):
                 return urdu_spelling(line)
-        text = self._transcribe_primary(audio, context)
-        if self._lazy_urdu and not self._urdu and _looks_like_urdu(text):
-            rerouted = self._retry_as_roman_urdu(audio)
-            if rerouted is not None:
-                return rerouted
-            return romanize(text)
-        return text
+        engine, result = self._transcribe_primary(audio, terms)
+        if self._lazy_urdu and not self._urdu:
+            return self._in_english_or_urdu(audio, terms, engine, result)
+        return result.text
 
-    def _transcribe_primary(self, audio: np.ndarray, context: str | None) -> str:
+    def _in_english_or_urdu(
+        self, audio: np.ndarray, terms: Sequence[Term], engine: TranscriptionEngine, result: TranscriptionResult,
+    ) -> str:
+        """The text of a line in an English meeting, which may be Urdu all the same.
+
+        Qwen3-ASR's text shows that. A Cohere model only finds its own unlikely. Then the Urdu model hears the line, too, if it is loaded,
+        and until then Qwen3-ASR does.
+        """
+        heard = result
+        if self._roman_urdu is not None:
+            maybe_urdu = _is_doubted(result, *_TO_ASK)
+        else:
+            doubted = _is_doubted(result, *_TO_LOAD_ONE)
+            if doubted:
+                heard = read_again(engine, AudioSegment(audio, RATE), terms, result, patience=_SECOND_TEXT_SECONDS)
+            self._doubted.append(doubted and heard is result)
+            maybe_urdu = self._doubted[-1] and sum(self._doubted) >= _DOUBTED_LINES
+        if maybe_urdu or _looks_like_urdu(heard.text):
+            return self._retry_as_roman_urdu(audio) or romanize(heard.text)
+        return heard.text
+
+    def _transcribe_primary(self, audio: np.ndarray, terms: Sequence[Term]) -> tuple[TranscriptionEngine, TranscriptionResult]:
+        """What the model that isn't the Urdu one makes of it, and the engine it ran on."""
         lines = [AudioSegment(np.ascontiguousarray(line, dtype=np.float32), RATE) for line in (audio, *self._expected)]
-        so_far = TextSoFar()
+        so_far: defaultdict[str, TextSoFar] = defaultdict(TextSoFar)  # by model: the tokens of one mean nothing to another
         while True:
-            with self._turn() as so_far.drop:
+            with self._turn() as waiting:
                 engine = self._dictation_engine()
                 if not self._can_borrow(engine):
                     break
-                text = self._write_first(engine, lines, context, so_far)
-            if text is not None:
-                return text
-        # If dictation switches to Qwen3-ASR mid-meeting, the meeting keeps its own copy until it ends.
-        return self._write_first(self._own_engine(), lines, context, TextSoFar()) or ""
+                so_far[engine.model_name].drop = waiting
+                result = self._write_first(engine, lines, terms, so_far[engine.model_name])
+            if result is not None:
+                return engine, _without_ums(engine, result)
+        # Once the meeting has a copy of its own it keeps that until it ends, also if dictation gets the same model.
+        engine = self._own_engine(engine.model_name)
+        try:
+            result = self._write_first(engine, lines, terms, TextSoFar())
+        except GpuEngineError as refused:
+            engine = self._own = self._on_the_processor(engine.model_name, refused)
+            result = self._write_first(engine, lines, terms, TextSoFar())
+        assert result is not None  # nobody dictates with this one
+        return engine, _without_ums(engine, result)
 
     def _write_first(
-        self, engine: PromptedTranscriber, lines: list[AudioSegment], context: str | None, so_far: TextSoFar,
-    ) -> str | None:
-        """The text of the first of *lines*; None when the engine let a dictation go first and has to be asked again."""
+        self, engine: TranscriptionEngine, lines: list[AudioSegment], terms: Sequence[Term], so_far: TextSoFar,
+    ) -> TranscriptionResult | None:
+        """What the first of *lines* says; None when the engine let a dictation go first and has to be asked again."""
         if getattr(engine, "lines_ahead", 0):
-            expect_with_hint(engine, lines, context, self._asr_language)
+            expect_with_terms(engine, lines, terms, self._asr_language)
             self._several_at = engine if len(lines) > 1 else self._several_at
         if not getattr(engine, "works_ahead", False):
-            return transcribe_with_hint(engine, lines[0], context, self._asr_language).text
-        text = transcribe_with_hint(engine, lines[0], context, self._asr_language, so_far).text
-        return None if so_far.drop.value else text
+            return transcribe_with_terms(engine, lines[0], terms, self._asr_language)
+        result = transcribe_with_terms(engine, lines[0], terms, self._asr_language, so_far)
+        return None if so_far.drop.value else result
 
     def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:
         apex = self._lazy_roman_urdu_engine()
@@ -262,25 +322,39 @@ class MeetingModels:
             self._own = None
         release_gpu()
 
-    def _borrowed_engine_is_prompted(self) -> bool:
-        return self._can_borrow(self._dictation_engine())
-
     def _can_borrow(self, engine: TranscriptionEngine) -> bool:
-        """Whether dictation's engine is the model this meeting runs: Jais-ASR, or else Qwen3-ASR."""
-        return isinstance(engine, PromptedTranscriber) and _is_jais(engine) == self._jais
+        """Whether dictation's engine has the model a meeting runs."""
+        return engine.model_name == self._asr_model(engine.model_name)
 
-    def _own_engine(self) -> PromptedTranscriber:
+    def _own_engine(self, dictation_model: str) -> TranscriptionEngine:
         if self._own is None:
-            engine = self._build_asr()
-            # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
-            # before it loads, or it would load an engine of its own for the drafts.
-            if hasattr(engine, "drafter"):
-                engine.drafter = self._dictation_draft
-            engine.load_model()
-            self._own = engine
-            _logger.info("Loaded %s for the meeting: dictation uses another model.", "Jais-ASR" if self._jais else "Qwen3-ASR")
-        assert isinstance(self._own, PromptedTranscriber)
+            model = self._asr_model(dictation_model)
+            try:
+                self._own = self._loaded(model)
+            except GpuEngineError as refused:
+                self._own = self._on_the_processor(model, refused)
+            _logger.info("Loaded %s for the meeting: dictation uses another model.", model_label(model))
         return self._own
+
+    def _loaded(self, model: str, on_the_processor: bool = False) -> TranscriptionEngine:
+        engine = self._build_asr(model=model, on_the_processor=on_the_processor)
+        # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
+        # before it loads, or it would load an engine of its own for the drafts.
+        if hasattr(engine, "drafter"):
+            engine.drafter = self._dictation_draft
+        engine.load_model()
+        return engine
+
+    def _on_the_processor(self, model: str, refused: GpuEngineError) -> TranscriptionEngine:
+        """The meeting's own engine once the graphics card has no room for it or can't run it. Jais-ASR would take hours there."""
+        if model == JAIS_ASR:
+            raise refused
+        _logger.warning("The graphics card doesn't run %s for the meeting, so the processor does: %s", model_label(model), refused)
+        if self._own is not None:
+            self._own.dispose()
+        engine = self._loaded(model, on_the_processor=True)
+        self._news = f"Your graphics card couldn't run the model, so your processor took over. {in_words(refused)}"
+        return engine
 
     def _dictation_draft(self, clip: AudioSegment) -> str:
         with self._turn():
@@ -303,7 +377,7 @@ class MeetingModels:
             return None
         except Exception:
             self._apex_unavailable = True
-            _logger.warning("Whisper Hindi2Hinglish Apex didn't load on demand; staying on Qwen3-ASR.", exc_info=True)
+            _logger.warning("Whisper Hindi2Hinglish Apex didn't load on demand; staying on the other model.", exc_info=True)
             return None
 
     def _load_lazy_roman_urdu(self) -> RomanUrduAsr | NpuRomanUrduAsr:
@@ -334,8 +408,12 @@ def _looks_like_urdu(text: str) -> bool:
     return bool(_DEVANAGARI.search(text)) or reads_as_urdu(text)
 
 
-def _is_jais(engine: TranscriptionEngine) -> bool:
-    from skryb.transcription.native_jais_asr_adapter import NativeJaisAsrAdapter
-    from skryb.transcription.openvino_jais_asr_adapter import OpenVinoJaisAsrAdapter
+def _is_doubted(result: TranscriptionResult, unlikely: float, pieces: int) -> bool:
+    return result.pieces >= pieces and result.log_chance < unlikely
 
-    return isinstance(engine, (NativeJaisAsrAdapter, OpenVinoJaisAsrAdapter))
+
+def _without_ums(engine: TranscriptionEngine, result: TranscriptionResult) -> TranscriptionResult:
+    """Of 1,000 words said in a meeting a Cohere model writes 35 "um" and "uh", Qwen3-ASR 3. In German "um" is a word."""
+    if engine.model_name not in COHERE_MODELS or result.language != "en":
+        return result
+    return replace(result, text=remove_fillers(result.text))

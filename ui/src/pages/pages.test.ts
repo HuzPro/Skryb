@@ -11,7 +11,7 @@ import { microphoneNote, microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys, shortcutProblem } from "./shortcuts";
-import { byTier, comparedWithYours, fitLanguageToModel, languageNote, LANGUAGES, withLanguage, withMode } from "./transcription";
+import { byTier, comparedWithYours, fitLanguageToModel, languageNote, LANGUAGES, noLongerNeeded, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
 
 const entry = (at: string, text: string, extra: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -424,15 +424,30 @@ describe("the model and the language of dictation", () => {
   });
 
   it("deleting Qwen3-ASR beside a Cohere model says what is lost with it, and any other model comes back with a download", () => {
+    const lost = "This frees 4.1 GB. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense.";
     const back = "This frees 4.1 GB. You can download it again any time.";
 
-    expect(deleteNote(qwen, [ultra, qwen, nano], "en")).toBe(
-      "This frees 4.1 GB. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense. Meetings need it too.",
-    );
-    expect(deleteNote(qwen, [qwen, jais, cohere], "ar")).not.toContain("Meetings");
-    expect(deleteNote(qwen, [qwen, without(jais), cohere], "ar")).toContain("Meetings need it too.");
-    expect(deleteNote(qwen, [ultra, qwen, without(nano), without(cohere)], "en")).toBe(back);
-    expect(deleteNote(nano, [qwen, nano], "en")).toBe(back);
+    expect(deleteNote(qwen, [ultra, qwen, nano])).toBe(lost);
+    expect(deleteNote(qwen, [ultra, qwen, without(nano), without(cohere)])).toBe(back);
+    expect(deleteNote(nano, [qwen, nano])).toBe(back);
+  });
+
+  it("says so when meetings would have to download a model again after one is deleted", () => {
+    const needed = (card: Model) => ({ ...card, needed_for_meetings: true });
+
+    expect(deleteNote(needed(nano), [ultra, needed(nano)])).toBe("This frees 4.1 GB. Meetings need it. You can download it again any time.");
+    expect(deleteNote(needed(qwen), [ultra, needed(qwen), cohere])).toMatch(/come out as nonsense\. Meetings need it too\.$/);
+  });
+
+  it("tells who has Jais-ASR beside a Cohere model that they can delete it, and that it doesn't come back", () => {
+    const eleven = { ...jais, display_size: "11.5 GB" };
+    const large = { ...cohere, label: "Cohere Transcribe 2.0" };
+
+    expect(noLongerNeeded(eleven, [qwen, eleven, nano, large])).toBe("Cohere Transcribe 2.0 makes fewer mistakes in Arabic. Deleting this one frees 11.5 GB or more.");
+    expect(noLongerNeeded(eleven, [qwen, eleven, without(nano), without(large)])).toBe("");
+    expect(noLongerNeeded(qwen, [qwen, eleven, nano, large])).toBe("");
+    expect(deleteNote(eleven, [eleven, nano])).toBe("This frees 11.5 GB or more. You can't download it again on this page.");
+    expect(deleteNote({ ...eleven, needed_for_meetings: true }, [eleven])).toBe("This frees 11.5 GB or more. Meetings need it. You can't download it again on this page.");
   });
 });
 

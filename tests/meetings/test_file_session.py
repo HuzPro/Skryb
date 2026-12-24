@@ -2,7 +2,7 @@
 
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from skryb.meetings.file_session import FileSession
 from skryb.meetings.media_file import MediaFileError
 from skryb.meetings.thumbnail import THUMBNAIL_JPG, Grab
 from skryb.meetings.transcript import Event, Transcript
+from skryb.people.terms import Term
 from skryb.transcription.native_qwen3_asr_adapter import _LONG_CLIP_PIECE_SECONDS
 from skryb.transcription.openvino_qwen3_asr_adapter import HINDI_PIECE_SECONDS
 from tests.meetings.fakes import PHRASES, FakeModels, no_thumbnail, silence, talk, video_frame, voice
@@ -156,10 +157,10 @@ class _ToldAhead(FakeModels):
         super().__init__(ahead=ahead)
         self._next: np.ndarray | None = None
 
-    def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+    def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         assert self._next is None or audio is self._next
         self._next = self._expected[0] if self._expected else None
-        return super().transcribe(audio, context)
+        return super().transcribe(audio, terms)
 
 
 def test_a_model_that_writes_several_lines_at_once_knows_what_follows_and_the_lines_stay_in_order(tmp_path: Path) -> None:
@@ -319,6 +320,16 @@ def test_a_file_whose_model_never_comes_back_ends_with_the_reason(tmp_path: Path
 
     assert rig.session.status == "Saved"
     assert rig.session.warning == "Skryb stopped partway through the file. Not enough graphics memory."
+
+
+def test_when_the_processor_takes_over_during_a_file_the_window_is_told_and_all_of_it_is_written(tmp_path: Path) -> None:
+    took_over = "Your graphics card couldn't run the model, so your processor took over. There isn't enough graphics memory."
+    rig = Rig(tmp_path, _two_people(4), models=FakeModels(news=took_over))
+
+    rig.run()
+
+    assert [entry.text for entry in rig.session.transcript.entries] == [PHRASES[0], PHRASES[1]] * 2
+    assert rig.session.status == "Saved" and rig.session.warning == took_over
 
 
 def test_the_state_names_the_file_and_its_progress(tmp_path: Path) -> None:

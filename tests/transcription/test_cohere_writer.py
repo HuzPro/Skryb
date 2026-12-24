@@ -439,6 +439,7 @@ def test_a_text_is_unsure_when_the_model_found_its_steps_too_unlikely_on_average
     written = writer.write(_Engine(_doubted(chance, words)).read, [1, 2], 40, draft if drafted else ())
 
     assert written.tokens == draft and written.unsure is unsure
+    assert (written.log_chance, written.steps) == (pytest.approx(np.log(chance), abs=1e-3), words + 1)
 
 
 def test_a_name_from_the_list_does_not_make_a_text_unsure(writer) -> None:

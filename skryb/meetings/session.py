@@ -18,7 +18,8 @@ from skryb.meetings import journal
 from skryb.meetings.capture import RATE
 from skryb.meetings.models import Labeller
 from skryb.meetings.segmenter import Segment, Segmenter
-from skryb.meetings.transcript import Publish, Transcript, asr_context
+from skryb.meetings.transcript import Publish, Transcript, terms_here
+from skryb.people.terms import Term
 
 _READ_SECONDS = 0.1
 # Quitting closes the audio files and keeps every line already saved, without waiting for the rest.
@@ -46,7 +47,8 @@ class Models(Protocol):
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]: ...
     def lines_ahead(self) -> int: ...
     def expect(self, lines: Sequence[np.ndarray]) -> None: ...
-    def transcribe(self, audio: np.ndarray, context: str | None) -> str: ...
+    def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str: ...
+    def take_news(self) -> str | None: ...
     def release(self) -> None: ...
 
 
@@ -128,8 +130,8 @@ class LineWriter:
         """Write the line that has waited longest, while the model is told of up to *ahead* lines behind it."""
         track, segment, audio = self._waiting[0]
         self._models.expect([audio for _, _, audio in itertools.islice(self._waiting, 1, 1 + ahead)])
-        context = asr_context(self._people, dict(self._transcript.names))
-        self._transcript.add(track, segment, self._models.transcribe(audio, context))
+        terms = terms_here(self._people, dict(self._transcript.names))
+        self._transcript.add(track, segment, self._models.transcribe(audio, terms))
         self._waiting.popleft()
         return segment
 
@@ -317,8 +319,14 @@ class Session:
                     jobs += self._jobs("them", theirs.flush(), theirs)
             if jobs:
                 self._lines.write(*jobs.pop(0))
+                self._tell_news()
                 journal.flush(self.folder)
         self._lines.finish()
+        self._tell_news()
+
+    def _tell_news(self) -> None:
+        if news := self._models.take_news():
+            self._set_status(warning=news)
 
     def _drain(self, block: bool) -> list[tuple[str, object]]:
         items = [self._inbox.get()] if block else []

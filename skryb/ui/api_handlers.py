@@ -726,6 +726,7 @@ class CoreApi:
                 "tier": ALL_MODELS[view.name].tier or None,
                 "needs": ALL_MODELS[view.name].needs or None,
                 "languages": ALL_MODELS[view.name].languages,
+                "needed_for_meetings": self._meetings is not None and self._meetings.needs(view.name),
                 "download": self._hub.download_of(view.name),
             }
             for view in views.values()
