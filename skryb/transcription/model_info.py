@@ -119,13 +119,12 @@ PARAKEET_MODELS: dict[str, ModelInfo] = {
 }
 
 
-# Phonon is Parakeet v3's network, so the native Parakeet engine runs it on an
-# RX 9060 XT, packed once from Fermion's dense expansion, and the native CPU
-# engine on a processor with AVX2, in half the time of Fermion's own. The NPU
-# engine runs it too. On the Intel NPUs it was measured on it leads; elsewhere
-# it ranks below both, and Settings can still pick it.
+# Phonon is Parakeet v3's network, so the same engines run it: the native ones on
+# a graphics card and on the processor, and the NPU's. On the Intel NPUs it was
+# measured on that one leads; elsewhere it ranks below both, and Settings can still
+# pick it.
 _PHONON2_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
-    {"native_parakeet": 120, "cpu_parakeet": 105, "phonon2_cpu": 100, "openvino_parakeet": 90},
+    {"native_parakeet": 120, "cpu_parakeet": 105, "openvino_parakeet": 90},
 )
 _PHONON2_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_parakeet": 110},
@@ -133,8 +132,8 @@ _PHONON2_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
 
 
 # Fermion Research's 164 MB compression of parakeet-tdt-0.6b-v3, the
-# English-only Phonon-2.5. Pinned because the CPU engine release
-# (``fermion-research``) is pinned against this archive.
+# English-only Phonon-2.5. Pinned because ``phonon_weights`` reads what is
+# in this archive.
 PHONON2_MODELS: dict[str, ModelInfo] = {
     "phonon-2.5-english": ModelInfo(
         name="phonon-2.5-english",
@@ -143,7 +142,7 @@ PHONON2_MODELS: dict[str, ModelInfo] = {
         description="Fast on any PC. English only.",
         repo_id="FermionResearch/Phonon-2.5-English",
         revision="da200358d638886bc96c758c672ad5568828b119",
-        compatible_engines=("phonon2_cpu", "native_parakeet", "openvino_parakeet", "cpu_parakeet"),
+        compatible_engines=("native_parakeet", "openvino_parakeet", "cpu_parakeet"),
         engine_priorities=_PHONON2_ENGINE_PRIORITIES,
         npu_engine_priorities=_PHONON2_NPU_ENGINE_PRIORITIES,
         other_npu_engine_priorities=MappingProxyType({"openvino_parakeet": 102}),

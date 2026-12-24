@@ -30,6 +30,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -50,6 +51,8 @@ from skryb.transcription.parakeet_loader import transformers_layout_weights
 from skryb.transcription.parakeet_numpy import bundled_tokenizer, log_mel_features
 from skryb.transcription.result import TranscriptionResult
 
+if TYPE_CHECKING:
+    from skryb.transcription.phonon_weights import PhononWeights
 
 _logger = logging.getLogger(__name__)
 
@@ -122,7 +125,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
     def load_model(self) -> None:
         started_at = time.monotonic()
         if not (self._export_dir() / _IR_FILENAME).is_file():
-            # The conversion takes a while and unpacks the archive the stand-in reads too, so the stand-in goes first.
+            # The conversion takes a while and most of the processor, so the stand-in goes first.
             self._start_stand_in(wait=True)
         threading.Thread(target=self._bring_up_npu, daemon=True, name="npu-bring-up").start()
         self._wait_until(lambda: self.is_model_loaded() or self._npu_settled, NPU_STARTUP_SECONDS)
@@ -235,9 +238,9 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         file = transformers_layout_weights(self._model_dir, self._repo_id)
         if file is not None:
             return Safetensors(file)
-        from skryb.transcription.phonon2_cpu_adapter import PhononWeights, phonon_container
+        from skryb.transcription.phonon_weights import phonon_weights
 
-        return PhononWeights(phonon_container(loadable_snapshot_dir(self._model_dir, self._repo_id)))
+        return phonon_weights(loadable_snapshot_dir(self._model_dir, self._repo_id))
 
     def _first_encoder(
         self, core: object, model: object, ir_path: Path, npu_problem: str | None,

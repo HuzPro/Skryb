@@ -126,7 +126,7 @@ def test_a_download_that_cannot_be_packed_has_to_be_downloaded_again(tmp_path: P
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("error", [OSError("qasr_cpu_avx2.dll can't run pack.bin"), MemoryError(), ImportError("no fermion"), TranscriptionError("Skryb says why.")])
+@pytest.mark.parametrize("error", [OSError("qasr_cpu_avx2.dll can't run pack.bin"), MemoryError(), ImportError("no zstandard"), TranscriptionError("Skryb says why.")])
 def test_what_says_nothing_about_the_file_goes_on_as_it_is_and_the_file_stays(tmp_path: Path, error: Exception) -> None:
     packed_once(tmp_path / "pack.bin", _two_tensors)
     model = _Packing(1, error)

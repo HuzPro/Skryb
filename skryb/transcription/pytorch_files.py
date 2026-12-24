@@ -30,8 +30,8 @@ _LANDMARK = "torch/__init__.py"
 _NOT_NEEDED = ("_rocm_sdk_core/lib/llvm/",)
 # The files are for the Python that Setup installs.
 FOR_THIS_PYTHON = sys.platform == "win32" and sys.version_info[:2] == (3, 12)
-# "PyTorch (slower)" and "Processor (slower)" under "Runs on", and text while you talk.
-_ENGINES_ON_IT = ("nano_parakeet", "qwen3_asr", "phonon2_cpu", "nemotron_streaming")
+# "PyTorch (slower)" under "Runs on", and text while you talk.
+_ENGINES_ON_IT = ("nano_parakeet", "qwen3_asr", "nemotron_streaming")
 # Whether this PC's card runs dictation on PyTorch because Skryb's own engine can't use it.
 FOR_THE_CARD = "hardware.needs_pytorch"
 

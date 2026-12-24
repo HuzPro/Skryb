@@ -976,8 +976,8 @@ def _load_next_engine_down(
 def _pytorch_runs_the_model_on(hardware: HardwareProfile | None, config: JsonConfigAdapter, registry: EngineRegistry) -> bool:
     model = get_model_info(config.get("transcription.model_size", DEFAULT_MODEL))
     return hardware is not None and any(
-        engine.requires_torch and not engine.processor_only and engine.engine_id in model.compatible_engines
-        and hardware.kind in engine.supported_hardware for engine in registry.all_descriptors()
+        engine.requires_torch and engine.engine_id in model.compatible_engines and hardware.kind in engine.supported_hardware
+        for engine in registry.all_descriptors()
     )
 
 

@@ -69,14 +69,6 @@ _NEMOTRON_STREAMING_DESCRIPTOR = EngineDescriptor(
     streaming_only=True,
 )
 
-_PHONON2_CPU_DESCRIPTOR = EngineDescriptor(
-    engine_id="phonon2_cpu",
-    display_name="Processor (slower)",
-    supported_hardware=("nvidia_cuda", "amd_rocm", "cpu"),
-    base_priority=80,
-    processor_only=True,
-)
-
 # Hand-written kernels behind a DLL, no torch import: tuned and checked on the
 # RX 9060 XT (gfx1200). Every other card checks them itself as they load.
 _NATIVE_QWEN3_ASR_DESCRIPTOR = EngineDescriptor(
@@ -101,7 +93,7 @@ _NATIVE_PARAKEET_DESCRIPTOR = EngineDescriptor(
 )
 
 
-# Parakeet on hand-written kernels for processors with AVX2 (native/cpu): no torch, no OpenVINO.
+# Parakeet on hand-written kernels for processors (native/cpu): no torch, no OpenVINO.
 _CPU_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="cpu_parakeet",
     display_name="Processor",
@@ -209,7 +201,6 @@ _OPENVINO_COHERE_DESCRIPTOR = EngineDescriptor(
 _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "nano_parakeet": 1,
     "nemotron_streaming": 1,
-    "phonon2_cpu": 1,
     "native_qwen3_asr": 1,
     "openvino_parakeet": 1,
     "native_parakeet": 1,
@@ -243,7 +234,6 @@ def descriptors_here() -> list[EngineDescriptor]:
     return [
         replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
         _NEMOTRON_STREAMING_DESCRIPTOR,  # its download brings PyTorch along
-        replace(_PHONON2_CPU_DESCRIPTOR, available=pytorch),
         replace(_NATIVE_QWEN3_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
         replace(_NATIVE_PARAKEET_DESCRIPTOR, available=_either_build(native_parakeet_dll)),
         replace(_QWEN3_ASR_DESCRIPTOR, available=pytorch),
@@ -266,7 +256,6 @@ def build_engine_registry() -> EngineRegistry:
         builders={
             "nano_parakeet": _build_nano_parakeet_engine,
             "nemotron_streaming": _build_nemotron_streaming_engine,
-            "phonon2_cpu": _build_phonon2_cpu_engine,
             "native_qwen3_asr": _build_native_qwen3_asr_engine,
             "openvino_parakeet": _build_openvino_parakeet_engine,
             "native_parakeet": _build_native_parakeet_engine,
@@ -357,17 +346,6 @@ def _cpu_drafter(spec: EngineSpec) -> TranscriptionEngine | None:
     if native_cpu_dll("npk") is None or not engines_with_model_on_disk(phonon, spec.model_dir):
         return None
     return _build_cpu_parakeet_engine(replace(spec, repo_id=phonon.repo_id, revision=phonon.revision))
-
-
-def _build_phonon2_cpu_engine(spec: EngineSpec) -> TranscriptionEngine:
-    from skryb.transcription.hf_model_manager import (
-        loadable_snapshot_dir,
-    )
-    from skryb.transcription.phonon2_cpu_adapter import Phonon2CpuAdapter
-
-    return Phonon2CpuAdapter(
-        loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision),
-    )
 
 
 def _build_native_qwen3_asr_engine(spec: EngineSpec) -> "NativeQwen3AsrAdapter":
@@ -878,13 +856,10 @@ def build_composite_model_manager(
     comes_along = _what_comes_along(models_dir, hardware, file_downloader)
 
     parakeet_models = {
-        name: info for name, info in PARAKEET_MODELS.items() if info.repo_id
+        name: info for name, info in (PARAKEET_MODELS | PHONON2_MODELS).items() if info.repo_id
     }
     nemotron_streaming_models = {
         name: info for name, info in NEMOTRON_STREAMING_MODELS.items() if info.repo_id
-    }
-    phonon2_models = {
-        name: info for name, info in PHONON2_MODELS.items() if info.repo_id
     }
     qwen3_asr_models = {
         name: info for name, info in QWEN3_ASR_MODELS.items() if info.repo_id
@@ -900,7 +875,7 @@ def build_composite_model_manager(
         comes_along=comes_along,
     )
 
-    nano_parakeet_manager = HuggingFaceModelManager(
+    parakeet_manager = HuggingFaceModelManager(
         models_dir=models_dir,
         download_manager=download_manager,
         resolver=resolver,
@@ -915,15 +890,6 @@ def build_composite_model_manager(
         resolver=resolver,
         file_downloader=file_downloader,
         models=nemotron_streaming_models,
-        license_policy=license_policy,
-        comes_along=comes_along,
-    )
-    phonon2_manager = HuggingFaceModelManager(
-        models_dir=models_dir,
-        download_manager=download_manager,
-        resolver=resolver,
-        file_downloader=file_downloader,
-        models=phonon2_models,
         license_policy=license_policy,
         comes_along=comes_along,
     )
@@ -950,12 +916,11 @@ def build_composite_model_manager(
 
     return CompositeModelManager(
         by_engine={
-            "nano_parakeet": nano_parakeet_manager,
-            "openvino_parakeet": nano_parakeet_manager,
-            "native_parakeet": nano_parakeet_manager,
-            "cpu_parakeet": nano_parakeet_manager,
+            "nano_parakeet": parakeet_manager,
+            "openvino_parakeet": parakeet_manager,
+            "native_parakeet": parakeet_manager,
+            "cpu_parakeet": parakeet_manager,
             "nemotron_streaming": nemotron_streaming_manager,
-            "phonon2_cpu": phonon2_manager,
             "native_qwen3_asr": qwen3_asr_manager,
             "cpu_qwen3_asr": qwen3_asr_manager,
             "qwen3_asr": qwen3_asr_manager,

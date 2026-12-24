@@ -194,7 +194,7 @@ def _english_of(text: str) -> dict | None:
     return {"english": english, "words": [list(pair) for pair in words]}
 
 ENGINES = {
-    "phonon-2.5-english": [("phonon2_cpu", "Processor", "Best for your processor.")],
+    "phonon-2.5-english": [("cpu_parakeet", "Processor", "Best for your processor.")],
     "parakeet-ultra": [
         ("native_parakeet", "Graphics card", "Best for your NVIDIA graphics card."),
         ("nano_parakeet", "PyTorch (slower)", ""),

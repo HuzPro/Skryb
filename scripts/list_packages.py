@@ -30,8 +30,8 @@ _RUN_ON_PYTORCH = {"transformers", "torchaudio"}
 # while it is new enough for Skryb, and transformers 5.25 asks for a newer one than that.
 _TRANSFORMERS = "transformers==5.24.1"
 # They ask for PyTorch as well, but Skryb has them for files and code that do without it. The second line is what those need.
-_ONLY_ASK_FOR_IT = {"nano_parakeet", "silero_vad", "fermion_research"}
-_THEY_NEED = ("sentencepiece", "zstandard")
+_ONLY_ASK_FOR_IT = {"nano_parakeet", "silero_vad"}
+_THEY_NEED = ("sentencepiece",)
 _UNUSED = {"torchvision"}
 _INSTALLER = _ROOT / "installer" / "packages.txt"
 _PYTORCH = _ROOT / "skryb" / "transcription" / "pytorch_files.json"

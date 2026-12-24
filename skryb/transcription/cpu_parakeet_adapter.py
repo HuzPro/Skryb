@@ -61,10 +61,10 @@ class CpuParakeetAdapter(TranscriptionEngine):
 
     def _pack(self, out: PackWriter) -> None:
         from skryb.transcription.cpu_parakeet_pack import pack
-        from skryb.transcription.phonon2_cpu_adapter import PhononWeights, phonon_container
+        from skryb.transcription.phonon_weights import phonon_weights
 
         weights = self._snapshot / "model.safetensors"
-        pack(Safetensors(weights) if weights.is_file() else PhononWeights(phonon_container(self._snapshot)), out)
+        pack(Safetensors(weights) if weights.is_file() else phonon_weights(self._snapshot), out)
 
     def is_model_loaded(self) -> bool:
         return self._encoder is not None

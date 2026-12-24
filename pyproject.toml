@@ -42,11 +42,9 @@ dependencies = [
     # Per-app volume (Core Audio sessions) for lowering other apps while
     # recording. MIT licensed, over comtypes.
     "pycaw>=20240210; sys_platform == 'win32'",
-    # Phonon-2's CPU engine (Apache-2.0). Pinned exactly: the app calls its
-    # internals. Its native libraries were audited at 0.2.11; 0.2.15
-    # changed two Windows DLLs, checked the same way (same imports, no URLs).
-    "fermion-research==0.2.15",
-    # Counts physical cores for Phonon-2's thread count. pycaw already
+    # Unpacks Phonon's download (BSD-3).
+    "zstandard>=0.23",
+    # Counts physical cores for the engines' threads. pycaw already
     # pulls it in; listed because the app now imports it directly.
     "psutil>=5.9; sys_platform == 'win32'",
     # Meetings record what the PC plays through WASAPI loopback, which only

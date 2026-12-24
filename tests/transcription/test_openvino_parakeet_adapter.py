@@ -398,7 +398,7 @@ class _FakeStandIn(TranscriptionEngine):
 
 class _BrokenStandIn(_FakeStandIn):
     def load_model(self) -> None:
-        raise TranscriptionError("Fermion's CPU engine is not installed")
+        raise TranscriptionError("The model is damaged.")
 
 
 class _Tokenizer:

@@ -2,9 +2,9 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 EngineId = Literal[
-    "nano_parakeet", "nemotron_streaming", "phonon2_cpu", "native_qwen3_asr", "openvino_parakeet",
-    "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr", "cpu_parakeet",
-    "cpu_qwen3_asr", "native_cohere", "cpu_cohere", "openvino_cohere",
+    "nano_parakeet", "nemotron_streaming", "native_qwen3_asr", "openvino_parakeet", "native_parakeet", "qwen3_asr",
+    "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr", "cpu_parakeet", "cpu_qwen3_asr", "native_cohere",
+    "cpu_cohere", "openvino_cohere",
 ]
 HardwareKind = Literal["nvidia_cuda", "amd_rocm", "cpu"]
 ALL_HARDWARE_KINDS: frozenset[HardwareKind] = frozenset(get_args(HardwareKind))
@@ -42,8 +42,6 @@ class EngineDescriptor:
     # torch at all, and importing torch to find out would defeat the point.
     # Defaults to True so an engine that skips the import must say so.
     requires_torch: bool = True
-    # Runs on the processor whatever card it is chosen for.
-    processor_only: bool = False
     # GPU architectures the engine's own kernels were compiled for, such as
     # "gfx1200"; empty means any GPU of a supported kind.
     supported_gfx: tuple[str, ...] = ()
