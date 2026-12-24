@@ -90,6 +90,17 @@ def test_on_a_processor_without_avx2_it_stays_for_whoever_has_qwen_there_and_com
         assert not runs_only_on_openvino(ALL_MODELS[name], _NO_CARD)
 
 
+@pytest.mark.parametrize("hardware", [_NO_CARD, HardwareProfile("nvidia_cuda", "NVIDIA GeForce GTX 970", "sm_52")])
+def test_phonon_brings_it_along_where_skrybs_own_engine_fails_and_pytorch_is_here_for_another_model(
+    monkeypatch: pytest.MonkeyPatch, hardware: HardwareProfile,
+) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda _engine: None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "torch" else None)
+
+    assert runs_only_on_openvino(ALL_MODELS["phonon-2.5-english"], hardware)
+    assert not runs_only_on_openvino(ALL_MODELS["parakeet-ultra"], hardware)
+
+
 def test_whoever_lost_it_with_an_older_skryb_gets_it_back_with_the_download_of_qwen_that_they_have(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dictation: Callable,
 ) -> None:

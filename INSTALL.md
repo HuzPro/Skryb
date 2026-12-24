@@ -41,7 +41,8 @@ The first start asks which model you want and downloads it. Run
 
 A checkout doesn't have Skryb's own engines. PyTorch or OpenVINO does the work
 then, which is slower. [native/README.md](native/README.md) says how to build
-them.
+them. Without them Phonon needs OpenVINO, which its download brings along on
+Python 3.12. On 3.11, `pip install -e .[npu]` adds it.
 
 `skryb-gui.exe` starts Skryb without a console window.
 `skryb --create-shortcut` puts **Skryb (Dev)** in the Start menu.

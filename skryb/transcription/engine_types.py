@@ -49,6 +49,8 @@ class EngineDescriptor:
     needs_npu: bool = False
     # False when the engine's native library isn't on this machine.
     available: bool = True
+    # That library comes along with the first model that nothing else here runs.
+    comes_along: bool = False
     # It takes far more memory here than the model's ``needs`` says. A model with nothing better is only for whoever has it.
     last_resort: bool = False
 
