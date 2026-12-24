@@ -111,6 +111,17 @@ class TestThreadedActionDispatcherDispatch:
 
         assert {done.get(timeout=10) for _ in range(50)} == set(range(50))
 
+    def test_a_thread_that_is_done_leaves_nothing_behind(self) -> None:
+        ran_on: SimpleQueue[threading.Thread] = SimpleQueue()
+
+        ThreadedActionDispatcher().dispatch(lambda: ran_on.put(threading.current_thread()))
+
+        thread = ran_on.get(timeout=10)
+        deadline = time.monotonic() + 10
+        while thread in threading.enumerate():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
     def test_actions_run_one_by_one_when_windows_has_no_thread_left(self, monkeypatch: pytest.MonkeyPatch) -> None:
         done: SimpleQueue[int] = SimpleQueue()
         dispatcher = ThreadedActionDispatcher()
