@@ -5,6 +5,7 @@ import itertools
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from skryb.core.exceptions import ConfigurationError, GpuEngineError
 from skryb.core.paths import AppPaths
 from skryb.meetings import asr
 from skryb.meetings.asr import ONE_SPEAKER_WARNING, MeetingModels, build_meeting_asr
+from skryb.people.hints import read_again
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
@@ -366,6 +368,20 @@ def test_cancelling_a_file_ends_what_qwen_reads_and_keeps_the_text_there_was(tmp
 
     assert time.monotonic() - cancelled_at < 15
     assert [entry.text for entry in file.session.transcript.entries] == [_MADE_UP[0]]
+
+
+def test_a_dictation_that_needs_qwen_goes_before_the_line_it_is_reading_and_that_one_is_begun_anew() -> None:
+    cohere, qwen = FakeCohere(_MADE_UP), _SlowQwen("Call Sue by noon, the budget takes the bridge day now.")
+    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=10, kept=0.1)
+    dictation, doubted = AudioSegment(np.full(16000, 0.2, np.float32), 16000), TranscriptionResult(_MADE_UP[0], "en", 0.0, 0.0)
+
+    with ThreadPoolExecutor(1) as pool:
+        line = pool.submit(Meeting(cohere).write)
+        assert qwen.reads.wait(10)
+        dictated = read_again(cohere, dictation, (), doubted)
+        assert (dictated.text, line.result(30)) == (qwen.text, qwen.text)
+
+    assert [seconds for seconds, _context, _language in qwen.calls] == [3.0, 1.0, 3.0]
 
 
 def test_once_cancelled_no_number_of_doubted_lines_loads_the_urdu_model() -> None:

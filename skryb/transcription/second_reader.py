@@ -36,6 +36,7 @@ class SecondReader:
         self._build, self._is_installed, self._patience, self._kept = build, is_there, patience, kept
         # Who wants something read, or wants the model gone and waits for that.
         self._asked: queue.SimpleQueue[tuple[Future[TranscriptionResult | None], Reading] | threading.Event] = queue.SimpleQueue()
+        self.dictations = 0  # that have asked for it so far, so that whoever has more patience can give way to the next
         self._engine: TranscriptionEngine | None = None
         self._changing = threading.Lock()
         self._at_work = self._has_to_go = self._is_over = False
@@ -56,6 +57,8 @@ class SecondReader:
         if not self.is_there():
             return None
         reading, until = self._ask(transcribe), time.monotonic() + (self._patience if patience is None else patience)
+        if patience is None:
+            self.dictations += 1
         while not dropped() and max(time.monotonic(), self._near_at) < until:
             with suppress(TimeoutError):
                 return reading.result(_A_MOMENT)

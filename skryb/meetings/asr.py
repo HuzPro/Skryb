@@ -15,6 +15,7 @@ import functools
 import importlib.util
 import logging
 import re
+import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
@@ -255,12 +256,24 @@ class MeetingModels:
         else:
             doubted = _is_doubted(result, *_TO_LOAD_ONE)
             if doubted:
-                heard = read_again(engine, AudioSegment(audio, RATE), terms, result, lambda: self._cancelled, _SECOND_TEXT_SECONDS)
+                heard = self._read_between_dictations(engine, AudioSegment(audio, RATE), terms, result)
             self._doubted.append(doubted and heard is result)
             maybe_urdu = self._doubted[-1] and sum(self._doubted) >= _DOUBTED_LINES
         if maybe_urdu or _looks_like_urdu(heard.text):
             return self._retry_as_roman_urdu(audio) or romanize(heard.text)
         return heard.text
+
+    def _read_between_dictations(
+        self, engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], result: TranscriptionResult,
+    ) -> TranscriptionResult:
+        """``read_again``, but a dictation in doubt goes first, and the line the second reader was at is begun anew after it."""
+        reader, until = engine.second_reader, time.monotonic() + _SECOND_TEXT_SECONDS
+        while reader is not None and not self._cancelled and (left := until - time.monotonic()) > 0:
+            before = reader.dictations
+            heard = read_again(engine, audio, terms, result, lambda: self._cancelled or reader.dictations > before, left)
+            if heard is not result or reader.dictations == before:
+                return heard
+        return result
 
     def _transcribe_primary(self, audio: np.ndarray, terms: Sequence[Term]) -> tuple[TranscriptionEngine, TranscriptionResult]:
         """What the model that isn't the Urdu one makes of it, and the engine it ran on."""
