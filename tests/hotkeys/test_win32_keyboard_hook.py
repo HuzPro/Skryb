@@ -21,6 +21,7 @@ from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys.win32_keyboard_hook import Win32KeyboardHook
 from skryb.hotkeys.win32_raw_keyboard import Stroke
+from skryb.output import win32_key_sender as wks
 
 
 def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: int = 0):
@@ -44,6 +45,7 @@ _X = 0x58
 _LLKHF_LOWER_IL_INJECTED = 0x02
 _LLKHF_INJECTED = 0x10
 _NEXT_HOOK_RESULT = 7
+_ACCESS_DENIED = 5
 
 
 @pytest.fixture(autouse=True)
@@ -246,6 +248,7 @@ class FakeWindows:
         self.hooks: dict[int, object] = {}
         self.notes: dict[int, int] = {}
         self.window_in_front = 700
+        self.an_administrator_window_is_in_front = False
         self.refuses_hooks = False
         self.now = (1 << 32) - 300  # its clock begins again at 0 after 49.7 days
         self.seconds_passed = 0.0
@@ -260,6 +263,8 @@ class FakeWindows:
 
     def stand_in(self, monkeypatch: pytest.MonkeyPatch) -> "FakeWindows":
         monkeypatch.setattr(wkh, "_user32", self)
+        monkeypatch.setattr(wks, "_user32", self)
+        monkeypatch.setattr(wks, "_last_error", lambda: _ACCESS_DENIED if self.an_administrator_window_is_in_front else 0)
         monkeypatch.setattr(wkh, "_kernel32", MagicMock(GetTickCount=lambda: self.now))
         return self
 
@@ -269,6 +274,10 @@ class FakeWindows:
         self._pass_time(answered_after_ms)
         if not self._a_hook_keeps(stroke):
             self._hand_on(stroke)
+
+    def key_over_an_administrator_window(self, vk: int, *, down: bool) -> None:
+        self._pass_time(20)
+        self.notes[vk] = -0x7FFF if down else self.notes.get(vk, 0) & 1
 
     def key_answered_too_late(self, vk: int, *, down: bool) -> None:
         self._pass_time(20)
@@ -346,6 +355,8 @@ class FakeWindows:
             self._pass_time(400)
             self._hand_on(self._goes_on_with)
             self._goes_on_with = None
+        if self.an_administrator_window_is_in_front:
+            return 0
         state = self.notes.get(vk, 0)
         self.notes[vk] = state & ~1
         return state
@@ -980,23 +991,35 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
 
         self._repeats_and_then_a_press(listener, how)
 
+    @staticmethod
+    def _over_an_administrator_window(listener: Listener, *strokes: tuple[int, bool]) -> None:
+        listener.windows.an_administrator_window_is_in_front = True
+        listener.hook._look()
+        for vk, down in strokes:
+            listener.windows.key_over_an_administrator_window(vk, down=down)
+        listener.hook._look()
+        listener.windows.an_administrator_window_is_in_front = False
+
     @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
     def test_nor_are_those_of_one_that_went_down_over_an_administrator_window(self, listener, how):
-        listener.windows.notes[VK_RCONTROL] = -0x7FFF
-        listener.windows.key(VK_RCONTROL, down=True)
+        self._over_an_administrator_window(listener, (VK_RCONTROL, True))
 
         self._repeats_and_then_a_press(listener, how)
 
     @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
     def test_the_next_press_counts_of_one_that_came_up_over_an_administrator_window(self, listener, how):
-        listener.windows.notes[VK_RCONTROL] = -0x7FFF
-        listener.windows.key(VK_RCONTROL, down=True)
-        listener.its_thread_goes_on()
-        listener.windows.notes[VK_RCONTROL] = 0
+        self._over_an_administrator_window(listener, (VK_RCONTROL, True), (VK_RCONTROL, False))
         listener.hook._look()
 
         how(listener.windows, VK_RCONTROL, down=True)
         listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+
+    def test_a_press_right_after_such_a_window_counts_as_soon_as_the_hook_hears_it_in_time(self, listener):
+        self._over_an_administrator_window(listener, (VK_RCONTROL, True), (VK_RCONTROL, False))
+
+        listener.windows.key(VK_RCONTROL, down=True)
 
         assert listener.dictation == ["starts"]
 

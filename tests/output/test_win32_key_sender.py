@@ -188,6 +188,18 @@ class TestAWindowThatRunsAboveSkryb:
 
         assert wks.window_in_front_refuses_keys() is refused
 
+    @pytest.mark.parametrize("refused", [True, False])
+    def test_windows_tells_skryb_of_no_key_while_it_denies_that_as_well(self, monkeypatch: pytest.MonkeyPatch, refused: bool) -> None:
+        def state(_vk: int) -> int:
+            if refused:
+                ctypes.set_last_error(5)
+            return 0
+
+        monkeypatch.setattr(wks, "_user32", SimpleNamespace(GetAsyncKeyState=state))
+        ctypes.set_last_error(5)  # by something else, before
+
+        assert wks.windows_tells_of_keys() is not refused
+
 
 class TestMenuMask:
     @patch.object(wks, "_user32")
