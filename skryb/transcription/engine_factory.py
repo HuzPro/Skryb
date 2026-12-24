@@ -4,6 +4,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
@@ -45,6 +46,10 @@ from skryb.transcription.native_engine_dll import (
     native_parakeet_dll,
 )
 from skryb.transcription.pytorch_files import FOR_THIS_PYTHON, can_run_pytorch, pytorch_job
+from skryb.transcription.second_reader import SecondReader
+
+if TYPE_CHECKING:
+    from skryb.transcription.native_qwen3_asr_adapter import NativeQwen3AsrAdapter
 
 _NANO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="nano_parakeet",
@@ -188,6 +193,10 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
 }
 _FALLBACK_BEAM_SIZE = 1
 
+# What a dictation Cohere is unsure of waits for Qwen3-ASR's text. A card has it within a second. A processor took 0.4 s to load
+# and 0.8 to 1.8 s to read up to 8 s of sound, on two cores. From a cold disk it takes longer, and then the next one gets it.
+_SECOND_TEXT_ON_A_CARD, _SECOND_TEXT_ON_THE_PROCESSOR = 1.2, 3.0
+
 
 def descriptors_here() -> list[EngineDescriptor]:
     """Every engine, and whether this PC has what it runs on or gets it along with a model that runs on nothing else."""
@@ -319,7 +328,7 @@ def _build_phonon2_cpu_engine(spec: EngineSpec) -> TranscriptionEngine:
     )
 
 
-def _build_native_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
+def _build_native_qwen3_asr_engine(spec: EngineSpec) -> "NativeQwen3AsrAdapter":
     from skryb.transcription.hf_model_manager import (
         loadable_snapshot_dir,
     )
@@ -333,6 +342,54 @@ def _build_native_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
         question_threshold=QUESTION_THRESHOLD if spec.question_marks else None,
         cuda=_on_nvidia(spec),
     )
+
+
+def _build_native_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+    from skryb.transcription.native_cohere_adapter import NativeCohereAdapter
+
+    engine = NativeCohereAdapter(
+        loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language, cuda=_on_nvidia(spec),
+    )
+    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_beside_another, _SECOND_TEXT_ON_A_CARD)
+    return engine
+
+
+def _build_cpu_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.cpu_cohere_adapter import CpuCohereAdapter
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+
+    engine = CpuCohereAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language)
+    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
+    return engine
+
+
+def _qwen_as_second_reader(
+    spec: EngineSpec, build: Callable[[EngineSpec], TranscriptionEngine | None], patience: float,
+) -> SecondReader:
+    """Qwen3-ASR for what Cohere is unsure of, mostly a language it doesn't know, from the moment it is downloaded."""
+    qwen = get_model_info("qwen3-asr-1.7b")
+    return SecondReader(
+        lambda: build(replace(spec, model_name=qwen.name, repo_id=qwen.repo_id, revision=qwen.revision)),
+        is_there=lambda: bool(engines_with_model_on_disk(qwen, spec.model_dir)),
+        patience=patience,
+    )
+
+
+def _build_qwen_beside_another(spec: EngineSpec) -> TranscriptionEngine | None:
+    """For a card that holds a model already. None when there is no room for both."""
+    engine = _build_native_qwen3_asr_engine(spec)
+    if not engine.has_room():
+        return None
+    engine.warm_after_ready()  # so its tokenizer is read while the model loads
+    return engine
+
+
+def _build_qwen_without_drafts(spec: EngineSpec) -> TranscriptionEngine:
+    """Phonon's drafts are English, and what Cohere is unsure of mostly isn't."""
+    from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
+
+    return CpuQwen3AsrAdapter(spec.model_dir, spec.repo_id, spec.revision, language=spec.language)
 
 
 def _build_native_jais_asr_engine(spec: EngineSpec) -> TranscriptionEngine:

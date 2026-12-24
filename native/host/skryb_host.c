@@ -9,8 +9,8 @@
  * before loading python312.dll:
  *   1. Handles single-instance mutex and second-launch handoff in pure Win32 (~2 ms).
  *   2. Shows the tray icon and installs an early keyboard hook in ~20-40 ms.
- *   3. Kicks off qasr.dll model load on a background thread at t ~ 3 ms so GPU init and 3.8 GiB
- *      weight transfer overlap completely with Python startup.
+ *   3. Kicks off the load of a model of qasr.dll on a background thread at t ~ 3 ms so GPU init and the
+ *      transfer of up to 3.8 GiB overlap completely with Python startup.
  * Python claims the mutex, tray, queued hotkey presses, and preloaded GPU engine via exported
  * host functions (skryb/core/host_bridge.py).
  *
@@ -30,8 +30,6 @@
 #define QASR_CUDA_SHIPPED_DLL L"Lib\\site-packages\\skryb\\transcription\\qasr_cuda.dll"
 #define ROCM_CORE_BIN L"Lib\\site-packages\\_rocm_sdk_core\\bin" /* in the folder of Skryb.exe, from an install before 0.36 */
 #define AMD_RUNTIME L"amd-runtime\\bin" /* among the models: skryb/transcription/amd_runtime.py */
-#define QWEN3_PACKED_REL L"models--Qwen--Qwen3-ASR-1.7B-hf\\snapshots\\bcd2b5b7f32b480ab5790554cfa8347f246a14f3\\.qasr\\qwen3-asr.bin"
-#define QASR_PACK_MAGIC "QASR0002"
 #ifndef SKRYB_VERSION
 #define SKRYB_VERSION "not given" /* release/app_exe.py gives it */
 #endif
@@ -86,6 +84,26 @@ typedef struct {
 
 typedef void *(*fn_qasr_load_t)(const char *path, char *err, int err_len);
 typedef void (*fn_qasr_free_t)(void *engine);
+
+/* The models of qasr.dll, which load while Python comes up: the model's and the engine's name in the settings, the file Python
+ * packed and what it begins with, and the functions that load and free it. */
+typedef struct {
+    const char *model, *engine;
+    const wchar_t *packed;
+    const char *magic, *load, *free;
+} EarlyModel;
+
+static const EarlyModel EARLY_MODELS[] = {
+    {"qwen3-asr-1.7b", "native_qwen3_asr",
+     L"models--Qwen--Qwen3-ASR-1.7B-hf\\snapshots\\bcd2b5b7f32b480ab5790554cfa8347f246a14f3\\.qasr\\qwen3-asr.bin",
+     "QASR0002", "qasr_load", "qasr_free"},
+    {"cohere-transcribe-2.0", "native_cohere",
+     L"models--CohereLabs--cohere-transcribe-2.0\\snapshots\\e7a14c47621a0b2f905fe22e42f601ac0e218201\\.native-cpu\\cohere.bin",
+     "PKCPU002", "ct_open", "ct_close"},
+    {"cohere-transcribe-2.0-nano", "native_cohere",
+     L"models--CohereLabs--cohere-transcribe-2.0-nano\\snapshots\\d99838e261282b5198596c33d7a106ca66230ff0\\.native-cpu\\cohere.bin",
+     "PKCPU002", "ct_open", "ct_close"},
+};
 
 static LARGE_INTEGER g_start_qpc;
 static LARGE_INTEGER g_qpc_freq;
@@ -742,6 +760,7 @@ static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
 }
 
 typedef struct {
+    const EarlyModel *model;
     wchar_t dll_path[MAX_PATH];
     wchar_t rocm_bin[MAX_PATH];
     char packed_utf8[4096];
@@ -784,8 +803,8 @@ static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
         add_rocm_runtime(args->rocm_bin);
     dll = LoadLibraryExW(args->dll_path, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     if (dll) {
-        fn_load = (fn_qasr_load_t)GetProcAddress(dll, "qasr_load");
-        fn_free = (fn_qasr_free_t)GetProcAddress(dll, "qasr_free");
+        fn_load = (fn_qasr_load_t)GetProcAddress(dll, args->model->load);
+        fn_free = (fn_qasr_free_t)GetProcAddress(dll, args->model->free);
         if (fn_load && fn_free)
             engine = fn_load(args->packed_utf8, err, sizeof(err));
     }
@@ -809,6 +828,16 @@ static DWORD WINAPI qasr_preload_thread_proc(LPVOID param)
     return 0;
 }
 
+static const EarlyModel *early_model(const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof(EARLY_MODELS) / sizeof(EARLY_MODELS[0]); i++)
+        if (strcmp(name, EARLY_MODELS[i].model) == 0)
+            return &EARLY_MODELS[i];
+    return NULL;
+}
+
 /* use_card in driver_hardware_detector.py: show the whole process one card, unless the user has made a list. */
 static void show_only_card(const char *device)
 {
@@ -829,6 +858,7 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     wchar_t dll_w[MAX_PATH] = {0};
     wchar_t rocm_w[MAX_PATH] = {0};
     int is_cuda = 0;
+    const EarlyModel *early;
     QasrPreloadArgs *args;
 
     if (env_is_one(L"SKRYB_NO_HOST_PRELOAD"))
@@ -837,10 +867,11 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
         return;
     if (!json_find_str_in_range(tr_s, tr_e, "model_size", model, sizeof(model)))
         return;
-    if (strcmp(model, "qwen3-asr-1.7b") != 0)
+    early = early_model(model);
+    if (early == NULL)
         return;
     json_find_str_in_range(tr_s, tr_e, "engine", engine, sizeof(engine));
-    if (strcmp(engine, "auto") != 0 && strcmp(engine, "native_qwen3_asr") != 0)
+    if (strcmp(engine, "auto") != 0 && strcmp(engine, early->engine) != 0)
         return;
     json_find_str_in_range(tr_s, tr_e, "mode", mode, sizeof(mode));
     if (strcmp(mode, "batch") != 0)
@@ -867,9 +898,9 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
         if (_snwprintf(models_root, MAX_PATH, L"%s\\Skryb\\models", appdata) < 0)
             return;
     }
-    if (_snwprintf(packed_w, MAX_PATH, L"%s\\%s", models_root, QWEN3_PACKED_REL) < 0)
+    if (_snwprintf(packed_w, MAX_PATH, L"%s\\%s", models_root, early->packed) < 0)
         return;
-    if (!file_has_magic_w(packed_w, QASR_PACK_MAGIC, 8))
+    if (!file_has_magic_w(packed_w, early->magic, 8))
         return;
 
     if (GetEnvironmentVariableW(is_cuda ? L"QASR_CUDA_DLL" : L"QASR_DLL", dll_w, MAX_PATH) == 0) {
@@ -893,6 +924,7 @@ static void maybe_start_qasr_preload(const wchar_t *appdata, const char *cfg_jso
     args = (QasrPreloadArgs *)calloc(1, sizeof(QasrPreloadArgs));
     if (!args)
         return;
+    args->model = early;
     wcsncpy(args->dll_path, dll_w, MAX_PATH - 1);
     wcsncpy(args->rocm_bin, rocm_w, MAX_PATH - 1);
     if (WideCharToMultiByte(CP_UTF8, 0, packed_w, -1, args->packed_utf8, sizeof(args->packed_utf8), NULL, NULL) <= 0) {

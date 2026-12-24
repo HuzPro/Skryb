@@ -16,6 +16,8 @@ import pytest
 from skryb.core.exceptions import TranscriptionError
 from skryb.meetings.cpu_diarizer import _Engine
 from skryb.transcription import cpu_pack_file, native_engine_dll
+from skryb.transcription.cohere_adapter import CohereEngine
+from skryb.transcription.cpu_cohere_adapter import open_engine
 from skryb.transcription.cpu_pack_file import PackWriter, load_packed, packed_once
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter, _Encoder
 from skryb.transcription.cpu_qwen3_asr_adapter import _NativeQwen
@@ -168,6 +170,23 @@ def _qwen() -> tuple[dict[str, int], list[int]]:
     return _heard_by_both(64, 64) | fp32 | layer, [1, 64, 1, 1, 64, 64, 1, 64, 1, 64, 10_000]
 
 
+def _cohere() -> tuple[dict[str, int], list[int]]:
+    norms = {"heard.n": 64, "text.n": 128} | {f"A0.{norm}": 64 for norm in ("ff1.n", "ff2.n", "att.n", "conv.n", "dw.b")}
+    norms |= {"A0.att.qn": 32, "A0.att.kn": 32} | {f"T0.{norm}": 128 for norm in ("self.n", "cross.n", "ff.n")}
+    norms |= {f"T0.{look}.{norm}": 128 for look in ("self", "cross") for norm in ("qn", "kn")}
+    tables = {"cosines": 200 * 256, "sines": 200 * 256, "filters": 256 * 128, "turn.heard": 448 * 32, "turn.text": 512 * 128, "A0.dw.w": 9 * 64}
+    fronts = {f"{name}.{part}": size for name in ("conv0", "dw1", "dw2") for part, size in (("w", 9 * 256), ("b", 256))}
+    tensors = {name: 4 * floats for name, floats in (norms | tables | fronts).items()} | {"words": 64 * 128 * 2}
+    with_bias = {"pw1": (256, 256), "pw2": (256, 256), "sub": (64, 4096), "A0.ff1.gu": (128, 64), "A0.ff1.down": (64, 64), "A0.ff2.gu": (128, 64),
+                 "A0.ff2.down": (64, 64), "A0.att.out": (64, 64), "A0.pw1": (128, 64), "A0.pw2": (64, 64)}
+    without = {"A0.att.in": (192, 64), "bridge": (128, 64), "T0.self.in": (384, 128), "T0.self.out": (128, 128), "T0.cross.in": (128, 128),
+               "T0.cross.out": (128, 128), "T0.cross.kv": (256, 128), "T0.ff.gu": (128, 128), "T0.ff.down": (128, 64), "head": (64, 128)}
+    for products, bias in ((with_bias, True), (without, False)):
+        for name, (outputs, inputs) in products.items():
+            tensors |= _in_groups(name, outputs, inputs, bias)
+    return tensors, [1, 128, 1, 1, 64, 64, 1, 64, 2, 64, int(np.float32(2.44140625e-10).view(np.int32))]
+
+
 def _parakeet() -> tuple[dict[str, int], list[int]]:
     def product(name: str, outputs: int, inputs: int, in_4_bits: bool = True) -> dict[str, int]:
         weights = {"q4": outputs * inputs // 2} if in_4_bits else {"q": outputs * inputs}
@@ -199,6 +218,11 @@ def _hear_and_write(engine: _NativeQwen) -> None:
     engine._run(np.zeros((1, 64), np.float32), 0, 1)
 
 
+def _listen_and_read(engine: CohereEngine) -> None:
+    engine.listen(np.zeros(3000, np.float32))
+    engine.read([1, 2, 3], 0, 1)
+
+
 def _hear_speech(engine: _Encoder) -> None:
     engine(np.zeros((128, 8), np.float32))
 
@@ -206,6 +230,7 @@ def _hear_speech(engine: _Encoder) -> None:
 _ENGINES: dict[str, tuple[Callable, Callable, Callable, Callable]] = {
     "nd": (_speakers, lambda dll, file: _Engine(dll, file, 2), _hear_speakers, _Engine.free),
     "qasr": (_qwen, _NativeQwen, _hear_and_write, _NativeQwen.close),
+    "ct": (_cohere, open_engine, _listen_and_read, CohereEngine.close),
     "npk": (_parakeet, _Encoder, _hear_speech, _Encoder.close),
 }
 
@@ -259,7 +284,7 @@ def _open_damaged_ones(name: str, dll: Path, file: Path, at: object) -> None:
             _opens(name, dll, file, run_it=not in_a_name)
         _change(file, place, whole[place:place + 1])
     assert _opens(name, dll, file)
-    for length in (0, 5, 8, 100_000, _HEADER, _HEADER + 1, _HEADER + (1 << 21)):
+    for length in (0, 5, 8, 100_000, _HEADER, _HEADER + 1, min(_HEADER + (1 << 21), len(whole) // 2)):
         at.value = length
         file.write_bytes(whole[:length])
         assert not _opens(name, dll, file)

@@ -1,7 +1,7 @@
-"""Build the processor engines, one DLL per instruction set: Parakeet's encoder (npk_cpu.c), Qwen3-ASR (qasr_cpu.c) and who is
-talking in a meeting (nd_cpu.c).
+"""Build the processor engines, one DLL per instruction set: Parakeet's encoder (npk_cpu.c), Qwen3-ASR (qasr_cpu.c), Cohere
+Transcribe 2.0 (ct_cpu.c) and who is talking in a meeting (nd_cpu.c).
 
-    python native/cpu/build.py [output folder] [npk_cpu | qasr_cpu | nd_cpu] [instruction set]
+    python native/cpu/build.py [output folder] [npk_cpu | qasr_cpu | ct_cpu | nd_cpu] [instruction set]
 
 With the clang of AMD's ROCm wheel, which the GPU engines are built with too, and the Windows SDK that
 native/tdt/build.py finds. Windows only.

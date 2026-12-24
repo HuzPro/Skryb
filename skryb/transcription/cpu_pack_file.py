@@ -1,4 +1,4 @@
-"""The file a processor engine (``native/cpu``) works from: named tensors behind a 128 KiB header.
+"""The file a processor engine (``native/cpu``) works from, and Cohere's on a graphics card too: named tensors behind a 128 KiB header.
 
 Header: magic "PKCPU002" (change it with the layout: every PC then packs again), u32 tensor count, then name (40 bytes),
 u64 offset and u64 bytes for each, and in its last 4 bytes the CRC-32 of all before them. Tensors start on 4096-byte

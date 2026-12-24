@@ -1,9 +1,9 @@
 """Telling the speech model which names and terms may come up.
 
 Qwen3-ASR reads the list, notes included, as text before the audio, so it
-can tell "Skryb (the app I'm building)" from the ordinary word. Parakeet's
-and Phonon's decoders favour the 70 newest entries. The other engines hear
-nothing of it.
+can tell "Skryb (the app I'm building)" from the ordinary word. Parakeet's,
+Phonon's and Cohere's decoders favour the 70 newest entries. The other engines
+hear nothing of it.
 """
 
 import functools
@@ -14,7 +14,7 @@ from typing import Protocol, cast, runtime_checkable
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
-from skryb.transcription.qwen3_asr_prompt import LinesTranscriber, PromptedTranscriber
+from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES, LinesTranscriber, PromptedTranscriber
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.work_ahead import TextSoFar
 
@@ -37,6 +37,13 @@ class HotwordTranscriber(Protocol):
     """An engine whose decoder can favour a short list of words (Parakeet, Phonon)."""
 
     def set_hotwords(self, words: Sequence[str]) -> None: ...
+
+
+@runtime_checkable
+class LanguageTranscriber(Protocol):
+    """An engine that is told which language to expect (Cohere)."""
+
+    def set_language(self, language: str) -> None: ...
 
 
 class _ReadsOn(Protocol):
@@ -97,8 +104,11 @@ def transcribe_with_terms(
 ) -> TranscriptionResult:
     """One dictation, with the list handed to whichever engine can use it, and *so_far* while it is still being made."""
     if isinstance(engine, PromptedTranscriber):
-        return transcribe_with_hint(engine, audio, hint_text(terms), language, so_far)
+        # In a language it isn't held to it finds out by itself which one it is.
+        return transcribe_with_hint(engine, audio, hint_text(terms), language if language in LANGUAGE_NAMES else None, so_far)
     if isinstance(engine, HotwordTranscriber):
         # The newest: a name just added because it came out wrong has to work the next time it is said.
         engine.set_hotwords([term.written for term in terms[-HOTWORD_LIMIT:]])
+    if isinstance(engine, LanguageTranscriber):
+        engine.set_language(language)
     return engine.transcribe(audio) if so_far is None else cast(_ReadsOn, engine).transcribe(audio, so_far)

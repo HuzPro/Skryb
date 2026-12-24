@@ -605,7 +605,7 @@ def _build_output(
     )
 
 
-def _clean_up_with_current_rules(paths: AppPaths, text: str) -> str:
+def _clean_up_with_current_rules(paths: AppPaths, text: str, language: str | None = None) -> str:
     """*text* as the cleanup rules switched on now would type it, with no text box to fit it to.
 
     Read from the saved files each time, as each rebuilt output chain reads
@@ -615,7 +615,7 @@ def _clean_up_with_current_rules(paths: AppPaths, text: str) -> str:
         load_dictionary(paths.dictionary_path), PipelineMode.BATCH,
         models_dir=paths.models_dir, terms=load_terms(paths.people_path),
     )
-    return pipeline.process(text)
+    return pipeline.process(text, language)
 
 
 def _ignore_repick(_picked: Repick) -> None:

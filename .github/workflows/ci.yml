@@ -389,7 +389,7 @@ jobs:
       - name: Run tests
         run: |
           (Get-CimInstance Win32_Processor).Name
-          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
+          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
 
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
@@ -452,7 +452,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: |
-          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 14
+          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 22, and not every runner has them
+          df -h /
           pip install numpy==2.4.6 huggingface_hub==1.33.0 tokenizers==0.23.3 sentencepiece==0.2.3 soundfile==0.14.0 pyarrow==23.0.1 zstandard==0.26.0
       - name: Says that there is no card
         run: |

@@ -29,12 +29,6 @@
 #include <utility>
 #include <vector>
 
-#define HIP_OK(x)                                                                              \
-    do {                                                                                       \
-        hipError_t e_ = (x);                                                                   \
-        if (e_ != hipSuccess) throw std::runtime_error(std::string(#x) + ": " + hipGetErrorString(e_)); \
-    } while (0)
-
 namespace {
 
 constexpr uint64_t kHeader = 65536;
@@ -52,22 +46,22 @@ using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 int cdiv(int a, int b) { return (a + b - 1) / b; }
 
-// Whether Windows lets Skryb use that much more of the card's memory now. Beyond its share, Windows moves some of it to the
-// PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs on the card.
-bool card_has_room_for(size_t bytes) {
+// How much more of the card's memory Windows lets Skryb use now, or -1 if it doesn't say. Beyond its share, Windows moves some
+// of it to the PC's own memory, where the card reads it six times slower. HIP and CUDA know nothing of the other programs.
+long long room_on_card() {
     hipDeviceProp_t card{};
     LUID id;
     IDXGIFactory4* factory = nullptr;
     IDXGIAdapter3* adapter = nullptr;
     DXGI_QUERY_VIDEO_MEMORY_INFO share{};
-    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return false;
+    if (hipGetDeviceProperties(&card, 0) != hipSuccess) return -1;
     std::memcpy(&id, card.luid, sizeof id);
     const bool known = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
                        SUCCEEDED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter))) &&
                        SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &share));
     if (adapter) adapter->Release();
     if (factory) factory->Release();
-    return known && share.CurrentUsage + bytes <= share.Budget;
+    return known ? std::max(0ll, (long long)share.Budget - (long long)share.CurrentUsage) : -1;
 }
 
 struct Entry { uint64_t off, bytes; uint32_t host; };
@@ -122,13 +116,6 @@ std::vector<float> dft_tables() {
         t[800 + i] = (float)(0.5 - 0.5 * std::cos(2 * pi * i / 400));
     }
     return t;
-}
-
-uint16_t to_bf16_bits(float v) {
-    uint32_t u;
-    std::memcpy(&u, &v, 4);
-    u += 0x7fff + ((u >> 16) & 1);
-    return (uint16_t)(u >> 16);
 }
 
 // Drop any trailing incomplete UTF-8 sequence so stopping mid-character never emits U+FFFD.
@@ -376,7 +363,6 @@ struct QasrEngine {
         return (T*)slot.first;
     }
 
-    void open_card();
     void load(const char* path);
     std::string transcribe(const float* pcm, int n) { return transcribe(pcm, n, prefix, suffix); }
     std::string transcribe(const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf);
@@ -513,16 +499,19 @@ static void write_self_check_stamp(const std::string& stamp_path, const std::str
     CloseHandle(h);
 }
 
-// Picks the card and, once per DLL, card and driver, compares its answers with the processor's.
-void QasrEngine::open_card() {
+hipStream_t open_card() {
+    hipStream_t s;
     HIP_OK(hipSetDevice(0));
     HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
     const std::string stamp_path = self_check_stamp_path();
     const std::string stamp_key = self_check_stamp_key();
-    if (self_check_already_passed(stamp_path, stamp_key)) return;
-    if (const std::string bad = gpu_self_check(s); !bad.empty())
+    if (self_check_already_passed(stamp_path, stamp_key)) return s;
+    if (const std::string bad = gpu_self_check(s); !bad.empty()) {
+        (void)hipStreamDestroy(s);
         throw std::runtime_error("GPU self-check failed: " + bad);
+    }
     write_self_check_stamp(stamp_path, stamp_key);
+    return s;
 }
 
 static size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
@@ -609,7 +598,7 @@ void QasrEngine::load(const char* path) {
             for (int ox = 0; ox < 13; ox++) map3[c * 208 + oy * 13 + ox] = c * 208 + ox * 16 + oy;
 
     const auto t_hip = Clock::now();
-    open_card();
+    s = open_card();
     const double hip_ms = ms_since(t_hip);
 
     // Pack all fixed small buffers into one hipMalloc and upload all host constants in one memcpy.
@@ -770,11 +759,13 @@ void QasrEngine::prepare_decoder() {
     }
     mats.push_back({&q_head, cfg.q8 ? nullptr : w("dec.embed"), q8_embed, cfg.vocab, D});
     auto bytes_of = [](const Mat& m) { return (size_t)m.N * m.K / 2 + ((size_t)m.N * (m.K / 32) * 2 + 255) / 256 * 256; };
-    // On a 4 GB card the driver would put the draft in system memory, where reading it costs more than it saves.
-    // HIP on Windows counts only this process, so its free memory alone would let such a card through.
+    // On a 4 GB card, or beside another model on one with 6 GB, the driver would put the draft in system memory, where reading it
+    // costs more than it saves. HIP on Windows counts only this process, so its free memory alone would let such a card through.
     size_t need = 400ull << 20, spare = 0, total = 0;  // a one-minute dictation takes that much besides the weights
     for (const Mat& m : mats) need += bytes_of(m);
-    const bool room = hipMemGetInfo(&spare, &total) != hipSuccess || (total >= 5ull << 30 && spare >= need);
+    const long long share = room_on_card();
+    const bool room = (hipMemGetInfo(&spare, &total) != hipSuccess || (total >= 5ull << 30 && spare >= need)) &&
+                      (share < 0 || share >= (long long)need);
     char* at = nullptr;
     size_t left = 0;
     for (size_t i = 0; i < mats.size(); i++) {
@@ -1394,7 +1385,7 @@ int QasrEngine::make_room_for_lines(int prompt) {
         if (line.number >= 0) return 0;
     free_lines();
     const size_t bytes = (size_t)room * cfg.kv_w() * 2 * cfg.dec_layers * sizeof(bf16);
-    if (!card_has_room_for(places * bytes)) return -2;
+    if (room_on_card() < (long long)(places * bytes)) return -2;
     for (int r = 0; r < places; r++) {
         void* p = nullptr;
         if (hipMalloc(&p, bytes) != hipSuccess) {
@@ -1484,7 +1475,7 @@ extern "C" {
 QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len) {
     auto* e = new QasrEngine();
     try {
-        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->open_card();  // how Skryb tries a new card, in a process of its own
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->s = open_card();  // how Skryb tries a new card, in a process of its own
         e->load(path);
         return e;
     } catch (const std::exception& x) {
@@ -1493,6 +1484,8 @@ QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len) {
         return nullptr;
     }
 }
+
+QASR_API int qasr_has_room_for(long long bytes) { return room_on_card() >= bytes; }
 
 QASR_API int qasr_transcribe(QasrEngine* e, const float* pcm, int samples, char* text, int text_len) {
     try {

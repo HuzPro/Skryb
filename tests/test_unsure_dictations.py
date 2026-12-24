@@ -1,0 +1,105 @@
+"""A dictation the model is unsure of is read again by a second model. Without one, Skryb is told once that happens often."""
+
+from collections.abc import Callable
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+from skryb.core.events import OftenUnsureEvent
+from skryb.core.state_machine import AppState, AppStateMachine
+from skryb.diagnostics.session import SessionDiagnostics
+from skryb.people.terms import Term
+from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription.result import TranscriptionResult
+from skryb.transcription.second_reader import SecondReader
+from skryb.transcription_use_case import RecordAndTranscribeUseCase
+from tests.fakes import FakeAudioRecorder, FakeTextOutputHandler, FakeTranscriptionEngine, InlineActionDispatcher, RecordingEventBus
+
+_HEARD, _MISHEARD = "We meet on Friday.", "Cull suba mill tea hain."
+
+
+class _Qwen(FakeTranscriptionEngine):
+    """Hears what the first model doesn't, and notes what it was told."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.told: list[tuple[str | None, str | None]] = []
+
+    def transcribe_prompted(self, audio: AudioSegment, context: str | None, language: str | None) -> TranscriptionResult:
+        self.told.append((context, language))
+        return TranscriptionResult("Kal subah milte hain.", "hi", 0.0, 0.1)
+
+
+class _Desk:
+    def __init__(self, second: SecondReader | None = None) -> None:
+        self.recorder, self.output, self.events = FakeAudioRecorder(), FakeTextOutputHandler(), RecordingEventBus()
+        self.recorder.will_return(AudioSegment(np.full(48_000, 0.1, np.float32), 16_000))
+        self.model = FakeTranscriptionEngine()
+        self.model.second_reader = second
+        self.skryb = RecordAndTranscribeUseCase(
+            recorder=self.recorder, engine=self.model, output=self.output,
+            state_machine=AppStateMachine(self.events, initial_state=AppState.IDLE), event_bus=self.events,
+            action_dispatcher=InlineActionDispatcher(), diagnostics=MagicMock(spec=SessionDiagnostics),
+            terms=lambda: (Term("Zubair"),), language=lambda: "en",
+        )
+
+    def dictate(self, unsure: bool, language: str = "en") -> str:
+        self.model.will_return(TranscriptionResult(_MISHEARD if unsure else _HEARD, language, 0.0, 0.1, unsure=unsure))
+        self.skryb.on_hotkey_activated()
+        self.skryb.on_hotkey_deactivated()
+        return self.output.outputs[-1]
+
+    def signals(self) -> int:
+        return len(self.events.events_of(OftenUnsureEvent))
+
+
+def _second(build: Callable[[], object], installed: bool = True) -> SecondReader:
+    return SecondReader(build, lambda: installed, patience=10)
+
+
+def test_only_an_unsure_dictation_is_read_again_with_the_names_and_in_the_language_the_first_model_heard() -> None:
+    qwen = _Qwen()
+    desk = _Desk(_second(lambda: qwen))
+
+    assert [desk.dictate(unsure, "ar") for unsure in (False, True, False)] == [_HEARD, "Kal subah milte hain.", _HEARD]
+    assert qwen.told == [("Names and terms that may come up: Zubair.", "ar")]
+
+
+def test_the_first_text_is_typed_where_the_second_model_fails() -> None:
+    qwen = _Qwen()
+    qwen.transcribe_prompted = MagicMock(side_effect=RuntimeError("the graphics driver was reset"))
+    desk = _Desk(_second(lambda: qwen))
+
+    assert desk.dictate(unsure=True) == _MISHEARD
+
+
+@pytest.mark.parametrize("second", [None, _second(lambda: None, installed=False)])
+@pytest.mark.parametrize(("sure_between", "signals"), [(8, 1), (9, 0)])
+def test_without_a_second_model_two_unsure_dictations_in_ten_give_one_signal(
+    second: SecondReader | None, sure_between: int, signals: int,
+) -> None:
+    desk = _Desk(second)
+
+    for unsure in (True, *[False] * sure_between, True, False):
+        desk.dictate(unsure)
+
+    assert desk.signals() == signals
+
+
+def test_the_next_signal_takes_two_more_unsure_dictations() -> None:
+    desk = _Desk()
+
+    for _ in range(3):
+        desk.dictate(unsure=True)
+
+    assert desk.signals() == 1
+    desk.dictate(unsure=True)
+    assert desk.signals() == 2
+
+
+def test_with_a_second_model_there_is_no_signal_even_when_it_has_no_room() -> None:
+    desk = _Desk(_second(lambda: None))
+
+    assert [desk.dictate(unsure=True) for _ in range(5)] == [_MISHEARD] * 5
+    assert desk.signals() == 0
