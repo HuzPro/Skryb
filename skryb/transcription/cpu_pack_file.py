@@ -12,9 +12,12 @@ import struct
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 
@@ -31,6 +34,8 @@ _HEADER = 131072
 _ENTRY = struct.Struct("<40sQQ")
 _MOST_TENSORS = (_HEADER - 20) // _ENTRY.size
 _ALIGN = 4096
+_THREADS = 4
+_WEIGHTS_AT_ONCE = 250_000  # just under 1 MB in fp32: Windows hands out larger arrays page by page
 # A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
 _FROM_DISK_SECONDS = 40e-6
 # Startup and a settings change can load the same model at once.
@@ -41,7 +46,7 @@ _FILE_CORRUPT = 1392
 # These say something about the PC. What else a load can end with comes from reading damaged bytes.
 _NOT_THE_FILE = (OSError, MemoryError, ImportError, RuntimeError, SkrybError)
 
-_Loaded = TypeVar("_Loaded")
+_Loaded, _Made = TypeVar("_Loaded"), TypeVar("_Made")
 
 _logger = logging.getLogger(__name__)
 
@@ -78,12 +83,37 @@ class PackWriter:
         self._file.write(header)
 
 
-def int8_scales(rows: np.ndarray) -> np.ndarray:
-    """One scale per row of weights. No weight becomes more than 127, nor do two neighbours of one sign add up to more
-    than 128: AVX2 adds their products in 16 bits, and 128 times the largest activation, 255, still fits."""
-    pairs = np.pad(rows, ((0, 0), (0, rows.shape[1] % 2))).reshape(len(rows), -1, 2)
-    largest = np.maximum(pairs.clip(min=0).sum(axis=2), -pairs.clip(max=0).sum(axis=2)).max(axis=1)
-    return np.where(largest == 0, 1, largest / 127).astype(np.float32)
+def in_order(tasks: Iterable[Callable[[], _Made]]) -> Iterator[_Made]:
+    """What each of *tasks* makes, one after the other. Four are at work at a time, and what no more than four made is in memory."""
+    with ThreadPoolExecutor(_THREADS) as pool:
+        started = (pool.submit(task) for task in tasks)
+        waiting = deque(islice(started, _THREADS))
+        while waiting:
+            yield waiting.popleft().result()
+            waiting.extend(islice(started, 1))
+
+
+def small_blocks(weights: np.ndarray) -> Iterator[slice]:
+    """Rows of *weights*, so few at a time that what is worked out from them stays in the processor's cache."""
+    at_once = max(1, _WEIGHTS_AT_ONCE * len(weights) // max(1, weights.size))
+    return (slice(at, at + at_once) for at in range(0, len(weights), at_once))
+
+
+def rows_in_8_bits(weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """*weight* as int8, and one scale per row. It is worked out in the memory of *weight*, which is not to be used after that.
+
+    No weight becomes more than 127, nor do two neighbours of one sign add up to more than 128: AVX2 adds their products in
+    16 bits, and 128 times the largest activation, 255, still fits.
+    """
+    q, scales = np.empty(weight.shape, np.int8), np.empty((len(weight), 1), np.float32)
+    for block in small_blocks(weight):
+        rows = weight[block]
+        pairs = rows[:, :-1:2] + rows[:, 1::2]
+        largest = np.maximum.reduce([rows.max(axis=1), -rows.min(axis=1), pairs.max(axis=1, initial=0), -pairs.min(axis=1, initial=0)])
+        scales[block, 0] = np.where(largest == 0, 1, largest / 127)
+        rows /= scales[block]
+        q[block] = np.rint(rows, out=rows)
+    return q, scales[:, 0]
 
 
 def load_packed(target: Path, write: Callable[[PackWriter], None], load: Callable[[Path], _Loaded]) -> _Loaded:

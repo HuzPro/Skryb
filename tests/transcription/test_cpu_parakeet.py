@@ -22,6 +22,8 @@ from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_in_o
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 from skryb.transcription.cpu_parakeet_pack import linear
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
+from skryb.transcription.parakeet_pack import bf16
+from skryb.transcription.qwen3_asr_pack import quantize_q8
 from skryb.transcription.work_ahead import TextSoFar
 
 
@@ -36,7 +38,7 @@ def test_ordinary_weights_come_back_within_half_a_step_of_their_rows_scale(outpu
     w = np.random.default_rng(outputs).normal(0, 0.1, (outputs, inputs)).astype(np.float32)
     w[1:2] = 0  # a row of zeros has no scale of its own
 
-    packed = dict(linear("p", w, np.arange(outputs, dtype=np.float32)))
+    packed = dict(linear("p", w.copy(), np.arange(outputs, dtype=np.float32)))
     q, scale = _weights(packed["p.q"], outputs, inputs), packed["p.s"][:outputs, None]
 
     assert (np.abs(q * scale - w) <= scale / 2 + 1e-7).all()
@@ -66,12 +68,14 @@ def test_the_loudest_sound_times_two_neighbouring_weights_fits_in_16_bits(tmp_pa
 @pytest.mark.parametrize(("form", "top"), [("", 127), ("15", 15)])
 def test_rows_of_five_values_pack_into_4_bits(form: str, top: int) -> None:
     rng = np.random.default_rng(3)
-    low, high = rng.uniform(0.01, 0.05, (100, 1)), rng.uniform(0.05, 0.2, (100, 1))
-    signs, kind = rng.choice([-1, 1], (100, 60)), rng.integers(0, 3, (100, 60))
-    w = (signs * np.choose(kind, [np.zeros_like(low), low, high])).astype(np.float32)
-    w[1] = 0  # a row of zeros has no scale of its own
+    rows = np.empty(100, [("code", np.uint8, 60), ("low", np.float32), ("high", np.float32)])
+    rows["code"] = rng.choice([0, 1, 2, 8 + 1, 8 + 2], (100, 60))
+    rows["low"], rows["high"] = rng.uniform(0.01, 0.05, 100), rng.uniform(0.05, 0.2, 100)
+    rows[1] = 0  # a row of zeros has no scale of its own
+    sizes = np.stack([0 * rows["low"], rows["low"], rows["high"]], axis=1)
+    w = np.take_along_axis(sizes, (rows["code"] & 7).astype(int), axis=1) * np.where(rows["code"] & 8, -1, 1)
 
-    packed = dict(linear("p", w))
+    packed = dict(linear("p", rows))
     pairs = packed["p.q4"]  # [block][4 inputs][outputs 0-31, 32-63][64 bytes, two outputs each]
     codes = np.stack([pairs & 15, pairs >> 4], axis=3).transpose(0, 1, 2, 3, 4).reshape(len(pairs), -1, 64, 4)
     codes = _weights(codes, 100, 60)
@@ -83,6 +87,23 @@ def test_rows_of_five_values_pack_into_4_bits(form: str, top: int) -> None:
     np.testing.assert_array_equal(packed["p.z" + form][:100], values.sum(axis=1))
     # The largest value of a row is exact; only the smaller one moves to the nearest step.
     np.testing.assert_allclose(np.abs(values * packed["p.s" + form][:100, None]).max(axis=1), np.abs(w).max(axis=1), rtol=1e-6)
+
+
+@pytest.mark.parametrize("at_once", [1, 5000])
+def test_however_many_weights_are_worked_on_at_once_the_file_is_the_same(monkeypatch: pytest.MonkeyPatch, at_once: int) -> None:
+    w = np.random.default_rng(9).standard_t(4, (130, 96)).astype(np.float32)
+
+    def packed() -> bytes:
+        bits = bf16(w)
+        arrays = [array for _, array in linear("p", w.copy())]
+        arrays += [*cpu_qwen3_asr_pack._in_8_bits(w.copy(), slice(None)), bits, quantize_q8(bits)]
+        return b"".join(array.tobytes() for array in arrays)
+
+    in_one_go = packed()
+    monkeypatch.setattr(cpu_pack_file, "_WEIGHTS_AT_ONCE", at_once)
+
+    in_pieces_it_is_the_same = packed() == in_one_go
+    assert in_pieces_it_is_the_same
 
 
 def test_a_model_is_packed_once_and_read_back_byte_for_byte(tmp_path) -> None:

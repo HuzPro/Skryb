@@ -370,7 +370,9 @@ def best_model_left(hardware_kind: object, native_gpu: bool, installed: Callable
         ladder = [COHERE, COHERE_NANO, "qwen3-asr-1.7b", DEFAULT_MODEL, CPU_DEFAULT_MODEL]
     else:
         ladder = [DEFAULT_MODEL, CPU_DEFAULT_MODEL]
-    return next((name for name in ladder if installed(name)), ladder[0])
+    # Where setup doesn't suggest a Cohere model yet, nobody is sent to download one either.
+    to_download = [name for name in ladder if name not in COHERE_MODELS or hardware_kind not in _STARTS_WITH]
+    return next((name for name in ladder if installed(name)), to_download[0])
 
 
 def migrate_removed_models(

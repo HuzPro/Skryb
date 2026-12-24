@@ -1,6 +1,8 @@
 """The large files Skryb makes from a download: whole or not there, whatever happens while one is written."""
 
+import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,12 +25,34 @@ def _write_graph(target: Path) -> None:
 
 def test_each_file_gets_its_name_once_it_is_on_the_disk_and_a_graphs_weights_come_before_it(tmp_path, monkeypatch) -> None:
     folder, there = tmp_path / "model" / ".openvino", []
+    monkeypatch.setattr(whole_file, "_SECONDS_BETWEEN_WRITES", 60)
     monkeypatch.setattr(whole_file.os, "fsync", lambda _file: there.append(sorted(path.name for path in folder.glob("graph.*"))))
 
     _write_graph(folder / "graph.xml")
 
     assert there == [[], ["graph.bin"]]
     assert _names(folder) == ["graph.bin", "graph.xml"]
+
+
+def test_what_is_there_so_far_goes_to_the_disk_while_the_rest_is_made_and_a_busy_disk_is_asked_again(tmp_path, monkeypatch) -> None:
+    asked, to_the_disk = threading.Event(), os.fsync
+
+    def refuse_once(file: int) -> None:
+        if not asked.is_set():
+            asked.set()
+            raise OSError("The disk is busy")
+        to_the_disk(file)
+
+    monkeypatch.setattr(whole_file, "_SECONDS_BETWEEN_WRITES", 0.001)
+    monkeypatch.setattr(whole_file.os, "fsync", refuse_once)
+    with written_whole(tmp_path / "graph.xml") as staged:
+        staged.write_text("gra")
+        assert asked.wait(10)
+        with staged.open("a") as file:
+            file.write("ph")
+
+    assert (tmp_path / "graph.xml").read_text() == "graph"
+    assert _names(tmp_path) == ["graph.xml"]
 
 
 def test_a_disk_that_fills_up_half_way_keeps_nothing_of_it(tmp_path) -> None:
