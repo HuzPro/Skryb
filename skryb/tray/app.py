@@ -206,6 +206,10 @@ class SystemTrayApp:
     def pause_listener(self) -> None:
         self._hotkey_listener.pause()
 
+    def heard_while_paused(self, is_key_down: bool, vk: int) -> None:
+        """Settings keeps the keys to itself while it records a shortcut, and tells the listener of them."""
+        self._hotkey_listener.heard_elsewhere(is_key_down, (vk,))
+
     def resume_listener(self) -> None:
         self._hotkey_listener.resume()
 

@@ -58,6 +58,16 @@ class TestWin32CaptureBridgeSignal:
 
         assert let_go == ["ctrl_r", "cmd", "m", "mouse4"]
 
+    def test_the_listener_is_told_of_every_key_it_cannot_hear_itself_and_of_no_mouse_button(self):
+        told: list[tuple[bool, int]] = []
+        bridge = Win32CaptureBridge(lambda is_key_down, vk: told.append((is_key_down, vk)))
+
+        for vk in (0x78, 0x2C, keys.VK_XBUTTON1):  # F9, Print Screen and a side button
+            bridge._handle_key(True, vk)
+            bridge._handle_key(False, vk)
+
+        assert told == [(True, 0x78), (False, 0x78), (True, 0x2C), (False, 0x2C)]
+
     def test_recording_a_shortcut_leaves_raw_input_to_the_listener(self):
         """One hook in the whole process can have it, and the last to ask takes it away from the others."""
         assert Win32CaptureBridge()._hook._raw_keyboard is None

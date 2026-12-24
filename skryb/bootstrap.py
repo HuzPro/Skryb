@@ -2006,7 +2006,7 @@ def build_app(
         api_server.hub,
         microphones=microphones,
         capture=ShortcutCapture(
-            Win32CaptureBridge(),
+            Win32CaptureBridge(lambda is_key_down, vk: app.heard_while_paused(is_key_down, vk)),
             functools.partial(api_server.hub.publish, "capture"),
             pause=lambda: app.pause_listener(),
             resume=lambda: app.resume_listener(),

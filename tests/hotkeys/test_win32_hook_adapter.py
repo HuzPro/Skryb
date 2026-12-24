@@ -442,6 +442,45 @@ class TestWin32HookAdapterPause:
         assert resumed == [True, True]
         assert calls.log == ["dictate on"]
 
+    def test_a_key_still_held_from_the_pause_is_no_press_until_it_has_come_up(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("f13"))
+
+        adapter.pause()
+        before_it_goes_on = _press(adapter, *[_F13] * 3)
+        adapter.resume()
+
+        assert before_it_goes_on == [False, True, True]
+        assert all(_press(adapter, *[_F13] * 30))
+        _release(adapter, _F13)
+        assert calls.log == []
+        assert _tap(adapter, _F13) == [True, True]
+        assert calls.log == ["dictate on"]
+
+    def test_modifiers_let_go_during_the_pause_are_not_held_any_more(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl+alt+m"))
+        _press(adapter, keys.VK_LCONTROL, keys.VK_LMENU)
+
+        adapter.pause()
+        _release(adapter, keys.VK_LCONTROL, keys.VK_LMENU)
+        adapter.resume()
+
+        assert _tap(adapter, _M) == [False, False]
+        assert calls.log == []
+
+    def test_an_escape_still_held_from_the_pause_cancels_no_recording(self):
+        results = iter([True])
+        adapter = Win32HookAdapter([], cancel=lambda: next(results))
+
+        adapter.pause()
+        _press(adapter, keys.VK_ESCAPE)
+        adapter.resume()
+        _press(adapter, *[keys.VK_ESCAPE] * 30)
+        _release(adapter, keys.VK_ESCAPE)
+
+        assert _tap(adapter, keys.VK_ESCAPE) == [True, True]
+
 
 class TestKeysThatSkrybPressesItself:
     """A paste lets go of the keys being held and presses its own; Windows shows the hook all of them."""

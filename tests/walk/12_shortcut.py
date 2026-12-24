@@ -1,4 +1,4 @@
-"""10. The shortcut: every press counts once, also while Skryb is held up, after a change in the window and on a mouse button."""
+"""12. The shortcut: every press counts once, also while Skryb is held up, after a change in the window and on a mouse button."""
 
 import threading
 import time
@@ -6,10 +6,10 @@ from collections.abc import Callable
 
 from tools import (
     ALT, CTRL, DICTATE, ESC, MIDDLE_BUTTON, InFront, assert_same_words, close_the_window, go_to, held, held_up, log, notepad, open_skryb, press, save_settings, say,
-    step, text_in, type_fast, unasked, until, voice, wait_for_log,
+    step, text_in, type_fast, unasked, until, user32, voice, wait_for_log,
 )
 
-HOLD, NEW = (CTRL, ALT, ord("J")), (CTRL, ALT, ord("U"))
+HOLD, NEW, F9 = (CTRL, ALT, ord("J")), (CTRL, ALT, ord("U")), 0x78
 WORDS = "The old garden gate is open again."
 TYPED = (
     "Mrs Hammond will bring the big kettle, the mugs and a jug of milk. We begin at half past six, so please come by the back gate, hang your coat in the hall "
@@ -185,6 +185,28 @@ with step("On the middle mouse button: tapped it begins and ends, held it record
     change_the_shortcut(0, MIDDLE_BUTTON, hold=True)
     finger = held(MIDDLE_BUTTON)
     assert MIDDLE_BUTTON not in dictated(finger.__enter__, lambda: finger.__exit__(None, None, None))
+
+with step("F9, recorded again and held on, begins nothing and reaches no other program, and J alone begins nothing, as Ctrl and Alt came up meanwhile"):
+    change_the_shortcut(0, F9)
+    since = len(log())
+    open_skryb()
+    page = go_to("Shortcuts")
+    with held(CTRL, ALT):
+        page.get_by_role("button", name="Record", exact=True).first.click()
+        page.get_by_text("Press the keys or a mouse button").wait_for()
+        time.sleep(0.5)  # until it hears the keys
+    with held(F9):
+        page.get_by_text("Press the keys or a mouse button").wait_for(state="hidden")
+        time.sleep(1.5)
+        assert not user32.GetAsyncKeyState(F9) & 0x8000, "Windows heard of F9"
+    close_the_window()
+    front.come_back()
+    front.keys()
+    press(ord("J"))
+    time.sleep(1.5)
+    assert not happened(since), happened(since)
+    assert front.keys() == [ord("J")]
+    assert F9 not in dictated(tapped(F9), tapped(F9))
 
 with step("The first shortcut is back, and works as before, also while Skryb is held up"):
     change_the_shortcut(0, *DICTATE)

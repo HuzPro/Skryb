@@ -12,15 +12,19 @@ import pytest
 
 from tests.fakes.hotkeys import FakeTimers, raw_input_says
 from skryb.core.exceptions import HotkeyError
+from skryb.hotkeys import win32_hook_adapter
 from skryb.hotkeys import win32_keyboard_hook as wkh
 from skryb.hotkeys import win32_raw_keyboard as wrk
 from skryb.hotkeys.hold_strategy import HoldStrategy
-from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, from_vk
+from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SPACE, from_vk
 from skryb.hotkeys.strategy import HotkeyStrategy
 from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys.win32_keyboard_hook import Win32KeyboardHook
 from skryb.hotkeys.win32_raw_keyboard import Stroke
+from skryb.settings.win32_capture_bridge import Win32CaptureBridge
+from skryb.tray.app import SystemTrayApp
+from skryb.ui.api_handlers import ShortcutCapture
 
 
 def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: int = 0):
@@ -319,7 +323,8 @@ class FakeWindows:
         vk, down, time = stroke
         _info, lparam = _lparam(vk, time=time)
         message = wkh._WM_KEYDOWN if down else wkh._WM_KEYUP
-        return any(proc(wkh._HC_ACTION, message, lparam) == wkh._SUPPRESS for proc in list(self.hooks.values()))
+        newest_first = reversed(list(self.hooks.values()))
+        return any(proc(wkh._HC_ACTION, message, lparam) == wkh._SUPPRESS for proc in newest_first)
 
     def _hand_on(self, stroke: Stroke) -> None:
         vk, down, _time = stroke
@@ -388,7 +393,8 @@ class Listener:
         monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: False)
         self.windows, self.dictation = FakeWindows().stand_in(monkeypatch), []
         shortcut.set_callbacks(lambda: self.dictation.append("starts"), lambda: self.dictation.append("ends"))
-        self.hook = Win32HookAdapter([shortcut])._hook
+        self.adapter = Win32HookAdapter([shortcut])
+        self.hook = self.adapter._hook
         self.hook._raw_keyboard = RawKeyboard(self.windows)
         self.hook._install_hook()
 
@@ -405,6 +411,28 @@ class Listener:
     def its_thread_goes_on(self) -> None:
         while self.windows.raw_input:
             self.hook._raw_input_came(self.windows.raw_input.pop(0))
+
+
+class Settings:
+    """Where a shortcut is recorded. Skryb's own code does that here, only without its threads."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, listener: Listener) -> None:
+        monkeypatch.setattr(wkh.Win32LowLevelHook, "start", lambda hook: hook._install_hook())
+        monkeypatch.setattr(wkh.Win32LowLevelHook, "stop", lambda hook: hook._uninstall_hook())
+        monkeypatch.setattr(win32_hook_adapter, "_pressed_while_paused", set())
+        self.app = SystemTrayApp(MagicMock(), MagicMock(), MagicMock(), listener.adapter, MagicMock())
+        self.shown: list[str] = []
+        self._soon: list[Callable[[], None]] = []
+        self._capture = ShortcutCapture(
+            Win32CaptureBridge(self.app.heard_while_paused), lambda event: self.shown.append(event["keys"]),
+            pause=self.app.pause_listener, resume=self.app.resume_listener, run_in_background=self._soon.append,
+        )
+        self.records = self._capture.start
+
+    def is_done(self) -> None:
+        self._capture.stop()
+        while self._soon:
+            self._soon.pop()()
 
 
 _SHORTCUT = (_CTRL, VK_LMENU, _M)
@@ -993,6 +1021,18 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
 
         self._repeats_and_then_a_press(listener, how)
 
+    @pytest.mark.parametrize("repeats_meanwhile", [0, 3])
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_nor_are_those_of_one_that_settings_has_recorded(self, monkeypatch, listener, how, repeats_meanwhile):
+        settings = Settings(monkeypatch, listener)
+        settings.records()
+        for _press_or_repeat in range(1 + repeats_meanwhile):
+            listener.windows.key(VK_RCONTROL, down=True)
+        settings.is_done()
+
+        assert settings.shown == ["ctrl_r"]
+        self._repeats_and_then_a_press(listener, how)
+
     @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
     def test_the_next_press_counts_of_one_that_came_up_over_an_administrator_window(self, listener, how):
         listener.windows.notes[VK_RCONTROL] = -0x7FFF
@@ -1017,6 +1057,108 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
         listener.its_thread_goes_on()
 
         assert listener.dictation == ["starts"]
+
+
+class TestAShortcutThatSettingsHasRecorded:
+    @pytest.mark.parametrize("let_go_first", [False, True])
+    @pytest.mark.parametrize("shortcut", [(_F9,), (_CTRL, VK_SPACE), (_CTRL, VK_LWIN), _SHORTCUT], ids=["F9", "Ctrl+Space", "Ctrl+Win", "Ctrl+Alt+M"])
+    def test_held_on_it_begins_nothing_and_stays_out_of_the_window_and_its_next_press_counts(self, monkeypatch, shortcut, let_go_first):
+        listener = Listener(monkeypatch, ToggleStrategy(tuple(map(from_vk, shortcut))))
+        settings = Settings(monkeypatch, listener)
+        *others, last = shortcut
+        settings.records()
+        for vk in shortcut:
+            listener.windows.key(vk, down=True)
+        if let_go_first:
+            for vk in others:
+                listener.windows.key(vk, down=False)
+        settings.is_done()
+        for _repeat in range(30):
+            listener.windows.key(last, down=True)
+        for vk in shortcut if not let_go_first else (last,):
+            listener.windows.key(vk, down=False)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == []
+        assert not any(goes_down for _vk, goes_down in listener.windows.typed)
+
+        listener.tap(*shortcut)
+        assert listener.dictation == ["starts"]
+
+    def test_saved_while_it_is_still_held_it_begins_nothing_either(self, monkeypatch):
+        listener = Listener(monkeypatch, _toggle())
+        settings = Settings(monkeypatch, listener)
+        settings.records()
+        listener.windows.key(_F9, down=True)
+        settings.is_done()
+        listener.windows.key(_F9, down=True)
+        f9 = ToggleStrategy((from_vk(_F9),))
+        f9.set_callbacks(lambda: listener.dictation.append("starts"), lambda: None)
+        with_the_new_one = Win32HookAdapter([f9])
+        with_the_new_one._hook._raw_keyboard = RawKeyboard(listener.windows)
+        settings.app.set_hotkey_listener(with_the_new_one)
+
+        for is_down in (True, True, False):
+            listener.windows.key(_F9, down=is_down)
+        assert listener.dictation == []
+
+        listener.windows.key(_F9, down=True)
+        assert listener.dictation == ["starts"]
+
+
+class TestWhileSettingsRecordsAShortcut:
+    def test_ctrl_and_alt_let_go_meanwhile_are_not_held_any_more_afterwards(self, monkeypatch):
+        listener = Listener(monkeypatch, _toggle())
+        settings = Settings(monkeypatch, listener)
+        for vk in (_CTRL, VK_LMENU):
+            listener.windows.key(vk, down=True)
+        settings.records()
+        for vk in (_CTRL, VK_LMENU):
+            listener.windows.key(vk, down=False)
+        listener.tap(_F9)
+        settings.is_done()
+
+        listener.tap(_M)
+        assert listener.dictation == []
+        assert listener.windows.typed[-2:] == [(_M, True), (_M, False)]
+
+        listener.tap(*_SHORTCUT)
+        assert listener.dictation == ["starts"]
+
+    def test_a_shortcut_that_was_held_already_ends_its_recording_when_it_is_let_go(self, monkeypatch):
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(_F9),)))
+        settings = Settings(monkeypatch, listener)
+        listener.windows.key(_F9, down=True)
+        settings.records()
+        for is_down in (True, True, False):
+            listener.windows.key(_F9, down=is_down)
+
+        assert listener.dictation == ["starts", "ends"]
+
+    def test_only_what_goes_down_before_or_after_it_is_a_press_whatever_is_typed_and_however_it_is_heard(self, monkeypatch):
+        listener = Listener(monkeypatch, ToggleStrategy((from_vk(_F9),)))
+        settings = Settings(monkeypatch, listener)
+        chance = random.Random(24)
+        ways_to_hear_it = list(TestAKeyThatIsDownBeforeTheHookIsIn._WAYS_TO_HEAR_IT.values())
+        held: list[int] = []
+        settings_records, presses = False, 0
+
+        for _event in range(6000):
+            if chance.random() < 0.1:
+                (settings.is_done if settings_records else settings.records)()
+                settings_records = not settings_records
+            vk = chance.choice((_F9, _X, _CTRL))
+            goes_down = vk not in held or vk == held[-1] and chance.random() < 0.6  # only the last one repeats
+            presses += vk == _F9 and vk not in held and not settings_records
+            held = [other for other in held if other != vk] + [vk] * goes_down
+            chance.choice(ways_to_hear_it)(listener.windows, vk, down=goes_down)
+            listener.its_thread_goes_on()
+        for vk in held:
+            listener.windows.key(vk, down=False)
+
+        assert listener.dictation == ["starts"] * presses
+        assert not any(listener.windows.GetAsyncKeyState(vk) & 0x8000 for vk in (_F9, _X, _CTRL))
+        assert presses > 400
 
 
 class TestAHookThatWindowsStoppedCalling:
