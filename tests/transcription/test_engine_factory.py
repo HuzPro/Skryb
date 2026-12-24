@@ -955,7 +955,8 @@ class TestQwen3StartupStaysTorchFreeOnTheRx9060Xt:
         assert startup_requires_torch(self._config(), build_engine_registry(), tmp_path) is True
 
 
-def test_a_named_model_is_built_instead_of_the_configured_one(tmp_path: Path) -> None:
+def test_a_named_model_is_built_instead_of_the_configured_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
     no_gpu = FakeHardwareDetector(HardwareProfile(kind="cpu", device_name="", gfx_arch=None))
 
     with pytest.raises(ConfigurationError, match="Phonon-2.5-English isn't downloaded"):
