@@ -44,6 +44,7 @@ class PytorchApi:
             "name": PYTORCH, "label": "PyTorch (slower)", "display_size": format_size_mb(job.total_bytes // 1_000_000),
             "description": "This is a slower way to use your graphics card. Skryb's own way didn't work on it.",
             "installed": False, "supports_batch": False, "supports_streaming": False, "license_id": None, "tier": None, "needs": None,
+            "languages": [],
             "download": self._hub.download_of(PYTORCH),
         }
 

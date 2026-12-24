@@ -189,7 +189,16 @@ class TestListModels:
         names = {v.name for v in views}
         assert names == {
             _PARAKEET, "phonon-2.5-english", _NEMOTRON, "qwen3-asr-1.7b", "jais-asr",
+            "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano",
         }
+
+    def test_the_model_that_makes_the_fewest_mistakes_comes_last_whichever_way_they_were_found(self) -> None:
+        service, *_ = _build_service(models=dict(reversed(ALL_MODELS.items())))
+
+        assert [view.name for view in service.list_models()] == [
+            _NEMOTRON, "phonon-2.5-english", _PARAKEET, "qwen3-asr-1.7b", "jais-asr",
+            "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0",
+        ]
 
     def test_should_mark_installed_status_on_view(self):
         service, *_ = _build_service(
@@ -548,7 +557,7 @@ class TestSettingsTransfer:
         service, *_ = _build_service(config_store=config)
         file = tmp_path / "old-export.json"
         file.write_text(json.dumps({
-            "transcription": {"model_size": old_model, "engine": "transformers", "language": "fr", "device": None},
+            "transcription": {"model_size": old_model, "engine": "transformers", "language": "sv", "device": None},
             "output": {"mode": "auto_paste"}, "batch": {"cleanup": "none"}, "overlay": False,
         }), encoding="utf-8")
 

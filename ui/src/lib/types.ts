@@ -133,6 +133,8 @@ export interface Model {
   tier?: string | null;
   /** Roughly what it needs to run well. */
   needs?: string | null;
+  /** What dictation can be set to with it, such as "en". The first is what it is set to when it doesn't know the one before. */
+  languages: string[];
   /** First-run setup only: the model picked for this PC's hardware. */
   recommended?: boolean;
   /** First-run setup only: why this PC cannot use the model, and what to do about it. */

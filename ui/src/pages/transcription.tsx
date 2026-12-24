@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { ModelCard, useModels } from "../components/models";
+import { COHERE, COHERE_NANO, isCohere, JAIS, ModelCard, QWEN, useModels } from "../components/models";
 import { ChoiceCards, Disclosure, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET, TwoColumnGrid } from "../components/parts";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
@@ -10,33 +10,61 @@ import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
 import type { Engines, Model, Settings, TranscriptionMode } from "../lib/types";
 
-// The languages the core holds Qwen3-ASR to (`LANGUAGE_NAMES`); any other dictates English.
+// The core's `OFFERED_LANGUAGES`.
 export const LANGUAGES = [
   { value: "en", label: "English" },
   { value: "ar", label: "Arabic" },
+  { value: "zh", label: "Chinese" },
+  { value: "nl", label: "Dutch" },
+  { value: "fr", label: "French" },
+  { value: "de", label: "German" },
+  { value: "el", label: "Greek" },
+  { value: "it", label: "Italian" },
+  { value: "ja", label: "Japanese" },
+  { value: "ko", label: "Korean" },
+  { value: "pl", label: "Polish" },
+  { value: "pt", label: "Portuguese" },
+  { value: "es", label: "Spanish" },
+  { value: "vi", label: "Vietnamese" },
 ];
-// The models that hear Arabic, best first (the core's `ARABIC_MODELS`); Jais-ASR hears nothing else as well.
-const ARABIC_MODELS = ["jais-asr", "qwen3-asr-1.7b"];
-const ARABIC_ONLY = "jais-asr";
 
-/** The downloaded models that write `language` once you stop, best first: Jais-ASR for Arabic, else the biggest. */
-function writersOf(language: string, models: Model[]): string[] {
-  const names = byTier(models.filter((model) => model.installed && model.supports_batch)).map((model) => model.name);
-  return language === "ar" ? ARABIC_MODELS.filter((name) => names.includes(name)) : names.filter((name) => name !== ARABIC_ONLY).reverse();
+/** The downloaded model that makes the fewest mistakes in `language` once you stop: the core sends that one last. */
+export function bestFor(language: string, models: Model[]): Model | undefined {
+  return models.findLast((model) => model.installed && model.supports_batch && model.languages.includes(language));
 }
 
 /** Picking a language keeps a model that hears it, else picks the best one downloaded that does; with none, nothing changes. */
 export function withLanguage(settings: Settings, language: string, models: Model[]): Settings {
-  if (language !== "ar" && settings.model_size !== ARABIC_ONLY) return { ...settings, language };
-  const writers = writersOf(language, models);
-  if (writers.includes(settings.model_size)) return { ...settings, language, transcription_mode: "batch" };
-  return writers[0] ? { ...settings, language, transcription_mode: "batch", model_size: writers[0], engine: "auto" } : settings;
+  if (models.find((model) => model.name === settings.model_size)?.languages.includes(language)) return { ...settings, language };
+  const best = bestFor(language, models);
+  return best ? { ...settings, language, transcription_mode: "batch", model_size: best.name, engine: "auto" } : settings;
 }
 
-/** Jais-ASR means Arabic; any other model that can't hear Arabic means English. */
-export function fitLanguageToModel(settings: Settings): Settings {
-  if (settings.model_size === ARABIC_ONLY) return settings.language === "ar" ? settings : { ...settings, language: "ar" };
-  return settings.language === "ar" && !ARABIC_MODELS.includes(settings.model_size) ? { ...settings, language: "en" } : settings;
+/** The line under Language: what it does for a Cohere model, or what to download for the `missing` ones, which no downloaded model hears. */
+export function languageNote(modelInUse: string, missing: string[], models: Model[]): string | undefined {
+  if (isCohere(modelInUse)) return "The one you speak most. Skryb notices when you speak another one.";
+  const hears = models.findLast((model) => missing.some((language) => model.languages.includes(language)));
+  return hears && `For a language you can't pick, download ${isCohere(hears.name) ? "a Cohere model" : hears.label} first.`;
+}
+
+/** A model that doesn't hear the language that is set gets one it does. */
+export function fitLanguageToModel(settings: Settings, models: Model[]): Settings {
+  const heard = models.find((model) => model.name === settings.model_size)?.languages;
+  return !heard?.length || heard.includes(settings.language) ? settings : { ...settings, language: heard[0]! };
+}
+
+/** For whoever uses another model: what the one on this card does better, and what it can't do that theirs can. As measured, and only where it was. */
+export function comparedWithYours(name: string, { model_size: yours, language }: Settings): string {
+  if (name === COHERE && yours === QWEN) {
+    const better = language === "ar" ? "In our test it made a third fewer mistakes in Arabic than Qwen3-ASR." : "It made fewer mistakes than Qwen3-ASR in our tests.";
+    return `${better} Keep Qwen3-ASR for Urdu and Hindi, which this one doesn't know.`;
+  }
+  if (name === COHERE && yours === JAIS) return "In our test it made a sixth fewer mistakes in Arabic than Jais-ASR.";
+  if (name === COHERE_NANO && yours === "parakeet-ultra") {
+    return "It made fewer mistakes than Parakeet Ultra in our English tests. It doesn't know 16 of Ultra's languages, such as Czech, Russian and Swedish.";
+  }
+  if (name === COHERE_NANO && yours === "phonon-2.5-english") return "It made fewer mistakes than Phonon in our tests, and knows 13 more languages.";
+  return "";
 }
 
 const TIERS = ["Small", "Medium", "Large"];
@@ -51,12 +79,13 @@ export function fitsMode(model: Model, mode: TranscriptionMode): boolean {
   return mode === "streaming" ? model.supports_streaming : model.supports_batch;
 }
 
-/** Switching mode keeps the model when it can run in the new mode, else takes the first installed one that can. */
+/** Switching mode keeps the model when it can run in the new mode, else takes the best one that can: one downloaded, and one that hears the language. */
 export function withMode(settings: Settings, mode: TranscriptionMode, models: Model[]): Settings {
   const current = models.find((model) => model.name === settings.model_size);
   if (current && fitsMode(current, mode)) return { ...settings, transcription_mode: mode };
   const candidates = models.filter((model) => fitsMode(model, mode));
-  const replacement = candidates.find((model) => model.installed) ?? candidates[0];
+  const best = (some: Model[]) => some.findLast((model) => model.languages.includes(settings.language)) ?? some.at(-1);
+  const replacement = best(candidates.filter((model) => model.installed)) ?? best(candidates);
   return { ...settings, transcription_mode: mode, model_size: replacement?.name ?? settings.model_size, engine: "auto" };
 }
 
@@ -86,8 +115,10 @@ export function TranscriptionPage() {
       ? ""
       : "Needs an NVIDIA RTX or GTX 16 card, or an AMD RX 7000 card or newer.";
   const shown = byTier(models.filter((model) => fitsMode(model, draft.transcription_mode)));
-  const arabicReady = writersOf("ar", models).length > 0;
-  const languages = LANGUAGES.map((language) => (language.value === draft.language || writersOf(language.value, models).length ? language : { ...language, disabled: true }));
+  const languages = LANGUAGES.map(({ value, label }) => ({ value, label, disabled: value !== draft.language && !bestFor(value, models) })).filter(
+    ({ value, disabled }) => !disabled || models.some((model) => model.languages.includes(value)),
+  );
+  const missing = languages.filter((language) => language.disabled).map((language) => language.value);
   const candidates = engines?.candidates ?? [];
   const engineOptions = [
     { value: "auto", label: "Automatic" },
@@ -104,7 +135,7 @@ export function TranscriptionPage() {
         <ChoiceCards
           label="When the text appears"
           value={draft.transcription_mode}
-          onChange={(mode) => editSettings((current) => fitLanguageToModel(withMode(current, mode, models)))}
+          onChange={(mode) => editSettings((current) => fitLanguageToModel(withMode(current, mode, models), models))}
           choices={[
             { value: "batch", title: "When you stop", description: "Works on every PC." },
             {
@@ -120,7 +151,7 @@ export function TranscriptionPage() {
         <Rows>
           <Row
             title="Language"
-            description={arabicReady ? undefined : "For Arabic, download Qwen3-ASR or Jais-ASR first."}
+            description={languageNote(draft.model_size, missing, models)}
           >
             <Select
               label="Language"
@@ -132,7 +163,7 @@ export function TranscriptionPage() {
           </Row>
           <Row
             title="More question marks"
-            description="Adds one when it sounds like you asked something. Only the Large model on a graphics card can do this."
+            description="Adds one when it sounds like you asked something. Only Qwen3-ASR on a graphics card can do this."
           >
             <Switch aria-label="More question marks" checked={draft.question_marks} onCheckedChange={(on) => editSettings((current) => ({ ...current, question_marks: on }))} />
           </Row>
@@ -157,14 +188,15 @@ export function TranscriptionPage() {
         </Disclosure>
       </Section>
       </div>
-      <Section title="Models" note={draft.transcription_mode === "batch" ? "Bigger models make fewer mistakes, but need more from your PC." : undefined}>
+      <Section title="Models" note={shown.some((model) => model.tier === "Medium") ? "Medium and Large make fewer mistakes than Small, but need more from your PC." : undefined}>
         <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">
           {shown.map((model) => (
             <ModelCard
               key={model.name}
               model={model}
+              note={comparedWithYours(model.name, settings.saved)}
               selected={model.name === draft.model_size}
-              onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }))}
+              onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }, models))}
             />
           ))}
           {models.length && !shown.length ? <p className={cn(TEXT_INSET, "text-[12.5px] text-muted-foreground")}>No model can do this yet.</p> : null}

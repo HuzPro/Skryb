@@ -8,6 +8,8 @@ _PHONON = "phonon-2.5-english"
 _PARAKEET = "parakeet-ultra"
 _QWEN = "qwen3-asr-1.7b"
 _JAIS = "jais-asr"
+_NANO = "cohere-transcribe-2.0-nano"
+_COHERE = "cohere-transcribe-2.0"
 
 
 def _draft(model: str, language: str, engine: str = "auto") -> SettingsDraft:
@@ -16,9 +18,11 @@ def _draft(model: str, language: str, engine: str = "auto") -> SettingsDraft:
     )
 
 
-def test_models_are_offered_smallest_first_under_the_names_people_read() -> None:
-    assert models_to_offer([_JAIS, _PARAKEET, _QWEN, _PHONON]) == [
+def test_models_are_offered_in_the_order_of_the_model_page_under_the_names_people_read() -> None:
+    assert models_to_offer([_JAIS, _PARAKEET, _COHERE, _QWEN, _PHONON, _NANO]) == [
         (_PHONON, "Phonon 2.5 English"),
+        (_NANO, "Cohere Transcribe 2.0 Nano"),
+        (_COHERE, "Cohere Transcribe 2.0"),
         (_PARAKEET, "Parakeet Ultra"),
         (_QWEN, "Qwen3-ASR 1.7B"),
         (_JAIS, "Jais-ASR"),
@@ -27,15 +31,20 @@ def test_models_are_offered_smallest_first_under_the_names_people_read() -> None
 
 
 @pytest.mark.parametrize(("installed", "current", "offered"), [
-    ([_PARAKEET, _PHONON], "en", ["English"]),
-    ([_PARAKEET, _QWEN], "en", ["English", "Arabic"]),
+    ([_PHONON], "en", ["English"]),
+    ([_PHONON, _QWEN], "en", ["English", "Arabic"]),
     ([_QWEN], "ar", ["English", "Arabic"]),
+    ([_PARAKEET], "it", ["English", "Dutch", "French", "German", "Greek", "Italian", "Polish", "Portuguese", "Spanish"]),
+    ([_NANO], "en", [
+        "English", "Arabic", "Chinese", "Dutch", "French", "German", "Greek", "Italian", "Japanese", "Korean", "Polish",
+        "Portuguese", "Spanish", "Vietnamese",
+    ]),
     ([_JAIS], "ar", ["Arabic"]),
     ([_JAIS, _PHONON], "en", ["English", "Arabic"]),
     # Set by hand in the config file; it stays on offer while it's in use.
     ([_QWEN], "hi", ["English", "Arabic", "Hindi"]),
     # The model that heard Arabic was deleted.
-    ([_PARAKEET], "ar", ["English", "Arabic"]),
+    ([_PHONON], "ar", ["English", "Arabic"]),
     ([], "en", ["English"]),
 ])
 def test_a_language_is_offered_when_a_downloaded_model_hears_it_or_when_it_is_in_use(
@@ -52,6 +61,9 @@ def test_a_language_is_offered_when_a_downloaded_model_hears_it_or_when_it_is_in
     (_QWEN, "ar", _PHONON, "en"),
     (_PARAKEET, "en", _QWEN, "en"),
     (_PARAKEET, "hi", _QWEN, "hi"),
+    (_QWEN, "hi", _COHERE, "en"),
+    (_PARAKEET, "fr", _NANO, "fr"),
+    (_NANO, "ja", _PARAKEET, "en"),
 ])
 def test_a_picked_model_dictates_in_a_language_it_hears_and_skryb_picks_what_it_runs_on(
     model: str, language: str, picked: str, then: str,
@@ -73,8 +85,11 @@ def test_picking_the_model_in_use_changes_nothing() -> None:
     (_PARAKEET, "ar", [_QWEN, _JAIS, _PARAKEET], _JAIS),
     (_JAIS, "en", [_PHONON, _PARAKEET, _JAIS], _PARAKEET),
     (_JAIS, "en", [_JAIS, _QWEN, _PARAKEET], _QWEN),
+    (_PHONON, "ar", [_NANO, _QWEN, _JAIS, _PHONON], _NANO),
+    (_PHONON, "vi", [_COHERE, _NANO, _PARAKEET, _PHONON], _COHERE),
+    (_PARAKEET, "fr", [_PARAKEET, _NANO], _PARAKEET),
 ])
-def test_a_picked_language_moves_to_the_biggest_model_that_hears_it_only_when_the_one_in_use_does_not(
+def test_a_picked_language_moves_to_the_model_that_makes_the_fewest_mistakes_in_it_only_when_the_one_in_use_does_not_hear_it(
     model: str, language: str, installed: list[str], model_then: str,
 ) -> None:
     before = _draft(model, "ar" if language == "en" else "en", engine="native_parakeet")

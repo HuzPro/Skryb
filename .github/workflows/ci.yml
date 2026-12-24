@@ -573,7 +573,7 @@ jobs:
       matrix:
         include:
           - about: dictating
-            parts: 2_dictating 7_damaged_settings 8_quit_and_uninstall
+            parts: 2_dictating 9_another_model 7_damaged_settings 8_quit_and_uninstall
           - about: settings and update
             parts: 3_pages_and_switches 4_history_and_words 6_update
           - about: meetings

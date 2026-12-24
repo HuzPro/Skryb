@@ -8,6 +8,7 @@ from skryb.core.events import (
     DeliveryFailedEvent,
     DictationBroughtBackEvent,
     DomainEvent,
+    OftenUnsureEvent,
     RecordingCancelledEvent,
     TranscriptionFailedEvent,
 )
@@ -59,6 +60,8 @@ class RecoveryNotices:
         paste_again: Callable[[str], None],
         always_paste_in: Callable[[str, str], None],
         open_history: Callable[[], None],
+        other_models: Callable[[], str],
+        choose_model: Callable[[], None],
     ) -> None:
         self._notice = notice
         self._schedule = schedule
@@ -67,10 +70,14 @@ class RecoveryNotices:
         self._paste_again = paste_again
         self._always_paste_in = always_paste_in
         self._open_history = open_history
+        self._other_models = other_models
+        self._choose_model = choose_model
+        self._told_of_other_models = False
         event_bus.subscribe(TranscriptionFailedEvent, self._on_transcription_failed)
         event_bus.subscribe(DeliveryFailedEvent, self._on_delivery_failed)
         event_bus.subscribe(RecordingCancelledEvent, self._on_recording_cancelled)
         event_bus.subscribe(DictationBroughtBackEvent, self._on_dictation_brought_back)
+        event_bus.subscribe(OftenUnsureEvent, self._on_often_unsure)
 
     def _on_transcription_failed(self, event: DomainEvent) -> None:
         if not isinstance(event, TranscriptionFailedEvent):
@@ -104,6 +111,15 @@ class RecoveryNotices:
                 [("Transcribe", functools.partial(self._transcribe, event.recording)), ("Open history", self._open_history)],
                 warning=True, extra_seconds=_TIME_TO_FIND_THE_BOX,
             )
+
+    def _on_often_unsure(self, event: DomainEvent) -> None:
+        """Say which model knows the language spoken, once per start: whoever stays with this one has read it."""
+        if not isinstance(event, OftenUnsureEvent) or self._told_of_other_models or not (others := self._other_models()):
+            return
+        self._told_of_other_models = True
+        self._show(
+            f"In 2 of your last 10 dictations Skryb wasn't sure what you said. {others}", [("Choose a model", self._choose_model)],
+        )
 
     def _show(
         self, message: str, buttons: list[NoticeAction], *, warning: bool = False, extra_seconds: float = 0.0,

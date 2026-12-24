@@ -462,6 +462,16 @@ class TestHuggingFaceModelManagerOperations:
 
         assert prepared == [tmp_path / "snapshot"]
 
+    def test_the_room_for_the_file_a_model_is_packed_into_is_asked_for_before_its_download_starts(self, tmp_path: Path) -> None:
+        resolver, download_manager = MagicMock(), MagicMock()
+        resolver.resolve.return_value = ResolvedRepo(requested_revision="", canonical_commit="sha", files=[])
+        packed = replace(_PINNED_MODEL, packed_mb=473)
+        manager = _make_manager(tmp_path, download_manager=download_manager, resolver=resolver, models={packed.name: packed})
+
+        manager.download(packed.name)
+
+        assert download_manager.enqueue.call_args.args[0].room_after() == 473_000_000
+
     def test_a_model_that_brings_something_along_is_made_ready_once_that_is_here_too(self, tmp_path: Path) -> None:
         resolver, download_manager, order = MagicMock(), MagicMock(), []
         download_manager.others_to_come.return_value = 0

@@ -68,11 +68,11 @@ class TestServiceModeFiltering:
         names = {view.name for view in service.list_models()}
 
         assert names == {
-            _PARAKEET, "phonon-2.5-english", "qwen3-asr-1.7b", "jais-asr",
+            _PARAKEET, "phonon-2.5-english", "qwen3-asr-1.7b", "jais-asr", "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano",
         }
 
     @pytest.mark.parametrize(("mode", "pickable"), [
-        ("batch", [_PARAKEET, "qwen3-asr-1.7b"]), ("streaming", [_PARAKEET, _NEMOTRON]),
+        ("batch", [_PARAKEET, "qwen3-asr-1.7b"]), ("streaming", [_NEMOTRON, _PARAKEET]),
     ])
     def test_the_installed_models_are_the_downloaded_ones_of_the_mode_in_use(self, mode, pickable):
         service, *_ = _build_service(

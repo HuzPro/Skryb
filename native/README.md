@@ -3,7 +3,7 @@
 Hand-written HIP kernels behind `qasr.dll`, loaded by
 `skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch. `engine/cohere.hip` runs
 Cohere Transcribe 2.0 on the same kernels, in either size and in 8 or 16 bits, behind the calls of `cpu/ct_cpu.c`
-(`native_cohere_adapter.py`; Skryb doesn't offer it yet).
+(`native_cohere_adapter.py`).
 
 Build (needs AMD's `rocm-sdk-core` 7.2.1 wheel in the Python 3.12 on `PATH`, plus Visual Studio
 2022's C++ build tools; no GPU needed). `rocm-sdk-devel` isn't needed: with or without it the DLLs
@@ -79,10 +79,9 @@ both, and without it the engine decodes through OpenVINO. On a Core 5 320 it dec
 
 For PCs without a graphics card Skryb can use. `npk_cpu.c` runs Parakeet's encoder (Phonon and Ultra) on int8 weights,
 or 4-bit ones where a row holds only five values, as Phonon's do; `tdt_cpu.dll` makes the features and picks the words.
-`qasr_cpu.c` runs both halves of Qwen3-ASR on int8 weights, `ct_cpu.c` all of Cohere Transcribe 2.0 in either size (Skryb
-doesn't offer it yet), and `nd_cpu.c` the model that tells people apart in a meeting. `cpu.h` holds what they share. Work is
-cut into small pieces the threads take one after another, so an efficiency core simply takes fewer. Plain C: no GPU, ROCm,
-OpenVINO or PyTorch.
+`qasr_cpu.c` runs both halves of Qwen3-ASR on int8 weights, `ct_cpu.c` all of Cohere Transcribe 2.0 in either size, and
+`nd_cpu.c` the model that tells people apart in a meeting. `cpu.h` holds what they share. Work is cut into small pieces the
+threads take one after another, so an efficiency core simply takes fewer. Plain C: no GPU, ROCm, OpenVINO or PyTorch.
 
 ```bash
 python native/cpu/build.py   # with the ROCm wheel's clang and the Windows SDK; into native/cpu/build
