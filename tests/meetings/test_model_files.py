@@ -207,6 +207,25 @@ def test_a_cohere_model_writes_no_arabic_meeting(here: tuple[str, ...]) -> None:
     assert [view["label"] for view in with_qwen.files.overview()[1]][1:3] == ["Cohere Transcribe 2.0 Nano", "Qwen3-ASR speech-to-text"]
 
 
+@pytest.mark.parametrize(("language", "dictation", "here", "needed"), [
+    ("en", _NANO, (_QWEN, _NANO), []),
+    ("en", _BIG, (_QWEN, _BIG, _NANO), []),
+    ("en", "phonon-2.5-english", (_QWEN,), [_QWEN]),
+    ("en", "phonon-2.5-english", (_QWEN, _NANO), []),
+    ("ur", "parakeet-ultra", (_NANO,), [_NANO]),
+    ("ar", _NANO, (_QWEN, _NANO), [_QWEN]),
+    ("ar", _NANO, (_QWEN, _NANO, "jais-asr"), []),
+    ("ar", "parakeet-ultra", ("jais-asr",), ["jais-asr"]),
+    ("en", "phonon-2.5-english", (), []),
+])
+def test_meetings_need_a_model_when_another_would_have_to_be_downloaded_without_it(
+    language: str, dictation: str, here: tuple[str, ...], needed: list[str],
+) -> None:
+    rig = Rig(language, missing=(_QWEN, "jais-asr"), here=here, dictation=dictation, offered=_NANO)
+
+    assert [name for name in _DICTATION_MODELS if rig.files.needs(name)] == needed
+
+
 def test_downloading_the_rest_never_fetches_eleven_gigabytes_of_arabic() -> None:
     rig = Rig("en", missing=("whisper-hindi2hinglish-apex", "jais-asr"))
 

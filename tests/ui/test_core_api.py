@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from dataclasses import dataclass, replace
@@ -702,8 +703,18 @@ def test_models_list_all_that_are_offered_with_what_each_can_do(make_rig, monkey
     assert by_name[PARAKEET]["download"] is None
     assert set(by_name[PARAKEET]) == {
         "name", "label", "display_size", "description", "installed", "supports_batch",
-        "supports_streaming", "license_id", "tier", "needs", "languages", "download",
+        "supports_streaming", "license_id", "tier", "needs", "languages", "needed_for_meetings", "download",
     }
+
+
+def test_the_model_meetings_cant_do_without_is_marked_and_none_is_where_there_are_no_meetings(make_rig) -> None:
+    def marked(rig: Rig) -> list[str]:
+        return [model["name"] for model in rig.call("GET", "/api/models")[1] if model["needed_for_meetings"]]
+
+    meetings = SimpleNamespace(routes=list, recording=lambda: False, needs=lambda name: name == PARAKEET)
+
+    assert marked(make_rig(meetings=meetings)) == [PARAKEET]
+    assert marked(make_rig()) == []
 
 
 def test_jais_is_listed_only_for_who_has_it_or_while_an_arabic_meeting_fetches_it(make_rig, tmp_path, monkeypatch) -> None:

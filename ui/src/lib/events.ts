@@ -7,7 +7,7 @@ export interface Snapshot {
   settings?: Settings | undefined;
 }
 
-export type QueryName = "app" | "models" | "settings" | "engines" | "history" | "microphones";
+export type QueryName = "app" | "models" | "settings" | "engines" | "history" | "microphones" | "meetings";
 
 export interface Reduction {
   snapshot: Snapshot;
@@ -70,8 +70,8 @@ export function reduceEvent(snapshot: Snapshot, name: string, data: unknown): Re
     case "engine": {
       if (!snapshot.app) return { snapshot, refetch: ["app"] };
       const engine = engineInfo(data as EngineEvent, snapshot.app.engine);
-      // Whichever way the model runs from now on, and whether PyTorch could put it back on the graphics card.
-      return { snapshot: { ...snapshot, app: { ...snapshot.app, engine } }, refetch: engine.loading ? [] : ["engines"] };
+      // Whichever way the model runs from now on, and whether PyTorch could put it back on the graphics card. Meetings may use it, too.
+      return { snapshot: { ...snapshot, app: { ...snapshot.app, engine } }, refetch: engine.loading ? [] : ["engines", "models", "meetings"] };
     }
     case "download": {
       const event = data as DownloadEvent;
@@ -79,12 +79,12 @@ export function reduceEvent(snapshot: Snapshot, name: string, data: unknown): Re
       if (!snapshot.models || !known) return { snapshot, refetch: ["models", "engines"] }; // PyTorch is in the second
       const models = applyDownload(snapshot.models, event);
       const finished = event.state === "completed" || event.state === "cancelled" || event.state === "deleted";
-      return { snapshot: { ...snapshot, models }, refetch: finished ? ["models", "engines"] : [] };
+      return { snapshot: { ...snapshot, models }, refetch: finished ? ["models", "engines", "meetings"] : [] };
     }
-    case "settings":
-      return { snapshot: { ...snapshot, settings: data as Settings }, refetch: [] };
+    case "settings": // the language of meetings decides which models they need
+      return { snapshot: { ...snapshot, settings: data as Settings }, refetch: ["models", "meetings"] };
     case "hardware": // which model suits this PC goes by it too
-      return { snapshot, refetch: ["engines", "models"] };
+      return { snapshot, refetch: ["engines", "models", "meetings"] };
     case "microphones":
       return { snapshot, refetch: ["microphones"] };
     case "history": {

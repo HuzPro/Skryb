@@ -67,10 +67,12 @@ class MeetingModelFiles:
         ]
         return not self.missing(), views
 
-    def asr_model(self, language: str, dictation: str = "") -> str:
+    def asr_model(self, language: str, dictation: str = "", without: str = "") -> str:
         """The speech-to-text model of a meeting in *language* while dictation has the model *dictation*. All of the rule is here.
-        It is there or has to be downloaded."""
-        here = self.installed
+
+        It is there or has to be downloaded. *without* tells which one it would be if that one were deleted.
+        """
+        here = lambda name: name != without and self.installed(name)
         if language == "ar":  # what Cohere's models make of an Arabic meeting isn't known yet
             return QWEN3_ASR if here(QWEN3_ASR) and not here(JAIS_ASR) else JAIS_ASR
         dictation = dictation or self._dictation_model()
@@ -78,6 +80,14 @@ class MeetingModelFiles:
         shared = [dictation] if dictation in COHERE_MODELS else []
         found = next(filter(here, (*shared, QWEN3_ASR, COHERE, COHERE_NANO)), None)
         return found or (shared[0] if shared else self._offered())
+
+    def needs(self, name: str) -> bool:
+        """Whether a meeting would ask for a download if the speech-to-text model *name* were deleted."""
+        language = self._language()
+        if not self.installed(name) or self.asr_model(language) != name:
+            return False
+        instead = self.asr_model(language, without=name)
+        return instead == name or not self.installed(instead)
 
     def missing(self, language: str | None = None) -> list[str]:
         """What a meeting in *language* (the meeting setting when not given) still needs to download."""

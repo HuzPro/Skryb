@@ -70,7 +70,7 @@ MODELS = [
      "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
      "needs": "a graphics card with 6 GB free, or an Intel NPU", "languages": ["ar"]},
     {"name": "cohere-transcribe-2.0-nano", "label": "Cohere Transcribe 2.0 Nano", "display_size": "916 MB", "size": 916_000_000,
-     "packed": 497_000_000, "description": "Fast on any PC, in 14 languages.", "installed": False,
+     "packed": 497_000_000, "description": "Fast on any PC, in 14 languages.", "installed": True,
      "supports_batch": True, "supports_streaming": False, "license_id": None,
      "tier": "Medium", "needs": "a graphics card with 1 GB free, or only the processor and 1 GB of free memory",
      "languages": COHERE_LANGUAGES},
@@ -110,15 +110,13 @@ MEETINGS_FOLDER = "D:\\Meetings"
 TRANSLATION_BYTES = 3_194_289_487
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".3gp", ".3g2", ".wmv", ".asf", ".avi")
 MEETING_LINE_SECONDS = 1.6
+# Which of MODELS write meetings down: the one dictation uses, else the first that is here.
+SPEECH_FOR_MEETINGS = ("qwen3-asr-1.7b", "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano")
 MEETING_MODELS = [
     {"name": "nemotron-3-diarization", "label": "Speaker labels", "display_size": "397 MB", "size": 397_000_000,
      "description": "Tells up to 8 people apart as they talk."},
-    {"name": "qwen3-asr-1.7b", "label": "Qwen3-ASR speech-to-text", "display_size": "4.1 GB", "size": 4_080_000_000,
-     "description": "English and Arabic, and Urdu and Hindi in Latin letters."},
     {"name": "whisper-hindi2hinglish-apex", "label": "Roman Urdu speech-to-text", "display_size": "1.6 GB",
-     "size": 1_624_000_000, "description": "Writes spoken Urdu in Roman letters, and keeps English words in English.", "urdu_only": True},
-    {"name": "jais-asr", "label": "Jais-ASR Arabic speech-to-text", "display_size": "11.5 GB", "size": 11_460_000_000,
-     "description": "Arabic in every dialect. English words stay in English.", "arabic_only": True},
+     "size": 1_624_000_000, "description": "Writes spoken Urdu in Roman letters, and keeps English words in English."},
 ]
 MEETING_LINES = [
     ("them:0", "All right, let's jump in. Bake Board first, then the seed swap."),
@@ -756,13 +754,35 @@ class Core:
         timer.start()
 
     def model(self, name: str):
-        return next((model for model in [*self.models, self.pytorch] if model["name"] == name), None)
+        return next((model for model in [*self.models, *self.meeting_models, self.pytorch] if model["name"] == name), None)
 
     def public_models(self):
         return [
-            {**{key: value for key, value in model.items() if key not in ("size", "packed")}, **self.fit(model)}
+            {**{key: value for key, value in model.items() if key not in ("size", "packed")}, **self.fit(model),
+             "needed_for_meetings": self.meetings_need(model["name"])}
             for model in self.models if model["name"] != "jais-asr" or model["installed"] or model["download"]
         ]
+
+    def speech_for_meetings(self, without: str = "") -> str:
+        """The model that writes every meeting but Arabic ones, as the core picks it, or the one to download if none is here."""
+        here = [name for name in (self.live_model, *SPEECH_FOR_MEETINGS)
+                if name in SPEECH_FOR_MEETINGS and name != without and self.model(name)["installed"]]
+        return here[0] if here else SPEECH_FOR_MEETINGS[-1]
+
+    def meetings_need(self, name: str) -> bool:
+        instead = self.speech_for_meetings(without=name)
+        replaced = instead != name and self.model(instead)["installed"]
+        return self.model(name)["installed"] and self.speech_for_meetings() == name and not replaced
+
+    def meeting_rows(self) -> tuple[list[dict], list[dict]]:
+        """What the Meetings page lists, and which of it a meeting in the language that is set needs."""
+        labels = {"qwen3-asr-1.7b": "Qwen3-ASR speech-to-text", "jais-asr": "Jais-ASR Arabic speech-to-text"}
+        speech, arabic = ({**model, "label": labels.get(model["name"], model["label"])}
+                          for model in map(self.model, (self.speech_for_meetings(), "jais-asr")))
+        speakers, urdu = self.meeting_models
+        language = self.settings["meetings"]["language"]
+        needed = {"en": [speakers, speech], "ar": [speakers, arabic]}.get(language, [speakers, speech, urdu])
+        return [speakers, speech, urdu, arabic], needed
 
     def fit(self, model: dict) -> dict:
         """Setup's extras on a model row: this PC's pick, or why its disk cannot take the download."""
@@ -1648,23 +1668,19 @@ class Handler(BaseHTTPRequestHandler):
         core = self.core
         live = core.live_meeting
         if not rest and method == "GET":
-            language = core.settings["meetings"]["language"]
-            needed = [model for model in core.meeting_models
-                      if (language in ("ur", "auto") or not model.get("urdu_only"))
-                      and (language == "ar" or not model.get("arabic_only"))]
-            ready = all(model["installed"] for model in needed)
+            rows, needed = core.meeting_rows()
             ids = sorted(core.meetings, key=lambda meeting_id: core.meetings[meeting_id]["started"], reverse=True)
             self._send(200, {"recording": core.app["meeting_recording"], "folder": core.settings["meetings"]["folder"],
-                             "models_ready": ready,
-                             "models": [{k: v for k, v in model.items() if k not in ("size", "urdu_only", "arabic_only")}
-                                        for model in core.meeting_models],
+                             "models_ready": all(model["installed"] for model in needed),
+                             "models": [{k: model[k] for k in ("name", "label", "display_size", "description", "installed", "download")}
+                                        for model in rows],
                              "meetings": [core.meeting_summary(meeting_id) for meeting_id in ids]})
         elif rest == ["live"]:
             # Like the core: a saved meeting is in the list, no longer live.
             self._send(200, {"meeting": None if live is None or live["status"] == "Saved" else live})
         elif rest == ["start"]:
-            if not all(model["installed"] for model in core.meeting_models):
-                self._error(400, "Download the meeting models first. You still need Speaker labels and Qwen3-ASR speech-to-text.")
+            if missing := [model["label"] for model in core.meeting_rows()[1] if not model["installed"]]:
+                self._error(400, f"Download the meeting models first. You still need {' and '.join(missing)}.")
                 return
             if not core.app["meeting_recording"]:
                 core.start_meeting()
@@ -1687,7 +1703,9 @@ class Handler(BaseHTTPRequestHandler):
                 core.stop_meeting()
             self._send(202)
         elif rest == ["models", "download"]:
-            for model in core.meeting_models:
+            rows, needed = core.meeting_rows()
+            for name in [model["name"] for model in needed if not model["installed"]] or [model["name"] for model in rows[:3]]:
+                model = core.model(name)
                 if not model["installed"] and not model["download"]:
                     model["download"] = {"state": "downloading", "bytes_done": 0, "bytes_total": model["size"], "error": ""}
             self._send(202)
