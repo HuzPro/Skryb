@@ -2,7 +2,10 @@
 
 import ctypes
 import itertools
+import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from skryb.core.exceptions import ConfigurationError, GpuEngineError
 from skryb.core.paths import AppPaths
 from skryb.meetings import asr
 from skryb.meetings.asr import ONE_SPEAKER_WARNING, MeetingModels, build_meeting_asr
+from skryb.people.hints import read_again
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
@@ -26,6 +30,7 @@ from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.meetings.fakes import LevelLabeller
 from tests.meetings.test_asr import FakeApex, FakeParakeet, FakeQwen, _FakeNativeDiarizer
+from tests.meetings.test_file_session import Rig, _two_people
 from tests.transcription.test_native_cohere_adapter import _loaded, _speech, card, packed  # noqa: F401
 
 BIG, NANO, QWEN, JAIS = "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "qwen3-asr-1.7b", "jais-asr"
@@ -87,6 +92,23 @@ class _ReadsAgain(FakeQwen):
         self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
     ) -> TranscriptionResult:
         return super().transcribe_prompted(audio, context, language)
+
+
+class _SlowQwen(FakeQwen):
+    """Reads what it hears first until nobody waits for that any more, or for 30 s, and the rest at once."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.reads = threading.Event()
+
+    def transcribe_prompted(
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
+        result, until = super().transcribe_prompted(audio, context, language), time.monotonic() + 30
+        self.reads.set()
+        while len(self.calls) == 1 and not so_far.drop.value and time.monotonic() < until:
+            time.sleep(0.005)
+        return result
 
 
 @pytest.fixture(autouse=True)
@@ -168,6 +190,18 @@ def test_picking_another_model_for_dictation_in_the_middle_of_a_meeting_loads_a_
     assert meeting.built == [(QWEN, "card")]
 
 
+def test_the_meetings_own_copy_goes_as_soon_as_dictation_has_a_model_that_can_write_it_and_that_one_says_how_many_lines_it_takes() -> None:
+    own, another = FakeQwen("From its own."), FakeQwen("From another one.")
+    meeting = Meeting(FakeParakeet(), own, another)
+    assert (meeting.write(), own.disposed, meeting.models.lines_ahead()) == ("From its own.", False, 0)
+
+    meeting.dictation = _AtOnce("From Nano.")
+    assert (meeting.write(), own.disposed, meeting.models.lines_ahead()) == ("From Nano.", True, 15)
+
+    meeting.dictation = FakeParakeet()
+    assert (meeting.write(), another.disposed) == ("From another one.", False)
+
+
 def test_a_line_that_a_dictation_cut_short_is_begun_anew_when_another_model_is_there_afterwards() -> None:
     waiting = ctypes.c_int(0)
 
@@ -247,9 +281,9 @@ def test_the_ums_a_cohere_model_writes_in_english_are_left_out_and_nothing_else_
 # -- Urdu in an English meeting --------------------------------------------------------
 
 
-def _with_qwen(cohere: FakeCohere, text: str) -> FakeQwen:
+def _with_qwen(cohere: FakeCohere, text: str, kept: float = 0.1) -> FakeQwen:
     qwen = _ReadsAgain(text)
-    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
+    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=kept)
     return qwen
 
 
@@ -267,11 +301,24 @@ def test_a_doubted_line_is_read_by_qwen_and_when_that_finds_urdu_the_urdu_model_
     assert qwen.calls == [(3.0, "Names and terms that may come up: Northwind.", "en")]
 
 
-def test_without_the_urdu_model_a_doubted_line_stays_the_way_qwen_hears_it() -> None:
+def test_qwen_is_gone_from_memory_before_the_urdu_model_comes(monkeypatch: pytest.MonkeyPatch) -> None:
     cohere = FakeCohere(_MADE_UP)
-    _with_qwen(cohere, _IN_URDU)
+    qwen, was_gone = _with_qwen(cohere, _IN_URDU, kept=60), []
+    monkeypatch.setattr(asr, "RomanUrduAsr", lambda snapshot: was_gone.append(qwen.disposed) or FakeApex(snapshot))
+    FakeApex.lines = [_IN_URDU]
 
-    assert Meeting(cohere, urdu_model=False).write() == _IN_URDU
+    assert Meeting(cohere).write() == _IN_URDU
+    assert was_gone == [True]
+
+
+def test_without_the_urdu_model_doubted_lines_stay_the_way_qwen_hears_them_and_qwen_stays_for_the_next() -> None:
+    cohere = FakeCohere(_MADE_UP)
+    qwen = _with_qwen(cohere, _IN_URDU, kept=60)
+    meeting = Meeting(cohere, urdu_model=False)
+
+    assert [meeting.write() for _ in range(3)] == [_IN_URDU] * 3
+    assert not qwen.disposed
+    cohere.second_reader.dispose()
 
 
 def test_without_qwen_and_the_urdu_model_a_doubted_line_stays_as_it_came() -> None:
@@ -306,6 +353,43 @@ def test_where_qwen_gives_no_text_in_time_the_second_doubted_line_loads_the_urdu
     FakeApex.lines = [_IN_URDU]
 
     assert [meeting.write() for _ in range(2)] == [_MADE_UP[0], _IN_URDU]
+
+
+def test_cancelling_a_file_ends_what_qwen_reads_and_keeps_the_text_there_was(tmp_path: Path) -> None:
+    cohere, qwen = FakeCohere(_MADE_UP), _SlowQwen(_IN_URDU)
+    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
+    file = Rig(tmp_path, _two_people(2), models=Meeting(cohere).models)
+    file.session.start()
+    file.session.begin()
+    assert qwen.reads.wait(10)
+    cancelled_at = time.monotonic()
+
+    file.session.stop()
+
+    assert time.monotonic() - cancelled_at < 15
+    assert [entry.text for entry in file.session.transcript.entries] == [_MADE_UP[0]]
+
+
+def test_a_dictation_that_needs_qwen_goes_before_the_line_it_is_reading_and_that_one_is_begun_anew() -> None:
+    cohere, qwen = FakeCohere(_MADE_UP), _SlowQwen("Call Sue by noon, the budget takes the bridge day now.")
+    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=10, kept=0.1)
+    dictation, doubted = AudioSegment(np.full(16000, 0.2, np.float32), 16000), TranscriptionResult(_MADE_UP[0], "en", 0.0, 0.0)
+
+    with ThreadPoolExecutor(1) as pool:
+        line = pool.submit(Meeting(cohere).write)
+        assert qwen.reads.wait(10)
+        dictated = read_again(cohere, dictation, (), doubted)
+        assert (dictated.text, line.result(30)) == (qwen.text, qwen.text)
+
+    assert [seconds for seconds, _context, _language in qwen.calls] == [3.0, 1.0, 3.0]
+
+
+def test_once_cancelled_no_number_of_doubted_lines_loads_the_urdu_model() -> None:
+    meeting = Meeting(FakeCohere(_MADE_UP))
+    meeting.models.cancel()
+
+    assert [meeting.write() for _ in range(3)] == [_MADE_UP[0]] * 3
+    assert FakeApex.built == []
 
 
 def test_doubted_lines_far_apart_load_nothing() -> None:
@@ -371,13 +455,14 @@ def test_an_arabic_meeting_tells_cohere_so_and_no_other_model_hears_its_lines() 
 # -- a card that doesn't run the meeting's own model -------------------------------------
 
 
+def _refuse(*_: object, **__: object) -> None:
+    raise _FULL
+
+
 class _Refused(FakeQwen):
     def __init__(self, at: str) -> None:
         super().__init__("From the card.")
-        setattr(self, at, self._refuse)
-
-    def _refuse(self, *_: object, **__: object) -> None:
-        raise _FULL
+        setattr(self, at, _refuse)
 
 
 def test_where_the_card_has_no_room_the_processor_writes_the_meeting_and_the_window_is_told() -> None:
@@ -410,17 +495,87 @@ def test_both_things_to_say_when_a_meeting_starts_are_said(monkeypatch: pytest.M
     assert meeting.models.speaker_labeller()[1] == f"{_TOOK_OVER} {ONE_SPEAKER_WARNING}"
 
 
-@pytest.mark.parametrize("at", ["load_model", "transcribe_prompted"])
-def test_jais_asr_never_moves_to_the_processor_where_a_meeting_would_take_hours(at: str) -> None:
+@pytest.mark.parametrize(("at", "dictates"), [("load_model", False), ("transcribe_prompted", False), ("transcribe_prompted", True)])
+def test_jais_asr_never_moves_to_the_processor_where_a_meeting_would_take_hours(at: str, dictates: bool) -> None:
     refused = _Refused(at)
     refused.model_name = JAIS
-    meeting = Meeting(FakeParakeet(), refused, language="ar", asr_model=lambda _dictation: JAIS)
+    engines = [refused] if dictates else [FakeParakeet(), refused]
+    meeting = Meeting(*engines, language="ar", asr_model=lambda _dictation: JAIS)
 
     with pytest.raises(GpuEngineError):
         meeting.models.speaker_labeller()
         meeting.write()
 
-    assert meeting.built == [(JAIS, "card")]
+    assert meeting.built == ([] if dictates else [(JAIS, "card")])
+
+
+def _failing_from_line(number: int, cohere: FakeCohere) -> FakeCohere:
+    cohere.before_it_writes = lambda _so_far: _refuse() if len(cohere.known) >= number else None
+    return cohere
+
+
+def test_where_the_card_fails_at_a_line_with_dictations_model_the_processor_writes_that_one_and_the_rest() -> None:
+    shared, on_the_processor = _failing_from_line(2, FakeCohere("From the card.")), FakeCohere("From the processor.")
+    meeting = Meeting(shared, on_the_processor)
+
+    texts = [meeting.write() for _ in range(3)]
+    meeting.dictation = FakeCohere("From another one on that card.", model=BIG)
+    texts.append(meeting.write())
+
+    assert texts == ["From the card.", *["From the processor."] * 3]
+    assert meeting.built == [(NANO, "processor")] and len(shared.known) == 2
+    assert (meeting.models.take_news(), meeting.models.take_news()) == (_TOOK_OVER, None)
+    meeting.models.release()
+    assert on_the_processor.disposed and not shared.disposed
+
+
+def test_a_dictation_does_not_wait_until_the_processor_has_the_model_that_failed_on_the_card() -> None:
+    turns, dictated = EngineTurns(), threading.Event()
+
+    def dictate() -> None:
+        with turns.dictation():
+            dictated.set()
+
+    class _TakesItsTime(FakeCohere):
+        def load_model(self) -> None:
+            threading.Thread(target=dictate, daemon=True).start()
+            assert dictated.wait(10)
+
+    meeting = Meeting(_failing_from_line(1, FakeCohere()), _TakesItsTime("From the processor."), turn=turns.meeting)
+
+    assert meeting.write() == "From the processor."
+
+
+def test_on_the_processor_a_meeting_gets_no_drafts_from_the_model_that_failed_on_the_card() -> None:
+    on_the_processor = FakeQwen("From the processor.")
+    on_the_processor.drafter = None
+    meeting = Meeting(_Refused("transcribe_prompted"), on_the_processor)
+
+    assert meeting.write() == "From the processor."
+    assert on_the_processor.drafter is None
+
+
+class _AtOnce(FakeCohere):
+    """The graphics card's, which hears which lines of a file come next."""
+
+    lines_ahead = 15
+
+    def expect(self, lines: Sequence[object]) -> None: ...
+
+
+@pytest.mark.parametrize(("from_the_card", "warning"), [(6, None), (2, _TOOK_OVER)])
+def test_a_card_that_fails_costs_a_file_no_line_and_it_ends_as_saved_although_its_memory_stays_taken(
+    tmp_path: Path, from_the_card: int, warning: str | None,
+) -> None:
+    cohere = _failing_from_line(from_the_card + 1, _AtOnce("From the card."))
+    cohere.expect = lambda lines: None if lines else _refuse()
+    file = Rig(tmp_path, _two_people(6), models=Meeting(cohere, FakeCohere("From the processor.")).models)
+
+    file.run()
+
+    written = [entry.text for entry in file.session.transcript.entries]
+    assert written == ["From the card."] * from_the_card + ["From the processor."] * (6 - from_the_card)
+    assert (file.session.status, file.session.warning) == ("Saved", warning)
 
 
 # -- which engine runs it ---------------------------------------------------------------

@@ -118,12 +118,45 @@ def test_a_model_that_has_to_go_while_it_comes_from_a_slow_disk_is_not_loaded_an
     is_there, shelf = _on_a_slow_disk(monkeypatch), _Shelf(_OnADisk())
     reader = SecondReader(shelf, lambda: True, patience=60)
 
-    assert reader.read(_read) is None
+    assert [reader.read(_read) for _ in range(2)] == [None] * 2
     reader.rest()
     is_there.set()
 
     assert reader.read(_read).text == "Kal subah milte hain."
     assert [model.load_model_calls for model in shelf.given] == [0, 1]
+
+
+def test_a_model_that_has_to_go_while_it_loads_reads_nothing_any_more_and_the_next_recording_gets_a_new_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(second_reader, "_LAST_READING_SECONDS", 60)
+    loads, may_be_loaded, read = threading.Event(), threading.Event(), []
+
+    class _TakesItsTime(_Model):
+        def load_model(self) -> None:
+            loads.set()
+            may_be_loaded.wait(10)
+            super().load_model()
+
+    shelf = _Shelf(_TakesItsTime())
+    reader = SecondReader(shelf, lambda: True, patience=60)
+    noted = lambda model: read.append(model) or _read(model)
+
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(reader.read, noted)
+        assert loads.wait(10)
+        second = pool.submit(reader.read, noted)
+        assert _comes_true(lambda: not reader._asked.empty())
+        rest = pool.submit(reader.rest)
+        assert _comes_true(lambda: reader._has_to_go)
+        may_be_loaded.set()
+
+        assert (first.result(10), second.result(10)) == (None, None)
+        rest.result(10)
+
+    assert read == [] and shelf.given[0].dispose_called
+    assert reader.read(_read).text == "Kal subah milte hain."
+    assert len(shelf.given) == 2
 
 
 def test_nobody_waits_longer_than_the_patience_and_the_next_one_finds_it_loaded() -> None:

@@ -15,6 +15,7 @@ import functools
 import importlib.util
 import logging
 import re
+import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
@@ -155,6 +156,8 @@ class MeetingModels:
         self._kept_urdu = kept_urdu
         self._finished = False
         self._own: TranscriptionEngine | None = None
+        self._dictation_failed = False  # its engine, at a line of this meeting
+        self._cancelled = False
         self._news: str | None = None
         self._expected: Sequence[np.ndarray] = ()
         self._several_at: LinesTranscriber | None = None  # the engine that has written several lines at once
@@ -224,6 +227,10 @@ class MeetingModels:
         """The lines that follow the next one ``transcribe`` is called for."""
         self._expected = lines
 
+    def cancel(self) -> None:
+        """Nobody waits for the rest of the text: a line that is in doubt stays as it is, and no other model hears it."""
+        self._cancelled = True
+
     def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         audio = np.ascontiguousarray(audio, dtype=np.float32)
         if self._urdu:
@@ -249,16 +256,38 @@ class MeetingModels:
         else:
             doubted = _is_doubted(result, *_TO_LOAD_ONE)
             if doubted:
-                heard = read_again(engine, AudioSegment(audio, RATE), terms, result, patience=_SECOND_TEXT_SECONDS)
+                heard = self._read_between_dictations(engine, AudioSegment(audio, RATE), terms, result)
             self._doubted.append(doubted and heard is result)
             maybe_urdu = self._doubted[-1] and sum(self._doubted) >= _DOUBTED_LINES
         if maybe_urdu or _looks_like_urdu(heard.text):
             return self._retry_as_roman_urdu(audio) or romanize(heard.text)
         return heard.text
 
+    def _read_between_dictations(
+        self, engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], result: TranscriptionResult,
+    ) -> TranscriptionResult:
+        """``read_again``, but a dictation in doubt goes first, and the line the second reader was at is begun anew after it."""
+        reader, until = engine.second_reader, time.monotonic() + _SECOND_TEXT_SECONDS
+        while reader is not None and not self._cancelled and (left := until - time.monotonic()) > 0:
+            before = reader.dictations
+            heard = read_again(engine, audio, terms, result, lambda: self._cancelled or reader.dictations > before, left)
+            if heard is not result or reader.dictations == before:
+                return heard
+        return result
+
     def _transcribe_primary(self, audio: np.ndarray, terms: Sequence[Term]) -> tuple[TranscriptionEngine, TranscriptionResult]:
         """What the model that isn't the Urdu one makes of it, and the engine it ran on."""
         lines = [AudioSegment(np.ascontiguousarray(line, dtype=np.float32), RATE) for line in (audio, *self._expected)]
+        try:
+            return self._written(lines, terms)
+        except GpuEngineError as refused:  # its turn is over, so no dictation waits until the processor has the model
+            dictation = self._dictation_engine()
+            self._dictation_failed |= self._can_borrow(dictation)  # then it was that one
+            self._own = self._on_the_processor(self._asr_model(dictation.model_name), refused)
+            return self._written(lines, terms)
+
+    def _written(self, lines: list[AudioSegment], terms: Sequence[Term]) -> tuple[TranscriptionEngine, TranscriptionResult]:
+        """What the first of *lines* says, by dictation's engine where that has the meeting's model, or else by one of its own."""
         so_far: defaultdict[str, TextSoFar] = defaultdict(TextSoFar)  # by model: the tokens of one mean nothing to another
         while True:
             with self._turn() as waiting:
@@ -268,14 +297,10 @@ class MeetingModels:
                 so_far[engine.model_name].drop = waiting
                 result = self._write_first(engine, lines, terms, so_far[engine.model_name])
             if result is not None:
+                self._drop_own()  # one copy is enough, and dictation's stays
                 return engine, _without_ums(engine, result)
-        # Once the meeting has a copy of its own it keeps that until it ends, also if dictation gets the same model.
         engine = self._own_engine(engine.model_name)
-        try:
-            result = self._write_first(engine, lines, terms, TextSoFar())
-        except GpuEngineError as refused:
-            engine = self._own = self._on_the_processor(engine.model_name, refused)
-            result = self._write_first(engine, lines, terms, TextSoFar())
+        result = self._write_first(engine, lines, terms, TextSoFar())
         assert result is not None  # nobody dictates with this one
         return engine, _without_ums(engine, result)
 
@@ -292,7 +317,7 @@ class MeetingModels:
         return None if so_far.drop.value else result
 
     def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:
-        apex = self._lazy_roman_urdu_engine()
+        apex = None if self._cancelled else self._lazy_roman_urdu_engine()
         if apex is None:
             return None
         line = apex.transcribe(audio)
@@ -305,26 +330,39 @@ class MeetingModels:
         return urdu_spelling(line)
 
     def release(self) -> None:
-        if isinstance(self._diarizer, (NativeDiarizer, OpenVinoDiarizer)):
-            self._diarizer.dispose()
-        self._diarizer = None
-        if isinstance(self._roman_urdu, NpuRomanUrduAsr):
-            self._roman_urdu.dispose()
-        elif self._roman_urdu is not None and self._finished and self._kept_urdu is not None and gpu_available():
-            self._kept_urdu.keep(self._roman_urdu)
-        self._roman_urdu = None
-        if self._several_at is not None and self._several_at is not self._own:
+        """Let go of everything. What fails at that, as on a card that failed before, holds up neither the rest nor the meeting's end."""
+        for let_go in (self._drop_diarizer, self._drop_roman_urdu, self._drop_lines, self._drop_own, release_gpu):
+            try:
+                let_go()
+            except Exception:
+                _logger.warning("A model of the meeting didn't end well", exc_info=True)
+
+    def _drop_diarizer(self) -> None:
+        diarizer, self._diarizer = self._diarizer, None
+        if isinstance(diarizer, (NativeDiarizer, OpenVinoDiarizer)):
+            diarizer.dispose()
+
+    def _drop_roman_urdu(self) -> None:
+        urdu, self._roman_urdu = self._roman_urdu, None
+        if isinstance(urdu, NpuRomanUrduAsr):
+            urdu.dispose()
+        elif urdu is not None and self._finished and self._kept_urdu is not None and gpu_available():
+            self._kept_urdu.keep(urdu)
+
+    def _drop_lines(self) -> None:
+        several_at, self._several_at = self._several_at, None
+        if several_at is not None and several_at is not self._own:
             with self._turn():
-                self._several_at.expect(())  # it stays with dictation, without the memory that takes
-        self._several_at = None
-        if self._own is not None:
-            self._own.dispose()
-            self._own = None
-        release_gpu()
+                several_at.expect(())  # it stays with dictation, without the memory that takes
+
+    def _drop_own(self) -> None:
+        own, self._own = self._own, None
+        if own is not None:
+            own.dispose()
 
     def _can_borrow(self, engine: TranscriptionEngine) -> bool:
-        """Whether dictation's engine has the model a meeting runs."""
-        return engine.model_name == self._asr_model(engine.model_name)
+        """Whether dictation's engine has the model a meeting runs. Once it has failed at a line the meeting leaves it alone."""
+        return not self._dictation_failed and engine.model_name == self._asr_model(engine.model_name)
 
     def _own_engine(self, dictation_model: str) -> TranscriptionEngine:
         if self._own is None:
@@ -340,7 +378,7 @@ class MeetingModels:
         engine = self._build_asr(model=model, on_the_processor=on_the_processor)
         # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
         # before it loads, or it would load an engine of its own for the drafts.
-        if hasattr(engine, "drafter"):
+        if hasattr(engine, "drafter") and not self._dictation_failed:
             engine.drafter = self._dictation_draft
         engine.load_model()
         return engine
@@ -388,7 +426,10 @@ class MeetingModels:
         kept = None if self._kept_urdu is None else self._kept_urdu.take()
         if kept is not None:
             return kept
-        model = self._load_roman_urdu(self._roman_urdu_snapshot())
+        snapshot = self._roman_urdu_snapshot()
+        if (second_reader := (self._own or self._dictation_engine()).second_reader) is not None:
+            second_reader.rest()  # a small card has no room for both, and from now on the meeting asks the Urdu model
+        model = self._load_roman_urdu(snapshot)
         _logger.info("Loaded Whisper Hindi2Hinglish Apex %s.", why)
         return model
 

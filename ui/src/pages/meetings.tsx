@@ -26,6 +26,7 @@ import { cn, formatSaved } from "../lib/utils";
 import { dayLabel, formatDuration, useDebounced } from "./history";
 import { MeetingPlayer } from "./meeting-player";
 import { applyView, SavedTranscript, Turns, useEnglish, type TranscriptView } from "./meeting-transcript";
+import { useEngines } from "./transcription";
 
 export { Detail, useMeetingEvents };
 
@@ -640,6 +641,7 @@ function modelLine(model: MeetingModel): string {
 }
 
 export function MeetingModels({ overview, compact = false }: { overview: MeetingOverview; compact?: boolean }) {
+  useEngines(useStore().settings?.saved.model_size); // has the core look for a graphics card if it hasn't yet: what a PC needs goes by that
   const [problem, setProblem] = useState("");
   const downloading = overview.models.some((model) => model.download && model.download.state !== "failed");
   const allInstalled = overview.models.every((model) => model.installed);

@@ -36,6 +36,7 @@ class SecondReader:
         self._build, self._is_installed, self._patience, self._kept = build, is_there, patience, kept
         # Who wants something read, or wants the model gone and waits for that.
         self._asked: queue.SimpleQueue[tuple[Future[TranscriptionResult | None], Reading] | threading.Event] = queue.SimpleQueue()
+        self.dictations = 0  # that have asked for it so far, so that whoever has more patience can give way to the next
         self._engine: TranscriptionEngine | None = None
         self._changing = threading.Lock()
         self._at_work = self._has_to_go = self._is_over = False
@@ -56,6 +57,8 @@ class SecondReader:
         if not self.is_there():
             return None
         reading, until = self._ask(transcribe), time.monotonic() + (self._patience if patience is None else patience)
+        if patience is None:
+            self.dictations += 1
         while not dropped() and max(time.monotonic(), self._near_at) < until:
             with suppress(TimeoutError):
                 return reading.result(_A_MOMENT)
@@ -64,7 +67,7 @@ class SecondReader:
 
     def rest(self) -> None:
         """Give its memory back until the next recording it is asked for. What it is reading is read to the end first, also if
-        that takes longer than anybody waits here."""
+        that takes longer than anybody waits here. What it hasn't begun yet isn't read any more."""
         gone = threading.Event()
         with self._changing:
             if not self._at_work:
@@ -74,7 +77,7 @@ class SecondReader:
         gone.wait(_LAST_READING_SECONDS)
 
     def dispose(self) -> None:
-        """The same for good: nothing it hasn't begun yet is read any more."""
+        """The same for good."""
         with self._changing:
             self._is_over = True
         self.rest()
@@ -120,14 +123,14 @@ class SecondReader:
 
     def _answer(self, reading: "Future[TranscriptionResult | None]", transcribe: Reading) -> None:
         started_at = time.monotonic()
-        if self._engine is None and not self._is_over:
+        if self._engine is None and not self._has_to_go:
             engine = self._build()
             if engine is None or not self._comes_near(engine):
                 return
             self._engine = engine
             self._engine.load_model()
             self._engine.recording_begins()
-        if not self._is_over and reading.set_running_or_notify_cancel():
+        if not self._has_to_go and reading.set_running_or_notify_cancel():
             reading.set_result(transcribe(self._engine))
             _logger.info("The model was unsure of a recording, and a second one read it in %.2fs.", time.monotonic() - started_at)
 

@@ -90,11 +90,13 @@ class FileSession:
     def stop(self) -> None:
         """Cancel: stop after the line being transcribed, keeping every line already saved."""
         self._cancel.set()
+        self._models.cancel()
         if self._thread.is_alive() and self._thread is not threading.current_thread():
             self._thread.join()
 
     def close_quickly(self) -> None:
         self._cancel.set()
+        self._models.cancel()
         self._thread.join(_QUIT_WAIT_SECONDS)
         self.transcript.finish(self._read_seconds)
 
