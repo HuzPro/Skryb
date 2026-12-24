@@ -68,11 +68,12 @@ def clear_deleted(models_dir: Path) -> None:
 
 def delete_inside_downloads(name: str, models_dir: Path) -> None:
     """Delete the folder *name* that Skryb made of a model's files beside them, from every model here."""
-    for folder in models_dir.glob(f"models--*/snapshots/*/{name}"):
+    for snapshot in models_dir.glob("models--*/snapshots/*"):
         try:
-            delete_whole(folder, models_dir)
+            # It goes aside there, too: a model can be a link to another drive, and Windows moves no folder from one drive to another.
+            delete_whole(snapshot / name, snapshot)
         except OSError:
-            _logger.warning("Could not delete %s yet", folder, exc_info=True)
+            _logger.warning("Could not delete %s of %s yet", name, snapshot, exc_info=True)
 
 
 def _nothing_else(_info: ModelInfo) -> ArchivesJob | None:
