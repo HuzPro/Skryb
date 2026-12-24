@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import socket
-import string
 import subprocess
 import sys
 import threading
@@ -44,7 +43,7 @@ START_MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Program
 PORT = 9222
 
 OUT.mkdir(parents=True, exist_ok=True)
-user32, kernel32, ntdll = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 
@@ -176,9 +175,6 @@ user32.SendMessageW.restype = ctypes.c_ssize_t
 user32.GetMenuItemCount.argtypes = [wintypes.HMENU]
 user32.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
 user32.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.c_void_p]
-kernel32.OpenProcess.restype = kernel32.GetModuleHandleW.restype = wintypes.HANDLE
-user32.SetWindowsHookExW.restype = ctypes.c_void_p
-ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
 def windows(kind: str = "", title: str = "") -> list[tuple[int, tuple[int, int, int, int]]]:
@@ -283,8 +279,8 @@ class _Input(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("of", _Either)]
 
 
-CTRL, ALT, SHIFT, WIN, ESC, ENTER, MIDDLE_BUTTON = 0x11, 0x12, 0x10, 0x5B, 0x1B, 0x0D, 0x04
-STUCK_KEYS = {"Ctrl": CTRL, "Alt": ALT, "Shift": SHIFT, "Windows": WIN, "space": ord(" "), **{letter: ord(letter) for letter in string.ascii_uppercase}}
+CTRL, ALT, SHIFT, WIN, ESC, ENTER = 0x11, 0x12, 0x10, 0x5B, 0x1B, 0x0D
+STUCK_KEYS = {"Ctrl": CTRL, "Alt": ALT, "Shift": SHIFT, "Windows": WIN}
 DICTATE = (CTRL, ALT, ord("M"))
 
 
@@ -293,20 +289,17 @@ def _send(one: _Input) -> None:
 
 
 def key(vk: int, up: bool = False) -> None:
-    if vk == MIDDLE_BUTTON:
-        _send(_Input(0, _Either(mouse=_Mouse(0, 0, 0, 0x40 if up else 0x20, 0, 0))))
-        return
     _send(_Input(1, _Either(keyboard=_Keyboard(vk, user32.MapVirtualKeyW(vk, 0), 2 if up else 0, 0, 0))))
 
 
 @contextmanager
 def held(*keys: int) -> Iterator[None]:
-    """Down one after the other, up in reverse; the last one repeats meanwhile, as a key does under a finger."""
+    """Down one after the other, up in reverse; the last one repeats meanwhile, as it does under a finger."""
     let_go = threading.Event()
 
     def repeat() -> None:
         let_go.wait(0.4)
-        while not let_go.wait(0.033) and keys[-1] != MIDDLE_BUTTON:
+        while not let_go.wait(0.033):
             key(keys[-1])
 
     for vk in keys:
@@ -334,26 +327,6 @@ def type_text(text: str) -> None:
         for flag in (4, 4 | 2):  # KEYEVENTF_UNICODE, then up
             _send(_Input(1, _Either(keyboard=_Keyboard(0, ord(letter), flag, 0, 0))))
         time.sleep(0.01)
-
-
-def type_fast(text: str) -> None:
-    """With the keys themselves, and as quick typists do: the next one is down before the last one is up."""
-    last = None
-    for letter in text:
-        vk, with_shift = user32.VkKeyScanW(ord(letter)) & 0xFF, user32.VkKeyScanW(ord(letter)) >> 8 & 1
-        if last == vk or with_shift and last:
-            key(last, up=True)
-            last = None
-        if with_shift:
-            key(SHIFT)
-        key(vk)
-        if last:
-            key(last, up=True)
-        if with_shift:
-            key(SHIFT, up=True)
-        last = vk
-        time.sleep(0.03)
-    key(last, up=True)
 
 
 def click(x: float, y: float, right: bool = False) -> None:
@@ -452,44 +425,6 @@ def text_in(box: int) -> str:
     return text.value.replace("\r\n", "\n")
 
 
-class InFront:
-    """A window of the walk's own with a box to write in, which notes the keys and middle clicks that Skryb lets through to it."""
-
-    def __init__(self) -> None:
-        self._notes, self._read = OUT / "in-front.jsonl", 0
-        self._notes.unlink(missing_ok=True)
-        its_code = Path(__file__).with_name("in_front.py")
-        open_as_a_person(shortcut_to(Path(sys.executable).with_name("pythonw.exe"), f'"{its_code}" "{self._notes}"'))
-        self._hwnd, _ = until(lambda: windows(title="In front"), 20, "The walk's own window")[0]
-        self.come_back()
-
-    def step_aside(self) -> None:
-        user32.ShowWindow(wintypes.HWND(self._hwnd), 6)
-
-    def come_back(self) -> None:
-        user32.ShowWindow(wintypes.HWND(self._hwnd), 9)
-        time.sleep(0.5)
-        click(120, 300)
-        until(lambda: user32.GetForegroundWindow() == self._hwnd, 5, "The walk's own window in front")
-
-    def text(self) -> str:
-        return next((one["text"] for one in reversed(self._noted()) if "text" in one), "")
-
-    def keys(self) -> list[int]:
-        """Each time one went down in it, since this was last asked. All of them have come up again."""
-        noted = self._noted()
-        since, self._read = [one for one in noted[self._read:] if "key" in one], len(noted)
-        still_down = [vk for vk, is_down in {one["key"]: one["down"] for one in since}.items() if is_down]
-        assert not still_down, f"Still down in the program in front: {still_down}"
-        return [one["key"] for one in since if one["down"]]
-
-    def close(self) -> None:
-        user32.PostMessageW(wintypes.HWND(self._hwnd), 0x0010, 0, 0)
-
-    def _noted(self) -> list[dict[str, Any]]:
-        return [json.loads(line) for line in self._notes.read_text(encoding="utf-8").splitlines()] if self._notes.exists() else []
-
-
 class _Focus(ctypes.Structure):
     _fields_ = [
         ("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND), ("focus", wintypes.HWND), ("capture", wintypes.HWND),
@@ -574,47 +509,6 @@ def start_skryb() -> None:
     print(f"      Skryb was ready {time.time() - began:.1f} s after its start")
     until(icon, 10, "Skryb's icon by the clock")
     put_the_icon_on_the_taskbar()
-
-
-@contextmanager
-def held_up(seconds: float) -> Iterator[None]:
-    """From now on Skryb stands still for so long, as a program does that waits for a disk or for its memory."""
-    all_of_it = [kernel32.OpenProcess(0x0800, False, process) for process in processes("Skryb.exe")]  # PROCESS_SUSPEND_RESUME
-    goes_on = threading.Timer(seconds, lambda: [ntdll.NtResumeProcess(process) for process in all_of_it])
-    for process in all_of_it:
-        ntdll.NtSuspendProcess(process)
-    goes_on.start()
-    try:
-        yield
-    finally:
-        goes_on.join()
-        for process in all_of_it:
-            kernel32.CloseHandle(process)
-
-
-@contextmanager
-def unasked() -> Iterator[None]:
-    """From now on no other program's keyboard hook is asked about a key, as after Windows has taken it out: this one is newer and passes nothing on."""
-    hook_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
-    thread, is_in, keep_nothing = [], threading.Event(), hook_type(lambda *_: 0)
-
-    def listen() -> None:
-        thread.append(kernel32.GetCurrentThreadId())
-        hook = user32.SetWindowsHookExW(13, keep_nothing, wintypes.HMODULE(kernel32.GetModuleHandleW(None)), 0)  # WH_KEYBOARD_LL
-        assert hook, ctypes.get_last_error()
-        is_in.set()
-        while user32.GetMessageW(ctypes.byref(wintypes.MSG()), None, 0, 0) > 0:
-            pass
-        user32.UnhookWindowsHookEx(ctypes.c_void_p(hook))
-
-    listener = threading.Thread(target=listen)
-    listener.start()
-    assert is_in.wait(5)
-    try:
-        yield
-    finally:
-        user32.PostThreadMessageW(thread[0], 0x0012, 0, 0)  # WM_QUIT
-        listener.join()
 
 
 def settings() -> dict[str, object]:

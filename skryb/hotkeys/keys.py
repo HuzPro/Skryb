@@ -54,17 +54,14 @@ class HotkeyKey:
     Equality and hashing use ``vk`` ALONE - ``name`` is a display label
     excluded from comparison - so a key delivered by the OS hook compares
     equal to a parsed target regardless of how the target was labelled.
-    ``late_by`` is how many seconds ago it went down or up, for one that was
-    heard only after something had held Skryb up.
     """
 
     vk: int
     name: str | None = field(default=None, compare=False)
-    late_by: float = field(default=0.0, compare=False)
 
 
-def from_vk(vk: int, late_by: float = 0.0) -> HotkeyKey:
-    return HotkeyKey(vk, late_by=late_by)
+def from_vk(vk: int) -> HotkeyKey:
+    return HotkeyKey(vk)
 
 
 def from_char(char: str) -> HotkeyKey:

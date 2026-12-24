@@ -13,7 +13,6 @@ from skryb.hotkeys.win32_keyboard_hook import (
     ignore_key_event,
 )
 from skryb.hotkeys.win32_mouse_hook import Win32MouseHook
-from skryb.hotkeys.win32_raw_keyboard import Win32RawKeyboard
 
 _logger = logging.getLogger(__name__)
 
@@ -64,9 +63,8 @@ class Win32HookAdapter(HotkeyListener):
         self._swallowing_escape = False
         self._swallowed: set[int] = set()
         self._held_menu_keys: set[int] = set()
-        # Re-entrant: the next key can come while another program's hook still thinks about the mask key.
-        self._lock = threading.RLock()
-        self._hook = Win32KeyboardHook(self._handle_key, observer, Win32RawKeyboard())
+        self._lock = threading.Lock()
+        self._hook = Win32KeyboardHook(self._handle_key, observer)
         self._mouse_hook = Win32MouseHook(self._handle_key) if listen_to_mouse else None
         self._paused: bool = False
 
@@ -107,14 +105,14 @@ class Win32HookAdapter(HotkeyListener):
             else:
                 hook.put_back()
 
-    def _handle_key(self, is_key_down: bool, vk: int, late_by: float = 0.0) -> bool:
+    def _handle_key(self, is_key_down: bool, vk: int) -> bool:
         if self._paused:
             return False
         with self._lock:
             self._track_menu_key(is_key_down, vk)
             if vk == keys.VK_ESCAPE and self._handle_escape(is_key_down):
                 return True
-            key = keys.from_vk(vk, late_by)
+            key = keys.from_vk(vk)
             if is_key_down:
                 completed = [strategy.on_key_press(key) for strategy in self._strategies]
                 return self._swallow_down(vk, any(completed))

@@ -1,7 +1,6 @@
 import ctypes
 import random
 import sys
-import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -315,20 +314,6 @@ class TestWinAndAltDoNotOpenMenusWhenTheShortcutKeyIsSwallowed:
             False, False, True, True, False, False,
         ]
         assert calls.log == ["dictate on"]
-
-    def test_a_key_is_heard_that_comes_while_another_programs_hook_still_thinks_about_the_mask_key(self):
-        """Windows brings it on the same thread, in the middle of the key before it."""
-        calls = Calls()
-        adapter = _adapter(
-            calls, _dictate("ctrl+alt+m", BindingMode.HOLD), mask_menus=lambda: _release(adapter, _M),
-        )
-        press = threading.Thread(target=_press, args=(adapter, keys.VK_LCONTROL, keys.VK_LMENU, _M), daemon=True)
-
-        press.start()
-        press.join(timeout=5)
-
-        assert not press.is_alive()
-        assert calls.log == ["dictate on", "dictate off"]
 
 
 class TestALongRandomTypingSession:

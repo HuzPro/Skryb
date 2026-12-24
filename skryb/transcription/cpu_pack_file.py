@@ -15,7 +15,6 @@ import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -36,10 +35,10 @@ _MOST_TENSORS = (_HEADER - 20) // _ENTRY.size
 _ALIGN = 4096
 _THREADS = 4
 _WEIGHTS_AT_ONCE = 250_000  # just under 1 MB in fp32: Windows hands out larger arrays page by page
+# A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
+_FROM_DISK_SECONDS = 40e-6
 # Startup and a settings change can load the same model at once.
 _ONE_PACK_AT_A_TIME = threading.Lock()
-_THIS_PROCESS = ctypes.c_void_p(-1)
-_PAGE_READONLY, _FILE_MAP_READ = 0x02, 0x04
 # Windows' number for a damaged file, which an engine raises for one that doesn't hold what it reads.
 _FILE_CORRUPT = 1392
 # These say something about the PC. What else a load can end with comes from reading damaged bytes.
@@ -152,53 +151,24 @@ def fetch(path: Path, since: str | None = None) -> None:
 
 def read_in_one_go(path: Path, since: str | None = None) -> bool:
     """A run would read what is missing 32 KB at a time. False if Windows couldn't be asked, which leaves it to the run."""
-    skipped = _HEADER if since is None else _place_of(since, path)
-    with _mapped(path) as (start, size):
-        wanted = (ctypes.c_size_t * 2)(start + skipped, size - skipped)  # a WIN32_MEMORY_RANGE_ENTRY
-        if _is_in_memory(*wanted):
-            return True
-        return bool(ctypes.windll.kernel32.PrefetchVirtualMemory(_THIS_PROCESS, ctypes.c_size_t(1), wanted, 0))
+    raw = np.memmap(path, np.uint8, "r")
+    if since is not None:
+        raw = raw[next(at for name, at, _ in _entries(raw) if name.rstrip(b"\0") == since.encode()):]
+    if _is_in_memory(raw):
+        return True
+    whole_file = (ctypes.c_size_t * 2)(raw.ctypes.data, raw.size)  # a WIN32_MEMORY_RANGE_ENTRY
+    this_process = ctypes.c_void_p(-1)
+    return bool(ctypes.windll.kernel32.PrefetchVirtualMemory(this_process, ctypes.c_size_t(1), whole_file, 0))
 
 
-@contextmanager
-def _mapped(path: Path) -> Iterator[tuple[int, int]]:
-    """Where the bytes of *path* are, and how many. Nothing in Python may read them there, nor map them with np.memmap: both
-    keep Python's lock while Windows waits for the disk, a second on a busy one, and nothing in Skryb goes on meanwhile.
-    Windows gives the keyboard hook 0.3 s for each key."""
-    import msvcrt
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, *[ctypes.c_uint32] * 3, ctypes.c_wchar_p]
-    kernel32.CreateFileMappingW.restype = kernel32.MapViewOfFile.restype = ctypes.c_void_p
-    kernel32.MapViewOfFile.argtypes = [ctypes.c_void_p, *[ctypes.c_uint32] * 3, ctypes.c_size_t]
-    kernel32.UnmapViewOfFile.argtypes = kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    with path.open("rb") as file:
-        size = os.fstat(file.fileno()).st_size
-        mapping = kernel32.CreateFileMappingW(msvcrt.get_osfhandle(file.fileno()), None, _PAGE_READONLY, 0, 0, None)
-    start = kernel32.MapViewOfFile(mapping, _FILE_MAP_READ, 0, 0, 0)
-    error = ctypes.get_last_error()
-    kernel32.CloseHandle(mapping)
-    if start is None:
-        raise ctypes.WinError(error)
-    try:
-        yield start, size
-    finally:
-        kernel32.UnmapViewOfFile(start)
-
-
-def _is_in_memory(start: int, size: int) -> bool:
+def _is_in_memory(raw: np.ndarray) -> bool:
     """Judged by one page in every MB. Asking for all of 2 GB keeps a core busy for 0.1 s even when all of it is there."""
-    asked = range(start, start + size, 1 << 20)
-    pages = (ctypes.c_size_t * 2 * len(asked))(*((page, 0) for page in asked))  # a PSAPI_WORKING_SET_EX_INFORMATION for each
-    ctypes.windll.kernel32.K32QueryWorkingSetEx(_THIS_PROCESS, pages, ctypes.sizeof(pages))
-    # Bit 0: this process has the page. Bits 22 and 23 say 1 of any other that is in memory, and 0 if it isn't or Windows won't tell.
-    return all(answer & 1 or answer >> 22 & 3 == 1 for _, answer in pages)
-
-
-def _place_of(tensor: str, path: Path) -> int:
-    with path.open("rb") as file:
-        header = file.read(_HEADER)
-    return next(at for name, at, _ in _entries(header) if name.rstrip(b"\0") == tensor.encode())
+    for at in range(_HEADER, raw.size, 1 << 20):
+        started_at = time.perf_counter()
+        raw.item(at)
+        if time.perf_counter() - started_at > _FROM_DISK_SECONDS:
+            return False
+    return True
 
 
 def _is_readable(path: Path) -> bool:

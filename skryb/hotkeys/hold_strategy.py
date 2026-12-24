@@ -4,13 +4,10 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
-from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.hotkeys.keys import HotkeyKey
 from skryb.hotkeys.strategy import ComboMatcher, HotkeyStrategy
 
 DOUBLE_TAP_SECONDS = 0.4
-# Python's clock moves in steps of 16 ms on Windows.
-_CLOCK_STEP_SECONDS = 0.016
 
 
 class Timer(Protocol):
@@ -21,10 +18,10 @@ class Timer(Protocol):
 MakeTimer = Callable[[float, Callable[[], None]], Timer]
 
 
-class _TimerOnAWaitingThread(threading.Timer):
-    def start(self) -> None:
-        """threading's own start waits until a new thread has begun, and the keyboard hook would wait with it."""
-        ThreadedActionDispatcher().dispatch(self.run)
+def _daemon_timer(seconds: float, action: Callable[[], None]) -> Timer:
+    timer = threading.Timer(seconds, action)
+    timer.daemon = True
+    return timer
 
 
 def _nothing() -> None:
@@ -53,7 +50,7 @@ class HoldStrategy(HotkeyStrategy):
         keys: tuple[HotkeyKey, ...],
         double_tap_locks: bool = False,
         clock: Callable[[], float] = time.monotonic,
-        make_timer: MakeTimer = _TimerOnAWaitingThread,
+        make_timer: MakeTimer = _daemon_timer,
     ) -> None:
         self._matcher = ComboMatcher(keys)
         self._double_tap_locks = double_tap_locks
@@ -62,7 +59,7 @@ class HoldStrategy(HotkeyStrategy):
         self._guard = threading.Lock()
         self._active = False
         self._locked = False
-        self._pressed_at = float("-inf")
+        self._pressed_at = 0.0
         self._pending_stop: Timer | None = None
         self._taps = 0
         self._on_activate: Callable[[], None] = _nothing
@@ -80,39 +77,31 @@ class HoldStrategy(HotkeyStrategy):
         with self._guard:
             if not self._matcher.press(key):
                 return False
-            pressed_at = self._clock() - key.late_by
             if self._locked:
                 self._locked = False
                 self._active = False
                 self._on_activate()
-            elif self._pending_stop is None:
-                # The second tap of two, if something held Skryb up until the wait for it was over.
-                self._locked = self._double_tap_locks and pressed_at - self._pressed_at <= DOUBLE_TAP_SECONDS
-                self._start(pressed_at)
-            else:
+            elif self._pending_stop is not None:
                 self._pending_stop.cancel()
                 self._pending_stop = None
-                if pressed_at - self._pressed_at <= DOUBLE_TAP_SECONDS + _CLOCK_STEP_SECONDS:
-                    self._locked = True
-                else:  # the first tap was heard late, and nobody waited for a second one any more
-                    self._stop()
-                    self._start(pressed_at)
+                self._locked = True
+            else:
+                self._start()
             return True
 
     def on_key_release(self, key: HotkeyKey) -> None:
         with self._guard:
             if not self._matcher.release(key) or not self._active or self._locked:
                 return
-            held_for = self._clock() - key.late_by - self._pressed_at
+            held_for = self._clock() - self._pressed_at
             if self._double_tap_locks and held_for <= DOUBLE_TAP_SECONDS:
-                # From now on, however late it is: the second tap may still wait behind this one.
                 self._wait_for_second_tap(DOUBLE_TAP_SECONDS - held_for)
             else:
                 self._stop()
 
-    def _start(self, pressed_at: float) -> None:
+    def _start(self) -> None:
         self._active = True
-        self._pressed_at = pressed_at
+        self._pressed_at = self._clock()
         self._on_activate()
 
     def _stop(self) -> None:

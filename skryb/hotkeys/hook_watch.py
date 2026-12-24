@@ -43,7 +43,7 @@ class HookWatch:
         if before is None or self._last is None:
             return ""
         if any(state & _PRESSED_SINCE_LAST_LOOK or key not in before for key, state in self._last.items()):
-            reason = "after missed input" if self.may_try_again() else ""
+            reason = "after missed input" if self._may_try_again() else ""
         else:
             quiet = not self._last and not holding
             reason = "after a lock or sleep" if self.fresh_hook_wanted and quiet else ""
@@ -58,8 +58,7 @@ class HookWatch:
         self._retry_at = 0.0
         self._retry_wait = _FIRST_RETRY_SECONDS
 
-    def may_try_again(self) -> bool:
-        """Less and less often while a fresh hook doesn't help."""
+    def _may_try_again(self) -> bool:
         now = self._clock()
         if now < self._retry_at:
             return False

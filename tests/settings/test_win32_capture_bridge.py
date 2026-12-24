@@ -58,10 +58,6 @@ class TestWin32CaptureBridgeSignal:
 
         assert let_go == ["ctrl_r", "cmd", "m", "mouse4"]
 
-    def test_recording_a_shortcut_leaves_raw_input_to_the_listener(self):
-        """One hook in the whole process can have it, and the last to ask takes it away from the others."""
-        assert Win32CaptureBridge()._hook._raw_keyboard is None
-
     def test_should_not_emit_for_unrecognized_key(self):
         bridge = Win32CaptureBridge()
         emitted: list[str] = []
