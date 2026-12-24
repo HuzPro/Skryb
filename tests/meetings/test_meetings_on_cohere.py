@@ -169,6 +169,18 @@ def test_picking_another_model_for_dictation_in_the_middle_of_a_meeting_loads_a_
     assert meeting.built == [(QWEN, "card")]
 
 
+def test_the_meetings_own_copy_goes_as_soon_as_dictation_has_a_model_that_can_write_it_and_that_one_says_how_many_lines_it_takes() -> None:
+    own, another = FakeQwen("From its own."), FakeQwen("From another one.")
+    meeting = Meeting(FakeParakeet(), own, another)
+    assert (meeting.write(), own.disposed, meeting.models.lines_ahead()) == ("From its own.", False, 0)
+
+    meeting.dictation = _AtOnce("From Nano.")
+    assert (meeting.write(), own.disposed, meeting.models.lines_ahead()) == ("From Nano.", True, 15)
+
+    meeting.dictation = FakeParakeet()
+    assert (meeting.write(), another.disposed) == ("From another one.", False)
+
+
 def test_a_line_that_a_dictation_cut_short_is_begun_anew_when_another_model_is_there_afterwards() -> None:
     waiting = ctypes.c_int(0)
 

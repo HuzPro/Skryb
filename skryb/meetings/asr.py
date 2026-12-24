@@ -268,8 +268,8 @@ class MeetingModels:
                 so_far[engine.model_name].drop = waiting
                 result = self._write_first(engine, lines, terms, so_far[engine.model_name])
             if result is not None:
+                self._drop_own()  # one copy is enough, and dictation's stays
                 return engine, _without_ums(engine, result)
-        # Once the meeting has a copy of its own it keeps that until it ends, also if dictation gets the same model.
         engine = self._own_engine(engine.model_name)
         try:
             result = self._write_first(engine, lines, terms, TextSoFar())
