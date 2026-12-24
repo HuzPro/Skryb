@@ -996,9 +996,18 @@ class TestLaunchingWhileACopyIsRunning:
         copy.return_value.end.assert_not_called()
         conflict.assert_not_called()
 
+    def test_the_place_of_a_copy_that_closes_while_it_is_asked_is_taken_and_nobody_is_ended(self) -> None:
+        took_lock, mutex, signal, copy, conflict = self._launch(held=[True, False, False])
+
+        assert took_lock is True
+        assert signal.ask.call_args.kwargs["give_up"] is mutex.acquire
+        copy.return_value.end.assert_not_called()
+        copy.return_value.record.assert_called_once_with()
+        conflict.assert_not_called()
+
     def test_a_copy_that_never_answers_is_ended_and_replaced(self) -> None:
         took_lock, mutex, _signal, copy, conflict = self._launch(
-            held=[True, False], answered=False, ended=True,
+            held=[True, True, False], answered=False, ended=True,
         )
 
         assert took_lock is True
@@ -1009,7 +1018,7 @@ class TestLaunchingWhileACopyIsRunning:
 
     def test_a_stuck_copy_that_cannot_be_ended_gets_the_conflict_message(self) -> None:
         took_lock, _mutex, _signal, copy, conflict = self._launch(
-            held=[True, True], answered=False, ended=False,
+            held=[True, True, True], answered=False, ended=False,
         )
 
         assert took_lock is False
@@ -1018,7 +1027,7 @@ class TestLaunchingWhileACopyIsRunning:
 
     def test_a_copy_that_exits_on_its_own_while_unanswered_is_replaced(self) -> None:
         took_lock, mutex, _signal, copy, conflict = self._launch(
-            held=[True, False], answered=False, ended=False,
+            held=[True, True, False], answered=False, ended=False,
         )
 
         assert took_lock is True
@@ -1028,7 +1037,7 @@ class TestLaunchingWhileACopyIsRunning:
 
     def test_when_another_launch_has_replaced_the_stuck_copy_first_that_one_is_asked_and_never_ended(self) -> None:
         took_lock, _mutex, _signal, copy, conflict = self._launch(
-            held=[True, True, True], answered=[False, True], ended=True, recorded=[(4321, 1), (8765, 2), (8765, 2)],
+            held=[True, True, True, True], answered=[False, True], ended=True, recorded=[(4321, 1), (8765, 2), (8765, 2)],
         )
 
         assert took_lock is False
@@ -1038,7 +1047,7 @@ class TestLaunchingWhileACopyIsRunning:
 
     def test_an_ended_copy_that_still_holds_the_lock_gets_the_conflict_message(self) -> None:
         took_lock, _mutex, _signal, _copy, conflict = self._launch(
-            held=[True, True], answered=False, ended=True,
+            held=[True, True, True], answered=False, ended=True,
         )
 
         assert took_lock is False

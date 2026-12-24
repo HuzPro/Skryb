@@ -264,7 +264,8 @@ def _take_instance_lock(
 ) -> bool:
     """Hold the one-copy lock, or hand this launch to the copy already running.
 
-    The copy running answers by checking for newer code. One that never
+    The copy running answers by checking for newer code. One that is closing
+    doesn't, and this launch has its place as soon as it is gone. One that never
     answers is stuck, so it is ended and this launch takes its place, unless
     another launch was quicker: then that one is asked.
     """
@@ -275,14 +276,14 @@ def _take_instance_lock(
         running_copy.record()
         return True
     asked = running_copy.recorded()
-    if LaunchSignal().ask(_ANSWER_WAIT_SECONDS):
+    if LaunchSignal().ask(_ANSWER_WAIT_SECONDS, give_up=mutex.acquire):
         return False
 
     def another_was_quicker() -> bool:
         return running_copy.recorded() != asked
 
     # A copy that can't be ended may still have exited on its own meanwhile, or another launch has its place and says so in a moment.
-    ended = running_copy.end(asked)
+    ended = not mutex.acquire() and running_copy.end(asked)
     if mutex.acquire(wait_seconds=_REPLACE_WAIT_SECONDS if ended else 1.0, give_up=another_was_quicker):
         running_copy.record()
         return True

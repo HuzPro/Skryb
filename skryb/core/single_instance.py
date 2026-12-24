@@ -1,8 +1,9 @@
 """One copy of the app per Windows session, and what a second launch does instead.
 
 A second launch asks the copy already running to answer for it, which is how
-clicking the icon again checks for newer code. A copy that never answers is
-stuck, so the second launch ends it and takes its place.
+clicking the icon again checks for newer code. A copy that is closing doesn't
+answer, and the second launch has its place as soon as it is gone. One that
+never answers is stuck, so the second launch ends it and takes its place.
 """
 
 import ctypes
@@ -163,6 +164,8 @@ class SingleInstanceMutex:
         return True
 
     def _try_acquire(self) -> bool:
+        if self._handle:
+            return True
         self._handle = self._api.create_mutex(self._name)
         if not self._handle:
             raise OSError("CreateMutexW failed")
@@ -189,8 +192,8 @@ class LaunchSignal:
         self._asked = self._api.create_event(names[0])
         self._answered = self._api.create_event(names[1])
 
-    def ask(self, timeout_seconds: float) -> bool:
-        """From the second launch: True once the copy running has answered.
+    def ask(self, timeout_seconds: float, give_up: Callable[[], bool] = lambda: False) -> bool:
+        """From the second launch: True once the copy running has answered, unless *give_up* says to stop.
 
         It asks again and again, as one answer frees only one of several launches that ask in the same moment.
         """
@@ -199,6 +202,8 @@ class LaunchSignal:
             self._api.set_event(self._asked)
             if self._api.wait(self._answered, round(_ASK_AGAIN_SECONDS * 1000)):
                 return True
+            if give_up():
+                break
         # Unanswered, so the copy that replaces the stuck one must not find
         # this request waiting for it.
         self._api.reset_event(self._asked)

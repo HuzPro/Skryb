@@ -7,9 +7,9 @@ import time
 from pathlib import Path
 
 from tools import (
-    APP, DICTATE, OUT, START_MENU, a_silent_server_for, assert_same_words, click, close_the_window, dictate, go_to, icon, icons, its_process, log, notepad,
-    open_as_a_person, open_skryb, press, processes, quit_skryb, save_settings, say, skrybs, start_skryb, step, text_that_lands, until, voice, wait_for_log,
-    window_is_gone, windows,
+    DICTATE, OUT, START_MENU, a_silent_server_for, assert_same_words, click, close_the_window, dictate, go_to, icon, icons, in_skrybs_python, its_process, log,
+    notepad, open_as_a_person, open_skryb, press, processes, quit_skryb, save_settings, say, skrybs, start_skryb, step, text_that_lands, until, voice,
+    wait_for_log, window_is_gone, windows,
 )
 
 sys.path.append(str(Path(__file__).parents[2]))
@@ -23,9 +23,8 @@ GONE = OUT / "the-card-is-gone.txt"
 LAST_RESTART = Path(os.environ["LOCALAPPDATA"]) / "Skryb/restarted-for-the-card.txt"
 FAILS = ("Transcription failed", "a warning above the pill")
 
-# Python reads a file of this name at every start. The Skryb whose number is in GONE has a model that only fails from then on, as AMD's and NVIDIA's do.
+# The Skryb whose number is in GONE has a model that only fails from then on, as AMD's and NVIDIA's do.
 # It is the model from 1_first_start.py, so this part comes before 5_meetings.py, which gives dictation another one.
-IN_SKRYBS_PYTHON = APP / (APP / "starts.txt").read_text(encoding="utf-8").split()[0] / "Lib/site-packages/sitecustomize.py"
 AS_ON_SUCH_A_CARD = f"""
 import os, sys, threading, time
 
@@ -100,7 +99,7 @@ for words in (LOST, AT_ONCE, KEPT):
 
 with step("Skryb's window is open and the graphics card stops answering: Skryb says so, promises no recording as it keeps none, and is back. The shortcut works at once", expects=FAILS):
     quit_skryb()
-    IN_SKRYBS_PYTHON.write_text(AS_ON_SUCH_A_CARD, encoding="utf-8")
+    in_skrybs_python().write_text(AS_ON_SUCH_A_CARD, encoding="utf-8")
     start_skryb()
     open_skryb()
     go_to("Settings").get_by_role("switch", name="Check for updates every hour").click()  # it doesn't restart while it fetches one
@@ -186,7 +185,7 @@ with step("While it downloads a model it doesn't restart, but asks me to. Then i
         card.get_by_role("button", name="Pause").click()
         card.get_by_role("button", name="Cancel").click()
     quit_skryb()
-    IN_SKRYBS_PYTHON.unlink()
+    in_skrybs_python().unlink()
     start_skryb()
     box = notepad()
     press_in_the_notice("Transcribe", "Open history")
