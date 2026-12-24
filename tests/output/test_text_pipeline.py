@@ -863,6 +863,23 @@ class TestPeopleAndTerms:
 
         assert result == "ask Thandiwe"
 
+    @pytest.mark.parametrize(("heard", "typed"), [
+        ("is Thandiwe a better name", "is Thandiwe a better name"),
+        ("ask Thandeewe a question", "ask Thandiwe a question"),
+        ("there's Sindiwe", "there's Sindiwe"),
+        ("is that a Adaeze I know", "is that a Adaeze I know"),
+    ])
+    def test_an_entry_marked_sounds_alike_takes_no_word_beside_the_name_with_it(self, heard: str, typed: str) -> None:
+        names = {"Thandiwe": "Tandiwe", "Sindiwe": "Cindiwe", "Adaeze": "Adeze"}
+        terms = tuple(Term(name, heard_as=(other,), phonetic=True) for name, other in names.items())
+
+        assert TextPipeline.for_batch(DictionaryConfig(), terms=terms).process(heard) == typed
+
+    def test_a_name_that_is_an_entry_itself_is_not_taken_for_another_one_that_sounds_alike(self) -> None:
+        terms = (Term("Katryna", heard_as=("Katrina",), phonetic=True), Term("Catrina", heard_as=("Catriona",), phonetic=True))
+
+        assert TextPipeline.for_batch(DictionaryConfig(), terms=terms).process("Katryna met Catrina") == "Katryna met Catrina"
+
     def test_a_dictionary_rule_wins_over_an_entry_for_the_same_words(self) -> None:
         config = DictionaryConfig(rules=(LiteralRule(("quinn",), "Quinn Ellery"),))
         terms = (Term("Qwen", heard_as=("Quinn",)),)

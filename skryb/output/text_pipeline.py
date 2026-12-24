@@ -1269,8 +1269,9 @@ def _phonetic_replacements(
         return []
     import jellyfish
 
-    matches: dict[tuple[int, int], list[tuple[float, _PhoneticRule]]] = {}
+    replacements: list[_Replacement] = []
     for words in _word_runs(text):
+        found: list[tuple[float, _Replacement]] = []
         for start_index in range(len(words)):
             upper = min(len(words), start_index + _MAX_PHONETIC_WORDS)
             for end_index in range(start_index + 1, upper + 1):
@@ -1281,11 +1282,7 @@ def _phonetic_replacements(
                 key = jellyfish.metaphone(candidate)
                 if not key:
                     continue
-                span = (ngram[0].start, ngram[-1].end)
                 for rule in rules:
-                    replacement = _normalize_phonetic_text(rule.replacement)
-                    if candidate == replacement:
-                        continue
                     targets = rule.targets_by_key.get(key)
                     if targets is None:
                         continue
@@ -1293,20 +1290,26 @@ def _phonetic_replacements(
                         _normalized_distance(candidate, target) for target in targets
                     )
                     if distance <= _PHONETIC_DISTANCE_LIMIT:
-                        matches.setdefault(span, []).append((distance, rule))
-    replacements: list[_Replacement] = []
-    for (start, end), candidates in matches.items():
-        best_by_rule: dict[int, tuple[float, _PhoneticRule]] = {}
-        for distance, rule in candidates:
-            current = best_by_rule.get(rule.priority)
-            if current is None or distance < current[0]:
-                best_by_rule[rule.priority] = (distance, rule)
-        ranked = sorted(best_by_rule.values(), key=lambda item: item[0])
-        if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
-            continue
-        _, rule = ranked[0]
-        replacements.append(_Replacement(start, end, rule.replacement, rule.priority))
+                        found.append((distance, _Replacement(ngram[0].start, ngram[-1].end, rule.replacement, rule.priority)))
+        replacements += [
+            match for distance, match in found
+            if not _is_beaten(distance, match, found)
+            and _normalize_phonetic_text(text[match.start:match.end]) != _normalize_phonetic_text(match.value)
+        ]
     return replacements
+
+
+def _is_beaten(distance: float, match: _Replacement, found: list[tuple[float, _Replacement]]) -> bool:
+    """Whether fewer of these words fit the same rule as well, or these words another one.
+
+    "Thandiwe a" sounds just like "Thandiwe", and so does the end of "there's Sindiwe" like "Sindiwe". The "a" and the "s" would be lost.
+    """
+    return any(
+        other is not match and closeness <= distance
+        and match.start <= other.start and other.end <= match.end
+        and (other.priority == match.priority or (other.start, other.end) == (match.start, match.end))
+        for closeness, other in found
+    )
 
 
 def _rule_index(replacement: _Replacement) -> int:
