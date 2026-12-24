@@ -64,6 +64,7 @@ MODELS = [
      "installed": False, "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
      "needs": "a graphics card with 4 GB free. An Intel NPU, or only the processor and 3 GB of free memory, works too but is slower",
      "languages": ["en", "ar", "hi"]},
+    # Listed only while it is here or on its way.
     {"name": "jais-asr", "label": "Jais-ASR", "display_size": "11.5 GB", "size": 11_460_000_000,
      "description": "Arabic in every dialect. English words stay in English.", "installed": False,
      "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
@@ -760,7 +761,7 @@ class Core:
     def public_models(self):
         return [
             {**{key: value for key, value in model.items() if key not in ("size", "packed")}, **self.fit(model)}
-            for model in self.models
+            for model in self.models if model["name"] != "jais-asr" or model["installed"] or model["download"]
         ]
 
     def fit(self, model: dict) -> dict:

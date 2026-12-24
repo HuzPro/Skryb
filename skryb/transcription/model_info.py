@@ -57,6 +57,8 @@ class ModelInfo:
     needs: str = ""
     # What dictation can be set to with it, first what it is set to when it takes over from one with other languages.
     languages: tuple[str, ...] = ("en",)
+    # Not offered for dictation any more, except to whoever has it.
+    only_if_here: bool = False
     # The name people read; ``name`` is the one config.json and the API use.
     label: str = ""
     # On a graphics card it runs on PyTorch, which its download brings along where it isn't installed.
@@ -245,7 +247,9 @@ _JAIS_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_jais_asr": 110},
 )
 
-# Jais-ASR (IFM / MBZUAI, Oct 2026), for Arabic. English words inside Arabic stay in English. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against this checkpoint.
+# Jais-ASR (IFM / MBZUAI, Oct 2026), for Arabic. English words inside Arabic stay in English. Both Cohere models
+# make fewer mistakes with a fraction of its download, so only Arabic meetings, which can't use them yet, still offer
+# it. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against this checkpoint.
 JAIS_ASR_MODELS: dict[str, ModelInfo] = {
     "jais-asr": ModelInfo(
         name="jais-asr",
@@ -259,6 +263,7 @@ JAIS_ASR_MODELS: dict[str, ModelInfo] = {
         npu_engine_priorities=_JAIS_ASR_NPU_ENGINE_PRIORITIES,
         needs="a graphics card with 6 GB free, or an Intel NPU",
         languages=("ar",),
+        only_if_here=True,
     ),
 }
 

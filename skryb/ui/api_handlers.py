@@ -61,6 +61,7 @@ from skryb.recording.microphone_trouble import (
     microphone_error,
 )
 from skryb.recording.pill import DEFAULT_PILL_POSITION
+from skryb.settings.model_view import ModelView
 from skryb.settings.service import EngineEventListener, SettingsService
 from skryb.settings.settings_draft import ChangeSet, SettingsDraft
 from skryb.settings.signal import Signal
@@ -701,6 +702,7 @@ class CoreApi:
             view.name: view
             for mode in TranscriptionMode
             for view in self._service.list_models(mode)
+            if self._is_offered(view)
         }
         if self._first_run:
             # Setup lists this computer's default first (Phonon-2 without a GPU).
@@ -728,6 +730,10 @@ class CoreApi:
             }
             for view in views.values()
         ])
+
+    def _is_offered(self, view: ModelView) -> bool:
+        """A model that only who has it still sees comes back while it downloads: Arabic meetings can ask for it."""
+        return view.installed or not ALL_MODELS[view.name].only_if_here or self._hub.download_of(view.name) is not None
 
     def _model_fits(self, names: Iterable[str]) -> dict[str, Json]:
         """Setup's model rows: this PC's pick, and for a model it cannot use, why and what to do."""
