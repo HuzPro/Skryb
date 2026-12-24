@@ -155,6 +155,7 @@ class MeetingModels:
         self._kept_urdu = kept_urdu
         self._finished = False
         self._own: TranscriptionEngine | None = None
+        self._dictation_failed = False  # its engine, at a line of this meeting
         self._news: str | None = None
         self._expected: Sequence[np.ndarray] = ()
         self._several_at: LinesTranscriber | None = None  # the engine that has written several lines at once
@@ -259,6 +260,16 @@ class MeetingModels:
     def _transcribe_primary(self, audio: np.ndarray, terms: Sequence[Term]) -> tuple[TranscriptionEngine, TranscriptionResult]:
         """What the model that isn't the Urdu one makes of it, and the engine it ran on."""
         lines = [AudioSegment(np.ascontiguousarray(line, dtype=np.float32), RATE) for line in (audio, *self._expected)]
+        try:
+            return self._written(lines, terms)
+        except GpuEngineError as refused:  # its turn is over, so no dictation waits until the processor has the model
+            dictation = self._dictation_engine()
+            self._dictation_failed |= self._can_borrow(dictation)  # then it was that one
+            self._own = self._on_the_processor(self._asr_model(dictation.model_name), refused)
+            return self._written(lines, terms)
+
+    def _written(self, lines: list[AudioSegment], terms: Sequence[Term]) -> tuple[TranscriptionEngine, TranscriptionResult]:
+        """What the first of *lines* says, by dictation's engine where that has the meeting's model, or else by one of its own."""
         so_far: defaultdict[str, TextSoFar] = defaultdict(TextSoFar)  # by model: the tokens of one mean nothing to another
         while True:
             with self._turn() as waiting:
@@ -271,11 +282,7 @@ class MeetingModels:
                 self._drop_own()  # one copy is enough, and dictation's stays
                 return engine, _without_ums(engine, result)
         engine = self._own_engine(engine.model_name)
-        try:
-            result = self._write_first(engine, lines, terms, TextSoFar())
-        except GpuEngineError as refused:
-            engine = self._own = self._on_the_processor(engine.model_name, refused)
-            result = self._write_first(engine, lines, terms, TextSoFar())
+        result = self._write_first(engine, lines, terms, TextSoFar())
         assert result is not None  # nobody dictates with this one
         return engine, _without_ums(engine, result)
 
@@ -336,8 +343,8 @@ class MeetingModels:
             own.dispose()
 
     def _can_borrow(self, engine: TranscriptionEngine) -> bool:
-        """Whether dictation's engine has the model a meeting runs."""
-        return engine.model_name == self._asr_model(engine.model_name)
+        """Whether dictation's engine has the model a meeting runs. Once it has failed at a line the meeting leaves it alone."""
+        return not self._dictation_failed and engine.model_name == self._asr_model(engine.model_name)
 
     def _own_engine(self, dictation_model: str) -> TranscriptionEngine:
         if self._own is None:
@@ -353,7 +360,7 @@ class MeetingModels:
         engine = self._build_asr(model=model, on_the_processor=on_the_processor)
         # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
         # before it loads, or it would load an engine of its own for the drafts.
-        if hasattr(engine, "drafter"):
+        if hasattr(engine, "drafter") and not self._dictation_failed:
             engine.drafter = self._dictation_draft
         engine.load_model()
         return engine

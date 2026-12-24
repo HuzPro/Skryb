@@ -2,6 +2,7 @@
 
 import ctypes
 import itertools
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -424,17 +425,64 @@ def test_both_things_to_say_when_a_meeting_starts_are_said(monkeypatch: pytest.M
     assert meeting.models.speaker_labeller()[1] == f"{_TOOK_OVER} {ONE_SPEAKER_WARNING}"
 
 
-@pytest.mark.parametrize("at", ["load_model", "transcribe_prompted"])
-def test_jais_asr_never_moves_to_the_processor_where_a_meeting_would_take_hours(at: str) -> None:
+@pytest.mark.parametrize(("at", "dictates"), [("load_model", False), ("transcribe_prompted", False), ("transcribe_prompted", True)])
+def test_jais_asr_never_moves_to_the_processor_where_a_meeting_would_take_hours(at: str, dictates: bool) -> None:
     refused = _Refused(at)
     refused.model_name = JAIS
-    meeting = Meeting(FakeParakeet(), refused, language="ar", asr_model=lambda _dictation: JAIS)
+    engines = [refused] if dictates else [FakeParakeet(), refused]
+    meeting = Meeting(*engines, language="ar", asr_model=lambda _dictation: JAIS)
 
     with pytest.raises(GpuEngineError):
         meeting.models.speaker_labeller()
         meeting.write()
 
-    assert meeting.built == [(JAIS, "card")]
+    assert meeting.built == ([] if dictates else [(JAIS, "card")])
+
+
+def _failing_from_line(number: int, cohere: FakeCohere) -> FakeCohere:
+    cohere.before_it_writes = lambda _so_far: _refuse() if len(cohere.known) >= number else None
+    return cohere
+
+
+def test_where_the_card_fails_at_a_line_with_dictations_model_the_processor_writes_that_one_and_the_rest() -> None:
+    shared, on_the_processor = _failing_from_line(2, FakeCohere("From the card.")), FakeCohere("From the processor.")
+    meeting = Meeting(shared, on_the_processor)
+
+    texts = [meeting.write() for _ in range(3)]
+    meeting.dictation = FakeCohere("From another one on that card.", model=BIG)
+    texts.append(meeting.write())
+
+    assert texts == ["From the card.", *["From the processor."] * 3]
+    assert meeting.built == [(NANO, "processor")] and len(shared.known) == 2
+    assert (meeting.models.take_news(), meeting.models.take_news()) == (_TOOK_OVER, None)
+    meeting.models.release()
+    assert on_the_processor.disposed and not shared.disposed
+
+
+def test_a_dictation_does_not_wait_until_the_processor_has_the_model_that_failed_on_the_card() -> None:
+    turns, dictated = EngineTurns(), threading.Event()
+
+    def dictate() -> None:
+        with turns.dictation():
+            dictated.set()
+
+    class _TakesItsTime(FakeCohere):
+        def load_model(self) -> None:
+            threading.Thread(target=dictate, daemon=True).start()
+            assert dictated.wait(10)
+
+    meeting = Meeting(_failing_from_line(1, FakeCohere()), _TakesItsTime("From the processor."), turn=turns.meeting)
+
+    assert meeting.write() == "From the processor."
+
+
+def test_on_the_processor_a_meeting_gets_no_drafts_from_the_model_that_failed_on_the_card() -> None:
+    on_the_processor = FakeQwen("From the processor.")
+    on_the_processor.drafter = None
+    meeting = Meeting(_Refused("transcribe_prompted"), on_the_processor)
+
+    assert meeting.write() == "From the processor."
+    assert on_the_processor.drafter is None
 
 
 class _AtOnce(FakeCohere):
@@ -445,15 +493,19 @@ class _AtOnce(FakeCohere):
     def expect(self, lines: Sequence[object]) -> None: ...
 
 
-def test_a_file_ends_as_saved_although_the_card_cant_even_give_back_the_memory_its_lines_took(tmp_path: Path) -> None:
-    cohere = _AtOnce("Bake Board first.")
+@pytest.mark.parametrize(("from_the_card", "warning"), [(6, None), (2, _TOOK_OVER)])
+def test_a_card_that_fails_costs_a_file_no_line_and_it_ends_as_saved_although_its_memory_stays_taken(
+    tmp_path: Path, from_the_card: int, warning: str | None,
+) -> None:
+    cohere = _failing_from_line(from_the_card + 1, _AtOnce("From the card."))
     cohere.expect = lambda lines: None if lines else _refuse()
-    file = Rig(tmp_path, _two_people(4), models=Meeting(cohere).models)
+    file = Rig(tmp_path, _two_people(6), models=Meeting(cohere, FakeCohere("From the processor.")).models)
 
     file.run()
 
-    assert file.session.status == "Saved" and file.session.warning is None
-    assert [entry.text for entry in file.session.transcript.entries] == ["Bake Board first."] * 4
+    written = [entry.text for entry in file.session.transcript.entries]
+    assert written == ["From the card."] * from_the_card + ["From the processor."] * (6 - from_the_card)
+    assert (file.session.status, file.session.warning) == ("Saved", warning)
 
 
 # -- which engine runs it ---------------------------------------------------------------
