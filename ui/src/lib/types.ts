@@ -135,6 +135,8 @@ export interface Model {
   needs?: string | null;
   /** What dictation can be set to with it, such as "en". The first is what it is set to when it doesn't know the one before. */
   languages: string[];
+  /** Listed only for whoever has it: once deleted, it is gone from the page. */
+  only_if_here?: boolean;
   /** Without it a meeting would have to download a model. */
   needed_for_meetings?: boolean;
   /** First-run setup only: the model picked for this PC's hardware. */

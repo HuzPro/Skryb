@@ -727,6 +727,7 @@ class CoreApi:
                 "tier": ALL_MODELS[view.name].tier or None,
                 "needs": (ALL_MODELS[view.name].needs or None) if self._service.runs_well(view.name) else None,
                 "languages": ALL_MODELS[view.name].languages,
+                "only_if_here": self._service.only_if_here(view.name),
                 "needed_for_meetings": self._meetings is not None and self._meetings.needs(view.name),
                 "download": self._hub.download_of(view.name),
             }

@@ -704,7 +704,7 @@ def test_models_list_all_that_are_offered_with_what_each_can_do(make_rig, monkey
     assert by_name[PARAKEET]["download"] is None
     assert set(by_name[PARAKEET]) == {
         "name", "label", "display_size", "description", "installed", "supports_batch",
-        "supports_streaming", "license_id", "tier", "needs", "languages", "needed_for_meetings", "download",
+        "supports_streaming", "license_id", "tier", "needs", "languages", "only_if_here", "needed_for_meetings", "download",
     }
 
 
@@ -725,7 +725,8 @@ def test_jais_is_listed_only_for_who_has_it_or_while_an_arabic_meeting_fetches_i
     monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
     rig = make_rig()
 
-    assert listed(make_rig(installed=(PARAKEET, "jais-asr")))
+    assert listed(owner := make_rig(installed=(PARAKEET, "jais-asr")))
+    assert [model["name"] for model in owner.call("GET", "/api/models")[1] if model["only_if_here"]] == ["jais-asr"]
     assert not listed(rig)
     rig.bus.publish(DownloadProgressEvent(job_id="jais-asr", bytes_done=512, bytes_total=2048, eta_seconds=None))
     assert listed(rig)
@@ -749,7 +750,8 @@ def test_on_a_processor_without_avx2_only_who_has_qwen_or_a_part_of_it_still_see
     listed = [{model["name"]: model for model in rig.call("GET", "/api/models")[1]} for rig in (somebody, owner, half_way)]
 
     assert QWEN not in listed[0] and {"phonon-2.5-english", PARAKEET, NANO} <= set(listed[0])
-    assert [models[QWEN]["needs"] for models in listed[1:]] == [None, None] and listed[0][PARAKEET]["needs"]
+    assert [(models[QWEN]["needs"], models[QWEN]["only_if_here"]) for models in listed[1:]] == [(None, True), (None, True)]
+    assert listed[0][PARAKEET]["needs"] and not listed[0][PARAKEET]["only_if_here"]
     assert [rig.service.can_be_used(QWEN) for rig in (somebody, owner)] == [False, True]
     assert somebody.service.can_be_used(PARAKEET) and not somebody.service.can_be_used("jais-asr")
 

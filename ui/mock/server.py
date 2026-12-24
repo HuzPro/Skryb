@@ -761,7 +761,7 @@ class Core:
     def public_models(self):
         return [
             {**{key: value for key, value in model.items() if key not in ("size", "packed")}, **self.fit(model),
-             "needed_for_meetings": self.meetings_need(model["name"])}
+             "only_if_here": model["name"] == "jais-asr", "needed_for_meetings": self.meetings_need(model["name"])}
             for model in self.models if model["name"] != "jais-asr" or model["installed"] or model["download"]
         ]
 

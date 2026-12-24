@@ -382,7 +382,8 @@ def _build_cpu_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
     from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 
     engine = CpuCohereAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language)
-    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
+    if native_cpu_dll("qasr") is not None:  # which takes AVX2
+        engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
     return engine
 
 

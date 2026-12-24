@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription import native_engine_dll, second_reader
+from skryb.transcription import engine_factory, native_engine_dll, second_reader
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_factory import (
     _build_cpu_cohere_engine,
@@ -304,6 +304,12 @@ def _spec(models: Path, repo_id: str, revision: str) -> EngineSpec:
     return EngineSpec("a model", repo_id, "auto", "en", 1, models, revision, hardware_kind="amd_rocm")
 
 
+@pytest.fixture
+def with_avx2(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda engine: Path(f"{engine}_cpu_avx2.dll"))
+
+
+@pytest.mark.usefixtures("with_avx2")
 @pytest.mark.parametrize("build", [_build_native_cohere_engine, _build_cpu_cohere_engine])
 def test_cohere_has_qwen_as_its_second_model_as_soon_as_that_is_downloaded(tmp_path: Path, build: EngineBuilder) -> None:
     _download(tmp_path, "example/cohere", "1")
@@ -314,6 +320,17 @@ def test_cohere_has_qwen_as_its_second_model_as_soon_as_that_is_downloaded(tmp_p
     assert second.is_there()
 
 
+def test_on_a_processor_without_avx2_cohere_has_no_second_model_because_qwens_engine_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", {"ct": Path("ct_cpu_sse41.dll")}.get)
+    for repo_id, revision in (("example/cohere", "1"), (_QWEN.repo_id, _QWEN.revision)):
+        _download(tmp_path, repo_id, revision)
+
+    assert _build_cpu_cohere_engine(_spec(tmp_path, "example/cohere", "1")).second_reader is None
+
+
+@pytest.mark.usefixtures("with_avx2")
 @pytest.mark.parametrize(("build", "seconds"), [(_build_native_cohere_engine, 2.0), (_build_cpu_cohere_engine, 3.0)])
 def test_a_text_of_qwen_is_waited_for_2_s_on_a_card_and_3_s_on_the_processor(tmp_path: Path, build: EngineBuilder, seconds: float) -> None:
     _download(tmp_path, "example/cohere", "1")

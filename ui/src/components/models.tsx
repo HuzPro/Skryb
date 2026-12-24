@@ -57,7 +57,7 @@ export function downloadLine(download: Download): string {
 export function deleteNote(model: Model, models: Model[]): string {
   const frees = `This frees ${model.display_size}`;
   const needed = (too = "") => (model.needed_for_meetings ? ` Meetings need it${too}.` : "");
-  if (model.name === JAIS) return `${frees} or more.${needed()} You can't download it again on this page.`;
+  if (model.only_if_here) return `${frees} or more.${needed()} You can't download it again on this page.`;
   if (model.name !== QWEN || !models.some((other) => other.installed && isCohere(other.name))) return `${frees}.${needed()} You can download it again any time.`;
   return `${frees}. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense.${needed(" too")}`;
 }

@@ -63,7 +63,7 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 4.3 GB download, and needs 2.2 GB more on the disk for the file it is packed into.
 Both Cohere models run on graphics cards and processors, and only on Skryb's own
 engines. When one isn't sure what you said, `qwen3-asr-1.7b` reads it again, if you
-have it.
+have it and a graphics card or a processor with AVX2 to run it.
 
 `qwen3-asr-1.7b` knows Urdu and Hindi. It runs on graphics cards, Intel NPUs and
 processors with AVX2. On a processor, keep Phonon downloaded too: for English it
