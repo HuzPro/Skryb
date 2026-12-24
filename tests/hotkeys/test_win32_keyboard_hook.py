@@ -394,8 +394,7 @@ class Listener:
         monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: False)
         self.windows, self.dictation = FakeWindows().stand_in(monkeypatch), []
         shortcut.set_callbacks(lambda: self.dictation.append("starts"), lambda: self.dictation.append("ends"))
-        self.adapter = Win32HookAdapter([shortcut])
-        self.hook = self.adapter._hook
+        self.hook = Win32HookAdapter([shortcut])._hook
         self.hook._raw_keyboard = RawKeyboard(self.windows)
         self.hook._install_hook()
 
@@ -1004,16 +1003,6 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
     @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
     def test_nor_are_those_of_one_that_went_down_over_an_administrator_window(self, listener, how):
         self._over_an_administrator_window(listener, (VK_RCONTROL, True))
-
-        self._repeats_and_then_a_press(listener, how)
-
-    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
-    def test_nor_are_those_of_one_that_went_down_while_settings_recorded_a_shortcut(self, listener, how):
-        listener.adapter.pause()
-        for _repeat in range(2):
-            listener.windows.key(VK_RCONTROL, down=True)
-        listener.its_thread_goes_on()
-        listener.adapter.resume()
 
         self._repeats_and_then_a_press(listener, how)
 

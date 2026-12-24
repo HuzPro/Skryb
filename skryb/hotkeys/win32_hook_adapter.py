@@ -91,8 +91,6 @@ class Win32HookAdapter(HotkeyListener):
             self._swallowed.clear()
 
     def resume(self) -> None:
-        # One that is still held went down for no shortcut, so its repeats are no press of one.
-        self._hook.let_go_of_keys()
         self._paused = False
 
     def heard_elsewhere(self, is_key_down: bool, vks: Iterable[int]) -> None:
