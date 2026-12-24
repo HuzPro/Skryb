@@ -63,7 +63,8 @@ class Win32HookAdapter(HotkeyListener):
         self._swallowing_escape = False
         self._swallowed: set[int] = set()
         self._held_menu_keys: set[int] = set()
-        self._lock = threading.Lock()
+        # Re-entrant: the next key can come while another program's hook still thinks about the mask key.
+        self._lock = threading.RLock()
         self._hook = Win32KeyboardHook(self._handle_key, observer)
         self._mouse_hook = Win32MouseHook(self._handle_key) if listen_to_mouse else None
         self._paused: bool = False
