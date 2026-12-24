@@ -210,6 +210,12 @@ class EngineLoadFailedEvent(DomainEvent):
 
 
 @dataclass(frozen=True)
+class ModelDeletionStartedEvent(DomainEvent):
+    """Published before a model's files are removed: Windows deletes none that is open."""
+    name: str = ""
+
+
+@dataclass(frozen=True)
 class ModelDeletedEvent(DomainEvent):
     """Published after a model's files are removed and its cache cleared.
 

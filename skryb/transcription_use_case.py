@@ -20,6 +20,7 @@ from skryb.core.events import (
     MicrophoneFailedEvent,
     MicrophoneLateEvent,
     MicrophoneStoppedEvent,
+    ModelDeletionStartedEvent,
     NoLastDictationEvent,
     OftenUnsureEvent,
     RecordingCancelledEvent,
@@ -243,7 +244,8 @@ class RecordAndTranscribeUseCase:
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
         event_bus.subscribe(MicrophoneStoppedEvent, self._on_microphone_stopped)
         event_bus.subscribe(SessionChangedEvent, self._on_session_changed)
-        event_bus.subscribe(EngineLoadStartedEvent, self._on_engine_load_started)
+        event_bus.subscribe(EngineLoadStartedEvent, self._let_the_second_model_go)
+        event_bus.subscribe(ModelDeletionStartedEvent, self._let_the_second_model_go)
 
     def on_hotkey_activated(self) -> None:
         self._dispatcher.dispatch(self._handle_activate)
@@ -571,8 +573,9 @@ class RecordAndTranscribeUseCase:
         _logger.info("Engine ready - firing queued hotkey.")
         self._dispatcher.dispatch(self._handle_activate)
 
-    def _on_engine_load_started(self, _event: EngineLoadStartedEvent) -> None:
-        """The model in use stays until the next one is loaded, but the one that reads after it gives its room to that one."""
+    def _let_the_second_model_go(self, _event: DomainEvent) -> None:
+        """The model in use stays until the next one is loaded, but the one that reads after it gives its room to that one.
+        It is also kept for a while after it has read something, and until it goes it can't be deleted."""
         if self._engine.second_reader is not None:
             self._engine.second_reader.rest()
 

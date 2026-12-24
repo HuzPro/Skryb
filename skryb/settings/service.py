@@ -16,6 +16,7 @@ from skryb.core.events import (
     EngineLoadFailedEvent,
     EngineLoadStartedEvent,
     ModelDeletedEvent,
+    ModelDeletionStartedEvent,
     StateChangedEvent,
 )
 from skryb.core.json_config_adapter import (
@@ -278,6 +279,7 @@ class SettingsService:
 
     def delete_model(self, name: str) -> None:
         self._reject_if_active(name)
+        self._event_bus.publish(ModelDeletionStartedEvent(name=name))
         self._model_manager.delete(name)
         self._install_cache.invalidate(name)
         self._event_bus.publish(ModelDeletedEvent(name=name))
