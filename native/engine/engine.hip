@@ -238,7 +238,7 @@ std::u32string strip(const std::u32string& s) {
 
 struct QasrEngine {
     Cfg cfg;
-    hipStream_t s{};
+    Stream s;
     WeightBlocks weights;
     std::unordered_map<std::string, Entry> table;
     std::vector<uint32_t> vocab_off;
@@ -499,19 +499,13 @@ static void write_self_check_stamp(const std::string& stamp_path, const std::str
     CloseHandle(h);
 }
 
-hipStream_t open_card() {
-    hipStream_t s;
-    HIP_OK(hipSetDevice(0));
-    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+void open_card(Stream& s) {
+    s.open();
     const std::string stamp_path = self_check_stamp_path();
     const std::string stamp_key = self_check_stamp_key();
-    if (self_check_already_passed(stamp_path, stamp_key)) return s;
-    if (const std::string bad = gpu_self_check(s); !bad.empty()) {
-        (void)hipStreamDestroy(s);
-        throw std::runtime_error("GPU self-check failed: " + bad);
-    }
+    if (self_check_already_passed(stamp_path, stamp_key)) return;
+    if (const std::string bad = gpu_self_check(s); !bad.empty()) throw std::runtime_error("GPU self-check failed: " + bad);
     write_self_check_stamp(stamp_path, stamp_key);
-    return s;
 }
 
 static size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
@@ -598,7 +592,7 @@ void QasrEngine::load(const char* path) {
             for (int ox = 0; ox < 13; ox++) map3[c * 208 + oy * 13 + ox] = c * 208 + ox * 16 + oy;
 
     const auto t_hip = Clock::now();
-    s = open_card();
+    open_card(s);
     const double hip_ms = ms_since(t_hip);
 
     // Pack all fixed small buffers into one hipMalloc and upload all host constants in one memcpy.
@@ -1475,7 +1469,7 @@ extern "C" {
 QASR_API QasrEngine* qasr_load(const char* path, char* err, int err_len) {
     auto* e = new QasrEngine();
     try {
-        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) e->s = open_card();  // how Skryb tries a new card, in a process of its own
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) open_card(e->s);  // how Skryb tries a new card, in a process of its own
         e->load(path);
         return e;
     } catch (const std::exception& x) {
@@ -1566,14 +1560,13 @@ QASR_API const char* qasr_punctuation_marks(QasrEngine* e) { return e ? e->punct
 
 QASR_API void qasr_free(QasrEngine* e) {
     if (!e) return;
-    (void)hipDeviceSynchronize();
+    if (e->s) (void)hipStreamSynchronize(e->s);
     if (e->round_graph) (void)hipGraphExecDestroy(e->round_graph);
     for (hipEvent_t ev : e->prof_pool) if (ev) (void)hipEventDestroy(ev);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     for (auto& line : e->lines) (void)hipFree(line.kv);
     for (void* p : e->q4_mem) (void)hipFree(p);
     if (e->fixed_mem) (void)hipFree(e->fixed_mem);
-    if (e->s) (void)hipStreamDestroy(e->s);
     delete e;
 }
 

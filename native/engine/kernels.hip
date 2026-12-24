@@ -1066,17 +1066,6 @@ int cdiv(int a, int c) { return (a + c - 1) / c; }
 
 namespace {
 
-float* split_workspace(size_t floats) {
-    static float* ws = nullptr;
-    static size_t cap = 0;
-    if (floats > cap) {
-        if (ws) (void)hipFree(ws);
-        cap = std::max(floats, (size_t)4 * 512 * 4096);
-        if (hipMalloc(&ws, cap * 4) != hipSuccess) { ws = nullptr; cap = 0; }
-    }
-    return ws;
-}
-
 // 128, as tuned on the RX 9060 XT (which HIP counts as 16 units), or four per SM on a bigger RTX card.
 int busy_blocks() {
     static const int blocks = [] {
@@ -1087,10 +1076,35 @@ int busy_blocks() {
     return blocks;
 }
 
+// launch_gemm stops splitting at busy_blocks(), so there are never twice as many blocks, of 128x64 sums at most.
+size_t most_parts() { return (size_t)2 * busy_blocks() * 128 * 64; }
+
+}  // namespace
+
+void Stream::open() {
+    HIP_OK(hipSetDevice(0));
+    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    HIP_OK(hipMalloc(&room, most_parts() * sizeof(float)));
+}
+
+Stream::~Stream() {
+    if (!s) return;
+    (void)hipStreamSynchronize(s);
+    (void)hipFree(room);
+    (void)hipStreamDestroy(s);
+}
+
+float* Stream::parts(size_t floats) const {
+    if (floats > most_parts()) throw std::runtime_error("no room for the parts of a product");
+    return room;
+}
+
+namespace {
+
 // Long inputs: 128x128 tiles with M on grid.x. Short ones (dictation prefill): 64-wide column tiles so
 // each weight is read once, and K split until enough blocks keep every compute unit busy.
 template <class AL, class WL>
-void launch_gemm(hipStream_t s, const AL& a, const WL& W, int M, int N, int K, const Epi& e) {
+void launch_gemm(const Stream& s, const AL& a, const WL& W, int M, int N, int K, const Epi& e) {
     if (M >= 512 || K % 64) {
         gemm_kernel<128, 128, 32><<<dim3(cdiv(M, 128), cdiv(N, 128), 1), 256, 0, s>>>(a, W, M, N, K, K, 1, e, nullptr);
         return;
@@ -1098,8 +1112,7 @@ void launch_gemm(hipStream_t s, const AL& a, const WL& W, int M, int N, int K, c
     const int bm = M > 64 ? 128 : 64, tiles = cdiv(M, bm) * cdiv(N, 64);
     int splits = 1;
     while (tiles * splits < busy_blocks() && K % (splits * 2 * 64) == 0 && K / (splits * 2) >= 512) splits *= 2;
-    float* ws = splits > 1 ? split_workspace((size_t)splits * M * N) : nullptr;
-    if (splits > 1 && !ws) splits = 1;
+    float* ws = splits > 1 ? s.parts((size_t)splits * M * N) : nullptr;
     const dim3 g(cdiv(N, 64), cdiv(M, bm), splits);
 #ifdef __CUDACC__
     // Its 64-deep K step needs 54 KB of shared memory; CUDA caps a block's static share at 48 KB.
@@ -1113,7 +1126,7 @@ void launch_gemm(hipStream_t s, const AL& a, const WL& W, int M, int N, int K, c
 
 }  // namespace
 
-void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e) {
+void gemm(const Stream& s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e) {
     if (M <= 8) {
         dim3 g(cdiv(N, 16));
         if (M == 1) gemv_kernel<1><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
@@ -1129,7 +1142,7 @@ void gemm_f32(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N
     gemm_kernel<64, 64, 64><<<dim3(cdiv(N, 64)), 256, 0, s>>>(DenseA{A, lda}, DenseW{W}, M, N, K, K, 0, Epi{}, out);
 }
 
-void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e) {
+void gemm_q8(const Stream& s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e) {
     if (M == 1) {
         dim3 g(e.silu_gate ? cdiv(N, 8) : cdiv(N, 16));
         gemv_q8_m1_kernel<<<g, 256, 0, s>>>(A, W, N, K, e);
@@ -1151,16 +1164,16 @@ void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, i
     launch_gemm(s, DenseA{A, lda}, Q8W{W}, M, N, K, e);
 }
 
-void gemm_q4(hipStream_t s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e) {
+void gemm_q4(const Stream& s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e) {
     launch_gemm(s, DenseA{A, lda}, Q4W{W}, M, N, K, e);
 }
 
-void conv3x3_480(hipStream_t s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e) {
+void conv3x3_480(const Stream& s, const bf16* in, int chunks, int ih, int iw, const bf16* W, int N, const Epi& e) {
     const int oh = (ih + 1) / 2, ow = (iw + 1) / 2;
     launch_gemm(s, ConvA{in, ih, iw, oh, ow}, DenseW{W}, chunks * oh * ow, N, 4320, e);
 }
 
-void conv1d_k3(hipStream_t s, const bf16* in, int t_in, int C, int stride, const bf16* W, int M, int N, int K, const Epi& e) {
+void conv1d_k3(const Stream& s, const bf16* in, int t_in, int C, int stride, const bf16* W, int M, int N, int K, const Epi& e) {
     launch_gemm(s, Conv1dA{in, t_in, C, stride}, DenseW{W}, M, N, K, e);
 }
 
@@ -1322,7 +1335,7 @@ void gpu_ok(hipError_t e, const char* what) {
 }
 
 struct DeviceScratch {
-    hipStream_t s;
+    const Stream& s;
     std::vector<void*> blocks;
     ~DeviceScratch() {
         (void)hipStreamSynchronize(s);
@@ -1590,7 +1603,7 @@ float grouped_rms_error(DeviceScratch& dev) {
     return relative_error(dev.download(y, ref.size()), ref);
 }
 
-std::string run_self_checks(hipStream_t s) {
+std::string run_self_checks(const Stream& s) {
     DeviceScratch dev{s};
     std::string failed;
     auto expect = [&](const std::string& what, float error, float tolerance) {
@@ -1618,7 +1631,7 @@ std::string run_self_checks(hipStream_t s) {
 
 }  // namespace
 
-std::string gpu_self_check(hipStream_t s) {
+std::string gpu_self_check(const Stream& s) {
     try {
         return run_self_checks(s);
     } catch (const std::exception& x) {
