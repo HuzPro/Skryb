@@ -346,7 +346,9 @@ class Win32KeyboardHook(Win32LowLevelHook):
         super().__init__(handler)
         self._observer = observer
         self._raw_keyboard = raw_keyboard
+        # By the hook, while raw input has yet to bring it. Another hook may have kept it, and then it never comes.
         self._heard: deque[Stroke] = deque(maxlen=32)
+        self._last_heard_at: int | None = None
         self._left_to_raw_input: deque[Stroke] = deque(maxlen=32)
         self._had_from_raw_input: deque[Stroke] = deque(maxlen=32)
 
@@ -370,11 +372,12 @@ class Win32KeyboardHook(Win32LowLevelHook):
                 self._observe(is_key_down, info)
                 return False
             self._heard.append(stroke)
+            self._last_heard_at = info.time
         return self._handle_then_observe(is_key_down, info)
 
     def _keys_before_it_wait(self) -> bool:
         """Whether raw input has keys this hook was never asked about. One that it just heard may still be there too."""
-        just_heard_one = bool(self._heard) and _ms_since(self._heard[-1][2]) < _LATE_MS
+        just_heard_one = self._last_heard_at is not None and _ms_since(self._last_heard_at) < _LATE_MS
         return not just_heard_one and self._raw_keyboard.has_more()
 
     def _raw_input_came(self, message: _wt.MSG) -> None:
@@ -384,17 +387,25 @@ class Win32KeyboardHook(Win32LowLevelHook):
             self._log_first_failure()
 
     def _hear_unless_heard(self, stroke: Stroke | None) -> None:
-        if stroke is None or stroke in self._heard or stroke[0] in _NOT_KEYS:
+        if stroke is None or stroke[0] in _NOT_KEYS or self._was_heard(stroke):
             return
         vk, is_key_down, time = stroke
         late_by = _ms_since(time)
-        never_asked = late_by < _LATE_MS and stroke not in self._left_to_raw_input
-        if never_asked and any(time == heard_at for *_, heard_at in self._heard):
-            return  # the hook heard it by another name
         self._had_from_raw_input.append(stroke)
         self._hand_over(is_key_down, vk, late_by / 1000)
+        never_asked = late_by < _LATE_MS and stroke not in self._left_to_raw_input
         if never_asked and self._watch.may_try_again():
             self._put_in_a_new_hook("after missed input")
+
+    def _was_heard(self, stroke: Stroke) -> bool:
+        """By the hook, which may have had another name for it at that very moment, such as the other Ctrl."""
+        if stroke in self._heard:
+            self._heard.remove(stroke)
+            return True
+        vk, is_key_down, _time = stroke
+        by_another_name = stroke not in self._left_to_raw_input and any(heard[1:] == stroke[1:] for heard in self._heard)
+        # What went down by this name has to come up by it, or it would stay down.
+        return by_another_name and (is_key_down or vk not in self._down)
 
     def _look(self) -> None:
         super()._look()
