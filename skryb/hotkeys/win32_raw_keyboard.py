@@ -16,8 +16,15 @@ _KEYBOARDS = 1, 6  # what a device is for, as USB numbers it
 _RIDEV_INPUTSINK = 0x0100  # also while another program is in front
 _RID_INPUT = 0x10000003
 _KEY_UP, _RIGHT = 0x01, 0x02
-_RIGHT_SHIFT_PLACE = 0x36
-_LEFT_AND_RIGHT = {0x10: (VK_LSHIFT, VK_RSHIFT), 0x11: (VK_LCONTROL, VK_RCONTROL), 0x12: (VK_LMENU, VK_RMENU)}
+_SHIFT, _CTRL, _ALT = 0x10, 0x11, 0x12
+# Raw input leaves out which of the two it is, but tells its place on the keyboard and whether that is on the right.
+_LEFT_OR_RIGHT = {
+    (_SHIFT, 0x2A, False): VK_LSHIFT, (_SHIFT, 0x36, False): VK_RSHIFT,
+    (_CTRL, 0x1D, False): VK_LCONTROL, (_CTRL, 0x1D, True): VK_RCONTROL,
+    (_ALT, 0x38, False): VK_LMENU, (_ALT, 0x38, True): VK_RMENU,
+    # AltGr is a left Ctrl and a right Alt in one, both at the place of the right Alt.
+    (_CTRL, 0x38, True): VK_LCONTROL,
+}
 
 # A key, whether it goes down, and when by Windows' clock.
 Stroke = tuple[int, bool, int]
@@ -65,11 +72,16 @@ class Win32RawKeyboard:
         return bool(_user32.GetQueueStatus(_QS_RAWINPUT) >> 16)
 
     def read(self, message: _wt.MSG) -> Stroke | None:
-        """None for a key that Skryb pressed itself."""
+        """By the hook's name for the key. None for one that Skryb pressed itself, and for one that could be either of two.
+
+        A program can press a Shift, Ctrl or Alt without its place. And around a key of the number pad Windows lets go of
+        Shift and presses it again, which raw input has the other way round.
+        """
         raw, size, header = _RAWINPUT(), _wt.UINT(ctypes.sizeof(_RAWINPUT)), _RAWINPUT.MakeCode.offset
         _user32.GetRawInputData(message.lParam, _RID_INPUT, ctypes.byref(raw), ctypes.byref(size), header)
-        if raw.ExtraInformation == SKRYB_INPUT_TAG:
+        vk = raw.VKey
+        if vk in (_SHIFT, _CTRL, _ALT):
+            vk = _LEFT_OR_RIGHT.get((vk, raw.MakeCode, bool(raw.Flags & _RIGHT)))
+        if vk is None or raw.ExtraInformation == SKRYB_INPUT_TAG:
             return None
-        is_right = bool(raw.Flags & _RIGHT) or raw.MakeCode == _RIGHT_SHIFT_PLACE
-        vk = _LEFT_AND_RIGHT[raw.VKey][is_right] if raw.VKey in _LEFT_AND_RIGHT else raw.VKey
         return vk, not raw.Flags & _KEY_UP, message.time

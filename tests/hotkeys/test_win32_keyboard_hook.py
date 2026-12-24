@@ -1,4 +1,5 @@
 import ctypes
+import ctypes.wintypes
 import functools
 import itertools
 import sys
@@ -8,11 +9,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.fakes.hotkeys import FakeTimers
+from tests.fakes.hotkeys import FakeTimers, raw_input_says
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys import win32_keyboard_hook as wkh
+from skryb.hotkeys import win32_raw_keyboard as wrk
 from skryb.hotkeys.hold_strategy import HoldStrategy
-from skryb.hotkeys.keys import VK_LMENU, VK_RCONTROL, from_vk
+from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT, from_vk
 from skryb.hotkeys.strategy import HotkeyStrategy
 from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
@@ -31,6 +33,7 @@ def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: i
 
 _CTRL = 0xA2
 _M = 0x4D
+_Q = 0x51
 _X = 0x58
 
 _LLKHF_LOWER_IL_INJECTED = 0x02
@@ -455,7 +458,7 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert listener.dictation == ["starts", "ends", "starts"]
 
-    def test_what_was_typed_is_forgotten_after_some_seconds_and_never_logged(self, monkeypatch, app_caplog):
+    def test_what_was_typed_is_forgotten_at_once_or_after_some_seconds_and_never_logged(self, monkeypatch, app_caplog):
         listener = Listener(monkeypatch, _toggle())
 
         def remembered() -> list[Stroke]:
@@ -463,6 +466,8 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         for vk in b"CORRECT9HORSE":
             listener.tap(vk)
+        assert remembered() == []
+
         for vk in b"STAPLE":
             listener.tap(vk, held_up=listener.windows.key_no_hook_is_asked_about, at=(vk, True))
         listener.hook._look()
@@ -533,19 +538,18 @@ class TestAHookThatIsNoLongerAsked:
         assert listener.dictation == ["starts"] * 500
         assert app_caplog.text.count("Put the keyboard hook back after missed input") == 1
 
-    def test_a_key_that_raw_input_calls_by_another_name_is_not_counted_under_both(self, monkeypatch, app_caplog):
+    @pytest.mark.parametrize("keys_heard", [1, 2])
+    def test_a_tap_whose_keys_all_go_down_in_one_moment_counts_if_it_was_asked_about_some_of_them(self, monkeypatch, keys_heard):
         listener = Listener(monkeypatch, _toggle())
-        heard, right_shift, left_shift = [], 0xA1, 0xA0
-        monkeypatch.setattr(listener.hook, "_handler", lambda *key: heard.append(key[:2]) or False)
+        monkeypatch.setattr(listener.windows, "_pass_time", lambda _ms: None)
 
-        for _ in range(2000):
-            for down in (True, False):
-                listener.windows.key(right_shift, down=down)
-                listener.windows.raw_input[:] = [(left_shift, *rest) for _vk, *rest in listener.windows.raw_input]
-                listener.its_thread_goes_on()
+        for number, vk in enumerate(_SHORTCUT):
+            if number == keys_heard:
+                listener.windows.hooks.clear()
+            listener.windows.key(vk, down=True)
+        listener.its_thread_goes_on()
 
-        assert heard == [(True, right_shift), (False, right_shift)] * 2000
-        assert "Put the keyboard hook back" not in app_caplog.text
+        assert listener.dictation == ["starts"]
 
     @pytest.mark.parametrize("held_up_from", range(2 * len(_SHORTCUT)))
     def test_one_that_is_asked_only_after_another_programs_hook_has_stood_still_counts_no_key_again(self, monkeypatch, held_up_from):
@@ -569,6 +573,83 @@ class TestAHookThatIsNoLongerAsked:
         listener.windows._pass_time(1000)
         listener.tap(*_SHORTCUT)
         assert listener.dictation == ["starts"] * 2
+
+
+class TestAltGr:
+    """A left Ctrl and a right Alt in one for Windows, and raw input has both at the place of the right Alt."""
+
+    @pytest.mark.parametrize("held_up", [(), ("down",), ("up",), ("down", "up")])
+    @pytest.mark.parametrize(("shortcut", "dictated"), [
+        ((VK_RCONTROL,), []), ((VK_RMENU,), ["starts", "ends"]), ((_CTRL, VK_RMENU, _Q), ["starts", "ends"]),
+    ])
+    def test_an_at_sign_typed_with_it_counts_the_same_whether_skryb_is_held_up_or_not(self, monkeypatch, shortcut, dictated, held_up):
+        listener = Listener(monkeypatch, HoldStrategy(tuple(map(from_vk, shortcut))))
+        in_raw_input = {_CTRL: (0x11, 2, 0x38), VK_RMENU: (0x12, 2, 0x38), _Q: (_Q, 0, 0x10)}
+
+        def read(stroke: Stroke) -> Stroke | None:
+            vk, down, time = stroke
+            name, flags, place = in_raw_input[vk]
+            monkeypatch.setattr(wrk._user32, "GetRawInputData", raw_input_says(name, flags | (not down), place))
+            return wrk.Win32RawKeyboard().read(ctypes.wintypes.MSG(time=time))
+
+        monkeypatch.setattr(listener.hook._raw_keyboard, "read", read)
+        for way, strokes in (("down", [(_CTRL, True), (VK_RMENU, True), (_Q, True)]), ("up", [(_Q, False), (_CTRL, False), (VK_RMENU, False)])):
+            for vk, down in strokes:
+                (listener.windows.key_no_hook_is_asked_about if way in held_up else listener.windows.key)(vk, down=down)
+            listener.its_thread_goes_on()
+
+        assert listener.dictation == dictated
+        assert listener.hook._down == set()
+
+
+class TestAKeyWithTwoNames:
+    """A program can press the right Ctrl, Alt or Shift so that raw input takes it for the left one."""
+
+    @pytest.fixture
+    def listener(self, monkeypatch) -> Listener:
+        return Listener(monkeypatch, HoldStrategy((from_vk(VK_LSHIFT),)))
+
+    def _raw_input_calls_it(self, listener: Listener, name: int) -> None:
+        listener.windows.raw_input[:] = [(name, *rest) for _vk, *rest in listener.windows.raw_input]
+
+    @pytest.mark.parametrize("ms_until_raw_input_is_read", [0, 90, 500, 3000])
+    def test_it_counts_once_and_by_the_name_the_hook_has(self, listener, app_caplog, ms_until_raw_input_is_read):
+        for _ in range(2000):
+            for down in (True, False):
+                listener.windows.key(VK_RSHIFT, down=down)
+                self._raw_input_calls_it(listener, VK_LSHIFT)
+                listener.windows._pass_time(ms_until_raw_input_is_read)
+                listener.its_thread_goes_on()
+
+        assert listener.dictation == []
+        assert "Put the keyboard hook back" not in app_caplog.text
+
+    def test_a_japanese_language_key_counts_once_though_raw_input_has_two_going_down(self, monkeypatch, listener, app_caplog):
+        """Windows lets go of the one that was on until now, and for raw input that one goes down as well."""
+        heard = []
+        monkeypatch.setattr(listener.hook, "_handler", lambda *key: heard.append(key[:2]) or False)
+
+        for on_until_now, on_from_now in [(0xF3, 0xF4), (0xF4, 0xF3)] * 1000:
+            listener.windows._pass_time(700)
+            for stroke in [(on_until_now, False, listener.windows.now), (on_from_now, True, listener.windows.now)]:
+                listener.windows._a_hook_keeps(stroke)
+                listener.windows.raw_input.append((stroke[0], True, stroke[2]))
+            listener.its_thread_goes_on()
+
+        assert heard == [(False, 0xF3), (True, 0xF4), (False, 0xF4), (True, 0xF3)] * 1000
+        assert "Put the keyboard hook back" not in app_caplog.text
+
+    def test_a_recording_that_began_by_the_wrong_one_ends_when_the_key_comes_up(self, listener):
+        listener.windows.key_no_hook_is_asked_about(VK_RSHIFT, down=True)
+        self._raw_input_calls_it(listener, VK_LSHIFT)
+        listener.its_thread_goes_on()
+        listener.windows._pass_time(800)
+
+        listener.windows.key(VK_RSHIFT, down=False)
+        self._raw_input_calls_it(listener, VK_LSHIFT)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"]
 
 
 class TestAKeyThatIsDownBeforeTheHookIsIn:
