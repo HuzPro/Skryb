@@ -46,7 +46,10 @@ from skryb.transcription import openvino_cohere_adapter as cohere
 from skryb.transcription import openvino_parakeet_adapter as npu_engine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.model_info import get_model_info
+from skryb.transcription.openvino_files import use_downloaded_openvino
 from skryb.transcription.parakeet_numpy import bundled_tokenizer
+
+use_downloaded_openvino(AppPaths().models_dir)  # an installed Skryb has it beside the models
 
 _RATE = 16_000
 # Dictation-like passages, about 3 to 45 seconds spoken.
