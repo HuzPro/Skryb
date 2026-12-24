@@ -559,6 +559,29 @@ class TestStartingUp:
 
         assert engine.encoder_device == "NPU" and made == []
 
+    @pytest.mark.parametrize(("files", "has_a_dll", "stands_in"), [
+        ({"config.json": b"{}", "phonon-2.5-en.bps.tar.zst": b"packed"}, True, True),
+        ({"config.json": b"{}", "phonon-2.5-en.bps.tar.zst": b"packed"}, False, False),
+        ({"config.json": b"{}", "model.safetensors": b"weights"}, True, False),
+    ])
+    def test_the_processors_engine_stands_in_for_phonon_where_it_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes], has_a_dll: bool, stands_in: bool,
+    ) -> None:
+        from skryb.transcription import openvino_parakeet_adapter as adapter
+        from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
+
+        repo = tmp_path / "models--example--parakeet"
+        (repo / "snapshots" / "abc").mkdir(parents=True)
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_text("abc")
+        for name, content in files.items():
+            (repo / "snapshots" / "abc" / name).write_bytes(content)
+        monkeypatch.setattr(adapter, "native_cpu_dll", lambda engine: Path(f"{engine}_cpu.dll") if has_a_dll else None)
+
+        engine = adapter.OpenVinoParakeetAdapter(tmp_path, "example/parakeet")._cpu_engine()
+
+        assert isinstance(engine, CpuParakeetAdapter) if stands_in else engine is None
+
     def test_a_cpu_engine_that_fails_to_load_still_leaves_the_npu_to_come_up(self, engine_on, quick_startup) -> None:
         engine, _, made = engine_on(_FakeCore({"NPU": "ok", "CPU": "ok"}, first_seconds=0.4))
         engine._cpu_engine = lambda: _BrokenStandIn([])

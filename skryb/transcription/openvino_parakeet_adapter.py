@@ -39,7 +39,7 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.backend_imports import make_engine_dependency_error
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import delete_folder, loadable_snapshot_dir
-from skryb.transcription.native_engine_dll import native_tdt_dll
+from skryb.transcription.native_engine_dll import native_cpu_dll, native_tdt_dll
 from skryb.transcription.openvino_devices import (
     CPU, NPU, NPU_CONFIG, called, compared_before, intel_graphics, saved_as, shown, surviving, trusted,
 )
@@ -148,7 +148,7 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
             self._changed.notify_all()
 
     def _start_stand_in(self, *, wait: bool) -> None:
-        """Phonon's CPU engine, loading beside the NPU: whichever is up first takes dictation."""
+        """The processor's engine, loading beside the NPU: whichever is up first takes dictation."""
         self._stand_in_settled = False
         if wait:
             self._try_stand_in()
@@ -176,12 +176,12 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         stand_in.dispose()
 
     def _cpu_engine(self) -> TranscriptionEngine | None:
-        """Phonon's own CPU engine; Parakeet Ultra has none here, so it waits for the NPU."""
-        if transformers_layout_weights(self._model_dir, self._repo_id) is not None:
+        """The one that runs Phonon on the processor. Parakeet Ultra is eight times the download to pack for it, and waits for the NPU."""
+        if native_cpu_dll("npk") is None or transformers_layout_weights(self._model_dir, self._repo_id) is not None:
             return None
-        from skryb.transcription.phonon2_cpu_adapter import Phonon2CpuAdapter
+        from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 
-        return Phonon2CpuAdapter(loadable_snapshot_dir(self._model_dir, self._repo_id))
+        return CpuParakeetAdapter(loadable_snapshot_dir(self._model_dir, self._repo_id))
 
     def _bring_up_npu(self) -> None:
         try:
