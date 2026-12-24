@@ -35,7 +35,7 @@ def test_ordinary_weights_come_back_within_half_a_step_of_their_rows_scale(outpu
     w = np.random.default_rng(outputs).normal(0, 0.1, (outputs, inputs)).astype(np.float32)
     w[1:2] = 0  # a row of zeros has no scale of its own
 
-    packed = dict(linear("p", w, np.arange(outputs, dtype=np.float32)))
+    packed = dict(linear("p", w.copy(), np.arange(outputs, dtype=np.float32)))
     q, scale = _weights(packed["p.q"], outputs, inputs), packed["p.s"][:outputs, None]
 
     assert (np.abs(q * scale - w) <= scale / 2 + 1e-7).all()
@@ -92,7 +92,8 @@ def test_however_many_weights_are_worked_on_at_once_the_file_is_the_same(monkeyp
 
     def packed() -> bytes:
         bits = bf16(w)
-        arrays = [array for _, array in linear("p", w)] + [*cpu_qwen3_asr_pack._in_8_bits(w, slice(None)), bits, quantize_q8(bits)]
+        arrays = [array for _, array in linear("p", w.copy())]
+        arrays += [*cpu_qwen3_asr_pack._in_8_bits(w.copy(), slice(None)), bits, quantize_q8(bits)]
         return b"".join(array.tobytes() for array in arrays)
 
     in_one_go = packed()

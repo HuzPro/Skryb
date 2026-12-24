@@ -33,7 +33,8 @@ _HEADER = 131072
 _ENTRY = struct.Struct("<40sQQ")
 _MOST_TENSORS = (_HEADER - 20) // _ENTRY.size
 _ALIGN = 4096
-_THREADS, _WEIGHTS_AT_ONCE = 4, 1 << 17
+_THREADS = 4
+_WEIGHTS_AT_ONCE = 250_000  # just under 1 MB in fp32: Windows hands out larger arrays page by page
 # A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
 _FROM_DISK_SECONDS = 40e-6
 # Startup and a settings change can load the same model at once.
@@ -91,22 +92,25 @@ def in_order(tasks: Iterable[Callable[[], _Made]]) -> Iterator[_Made]:
 
 
 def small_blocks(weights: np.ndarray) -> Iterator[slice]:
-    """Rows of *weights*, so few at a time that what is worked out from them stays in the processor's cache: several times
-    quicker than arrays of many MB, each of which Windows hands out page by page."""
+    """Rows of *weights*, so few at a time that what is worked out from them stays in the processor's cache."""
     at_once = max(1, _WEIGHTS_AT_ONCE * len(weights) // max(1, weights.size))
     return (slice(at, at + at_once) for at in range(0, len(weights), at_once))
 
 
 def rows_in_8_bits(weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """*weight* as int8, and one scale per row. No weight becomes more than 127, nor do two neighbours of one sign add up
-    to more than 128: AVX2 adds their products in 16 bits, and 128 times the largest activation, 255, still fits."""
+    """*weight* as int8, and one scale per row. It is worked out in the memory of *weight*, which is not to be used after that.
+
+    No weight becomes more than 127, nor do two neighbours of one sign add up to more than 128: AVX2 adds their products in
+    16 bits, and 128 times the largest activation, 255, still fits.
+    """
     q, scales = np.empty(weight.shape, np.int8), np.empty((len(weight), 1), np.float32)
     for block in small_blocks(weight):
         rows = weight[block]
         pairs = rows[:, :-1:2] + rows[:, 1::2]
-        largest = np.maximum(np.abs(rows).max(axis=1), np.abs(pairs).max(axis=1, initial=0))
+        largest = np.maximum.reduce([rows.max(axis=1), -rows.min(axis=1), pairs.max(axis=1, initial=0), -pairs.min(axis=1, initial=0)])
         scales[block, 0] = np.where(largest == 0, 1, largest / 127)
-        q[block] = np.rint(rows / scales[block])
+        rows /= scales[block]
+        q[block] = np.rint(rows, out=rows)
     return q, scales[:, 0]
 
 

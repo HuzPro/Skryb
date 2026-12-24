@@ -3,10 +3,13 @@
 import functools
 import os
 import shutil
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+
+_SECONDS_BETWEEN_WRITES = 0.3
 
 
 @contextmanager
@@ -20,16 +23,41 @@ def written_whole(target: Path) -> Iterator[Path]:
     folder = target.parent / f".partial-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     folder.mkdir()
     try:
-        yield folder / target.name
+        with _going_to_the_disk(folder):
+            yield folder / target.name
         for written in sorted(folder.iterdir()):  # a graph's .bin before its .xml, which says that the graph is there
             _put_in_place(written, target.with_name(written.name))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+@contextmanager
+def _going_to_the_disk(folder: Path) -> Iterator[None]:
+    """What is in *folder* so far goes to the disk while the rest is being made, so that little is left to wait for."""
+    is_all_there = threading.Event()
+    writer = threading.Thread(target=_write_now_and_then, args=(folder, is_all_there), daemon=True)
+    writer.start()
+    try:
+        yield
+    finally:
+        is_all_there.set()
+        writer.join()
+
+
+def _write_now_and_then(folder: Path, is_all_there: threading.Event) -> None:
+    while not is_all_there.wait(_SECONDS_BETWEEN_WRITES):
+        for made_so_far in folder.iterdir():
+            with suppress(OSError):  # if it is more than a moment's trouble, the last write fails too
+                _write_to_the_disk(made_so_far)
+
+
+def _write_to_the_disk(file: Path) -> None:
+    with file.open("rb+") as opened:
+        os.fsync(opened.fileno())
+
+
 def _put_in_place(written: Path, target: Path) -> None:
-    with written.open("rb+") as file:
-        os.fsync(file.fileno())  # else a power cut can leave the right length with nothing in it
+    _write_to_the_disk(written)  # else a power cut can leave the right length with nothing in it
     from skryb.downloads.chunked_file_downloader import STILL_IN_USE, renamed_in_time
 
     if not renamed_in_time(functools.partial(_take_the_name, written, target), stop_if_asked=lambda: None):

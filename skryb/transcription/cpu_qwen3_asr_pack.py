@@ -17,7 +17,7 @@ from skryb.transcription.openvino_qwen3_asr_graph import EMBEDDING, TOKENS_PER_C
 
 _GROUP, _BLOCK = 64, 64
 _CHANNELS = 512  # the convolutions' 480, padded to whole groups
-_ROWS_AT_ONCE = 256
+_ROWS_AT_ONCE = 512
 _AUDIO, _TEXT, _PROJECTOR = "model.audio_tower.", "model.language_model.", "model.multi_modal_projector."
 
 

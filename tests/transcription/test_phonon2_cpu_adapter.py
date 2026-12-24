@@ -322,6 +322,30 @@ class _FakePackedReader:
         return np.frombuffer(packed, np.int8).reshape(shape).astype(np.float32) * 0.25
 
 
+def _phonon_weights(
+    monkeypatch: pytest.MonkeyPatch, container: Path, tensors: list[tuple[str, str, list[int], bytes]],
+) -> phonon2_cpu_adapter.PhononWeights:
+    """*tensors*, each with its name, kind and shape, written and read as Phonon's file."""
+    index = json.dumps({"index": [{"n": n, "k": k, "shape": s, "b": len(b)} for n, k, s, b in tensors]}).encode()
+    container.write_bytes(len(index).to_bytes(8, "little") + index + b"".join(b for *_, b in tensors))
+    package, speech = ModuleType("fermion"), ModuleType("fermion._speech")
+    speech._engine_phonon2 = SimpleNamespace(load=lambda name: _FakePackedReader())
+    package._speech = speech
+    monkeypatch.setitem(sys.modules, "fermion", package)
+    monkeypatch.setitem(sys.modules, "fermion._speech", speech)
+    return phonon2_cpu_adapter.PhononWeights(container)
+
+
+def _assert_rows_hold(rows: np.ndarray, numbers: np.ndarray) -> None:
+    """*rows* say of every number whether it is 0, its row's largest size or the one below, and whether it is negative."""
+    numbers = widen_bf16(bf16(numbers))
+    sizes = np.abs(numbers)
+    high = sizes.max(axis=1, keepdims=True)
+    low = np.where(sizes < high, sizes, 0).max(axis=1, keepdims=True)
+    np.testing.assert_array_equal(np.stack([rows["low"], rows["high"]], axis=1), np.hstack([low, high]))
+    np.testing.assert_array_equal(rows["code"], np.select([sizes == 0, sizes == high], [0, 2], 1) + 8 * (numbers < 0))
+
+
 class TestPhononWeights:
     """One tensor at a time out of Phonon's container, for the files that Skryb's own engines and the NPU's read."""
 
@@ -343,15 +367,7 @@ class TestPhononWeights:
             ("decoder.embedding.weight", "int8", [50, 640], rng.integers(-127, 128, (50, 640)).astype(np.int8).tobytes()),
             ("encoder.layers.0.norm_out.bias", "fp16", [1024], rng.standard_normal(1024).astype(np.float16).tobytes()),
         ]
-        index = json.dumps({"index": [{"n": n, "k": k, "shape": s, "b": len(b)} for n, k, s, b in tensors]}).encode()
-        container = tmp_path / "model.fermion"
-        container.write_bytes(len(index).to_bytes(8, "little") + index + b"".join(b for *_, b in tensors))
-        package, speech = ModuleType("fermion"), ModuleType("fermion._speech")
-        speech._engine_phonon2 = SimpleNamespace(load=lambda name: _FakePackedReader())
-        package._speech = speech
-        monkeypatch.setitem(sys.modules, "fermion", package)
-        monkeypatch.setitem(sys.modules, "fermion._speech", speech)
-        return phonon2_cpu_adapter.PhononWeights(container)
+        return _phonon_weights(monkeypatch, tmp_path / "model.fermion", tensors)
 
     def test_every_tensor_is_found_under_its_own_name_and_read_in_fp32(self, weights) -> None:
         shapes = {name: weights[name].shape for name in weights.header}
@@ -372,12 +388,18 @@ class TestPhononWeights:
 
     def test_a_matrix_read_without_expanding_it_holds_the_same_numbers(self, weights) -> None:
         for name in self.MATRIX + ".weight", self.POINTWISE + ".weight":
-            rows, numbers = weights.five_values(name), weights[name].squeeze()
-            sizes = np.stack([0 * rows["low"], rows["low"], rows["high"]], axis=1)
-            read = np.take_along_axis(sizes, (rows["code"] & 7).astype(int), axis=1) * np.where(rows["code"] & 8, -1, 1)
+            _assert_rows_hold(weights.five_values(name), weights[name].squeeze())
 
-            np.testing.assert_array_equal(read, widen_bf16(bf16(numbers)))
-            assert set(np.unique(rows["code"][5])) == {0, 2, 8 + 2} and rows["low"][5] == 0  # one size is the high one
+    def test_what_a_row_holds_is_told_by_its_weights_and_not_by_the_two_sizes_the_file_gives_for_it(self, monkeypatch, tmp_path) -> None:
+        rng = np.random.default_rng(5)
+        low, high = np.array([(1, 2), (0, 0), (1, 1), (0, 2), (1, 0), (2, 1), (1, 2), (1, 2), (1, 2), (-1, 2)], np.float32).T / 10
+        sign, is_high = rng.integers(-1, 2, (10, 60)), rng.random((10, 60)) < 0.3
+        is_high[6], is_high[7], sign[8] = False, True, 0  # nothing has the larger size, nothing the smaller, all of it is 0
+
+        packed = _packed(sign, is_high, low, high)
+        weights = _phonon_weights(monkeypatch, tmp_path / "model.fermion", [("p", "five_value", [10, 60], packed)])
+
+        _assert_rows_hold(weights.five_values("p.weight"), weights["p.weight"])
 
     def test_a_tensor_that_is_not_packed_is_read_as_it_is(self, weights) -> None:
         for name in "decoder.embedding.weight", "encoder.layers.0.norm_out.bias":

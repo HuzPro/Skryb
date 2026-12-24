@@ -51,8 +51,8 @@ def quantize_q8(bits: np.ndarray) -> np.ndarray:
         amax = np.abs(x).max(axis=2)
         scale = np.where(amax > 0, amax / np.float32(127), np.float32(1)).astype(np.float16)
         scale[scale == 0] = 1
-        inv = np.float32(1) / scale.astype(np.float32)
-        q_view[rows] = np.clip(np.rint(x * inv[..., None]), -127, 127).reshape(-1, k)
+        x *= (np.float32(1) / scale.astype(np.float32))[..., None]
+        q_view[rows] = np.clip(np.rint(x, out=x), -127, 127, out=x).reshape(-1, k)
         s_view[rows] = scale
 
     for _ in in_order(partial(quantize, rows) for rows in small_blocks(bits)):

@@ -151,10 +151,10 @@ class PhononWeights:
         with open(container, "rb") as file:
             size = int.from_bytes(file.read(8), "little")
             records = json.loads(file.read(size))["index"]
-        self._data = np.memmap(container, np.uint8, mode="r", offset=8 + size)
-        # Each tensor's record and where its bytes start, by transformers' name.
+            start = file.tell()
+        self._container = container
+        # Each tensor's record and where in the file its bytes start, by transformers' name.
         self.header: dict[str, tuple[dict, int]] = {}
-        start = 0
         for record in records:
             self.header[record["n"] + (".weight" if record["k"] == "five_value" else "")] = record, start
             start += record["b"]
@@ -182,7 +182,7 @@ class PhononWeights:
         signs, is_high, sizes = np.split(np.frombuffer(packed, np.uint8), [outputs * -(-inputs // 5), -4 * outputs])
         signs, is_high = signs.reshape(outputs, -1), np.unpackbits(is_high, bitorder="little")
         rows = np.empty(outputs, [("code", np.uint8, inputs), ("low", np.float32), ("high", np.float32)])
-        rows["low"], rows["high"] = widen_bf16(bf16(sizes.view(np.float16).reshape(2, outputs)))
+        low, high = widen_bf16(bf16(sizes.view(np.float16).reshape(2, outputs)))
         read = 0
         for block in small_blocks(rows["code"]):
             sign = np.take(_FIVE_SIGNS, signs[block], axis=0).reshape(-1, 5 * signs.shape[1])[:, :inputs]
@@ -192,14 +192,24 @@ class PhononWeights:
             read += len(there)
             rows["code"][block] = code.reshape(sign.shape) | (sign == 0).view(np.uint8) << 3
         assert 0 <= len(is_high) - read < 8, f"{name} is damaged"
-        of_one_size = np.flatnonzero(rows["low"] == rows["high"])  # which is then the high one
-        rows["code"][of_one_size] += rows["code"][of_one_size] & 1
-        rows["low"][of_one_size] = 0
+        rows["low"], rows["high"] = low, high
+        used = np.bitwise_or.reduce(rows["code"], axis=1)
+        others = np.flatnonzero(~((0 < low) & (low < high) & (used & 3 == 3)))
+        # These few have fewer sizes than two, or the larger one as the low one: there the numbers themselves tell.
+        code = rows["code"][others]
+        numbers = np.take_along_axis(np.stack([0 * low, low, high], axis=1)[others], code & 7, axis=1) * np.where(code & 8, -1, 1)
+        sizes = np.abs(numbers)
+        high = sizes.max(axis=1, keepdims=True)
+        low = np.where(sizes < high, sizes, 0).max(axis=1, keepdims=True)
+        rows["low"][others], rows["high"][others] = low[:, 0], high[:, 0]
+        rows["code"][others] = np.where(sizes == high, 2, 1) * (sizes > 0) + 8 * (numbers < 0)
         return rows
 
     def _record(self, name: str) -> tuple[dict, bytes, tuple[int, ...]]:
         record, start = self.header[name]
-        return record, self._data[start:start + record["b"]].tobytes(), tuple(record["shape"])
+        with open(self._container, "rb") as file:  # from a memory map, everything in Skryb would wait for a slow disk
+            file.seek(start)
+            return record, file.read(record["b"]), tuple(record["shape"])
 
     def __getitem__(self, name: str) -> np.ndarray:
         record, packed, shape = self._record(name)
