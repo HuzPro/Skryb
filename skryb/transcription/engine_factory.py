@@ -233,7 +233,6 @@ def descriptors_here() -> list[EngineDescriptor]:
     nothing_else = FOR_THIS_PYTHON and not pytorch
     # Without AVX2 OpenVINO keeps 8 bytes in memory for every weight, about 16 GB for Qwen's. Cohere's small model writes there instead.
     without_avx2 = cohere_on_processor and not qwen_on_processor
-    qwen_brings_openvino = nothing_else and not qwen_on_processor and not without_avx2
     return [
         replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
         _NEMOTRON_STREAMING_DESCRIPTOR,  # its download brings PyTorch along
@@ -241,7 +240,9 @@ def descriptors_here() -> list[EngineDescriptor]:
         replace(_NATIVE_PARAKEET_DESCRIPTOR, available=_either_build(native_parakeet_dll)),
         replace(_QWEN3_ASR_DESCRIPTOR, available=pytorch),
         replace(_OPENVINO_PARAKEET_DESCRIPTOR, available=openvino or (nothing_else and not parakeet_on_processor)),
-        replace(_OPENVINO_QWEN3_ASR_DESCRIPTOR, available=openvino or qwen_brings_openvino, last_resort=without_avx2),
+        replace(
+            _OPENVINO_QWEN3_ASR_DESCRIPTOR, available=openvino or (nothing_else and not qwen_on_processor), last_resort=without_avx2,
+        ),
         replace(_NATIVE_JAIS_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
         replace(_OPENVINO_JAIS_ASR_DESCRIPTOR, available=openvino or FOR_THIS_PYTHON),
         replace(_CPU_PARAKEET_DESCRIPTOR, available=parakeet_on_processor),

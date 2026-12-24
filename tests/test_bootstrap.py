@@ -1441,6 +1441,17 @@ class TestTheLibrariesASkrybUpTo035WasInstalledWith:
     def test_amds_runtime_stays_for_a_card_whose_driver_has_none_that_works(self, packages):
         assert self._in_use(packages, {}, self._ON_ITS_RUNTIME) == ["_rocm_sdk_core/bin/amd_comgr0702.dll", "_rocm_sdk_core/bin/amdhip64_7.dll"]
 
+    def test_openvino_stays_for_whoever_has_qwen_on_a_processor_without_avx2_with_what_it_made_of_it(self, packages, monkeypatch):
+        models = packages.parents[3] / "models"
+        made_of_it = models / "models--Qwen--Qwen3-ASR-1.7B-hf" / "snapshots" / "abc" / ".openvino"
+        made_of_it.mkdir(parents=True)
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", {name: Path(f"{name}.dll") for name in ("npk", "ct")}.get)
+
+        delete_libraries_nothing_needs(FakeConfig({}), models, self._NO_CARD)
+
+        assert made_of_it.exists()
+        assert self._in_use(packages, {}, self._NO_CARD) == ["openvino", "openvino-2026.4.1.dist-info", "openvino_telemetry"]
+
     def test_openvino_stays_on_a_pc_with_an_npu(self, packages):
         assert self._in_use(packages, {}, replace(self._NO_CARD, has_npu=True)) == ["openvino", "openvino-2026.4.1.dist-info", "openvino_telemetry"]
 

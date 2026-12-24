@@ -114,13 +114,11 @@ class TestWhatRunsHere:
         assert with_pytorch["nano_parakeet"] and with_pytorch["qwen3_asr"] and not with_pytorch["openvino_parakeet"]
         assert with_openvino["openvino_parakeet"] and with_openvino["openvino_qwen3_asr"] and not with_openvino["nano_parakeet"]
 
-    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_only_where_openvino_is(self, monkeypatch):
-        without = self._available(monkeypatch, "torch", "openvino", on_the_processor=("npk", "ct"))
-        with_openvino = self._available(monkeypatch, "torch", on_the_processor=("npk", "ct"))
+    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_on_openvino(self, monkeypatch):
+        available = self._available(monkeypatch, "torch", "openvino", on_the_processor=("npk", "ct"))
 
-        assert without["cpu_parakeet"] and without["cpu_cohere"] and not without["openvino_parakeet"]
-        assert not any(without[engine] for engine in ("cpu_qwen3_asr", "openvino_qwen3_asr"))
-        assert with_openvino["openvino_qwen3_asr"]  # for whoever has had Qwen there
+        assert available["cpu_parakeet"] and available["cpu_cohere"] and not available["openvino_parakeet"]
+        assert available["openvino_qwen3_asr"] and not available["cpu_qwen3_asr"]
 
     @pytest.mark.parametrize(("on_the_processor", "too_much"), [
         (("npk", "ct"), ["openvino_qwen3_asr"]),

@@ -733,10 +733,10 @@ def test_jais_is_listed_only_for_who_has_it_or_while_an_arabic_meeting_fetches_i
     assert not listed(rig)
 
 
+@pytest.mark.parametrize("here", [{}, {"openvino": SimpleNamespace()}])  # which another model brought along
 def test_on_a_processor_without_avx2_only_who_has_qwen_or_a_part_of_it_still_sees_it_and_not_that_3_gb_of_memory_will_do(
-    make_rig, tmp_path, monkeypatch,
+    make_rig, tmp_path, monkeypatch, here: dict[str, object],
 ) -> None:
-    here = {"openvino": SimpleNamespace()}  # another model brought it along
     monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
     monkeypatch.setattr(engine_factory, "native_cpu_dll", {name: tmp_path / f"{name}_cpu_sse41.dll" for name in ("npk", "ct")}.get)
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: here.get(name))
