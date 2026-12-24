@@ -6,6 +6,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
@@ -43,8 +44,6 @@ _KEYBOARD = range(0x08, _VK_NONE)
 _DOWN_NOW = 0x8000
 # Windows waits at least three times as long before it goes on without the hook.
 _LATE_MS = 100
-# What was typed is remembered no longer: raw input has had it by then, and no other program's hook keeps a key back so long.
-_REMEMBERED_MS = 10_000
 
 _READY_TIMEOUT_SECONDS = 2.0
 _JOIN_TIMEOUT_SECONDS = 2.0
@@ -101,10 +100,10 @@ _kernel32.GetTickCount.restype = _wt.DWORD
 
 
 # Decides what to do with each key or mouse-button event. Receives
-# ``(is_key_down, vk)`` and returns True to SUPPRESS it (stop it reaching
-# other applications). A key that the hook missed comes from raw input,
-# with how many seconds ago it was pressed or let go.
-KeyEventHandler = Callable[..., bool]
+# ``(is_key_down, vk, late_by)`` and returns True to SUPPRESS it (stop it
+# reaching other applications). ``late_by`` is how many seconds ago a key was
+# pressed or let go: something can hold Skryb up before it hears of it.
+KeyEventHandler = Callable[[bool, int, float], bool]
 
 # Watches key events without a say in suppression. Receives
 # ``(is_key_down, vk, flags, extra)``, the last two straight off
@@ -285,12 +284,12 @@ class Win32LowLevelHook(ABC):
             if not _user32.GetAsyncKeyState(vk) & _DOWN_NOW:
                 self._hand_over(False, vk)
 
-    def _hand_over(self, is_key_down: bool, vk: int, *late_by: float) -> bool:
+    def _hand_over(self, is_key_down: bool, vk: int, late_by: float = 0.0) -> bool:
         if is_key_down:
             self._down.add(vk)
         else:
             self._down.discard(vk)
-        return self._handler(is_key_down, vk, *late_by)
+        return self._handler(is_key_down, vk, late_by)
 
     def _hook_proc(self, n_code: int, w_param: int, l_param: int) -> int:
         self._watch.heard = True
@@ -325,13 +324,24 @@ class Win32LowLevelHook(ABC):
         """What this hook should have heard since the last look; see :class:`HookWatch`."""
 
 
+@dataclass(eq=False)
+class _Asked:
+    """A key this hook is being asked about right now, and in the end whether it keeps it to itself."""
+
+    is_key_down: bool
+    info: _KBDLLHOOKSTRUCT
+    swallowed: bool = False
+
+
 class Win32KeyboardHook(Win32LowLevelHook):
     """Every key down and up, for a handler that may swallow it and an
     observer that watches whatever the handler let through.
 
     Windows goes on without this hook when something keeps its thread, or
-    Python's lock, for too long, and may never ask it again. From a
-    ``raw_keyboard`` the handler still gets every key, once and in order.
+    Python's lock, for too long, and may never ask it again. The handler
+    gets those keys from a ``raw_keyboard``, and all of them in the order
+    they came. Windows tells the hook of a key and then raw input, both with
+    the same time, and only the first of the two counts.
     """
 
     _hook_type = _WH_KEYBOARD_LL
@@ -346,11 +356,9 @@ class Win32KeyboardHook(Win32LowLevelHook):
         super().__init__(handler)
         self._observer = observer
         self._raw_keyboard = raw_keyboard
-        # By the hook, while raw input has yet to bring it. Another hook may have kept it, and then it never comes.
-        self._heard: deque[Stroke] = deque(maxlen=32)
-        self._last_heard_at: int | None = None
-        self._left_to_raw_input: deque[Stroke] = deque(maxlen=32)
-        self._had_from_raw_input: deque[Stroke] = deque(maxlen=32)
+        self._asked: list[_Asked] = []
+        # When a key came that only one of the two has told of so far, and whether that was the hook.
+        self._told_once: deque[tuple[int, bool]] = deque(maxlen=100)
 
     def _pump(self) -> None:
         if self._raw_keyboard is not None:
@@ -364,54 +372,59 @@ class Win32KeyboardHook(Win32LowLevelHook):
             l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT),
         ).contents
         is_key_down = message in _KEY_DOWN_MESSAGES
-        if self._raw_keyboard is not None and info.dwExtraInfo != SKRYB_INPUT_TAG:
-            stroke = (info.vkCode, is_key_down, info.time)
-            # Another program's hook can stand still so long that this one is asked after raw input had the key.
-            if stroke in self._had_from_raw_input or self._keys_before_it_wait():
-                self._left_to_raw_input.append(stroke)
-                self._observe(is_key_down, info)
-                return False
-            self._heard.append(stroke)
-            self._last_heard_at = info.time
-        return self._handle_then_observe(is_key_down, info)
+        # What Skryb presses itself, to paste, is never the shortcut.
+        if info.vkCode in _NOT_KEYS or info.dwExtraInfo == SKRYB_INPUT_TAG:
+            self._observe(is_key_down, info)
+            return False
+        asked = _Asked(is_key_down, info)
+        self._asked.append(asked)
+        try:
+            while asked in self._asked:
+                self._go_on_with_the_first_key()
+        finally:
+            if asked in self._asked:  # something failed on the way
+                self._asked.remove(asked)
+        return asked.swallowed
 
-    def _keys_before_it_wait(self) -> bool:
-        """Whether raw input has keys this hook was never asked about. One that it just heard may still be there too."""
-        just_heard_one = self._last_heard_at is not None and _ms_since(self._last_heard_at) < _LATE_MS
-        return not just_heard_one and self._raw_keyboard.has_more()
+    def _go_on_with_the_first_key(self) -> None:
+        """Raw input still has it, or it is one this hook is being asked about.
+
+        To look into raw input lets the next call of this hook in, and that one goes on from here in the same way.
+        """
+        first = self._asked[0]
+        message = self._raw_keyboard.next_until(first.info.time) if self._raw_keyboard is not None else None
+        if message is not None:
+            self._raw_input_came(message)
+        elif first in self._asked:
+            self._asked.remove(first)
+            first.swallowed = self._handle_then_observe(first.is_key_down, first.info)
 
     def _raw_input_came(self, message: _wt.MSG) -> None:
         try:
-            self._hear_unless_heard(self._raw_keyboard.read(message))
+            self._hear_from_raw_input(self._raw_keyboard.read(message))
         except Exception:
             self._log_first_failure()
 
-    def _hear_unless_heard(self, stroke: Stroke | None) -> None:
-        if stroke is None or stroke[0] in _NOT_KEYS or self._was_heard(stroke):
+    def _hear_from_raw_input(self, stroke: Stroke | None) -> None:
+        if stroke is None or stroke[0] in _NOT_KEYS or not self._counts(*stroke, by_hook=False):
             return
         vk, is_key_down, time = stroke
         late_by = _ms_since(time)
-        self._had_from_raw_input.append(stroke)
         self._hand_over(is_key_down, vk, late_by / 1000)
-        never_asked = late_by < _LATE_MS and stroke not in self._left_to_raw_input
-        if never_asked and self._watch.may_try_again():
+        no_longer_asked = late_by < _LATE_MS and not self._asked
+        if no_longer_asked and self._watch.may_try_again():
             self._put_in_a_new_hook("after missed input")
 
-    def _was_heard(self, stroke: Stroke) -> bool:
-        """By the hook, which may have had another name for it at that very moment, such as the other Ctrl."""
-        if stroke in self._heard:
-            self._heard.remove(stroke)
-            return True
-        vk, is_key_down, _time = stroke
-        by_another_name = stroke not in self._left_to_raw_input and any(heard[1:] == stroke[1:] for heard in self._heard)
+    def _counts(self, vk: int, is_key_down: bool, time: int, *, by_hook: bool) -> bool:
+        """The first of the two to tell of a key does, whatever they call it: a program can press one that has two names."""
+        told_before = (time, not by_hook) in self._told_once
+        if told_before:
+            self._told_once.remove((time, not by_hook))
         # What went down by this name has to come up by it, or it would stay down.
-        return by_another_name and (is_key_down or vk not in self._down)
-
-    def _look(self) -> None:
-        super()._look()
-        for strokes in (self._heard, self._left_to_raw_input, self._had_from_raw_input):
-            while strokes and _ms_since(strokes[0][2]) > _REMEMBERED_MS:
-                strokes.popleft()
+        counts = not told_before or (not is_key_down and vk in self._down)
+        if counts:
+            self._told_once.append((time, by_hook))
+        return counts
 
     def _noted_by_windows(self) -> dict[int, int] | None:
         # No window has the focus while the lock screen or a Windows prompt is up. Over an
@@ -423,14 +436,12 @@ class Win32KeyboardHook(Win32LowLevelHook):
     def _handle_then_observe(
         self, is_key_down: bool, info: _KBDLLHOOKSTRUCT,
     ) -> bool:
-        # What Skryb presses itself, to paste, is never the shortcut.
-        may_be_shortcut = info.vkCode not in _NOT_KEYS and info.dwExtraInfo != SKRYB_INPUT_TAG
+        counts = self._counts(info.vkCode, is_key_down, info.time, by_hook=True)
         windows_has_it_down = bool(_user32.GetAsyncKeyState(info.vkCode) & _DOWN_NOW)
+        late_by = _ms_since(info.time)
         # One that was down before this hook was in only repeats. Once the answer is late, Windows has this press down.
-        in_time = _ms_since(info.time) < _LATE_MS
-        if is_key_down and windows_has_it_down and in_time and info.vkCode not in self._down:
-            may_be_shortcut = False
-        suppress = may_be_shortcut and self._hand_over(is_key_down, info.vkCode)
+        repeats = is_key_down and windows_has_it_down and late_by < _LATE_MS and info.vkCode not in self._down
+        suppress = counts and not repeats and self._hand_over(is_key_down, info.vkCode, late_by / 1000)
         # The program in front has the press if the answer came too late. Without the release the key would stay down.
         if windows_has_it_down and not is_key_down:
             suppress = False

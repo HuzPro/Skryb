@@ -34,7 +34,7 @@ def test_buttons_three_to_five_reach_the_handler_as_keys(message, mouse_data, ex
 
     Win32MouseHook(handler)._dispatch(message, lparam)
 
-    handler.assert_called_once_with(*expected)
+    handler.assert_called_once_with(*expected, 0.0)
 
 
 def test_moves_wheel_and_left_right_clicks_never_reach_the_handler():

@@ -448,10 +448,11 @@ class TestKeysThatSkrybPressesItself:
 
     @staticmethod
     def _hook_hears(adapter: Win32HookAdapter, *steps: tuple[bool, int], extra: int = 0) -> list[bool]:
-        return [
-            adapter._hook._handle_then_observe(is_down, wkh._KBDLLHOOKSTRUCT(vkCode=vk, dwExtraInfo=extra))
-            for is_down, vk in steps
-        ]
+        swallowed = []
+        for is_down, vk in steps:
+            info = wkh._KBDLLHOOKSTRUCT(vkCode=vk, dwExtraInfo=extra)
+            swallowed.append(adapter._hook._dispatch(wkh._WM_KEYDOWN if is_down else wkh._WM_KEYUP, ctypes.addressof(info)))
+        return swallowed
 
     def test_a_paste_does_not_end_the_recording_of_a_shortcut_still_held(self):
         calls = Calls()

@@ -54,8 +54,8 @@ class HotkeyKey:
     Equality and hashing use ``vk`` ALONE - ``name`` is a display label
     excluded from comparison - so a key delivered by the OS hook compares
     equal to a parsed target regardless of how the target was labelled.
-    ``late_by`` is how many seconds ago it went down or up, for one that was
-    heard only after something had held Skryb up.
+    ``late_by`` is how many seconds ago it went down or up: something can hold
+    Skryb up before it hears of it.
     """
 
     vk: int
