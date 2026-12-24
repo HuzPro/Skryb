@@ -11,7 +11,7 @@ import { microphoneNote, microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys, shortcutProblem } from "./shortcuts";
-import { byTier, comparedWithYours, fitLanguageToModel, languageNote, LANGUAGES, withLanguage, withMode } from "./transcription";
+import { byTier, comparedWithYours, fitLanguageToModel, languageNote, LANGUAGES, noLongerNeeded, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
 
 const entry = (at: string, text: string, extra: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -437,6 +437,17 @@ describe("the model and the language of dictation", () => {
 
     expect(deleteNote(needed(nano), [ultra, needed(nano)])).toBe("This frees 4.1 GB. Meetings need it. You can download it again any time.");
     expect(deleteNote(needed(qwen), [ultra, needed(qwen), cohere])).toMatch(/come out as nonsense\. Meetings need it too\.$/);
+  });
+
+  it("tells who has Jais-ASR beside a Cohere model that they can delete it, and that it doesn't come back", () => {
+    const eleven = { ...jais, display_size: "11.5 GB" };
+    const large = { ...cohere, label: "Cohere Transcribe 2.0" };
+
+    expect(noLongerNeeded(eleven, [qwen, eleven, nano, large])).toBe("Cohere Transcribe 2.0 makes fewer mistakes in Arabic. Deleting this one frees 11.5 GB or more.");
+    expect(noLongerNeeded(eleven, [qwen, eleven, without(nano), without(large)])).toBe("");
+    expect(noLongerNeeded(qwen, [qwen, eleven, nano, large])).toBe("");
+    expect(deleteNote(eleven, [eleven, nano])).toBe("This frees 11.5 GB or more. You can't download it again on this page.");
+    expect(deleteNote({ ...eleven, needed_for_meetings: true }, [eleven])).toBe("This frees 11.5 GB or more. Meetings need it. You can't download it again on this page.");
   });
 });
 

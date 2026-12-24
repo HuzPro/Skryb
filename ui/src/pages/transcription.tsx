@@ -73,6 +73,12 @@ export function comparedWithYours(name: string, { model_size: yours, language }:
   return "";
 }
 
+/** For whoever has Jais-ASR and a Cohere model: why the first is only in the way. */
+export function noLongerNeeded(card: Model, models: Model[]): string {
+  const better = models.findLast((model) => model.installed && isCohere(model.name));
+  return card.name === JAIS && better ? `${better.label} makes fewer mistakes in Arabic. Deleting this one frees ${card.display_size} or more.` : "";
+}
+
 const TIERS = ["Small", "Medium", "Large"];
 
 /** Dictation's lineup smallest first, then any model outside it in the order the core sent. */
@@ -200,7 +206,7 @@ export function TranscriptionPage() {
             <ModelCard
               key={model.name}
               model={model}
-              note={comparedWithYours(model.name, settings.saved)}
+              note={comparedWithYours(model.name, settings.saved) || noLongerNeeded(model, models)}
               selected={model.name === draft.model_size}
               onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }, models))}
             />

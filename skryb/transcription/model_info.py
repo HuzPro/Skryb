@@ -215,11 +215,14 @@ def default_model_for(
     return CPU_DEFAULT_MODEL if hardware == "cpu" else DEFAULT_MODEL
 
 
-def offered_for_meetings(hardware: HardwareKind | None, engines_for: Callable[[str], Iterable[EngineCandidate]]) -> str:
-    """What meetings ask for on a PC with no model that can write them: Cohere's small one, or Qwen3-ASR where that one can't run or
-    has never been tried."""
-    untried = hardware is not None and _STARTS_WITH.get(hardware) == DEFAULT_MODEL
-    return "qwen3-asr-1.7b" if untried or not any(engines_for(COHERE_NANO)) else COHERE_NANO
+def offered_for_meetings(
+    language: str, hardware: HardwareKind | None, engines_for: Callable[[str], Iterable[EngineCandidate]],
+) -> str:
+    """What meetings in *language* ask for on a PC with no model that can write them: Cohere's small one, or Qwen3-ASR where that one
+    can't run. Where none has been tried yet it is the best of the others."""
+    if hardware is not None and _STARTS_WITH.get(hardware) == DEFAULT_MODEL:
+        return "jais-asr" if language == "ar" else "qwen3-asr-1.7b"
+    return COHERE_NANO if any(engines_for(COHERE_NANO)) else "qwen3-asr-1.7b"
 
 
 _QWEN3_ASR_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
@@ -260,8 +263,9 @@ _JAIS_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
 )
 
 # Jais-ASR (IFM / MBZUAI, Oct 2026), for Arabic. English words inside Arabic stay in English. Both Cohere models
-# make fewer mistakes with a fraction of its download, so only Arabic meetings, which can't use them yet, still offer
-# it. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against this checkpoint.
+# make fewer mistakes with a fraction of its download, in dictation and in meetings, so only Arabic meetings on an NVIDIA
+# card still offer it. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against
+# this checkpoint.
 JAIS_ASR_MODELS: dict[str, ModelInfo] = {
     "jais-asr": ModelInfo(
         name="jais-asr",

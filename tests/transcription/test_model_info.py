@@ -391,13 +391,16 @@ class TestDefaultModelForHardware:
     def test_meetings_ask_for_the_small_cohere_model_whatever_runs_it(self, hardware: str | None, engine: str) -> None:
         runs = lambda name: [EngineCandidate(engine, "", 1, True, "")] if name == "cohere-transcribe-2.0-nano" else []
 
-        assert offered_for_meetings(hardware, runs) == "cohere-transcribe-2.0-nano"
+        assert {offered_for_meetings(language, hardware, runs) for language in ("en", "ur", "auto", "ar")} == {"cohere-transcribe-2.0-nano"}
 
-    @pytest.mark.parametrize(("hardware", "engines_for"), [("nvidia_cuda", _runs), ("cpu", lambda _name: []), (None, lambda _name: [])])
-    def test_meetings_ask_for_qwen_until_an_nvidia_card_has_run_a_cohere_model_and_where_nothing_can(
-        self, hardware: str | None, engines_for: Callable[[str], list[EngineCandidate]],
+    @pytest.mark.parametrize(("hardware", "engines_for", "in_arabic"), [
+        ("nvidia_cuda", _runs, "jais-asr"), ("cpu", lambda _name: [], "qwen3-asr-1.7b"), (None, lambda _name: [], "qwen3-asr-1.7b"),
+    ])
+    def test_meetings_ask_for_what_was_best_before_until_an_nvidia_card_has_run_a_cohere_model_and_for_qwen_where_nothing_can(
+        self, hardware: str | None, engines_for: Callable[[str], list[EngineCandidate]], in_arabic: str,
     ) -> None:
-        assert offered_for_meetings(hardware, engines_for) == "qwen3-asr-1.7b"
+        assert {offered_for_meetings(language, hardware, engines_for) for language in ("en", "ur", "auto")} == {"qwen3-asr-1.7b"}
+        assert offered_for_meetings("ar", hardware, engines_for) == in_arabic
 
     def test_phonon_2_5_english_is_ungated_english_only_and_runs_on_the_cpu_the_gpu_or_the_npu(self) -> None:
         info = get_model_info("phonon-2.5-english")

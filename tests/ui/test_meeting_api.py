@@ -56,7 +56,7 @@ class MeetingRig:
         files = MeetingModelFiles(
             language=lambda: "en",
             dictation_model=lambda: "qwen3-asr-1.7b",
-            offered=lambda: "qwen3-asr-1.7b",
+            offered=lambda _language: "qwen3-asr-1.7b",
             diarizer=lambda: DIARIZER,
             meeting_only=lambda: (DIARIZER, ROMAN_URDU),
             meeting_only_installed=lambda name: self.installed.get(name, False),
@@ -171,7 +171,7 @@ def test_the_overview_lists_saved_meetings_the_folder_and_whether_the_models_are
     assert overview["folder"] == str(rig.root)
     assert [m["id"] for m in overview["meetings"]] == ["2026-10-16 Ops Onboarding"]
     assert [m["name"] for m in overview["models"]] == [
-        "nemotron-3-diarization", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex", "jais-asr",
+        "nemotron-3-diarization", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex",
     ]
     assert all(m["download"] is None for m in overview["models"])
 

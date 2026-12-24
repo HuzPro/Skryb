@@ -19,6 +19,8 @@ _DISPLAY_NAMES = {
 }
 # Downloaded by the meetings' own model manager. The others are dictation's models, too.
 _MEETING_ONLY = (DIARIZER.name, SMALL_DIARIZER.name, ROMAN_URDU.name)
+# Said of Cohere's small model, which makes 0.67 to 0.75 of its mistakes, near the microphone and across the room.
+_BETTER_IN_ARABIC = "In our tests it made a quarter fewer mistakes in Arabic meetings than Qwen3-ASR."
 
 
 def diarizer_for(hardware: HardwareProfile | None) -> ModelInfo | None:
@@ -35,7 +37,7 @@ class MeetingModelFiles:
         *,
         language: Callable[[], str],
         dictation_model: Callable[[], str],
-        offered: Callable[[], str],
+        offered: Callable[[str], str],
         diarizer: Callable[[], ModelInfo | None],
         meeting_only: Callable[[], Sequence[ModelInfo]],
         meeting_only_installed: Callable[[str], bool],
@@ -45,7 +47,7 @@ class MeetingModelFiles:
     ) -> None:
         self._language = language
         self._dictation_model = dictation_model
-        self._offered = offered  # what writes a meeting down here once it is downloaded, if nothing that can is there
+        self._offered = offered  # by its language: what writes a meeting down here once it is downloaded, if nothing that can is there
         self._diarizer = diarizer
         self._meeting_only = meeting_only
         self._meeting_only_installed = meeting_only_installed
@@ -58,10 +60,11 @@ class MeetingModelFiles:
 
     def overview(self) -> tuple[bool, list[dict[str, object]]]:
         """Whether a meeting can start, and what there is to know about each model."""
+        better = self._better()
         views = [
             {
                 "name": info.name, "label": _label(info.name), "display_size": info.display_size,
-                "description": info.description, "installed": self.installed(info.name),
+                "description": _BETTER_IN_ARABIC if info.name == better else info.description, "installed": self.installed(info.name),
             }
             for info in self._all()
         ]
@@ -73,13 +76,12 @@ class MeetingModelFiles:
         It is there or has to be downloaded. *without* tells which one it would be if that one were deleted.
         """
         here = lambda name: name != without and self.installed(name)
-        if language == "ar":  # what Cohere's models make of an Arabic meeting isn't known yet
-            return QWEN3_ASR if here(QWEN3_ASR) and not here(JAIS_ASR) else JAIS_ASR
         dictation = dictation or self._dictation_model()
-        # That one is loaded already, and Cohere's models make fewer mistakes in meetings than Qwen3-ASR.
+        # That one is loaded already. Cohere's models make no more mistakes in meetings than Qwen3-ASR, and in Arabic fewer than Jais-ASR.
         shared = [dictation] if dictation in COHERE_MODELS else []
-        found = next(filter(here, (*shared, QWEN3_ASR, COHERE, COHERE_NANO)), None)
-        return found or (shared[0] if shared else self._offered())
+        others = (COHERE, COHERE_NANO, JAIS_ASR, QWEN3_ASR) if language == "ar" else (QWEN3_ASR, COHERE, COHERE_NANO)
+        found = next(filter(here, (*shared, *others)), None)
+        return found or (shared[0] if shared else self._offered(language))
 
     def needs(self, name: str) -> bool:
         """Whether a meeting would ask for a download if the speech-to-text model *name* were deleted."""
@@ -94,22 +96,28 @@ class MeetingModelFiles:
         return [_label(name) for name in self._needed(language or self._language()) if not self.installed(name)]
 
     def download_missing(self) -> None:
-        """What the meeting setting still needs, or else every meeting model not downloaded yet."""
+        """What the meeting setting still needs, or else a better model for it, or else every meeting model not downloaded yet."""
         names = [name for name in self._needed(self._language()) if not self.installed(name)]
-        # Jais-ASR is 11 GB of Arabic: fetched for an Arabic meeting, never as one of "the rest".
-        rest = (info.name for info in self._all() if info.name != JAIS_ASR and not self.installed(info.name))
-        for name in names or rest:
+        better = self._better()
+        for name in names or ([better] if better else [info.name for info in self._all() if not self.installed(info.name)]):
             if name in _MEETING_ONLY:
                 self._download_meeting_only(name)
             else:
                 self._start_download(name)
 
-    def _all(self) -> tuple[ModelInfo, ...]:
+    def _better(self) -> str | None:
+        """A Cohere model that is worth its download, because Qwen3-ASR, the worst of all in Arabic, writes the meetings for now."""
+        language = self._language()
+        offered = self._offered(language)
+        return offered if language == "ar" and self.asr_model(language) == QWEN3_ASR and offered in COHERE_MODELS else None
+
+    def _all(self) -> list[ModelInfo]:
         # A size is the whole download's, which on some PCs brings more than the model along.
         meeting_only = {info.name: info for info in self._meeting_only()}
-        speakers = [meeting_only[name] for name in self._speaker_model()]
-        asr = [get_model_info(name) for name in dict.fromkeys(map(self.asr_model, ("en", self._language()))) if name != JAIS_ASR]
-        return (*speakers, *asr, meeting_only[ROMAN_URDU.name], get_model_info(JAIS_ASR))
+        write = [self.asr_model("en"), self.asr_model(self._language()), self._better(), ROMAN_URDU.name]
+        if self.installed(JAIS_ASR):
+            write.append(JAIS_ASR)
+        return [meeting_only.get(name) or get_model_info(name) for name in dict.fromkeys((*self._speaker_model(), *write)) if name]
 
     def _speaker_model(self) -> list[str]:
         diarizer = self._diarizer()

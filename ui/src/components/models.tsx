@@ -55,11 +55,11 @@ export function downloadLine(download: Download): string {
 
 /** What deleting a model frees, and what goes with it. */
 export function deleteNote(model: Model, models: Model[]): string {
-  const frees = `This frees ${model.display_size}.`;
-  if (model.name !== QWEN || !models.some((other) => other.installed && isCohere(other.name)))
-    return `${frees}${model.needed_for_meetings ? " Meetings need it." : ""} You can download it again any time.`;
-  const meetings = model.needed_for_meetings ? " Meetings need it too." : "";
-  return `${frees} When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense.${meetings}`;
+  const frees = `This frees ${model.display_size}`;
+  const needed = (too = "") => (model.needed_for_meetings ? ` Meetings need it${too}.` : "");
+  if (model.name === JAIS) return `${frees} or more.${needed()} You can't download it again on this page.`;
+  if (model.name !== QWEN || !models.some((other) => other.installed && isCohere(other.name))) return `${frees}.${needed()} You can download it again any time.`;
+  return `${frees}. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense.${needed(" too")}`;
 }
 
 /** One speech model: select it when installed, or download, pause, resume, cancel or delete it. `note` is a second sentence about it. */
