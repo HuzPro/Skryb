@@ -24,9 +24,9 @@ from pathlib import Path
 
 import numpy as np
 
-from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
+from skryb.core.exceptions import ConfigurationError, GpuEngineError, ModelReloadError, TranscriptionError
 from skryb.core.paths import AppPaths
-from skryb.downloads.failure import in_words
+from skryb.downloads.failure import graphics_driver_refused, in_words
 from skryb.meetings.capture import RATE
 from skryb.meetings.cpu_diarizer import CpuDiarizer
 from skryb.meetings.diarization import NativeDiarizer
@@ -280,7 +280,9 @@ class MeetingModels:
         lines = [AudioSegment(np.ascontiguousarray(line, dtype=np.float32), RATE) for line in (audio, *self._expected)]
         try:
             return self._written(lines, terms)
-        except GpuEngineError as refused:  # its turn is over, so no dictation waits until the processor has the model
+        except (GpuEngineError, ModelReloadError) as refused:  # its turn is over, so no dictation waits until the processor has the model
+            if isinstance(refused, ModelReloadError) and not graphics_driver_refused(refused):
+                raise  # it rested and has no room for now, so the line waits
             dictation = self._dictation_engine()
             self._dictation_failed |= self._can_borrow(dictation)  # then it was that one
             self._own = self._on_the_processor(self._asr_model(dictation.model_name), refused)
@@ -383,7 +385,7 @@ class MeetingModels:
         engine.load_model()
         return engine
 
-    def _on_the_processor(self, model: str, refused: GpuEngineError) -> TranscriptionEngine:
+    def _on_the_processor(self, model: str, refused: GpuEngineError | ModelReloadError) -> TranscriptionEngine:
         """The meeting's own engine once the graphics card has no room for it or can't run it. Jais-ASR would take hours there."""
         if model == JAIS_ASR:
             raise refused
