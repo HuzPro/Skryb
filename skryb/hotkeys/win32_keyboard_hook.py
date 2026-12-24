@@ -43,6 +43,8 @@ _KEYBOARD = range(0x08, _VK_NONE)
 _DOWN_NOW = 0x8000
 # Windows waits at least three times as long before it goes on without the hook.
 _LATE_MS = 100
+# What was typed is remembered no longer: raw input has had it by then, and no other program's hook keeps a key back so long.
+_REMEMBERED_MS = 10_000
 
 _READY_TIMEOUT_SECONDS = 2.0
 _JOIN_TIMEOUT_SECONDS = 2.0
@@ -257,8 +259,11 @@ class Win32LowLevelHook(ABC):
 
     def _look(self) -> None:
         reason = self._watch.look(holding=bool(self._down))
-        if not reason:
-            return
+        if reason:
+            self._put_in_a_new_hook(reason)
+            self._let_go_of_keys_that_came_up_unheard()
+
+    def _put_in_a_new_hook(self, reason: str) -> None:
         try:
             self._replace_hook(reason)
         except Exception:
@@ -274,7 +279,6 @@ class Win32LowLevelHook(ABC):
             self._device, reason, next(_times_put_back),
             "yes" if dropped else "no", "yes" if window_in_front_refuses_keys() else "no",
         )
-        self._let_go_of_keys_that_came_up_unheard()
 
     def _let_go_of_keys_that_came_up_unheard(self) -> None:
         for vk in tuple(self._down):
@@ -326,8 +330,8 @@ class Win32KeyboardHook(Win32LowLevelHook):
     observer that watches whatever the handler let through.
 
     Windows goes on without this hook when something keeps its thread, or
-    Python's lock, for too long. From a ``raw_keyboard`` the handler still
-    gets every key, late but in order.
+    Python's lock, for too long, and may never ask it again. From a
+    ``raw_keyboard`` the handler still gets every key, once and in order.
     """
 
     _hook_type = _WH_KEYBOARD_LL
@@ -344,6 +348,7 @@ class Win32KeyboardHook(Win32LowLevelHook):
         self._raw_keyboard = raw_keyboard
         self._heard: deque[Stroke] = deque(maxlen=32)
         self._left_to_raw_input: deque[Stroke] = deque(maxlen=32)
+        self._had_from_raw_input: deque[Stroke] = deque(maxlen=32)
 
     def _pump(self) -> None:
         if self._raw_keyboard is not None:
@@ -359,7 +364,8 @@ class Win32KeyboardHook(Win32LowLevelHook):
         is_key_down = message in _KEY_DOWN_MESSAGES
         if self._raw_keyboard is not None and info.dwExtraInfo != SKRYB_INPUT_TAG:
             stroke = (info.vkCode, is_key_down, info.time)
-            if self._keys_before_it_wait():
+            # Another program's hook can stand still so long that this one is asked after raw input had the key.
+            if stroke in self._had_from_raw_input or self._keys_before_it_wait():
                 self._left_to_raw_input.append(stroke)
                 self._observe(is_key_down, info)
                 return False
@@ -373,17 +379,28 @@ class Win32KeyboardHook(Win32LowLevelHook):
 
     def _raw_input_came(self, message: _wt.MSG) -> None:
         try:
-            self._hear_late(self._raw_keyboard.read(message))
+            self._hear_unless_heard(self._raw_keyboard.read(message))
         except Exception:
             self._log_first_failure()
 
-    def _hear_late(self, stroke: Stroke | None) -> None:
-        if stroke is None or stroke in self._heard:
+    def _hear_unless_heard(self, stroke: Stroke | None) -> None:
+        if stroke is None or stroke in self._heard or stroke[0] in _NOT_KEYS:
             return
         vk, is_key_down, time = stroke
         late_by = _ms_since(time)
-        if vk not in _NOT_KEYS and (stroke in self._left_to_raw_input or late_by >= _LATE_MS):
-            self._hand_over(is_key_down, vk, late_by / 1000)
+        never_asked = late_by < _LATE_MS and stroke not in self._left_to_raw_input
+        if never_asked and any(time == heard_at for *_, heard_at in self._heard):
+            return  # the hook heard it by another name
+        self._had_from_raw_input.append(stroke)
+        self._hand_over(is_key_down, vk, late_by / 1000)
+        if never_asked and self._watch.may_try_again():
+            self._put_in_a_new_hook("after missed input")
+
+    def _look(self) -> None:
+        super()._look()
+        for strokes in (self._heard, self._left_to_raw_input, self._had_from_raw_input):
+            while strokes and _ms_since(strokes[0][2]) > _REMEMBERED_MS:
+                strokes.popleft()
 
     def _noted_by_windows(self) -> dict[int, int] | None:
         # No window has the focus while the lock screen or a Windows prompt is up. Over an
