@@ -45,7 +45,7 @@ class Win32CaptureBridge:
         finally:
             self._mouse_hook.stop()
 
-    def _handle_key(self, is_key_down: bool, vk: int) -> bool:
+    def _handle_key(self, is_key_down: bool, vk: int, _late_by: float = 0.0) -> bool:
         name = keys.name_for_vk(vk)
         if name is not None:
             (self.key_pressed if is_key_down else self.key_released).emit(name)

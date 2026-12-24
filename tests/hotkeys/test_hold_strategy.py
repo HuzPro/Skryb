@@ -8,7 +8,7 @@ import pytest
 from tests.fakes.hotkeys import FakeClock, FakeTimers
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.hotkeys import keys
-from skryb.hotkeys.hold_strategy import HoldStrategy
+from skryb.hotkeys.hold_strategy import DOUBLE_TAP_SECONDS, HoldStrategy
 
 
 CTRL = keys.HotkeyKey(keys.VK_LCONTROL)
@@ -20,6 +20,7 @@ M = keys.from_char("m")
 X = keys.from_char("x")
 W = keys.from_char("w")
 F12 = keys.HotkeyKey(0x7B)
+SIDE_BUTTON = keys.HotkeyKey(keys.VK_XBUTTON1)
 
 
 def _make_strategy(*combo):
@@ -406,6 +407,17 @@ class TestDoubleTapLocksAHoldOn:
         timers.fire_all()
 
         assert (on_activate.call_count, on_deactivate.call_count) == (3, 1)
+
+    def test_a_key_that_seems_to_come_up_before_the_mouse_button_went_down_waits_no_longer_for_a_second_tap(self):
+        """Nobody knows how late a mouse button is heard, so after a hang it seems to go down only now."""
+        strategy, _clock, timers, _on_activate, _on_deactivate = _lockable(CTRL, SIDE_BUTTON)
+
+        strategy.on_key_press(keys.from_vk(CTRL.vk, 2.0))
+        strategy.on_key_press(SIDE_BUTTON)
+        strategy.on_key_release(keys.from_vk(CTRL.vk, 1.5))
+
+        [(seconds, _cancelled, _stop)] = timers.pending
+        assert seconds == pytest.approx(DOUBLE_TAP_SECONDS)
 
     def test_without_the_setting_quick_taps_never_lock_however_late_they_are_heard(self):
         strategy, on_activate, on_deactivate = _make_strategy(F12)

@@ -10,7 +10,7 @@ _logger = logging.getLogger(__name__)
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 WM_INPUT = 0x00FF
-_QS_RAWINPUT = 0x0400
+_PM_NOREMOVE, _PM_REMOVE = 0, 1
 _HWND_MESSAGE = -3
 _KEYBOARDS = 1, 6  # what a device is for, as USB numbers it
 _RIDEV_INPUTSINK = 0x0100  # also while another program is in front
@@ -49,8 +49,7 @@ _user32.CreateWindowExW.argtypes = [
 ]
 _user32.CreateWindowExW.restype = _wt.HWND
 _user32.RegisterRawInputDevices.argtypes = [ctypes.POINTER(_RAWINPUTDEVICE), _wt.UINT, _wt.UINT]
-_user32.GetQueueStatus.argtypes = [_wt.UINT]
-_user32.GetQueueStatus.restype = _wt.DWORD
+_user32.PeekMessageW.argtypes = [ctypes.POINTER(_wt.MSG), _wt.HWND, _wt.UINT, _wt.UINT, _wt.UINT]
 _user32.GetRawInputData.argtypes = [_wt.LPARAM, _wt.UINT, _wt.LPVOID, ctypes.POINTER(_wt.UINT), _wt.UINT]
 
 
@@ -58,7 +57,8 @@ class Win32RawKeyboard:
     """Every key that Windows handed on, in order and with the time it told the keyboard hook.
 
     Windows waits 0.3 s for a hook's answer, or 1 s before Windows 11, and then goes on without it. The hook hears of
-    that key too late or never, while raw input waits in the queue. A key that a hook kept to itself never gets here.
+    that key too late or never, while raw input waits in the queue. A key that a hook kept to itself never gets here, nor
+    does one that Windows itself did something with.
     """
 
     def listen(self) -> None:
@@ -68,8 +68,13 @@ class Win32RawKeyboard:
         if not _user32.RegisterRawInputDevices(ctypes.byref(wanted), 1, ctypes.sizeof(wanted)):
             _logger.warning("No raw input, so a key can be missed while Skryb is held up: error %d", ctypes.get_last_error())
 
-    def has_more(self) -> bool:
-        return bool(_user32.GetQueueStatus(_QS_RAWINPUT) >> 16)
+    def next_until(self, time: int) -> _wt.MSG | None:
+        """The first that waits to be read, if it came no later than that. While this looks, the thread's hook can be asked again."""
+        message = _wt.MSG()
+        raw_input = ctypes.byref(message), None, WM_INPUT, WM_INPUT
+        if _user32.PeekMessageW(*raw_input, _PM_NOREMOVE) and (time - message.time) % (1 << 32) < 1 << 31:
+            return message if _user32.PeekMessageW(*raw_input, _PM_REMOVE) else None
+        return None
 
     def read(self, message: _wt.MSG) -> Stroke | None:
         """By the hook's name for the key. None for one that Skryb pressed itself, and for one that could be either of two.

@@ -1,5 +1,6 @@
 import ctypes
 import ctypes.wintypes
+import threading
 
 import pytest
 
@@ -59,3 +60,26 @@ def test_the_log_says_when_windows_gives_no_raw_input(monkeypatch, app_caplog) -
     wrk.Win32RawKeyboard().listen()
 
     assert "No raw input, so a key can be missed" in app_caplog.text
+
+
+def test_what_waits_comes_in_order_and_up_to_that_moment_and_the_end_of_the_thread_is_left_alone() -> None:
+    came: list[int | None] = []
+
+    def with_messages_of_its_own() -> None:
+        user32, kernel32, message = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32"), ctypes.wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)  # from now on it can have some
+        for number in range(1, 6):
+            user32.PostThreadMessageW(kernel32.GetCurrentThreadId(), wrk.WM_INPUT, number, 0)
+        user32.PostThreadMessageW(kernel32.GetCurrentThreadId(), 0x0012, 0, 0)
+        now, raw_keyboard = kernel32.GetTickCount(), wrk.Win32RawKeyboard()
+
+        came.append(raw_keyboard.next_until((now - 60_000) % (1 << 32)))
+        while (first := raw_keyboard.next_until(now % (1 << 32))) is not None:
+            came.append(first.wParam)
+        came.append(user32.GetMessageW(ctypes.byref(message), None, 0, 0))
+
+    thread = threading.Thread(target=with_messages_of_its_own, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+
+    assert came == [None, 1, 2, 3, 4, 5, 0]

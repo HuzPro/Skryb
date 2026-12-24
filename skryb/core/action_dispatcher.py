@@ -1,6 +1,7 @@
 import _thread
 import functools
 import logging
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from queue import SimpleQueue
@@ -55,6 +56,8 @@ def _work(actions: "SimpleQueue[Callable[[], None]]") -> None:
         action = actions.get()
         another_one_waits = _let_another_one_wait(actions)
         action()
+    # Python lists every thread that logs something, and by itself only takes off those that threading started.
+    threading._active.pop(_thread.get_ident(), None)
 
 
 def _let_another_one_wait(actions: "SimpleQueue[Callable[[], None]]") -> bool:

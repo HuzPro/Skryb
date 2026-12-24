@@ -103,7 +103,8 @@ class HoldStrategy(HotkeyStrategy):
         with self._guard:
             if not self._matcher.release(key) or not self._active or self._locked:
                 return
-            held_for = self._clock() - key.late_by - self._pressed_at
+            # A mouse button never says how late it is, so it can seem to go down after this key came up.
+            held_for = max(0.0, self._clock() - key.late_by - self._pressed_at)
             if self._double_tap_locks and held_for <= DOUBLE_TAP_SECONDS:
                 # From now on, however late it is: the second tap may still wait behind this one.
                 self._wait_for_second_tap(DOUBLE_TAP_SECONDS - held_for)

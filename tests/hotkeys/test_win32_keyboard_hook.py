@@ -2,6 +2,7 @@ import ctypes
 import ctypes.wintypes
 import functools
 import itertools
+import random
 import sys
 from collections import deque
 from collections.abc import Callable
@@ -14,7 +15,7 @@ from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys import win32_keyboard_hook as wkh
 from skryb.hotkeys import win32_raw_keyboard as wrk
 from skryb.hotkeys.hold_strategy import HoldStrategy
-from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT, from_vk
+from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, from_vk
 from skryb.hotkeys.strategy import HotkeyStrategy
 from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
@@ -31,7 +32,11 @@ def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: i
     return info, ctypes.addressof(info)
 
 
+_CAPS_LOCK = 0x14
 _CTRL = 0xA2
+_F9 = 0x78
+_F10 = 0x79
+_F23 = 0x86
 _M = 0x4D
 _Q = 0x51
 _X = 0x58
@@ -39,11 +44,13 @@ _X = 0x58
 _LLKHF_LOWER_IL_INJECTED = 0x02
 _LLKHF_INJECTED = 0x10
 _NEXT_HOOK_RESULT = 7
+_ACCESS_DENIED = 5
 
 
 @pytest.fixture(autouse=True)
-def nobody_types_on_this_pc(monkeypatch) -> None:
+def nobody_types_on_this_pc_and_its_clock_stands_still(monkeypatch) -> None:
     monkeypatch.setattr(wkh._user32, "GetAsyncKeyState", lambda _vk: 0)
+    monkeypatch.setattr(wkh._kernel32, "GetTickCount", lambda: 0)
 
 
 class TestWin32KeyboardHookDispatch:
@@ -54,7 +61,7 @@ class TestWin32KeyboardHookDispatch:
 
         hook._dispatch(wkh._WM_KEYDOWN, lparam)
 
-        handler.assert_called_once_with(True, 0x4D)
+        handler.assert_called_once_with(True, 0x4D, 0.0)
 
     def test_should_report_sys_key_down_to_handler(self):
         # Alt chords arrive as WM_SYSKEYDOWN; missing this drops them.
@@ -64,7 +71,7 @@ class TestWin32KeyboardHookDispatch:
 
         hook._dispatch(wkh._WM_SYSKEYDOWN, lparam)
 
-        handler.assert_called_once_with(True, 0xA4)
+        handler.assert_called_once_with(True, 0xA4, 0.0)
 
     def test_should_report_key_up_to_handler(self):
         handler = MagicMock(return_value=False)
@@ -73,7 +80,7 @@ class TestWin32KeyboardHookDispatch:
 
         hook._dispatch(wkh._WM_KEYUP, lparam)
 
-        handler.assert_called_once_with(False, 0x4D)
+        handler.assert_called_once_with(False, 0x4D, 0.0)
 
     def test_should_report_sys_key_up_to_handler(self):
         handler = MagicMock(return_value=False)
@@ -82,7 +89,7 @@ class TestWin32KeyboardHookDispatch:
 
         hook._dispatch(wkh._WM_SYSKEYUP, lparam)
 
-        handler.assert_called_once_with(False, 0xA4)
+        handler.assert_called_once_with(False, 0xA4, 0.0)
 
 
 class TestWin32KeyboardHookObserver:
@@ -137,7 +144,7 @@ class TestWin32KeyboardHookObserver:
 
         hook._dispatch(wkh._WM_KEYDOWN, lparam)
 
-        handler.assert_called_once_with(True, 0x4D)
+        handler.assert_called_once_with(True, 0x4D, 0.0)
 
 
 class TestWin32KeyboardHookProc:
@@ -240,10 +247,16 @@ class FakeWindows:
         self.hooks: dict[int, object] = {}
         self.notes: dict[int, int] = {}
         self.window_in_front = 700
+        self.an_administrator_window_is_in_front = False
         self.refuses_hooks = False
         self.now = (1 << 32) - 300  # its clock begins again at 0 after 49.7 days
+        self.seconds_passed = 0.0
         self.raw_input: list[Stroke] = []
         self.typed: list[tuple[int, bool]] = []
+        self.taken_back: list[Stroke] = []
+        # What Windows itself does something with when it goes down. It tells the hooks of it, but not raw input.
+        self.does_something_with: set[int] = set()
+        self._waits_for_the_thread: Callable[[], None] | None = None
         self._goes_on_with: Stroke | None = None
         self._handles = iter(range(100, 10_000))
 
@@ -252,10 +265,12 @@ class FakeWindows:
         monkeypatch.setattr(wkh, "_kernel32", MagicMock(GetTickCount=lambda: self.now))
         return self
 
-    def key(self, vk: int, *, down: bool) -> None:
+    def key(self, vk: int, *, down: bool, answered_after_ms: int = 0) -> None:
         self._pass_time(20)
-        if not self._a_hook_keeps((vk, down, self.now)):
-            self._hand_on((vk, down, self.now))
+        stroke = (vk, down, self.now)
+        self._pass_time(answered_after_ms)
+        if not self._a_hook_keeps(stroke):
+            self._hand_on(stroke)
 
     def key_answered_too_late(self, vk: int, *, down: bool) -> None:
         self._pass_time(20)
@@ -269,14 +284,36 @@ class FakeWindows:
         self._goes_on_with = (vk, down, self.now)
         self._a_hook_keeps(self._goes_on_with)
 
-    def key_no_hook_is_asked_about(self, vk: int, *, down: bool) -> None:
+    def key_no_hook_is_asked_about(self, vk: int, *, down: bool, waits_ms: int = 300) -> None:
         self._pass_time(20)
         stroke = (vk, down, self.now)
-        self._pass_time(300)
+        self._pass_time(waits_ms)
         self._hand_on(stroke)
+
+    def key_the_thread_stands_still_with(
+        self, vk: int, *, down: bool, meanwhile: list[tuple[int, bool]], then: tuple[int, bool] | None = None, waits_ms: int = 300,
+    ) -> None:
+        """It is asked about that key, and Windows goes on without it. When it comes back, Windows asks it about one more."""
+        self._pass_time(20)
+        stroke = (vk, down, self.now)
+        self._pass_time(waits_ms)
+        self._hand_on(stroke)
+        for other, goes_down in meanwhile:
+            self.key_no_hook_is_asked_about(other, down=goes_down, waits_ms=waits_ms)
+        if then is not None:
+            self._waits_for_the_thread = functools.partial(self.key, then[0], down=then[1])
+        self._a_hook_keeps(stroke)
+        self.the_thread_looks_for_messages()
+
+    def the_thread_looks_for_messages(self) -> None:
+        """Whichever kind it looks for, a hook that Windows waits for is called first."""
+        call, self._waits_for_the_thread = self._waits_for_the_thread, None
+        if call is not None:
+            call()
 
     def _pass_time(self, ms: int) -> None:
         self.now = (self.now + ms) % (1 << 32)
+        self.seconds_passed += ms / 1000
 
     def _a_hook_keeps(self, stroke: Stroke) -> bool:
         vk, down, time = stroke
@@ -288,6 +325,8 @@ class FakeWindows:
         vk, down, _time = stroke
         pressed_since = self.notes.get(vk, 0) & 1
         self.notes[vk] = -0x7FFF if down else pressed_since
+        if down and vk in self.does_something_with:
+            return
         self.raw_input.append(stroke)
         self.typed.append((vk, down))
 
@@ -309,6 +348,9 @@ class FakeWindows:
             self._pass_time(400)
             self._hand_on(self._goes_on_with)
             self._goes_on_with = None
+        if self.an_administrator_window_is_in_front:
+            ctypes.set_last_error(_ACCESS_DENIED)
+            return 0
         state = self.notes.get(vk, 0)
         self.notes[vk] = state & ~1
         return state
@@ -316,18 +358,27 @@ class FakeWindows:
     def GetForegroundWindow(self):  # noqa: N802
         return self.window_in_front
 
+    def DispatchMessageW(self, message):  # noqa: N802
+        self.taken_back.append(message)
+        return 0
+
 
 class RawKeyboard:
     """Raw input as Windows gives it: whatever no hook kept to itself, in order."""
 
     def __init__(self, windows: FakeWindows) -> None:
         self._windows = windows
+        self.has_another_name_for: dict[int, int | None] = {}
 
-    def has_more(self) -> bool:
-        return bool(self._windows.raw_input)
+    def next_until(self, time: int) -> Stroke | None:
+        self._windows.the_thread_looks_for_messages()
+        waiting = self._windows.raw_input
+        return waiting.pop(0) if waiting and (time - waiting[0][2]) % (1 << 32) < 1 << 31 else None
 
-    def read(self, message: Stroke) -> Stroke:
-        return message
+    def read(self, message: Stroke) -> Stroke | None:
+        vk, down, time = message
+        name = self.has_another_name_for.get(vk, vk)
+        return None if name is None else (name, down, time)
 
 
 class Listener:
@@ -435,6 +486,26 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert listener.dictation == ["starts", "ends"] * 2
 
+    @pytest.mark.parametrize(("first_ms_late", "second_ms_late", "ms_apart", "goes_on_by_itself"), [(0, 95, 340, True), (95, 0, 450, False)])
+    def test_two_presses_are_as_far_apart_as_windows_says_and_not_as_skryb_hears_of_them(
+        self, monkeypatch, first_ms_late, second_ms_late, ms_apart, goes_on_by_itself,
+    ):
+        timers = FakeTimers()
+        shortcut = HoldStrategy(
+            (from_vk(VK_RCONTROL),), double_tap_locks=True,
+            clock=lambda: listener.windows.seconds_passed, make_timer=timers.make,
+        )
+        listener = Listener(monkeypatch, shortcut)
+
+        listener.windows.key(VK_RCONTROL, down=True, answered_after_ms=first_ms_late)
+        listener.windows.key(VK_RCONTROL, down=False)
+        listener.windows._pass_time(ms_apart - first_ms_late - 40)
+        listener.windows.key(VK_RCONTROL, down=True, answered_after_ms=second_ms_late)
+        listener.windows.key(VK_RCONTROL, down=False)
+        timers.fire_all()
+
+        assert listener.dictation == (["starts"] if goes_on_by_itself else ["starts", "ends"] * 2)
+
     def test_what_it_never_heard_of_counts_before_the_next_key_it_is_asked_about(self, monkeypatch):
         listener = Listener(monkeypatch, _toggle())
 
@@ -445,6 +516,7 @@ class TestAKeyThatWindowsDidNotWaitFor:
         listener.its_thread_goes_on()
 
         assert listener.dictation == ["starts"]
+        assert (_M, True) not in listener.windows.typed
 
     def test_a_key_the_hook_heard_does_not_count_again_however_late_raw_input_has_it(self, monkeypatch):
         listener = Listener(monkeypatch, HoldStrategy(tuple(map(from_vk, _SHORTCUT))))
@@ -458,26 +530,51 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert listener.dictation == ["starts", "ends", "starts"]
 
-    def test_what_was_typed_is_forgotten_at_once_or_after_some_seconds_and_never_logged(self, monkeypatch, app_caplog):
-        listener = Listener(monkeypatch, _toggle())
+    @pytest.mark.parametrize("seconds", [pytest.param(61, id="a minute"), pytest.param(9 * 3600, id="a night asleep")])
+    def test_which_keys_were_typed_is_forgotten_after_a_minute_and_never_logged(self, monkeypatch, app_caplog, seconds):
+        def left_behind_by(word: bytes) -> dict[str, object]:
+            listener = Listener(monkeypatch, _toggle())
+            for number, vk in enumerate(word):
+                listener.tap(vk, held_up=listener.windows.key_no_hook_is_asked_about, at=(vk, True) if number % 3 == 1 else None)
+            listener.windows._pass_time(seconds * 1000)
+            listener.hook._look()
+            return {name: kept for name, kept in vars(listener.hook).items() if isinstance(kept, (deque, list, set, int))}
 
-        def remembered() -> list[Stroke]:
-            return [stroke for kept in vars(listener.hook).values() if isinstance(kept, deque) for stroke in kept]
-
-        for vk in b"CORRECT9HORSE":
-            listener.tap(vk)
-        assert remembered() == []
-
-        for vk in b"STAPLE":
-            listener.tap(vk, held_up=listener.windows.key_no_hook_is_asked_about, at=(vk, True))
-        listener.hook._look()
-        assert remembered()
-
-        listener.windows._pass_time(10_500)
-        listener.hook._look()
-
-        assert remembered() == []
+        assert left_behind_by(b"CORRECT9HORSE") == left_behind_by(b"STAPLER2PLANE")
         assert app_caplog.text == ""
+
+    def test_windows_gets_all_raw_input_back_that_was_read(self, monkeypatch):
+        """Microsoft asks for that, so that Windows can clear it away."""
+        listener = Listener(monkeypatch, _toggle())
+        for number in range(300):
+            listener.windows.key_no_hook_is_asked_about(_X, down=number % 2 == 0)
+        waiting = list(listener.windows.raw_input)
+
+        listener.windows.key(_Q, down=True)
+
+        assert listener.windows.taken_back == waiting
+
+    @pytest.mark.parametrize("time_given", [
+        pytest.param(lambda now, down: now + (not down), id="a release just ahead of Windows' clock"),
+        pytest.param(lambda now, down: now + 5000 * down, id="a press ahead of it"),
+        pytest.param(lambda now, down: now + (1 << 31) * (not down), id="far off"), pytest.param(lambda _now, _down: 1 << 30, id="always the same"),
+    ])
+    @pytest.mark.parametrize("told", [FakeWindows._a_hook_keeps, FakeWindows._hand_on])
+    def test_holds_end_when_the_key_comes_up_whatever_time_a_program_gives_to_the_keys_it_presses(self, monkeypatch, told, time_given):
+        timers = FakeTimers()
+        shortcut = HoldStrategy(
+            (from_vk(VK_RCONTROL),), double_tap_locks=True,
+            clock=lambda: listener.windows.seconds_passed, make_timer=timers.make,
+        )
+        listener = Listener(monkeypatch, shortcut)
+
+        for _hold in range(3):
+            for down in (True, False):
+                listener.windows._pass_time(1500)
+                told(listener.windows, (VK_RCONTROL, down, time_given(listener.windows.now, down) % (1 << 32)))
+                listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"] * 3
 
     def test_a_failure_with_one_such_key_does_not_end_the_thread_that_hears_the_next(self, monkeypatch, app_caplog):
         listener = Listener(monkeypatch, _toggle())
@@ -488,6 +585,93 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert listener.dictation == ["starts"]
         assert "The keyboard hook failed on an event" in app_caplog.text
+
+    @pytest.mark.parametrize("waits_ms", [pytest.param(300, id="as long as Windows waits"), pytest.param(20, id="as long as it may one day")])
+    def test_all_that_is_typed_counts_once_and_in_order_whenever_its_thread_stands_still(self, monkeypatch, waits_ms):
+        monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: False)
+        for seed in range(500):
+            chance, windows, heard = random.Random(seed), FakeWindows().stand_in(monkeypatch), []
+            hook = Win32KeyboardHook(lambda down, vk, _late_by: heard.append((vk, down)) or vk == _M, raw_keyboard=RawKeyboard(windows))
+            hook._install_hook()
+            typed = _something_typed(chance)
+            strokes = list(typed)
+
+            while strokes:
+                (vk, down), how, more = strokes.pop(0), chance.random(), chance.randrange(4)
+                if how < 0.6:
+                    windows.key(vk, down=down)
+                elif how < 0.75:
+                    windows.key_no_hook_is_asked_about(vk, down=down, waits_ms=waits_ms)
+                else:
+                    meanwhile, strokes = strokes[:more], strokes[more:]
+                    then = strokes.pop(0) if strokes and chance.random() < 0.5 else None
+                    windows.key_the_thread_stands_still_with(vk, down=down, meanwhile=meanwhile, then=then, waits_ms=waits_ms)
+                while windows.raw_input and chance.random() < 0.7:
+                    hook._raw_input_came(windows.raw_input.pop(0))
+            while windows.raw_input:
+                hook._raw_input_came(windows.raw_input.pop(0))
+
+            assert heard == typed, seed
+            assert hook._down == set(), seed
+
+    @pytest.mark.parametrize("one_more_waits", [False, True])
+    @pytest.mark.parametrize("meanwhile", range(4))
+    def test_a_shortcut_that_windows_does_something_with_itself_counts_when_the_hook_was_asked_about_it(self, monkeypatch, meanwhile, one_more_waits):
+        """Such as the Copilot key, which is Win, Shift and F23. Raw input is never told that F23 went down."""
+        shortcut = (VK_LWIN, VK_LSHIFT, _F23)
+        listener = Listener(monkeypatch, HoldStrategy(tuple(map(from_vk, shortcut))))
+        listener.windows.does_something_with = {_F23}
+        strokes = [*((vk, False) for vk in reversed(shortcut)), (_X, True)]
+        then = strokes[meanwhile] if one_more_waits else None
+
+        listener.windows.key(VK_LWIN, down=True)
+        listener.windows.key(VK_LSHIFT, down=True)
+        listener.windows.key_the_thread_stands_still_with(_F23, down=True, meanwhile=strokes[:meanwhile], then=then)
+        for vk, down in strokes[meanwhile + one_more_waits:]:
+            listener.windows.key(vk, down=down)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"]
+        assert listener.hook._down == {_X}
+
+    _AS_RIGHT_CTRL = [
+        *((vk, True) for vk in (VK_LWIN, VK_LSHIFT, _F23)), *((vk, False) for vk in (VK_LWIN, VK_LSHIFT, _F23)),
+        (VK_RCONTROL, True), (VK_RCONTROL, False), *((vk, False) for vk in (_F23, VK_LSHIFT, VK_LWIN)),
+    ]
+
+    @pytest.mark.parametrize("meanwhile", [None, 0, 1, 2])
+    @pytest.mark.parametrize("held_up_at", range(len(_AS_RIGHT_CTRL)))
+    def test_the_copilot_key_works_as_the_right_ctrl_that_windows_can_make_of_it(self, monkeypatch, held_up_at, meanwhile):
+        """It comes as Win, Shift and F23. Windows then lets go of the three and holds the right Ctrl until F23 comes up."""
+        listener, strokes = Listener(monkeypatch, HoldStrategy((from_vk(VK_RCONTROL),))), list(self._AS_RIGHT_CTRL)
+        listener.windows.does_something_with = {_F23}
+
+        while strokes:
+            (vk, down), here = strokes.pop(0), len(strokes) + held_up_at == len(self._AS_RIGHT_CTRL) - 1
+            if not here:
+                listener.windows.key(vk, down=down)
+            elif meanwhile is None:
+                listener.windows.key_no_hook_is_asked_about(vk, down=down)
+            else:
+                during, strokes = strokes[:meanwhile], strokes[meanwhile:]
+                listener.windows.key_the_thread_stands_still_with(vk, down=down, meanwhile=during, then=strokes.pop(0) if strokes else None)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"]
+        assert listener.hook._down == set()
+
+
+def _something_typed(chance: random.Random) -> list[tuple[int, bool]]:
+    """The way people type, with the next key often down before the last one is up."""
+    held, typed = [], []
+    for _ in range(40):
+        free = [vk for vk in (*_SHORTCUT, _Q, _X, VK_RSHIFT) if vk not in held]
+        if held and (len(held) > 3 or chance.random() < 0.5):
+            typed.append((held.pop(chance.randrange(len(held))), False))
+        else:
+            held.append(chance.choice(free))
+            typed.append((held[-1], True))
+    return typed + [(vk, False) for vk in held]
 
 
 class TestAHookThatIsNoLongerAsked:
@@ -551,6 +735,76 @@ class TestAHookThatIsNoLongerAsked:
 
         assert listener.dictation == ["starts"]
 
+    @pytest.mark.parametrize("keys_unasked", range(1, 2 * len(_SHORTCUT)))
+    def test_keys_of_one_moment_count_once_and_in_order_when_it_comes_back_in_the_middle_of_them(self, monkeypatch, keys_unasked):
+        listener, heard = Listener(monkeypatch, _toggle()), []
+        monkeypatch.setattr(listener.windows, "_pass_time", lambda _ms: None)
+        monkeypatch.setattr(listener.hook, "_handler", lambda is_down, vk, *_late_by: heard.append((vk, is_down)) or False)
+        strokes = [*((vk, True) for vk in _SHORTCUT), *((vk, False) for vk in reversed(_SHORTCUT))]
+
+        listener.windows.hooks.clear()
+        for number, (vk, down) in enumerate(strokes, 1):
+            listener.windows.key(vk, down=down)
+            if number == keys_unasked:
+                listener.its_thread_goes_on()
+        listener.its_thread_goes_on()
+
+        assert heard == strokes
+
+    @pytest.mark.parametrize(("shortcut", "keys_missed"), [
+        (shortcut, missed)
+        for shortcut in [(_CTRL, VK_LWIN), (VK_LWIN, _CTRL), (_CTRL, VK_RMENU), (VK_LWIN, VK_LSHIFT, _F23), _SHORTCUT, (_F9, _F10)]
+        for missed in range(1, len(shortcut))
+    ])
+    def test_the_one_it_is_back_for_is_not_taken_for_one_that_it_missed_in_the_same_moment(self, monkeypatch, shortcut, keys_missed):
+        """Windows' clock moves in steps of 16 ms, so keys that go down together have the same time."""
+        listener = Listener(monkeypatch, HoldStrategy(tuple(map(from_vk, shortcut))))
+        listener.windows.does_something_with = {_F23}
+        monkeypatch.setattr(listener.windows, "_pass_time", lambda _ms: None)
+
+        listener.windows.hooks.clear()
+        for number, vk in enumerate(shortcut, 1):
+            listener.windows.key(vk, down=True)
+            if number == keys_missed:
+                listener.its_thread_goes_on()
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+        assert [vk for vk, _down in listener.windows.typed] == list(shortcut[:-1])
+
+    @pytest.mark.parametrize(("asked_about", "shortcut"), [
+        pytest.param([(vk, down) for down in (True, False) for vk in (VK_LWIN, VK_LSHIFT, _F23)], VK_RCONTROL, id="the Copilot key as a right Ctrl"),
+        pytest.param([(_CAPS_LOCK, True)], VK_RCONTROL, id="Caps Lock as a right Ctrl"), pytest.param([(_CAPS_LOCK, True)], _F9, id="or as another key"),
+    ])
+    def test_a_key_that_raw_input_is_never_told_of_does_not_pass_for_the_one_that_is_made_of_it(self, monkeypatch, asked_about, shortcut):
+        """Windows or another program keeps the first one to itself and presses the other one in the same moment."""
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(shortcut),)))
+        listener.windows.does_something_with = {_F23, _CAPS_LOCK}
+        monkeypatch.setattr(listener.windows, "_pass_time", lambda _ms: None)
+
+        for vk, down in asked_about:
+            listener.windows.key(vk, down=down)
+        listener.windows.key_no_hook_is_asked_about(shortcut, down=True)
+        listener.its_thread_goes_on()
+        assert listener.dictation == ["starts"]
+
+        listener.windows.key(shortcut, down=False)
+        assert listener.dictation == ["starts", "ends"]
+
+    def test_a_tap_counts_once_though_another_program_passes_it_on_only_after_a_long_text_was_typed(self, monkeypatch):
+        listener = Listener(monkeypatch, ToggleStrategy((from_vk(_F9),)))
+
+        listener.windows.key_no_hook_is_asked_about(_F9, down=True)
+        listener.windows.key_no_hook_is_asked_about(_F9, down=False)
+        passed_on_later = list(listener.windows.raw_input)
+        for number in range(900):
+            listener.windows.key_no_hook_is_asked_about(_X, down=number % 2 == 0, waits_ms=0)
+        listener.its_thread_goes_on()
+        for stroke in passed_on_later:
+            listener.windows._a_hook_keeps(stroke)
+
+        assert listener.dictation == ["starts"]
+
     @pytest.mark.parametrize("held_up_from", range(2 * len(_SHORTCUT)))
     def test_one_that_is_asked_only_after_another_programs_hook_has_stood_still_counts_no_key_again(self, monkeypatch, held_up_from):
         """Windows went on without that hook, so raw input has had the keys. Then it passes them on after all."""
@@ -603,21 +857,19 @@ class TestAltGr:
 
 
 class TestAKeyWithTwoNames:
-    """A program can press the right Ctrl, Alt or Shift so that raw input takes it for the left one."""
+    """A program can press the right Ctrl, Alt or Shift so that raw input takes it for the left one, or can't tell which it is."""
 
     @pytest.fixture
     def listener(self, monkeypatch) -> Listener:
-        return Listener(monkeypatch, HoldStrategy((from_vk(VK_LSHIFT),)))
-
-    def _raw_input_calls_it(self, listener: Listener, name: int) -> None:
-        listener.windows.raw_input[:] = [(name, *rest) for _vk, *rest in listener.windows.raw_input]
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(VK_LSHIFT),)))
+        listener.hook._raw_keyboard.has_another_name_for = {VK_RSHIFT: VK_LSHIFT}
+        return listener
 
     @pytest.mark.parametrize("ms_until_raw_input_is_read", [0, 90, 500, 3000])
     def test_it_counts_once_and_by_the_name_the_hook_has(self, listener, app_caplog, ms_until_raw_input_is_read):
         for _ in range(2000):
             for down in (True, False):
                 listener.windows.key(VK_RSHIFT, down=down)
-                self._raw_input_calls_it(listener, VK_LSHIFT)
                 listener.windows._pass_time(ms_until_raw_input_is_read)
                 listener.its_thread_goes_on()
 
@@ -639,17 +891,43 @@ class TestAKeyWithTwoNames:
         assert heard == [(False, 0xF3), (True, 0xF4), (False, 0xF4), (True, 0xF3)] * 1000
         assert "Put the keyboard hook back" not in app_caplog.text
 
+    def test_an_arrow_of_an_old_keyboard_counts_once_though_raw_input_has_something_else_with_it(self, monkeypatch, listener, app_caplog):
+        """With NumLock on, it lets go of Shift around an arrow and presses it again. Raw input has that as no key at all."""
+        heard, right = [], 0x27
+        monkeypatch.setattr(listener.hook, "_handler", lambda *key: heard.append(key[:2]) or False)
+
+        for down in [True, False] * 1000:
+            listener.windows._pass_time(60)
+            around, stroke = (0xFF, down, listener.windows.now), (right, down, listener.windows.now)
+            listener.windows._a_hook_keeps(stroke)
+            listener.windows.raw_input += [around, stroke] if down else [stroke, around]
+            listener.its_thread_goes_on()
+
+        assert heard == [(True, right), (False, right)] * 1000
+        assert "Put the keyboard hook back" not in app_caplog.text
+
     def test_a_recording_that_began_by_the_wrong_one_ends_when_the_key_comes_up(self, listener):
         listener.windows.key_no_hook_is_asked_about(VK_RSHIFT, down=True)
-        self._raw_input_calls_it(listener, VK_LSHIFT)
         listener.its_thread_goes_on()
         listener.windows._pass_time(800)
 
         listener.windows.key(VK_RSHIFT, down=False)
-        self._raw_input_calls_it(listener, VK_LSHIFT)
         listener.its_thread_goes_on()
 
         assert listener.dictation == ["starts", "ends"]
+
+    @pytest.mark.parametrize("name", [VK_LSHIFT, None])
+    def test_a_recording_ends_with_the_key_that_began_it_even_if_its_thread_stood_still_then(self, monkeypatch, name):
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(VK_RSHIFT),)))
+        listener.hook._raw_keyboard.has_another_name_for = {VK_RSHIFT: name}
+
+        listener.windows.key(VK_RSHIFT, down=True)
+        listener.its_thread_goes_on()
+        listener.windows.key_the_thread_stands_still_with(VK_RSHIFT, down=False, meanwhile=[(_X, True), (_X, False)])
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"]
+        assert listener.hook._down == set()
 
 
 class TestAKeyThatIsDownBeforeTheHookIsIn:
@@ -674,6 +952,72 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
 
         assert dictation == ["starts", "ends"]
 
+    _WAYS_TO_HEAR_IT = {
+        "in time": FakeWindows.key,
+        **{f"{ms} ms late": functools.partial(FakeWindows.key, answered_after_ms=ms) for ms in (120, 245, 299)},
+        "too late": FakeWindows.key_answered_too_late,
+        "never, for the hook is gone": functools.partial(FakeWindows.key_no_hook_is_asked_about, waits_ms=0),
+        "never, for its thread stands still": FakeWindows.key_no_hook_is_asked_about,
+    }
+
+    @pytest.fixture
+    def listener(self, monkeypatch) -> Listener:
+        return Listener(monkeypatch, HoldStrategy((from_vk(VK_RCONTROL),)))
+
+    @staticmethod
+    def _repeats_and_then_a_press(listener: Listener, how: Callable[..., None]) -> None:
+        for _repeat in range(30):
+            how(listener.windows, VK_RCONTROL, down=True)
+            listener.its_thread_goes_on()
+        assert listener.dictation == []
+
+        for down in (False, True, False):
+            how(listener.windows, VK_RCONTROL, down=down)
+            listener.its_thread_goes_on()
+        assert listener.dictation == ["starts", "ends"]
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_its_repeats_are_no_press_however_skryb_hears_of_them_and_the_next_press_is_one(self, listener, how):
+        listener.windows.hooks.clear()
+        listener.hook._hook = None
+        listener.windows.key(VK_RCONTROL, down=True)
+        listener.windows.raw_input.clear()
+        listener.hook._install_hook()
+
+        self._repeats_and_then_a_press(listener, how)
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_nor_are_those_of_one_that_went_down_over_an_administrator_window(self, listener, how):
+        listener.windows.notes[VK_RCONTROL] = -0x7FFF
+        listener.windows.key(VK_RCONTROL, down=True)
+
+        self._repeats_and_then_a_press(listener, how)
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_the_next_press_counts_of_one_that_came_up_over_an_administrator_window(self, listener, how):
+        listener.windows.notes[VK_RCONTROL] = -0x7FFF
+        listener.windows.key(VK_RCONTROL, down=True)
+        listener.its_thread_goes_on()
+        listener.windows.notes[VK_RCONTROL] = 0
+        listener.hook._look()
+
+        how(listener.windows, VK_RCONTROL, down=True)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+
+    @pytest.mark.parametrize("how", _WAYS_TO_HEAR_IT.values(), ids=_WAYS_TO_HEAR_IT)
+    def test_a_press_right_after_an_administrator_window_counts_though_it_may_have_begun_over_it(self, listener, how):
+        """Heard late, the two look the same, and a press that is lost is worse than a repeat that counts."""
+        listener.windows.an_administrator_window_is_in_front = True
+        listener.hook._look()
+        listener.windows.an_administrator_window_is_in_front = False
+
+        how(listener.windows, VK_RCONTROL, down=True)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+
 
 class TestAHookThatWindowsStoppedCalling:
     @pytest.fixture
@@ -689,7 +1033,7 @@ class TestAHookThatWindowsStoppedCalling:
 
     @pytest.fixture
     def hook(self, windows, heard) -> Win32KeyboardHook:
-        hook = Win32KeyboardHook(lambda *key: heard.append(key) or False)
+        hook = Win32KeyboardHook(lambda *key: heard.append(key[:2]) or False)
         hook._install_hook()
         hook._look()
         return hook
@@ -748,7 +1092,7 @@ class TestAHookThatWindowsStoppedCalling:
 
     def test_after_an_unlock_it_waits_for_a_held_shortcut_that_windows_was_never_shown(self, windows):
         """A key that completes a shortcut is swallowed, so only the hook knows it is down."""
-        hook = Win32KeyboardHook(lambda _is_down, vk: vk == _M)
+        hook = Win32KeyboardHook(lambda _is_down, vk, _late_by: vk == _M)
         hook._install_hook()
         installed = dict(windows.hooks)
         windows.key(_M, down=True)
@@ -870,7 +1214,7 @@ class TestEventsNoKeyProduces:
         info, lparam = _lparam(0x4D, flags=flags)
 
         assert hook._proc(wkh._HC_ACTION, wkh._WM_SYSKEYDOWN, lparam) == wkh._SUPPRESS
-        handler.assert_called_once_with(True, 0x4D)
+        handler.assert_called_once_with(True, 0x4D, 0.0)
         assert reported == []
 
     @pytest.mark.parametrize("message", [
