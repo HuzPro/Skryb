@@ -25,7 +25,9 @@ from skryb.transcription.engine_factory import build_engine_registry
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from skryb.tray.app import SystemTrayApp
-from tests.fakes import FakeAudioRecorder, FakeConfig, FakeTextOutputHandler, FakeTranscriptionEngine, InlineActionDispatcher
+from tests.fakes import (
+    FakeAudioRecorder, FakeConfig, FakeTextOutputHandler, FakeTranscriptionEngine, InlineActionDispatcher, RecordingEventBus,
+)
 from tests.fakes.hardware import FakeHardwareDetector
 
 REPO = Path(__file__).resolve().parents[1]
@@ -49,20 +51,26 @@ def _until(happened: Callable[[], bool]) -> None:
 
 
 class Desk:
-    """Skryb for somebody who saves their dictations, with a microphone the test talks into."""
+    """Skryb for somebody who saves their dictations, if the test doesn't say otherwise, with a microphone the test talks into."""
 
-    def __init__(self, folder: Path, threads: ActionDispatcher | None = None, piece_seconds: float = 0.01, **settings: object) -> None:
+    def __init__(
+        self, folder: Path, threads: ActionDispatcher | None = None, piece_seconds: float = 0.01, saves: bool = True,
+        **settings: object,
+    ) -> None:
         self._folder = folder
         self.microphone, self.model, self.typed = FakeAudioRecorder(), FakeTranscriptionEngine(), FakeTextOutputHandler()
         self.model.will_return(TranscriptionResult(SAID, "de", 1.0, 0.1))
         self.history = MagicMock(spec=SessionDiagnostics)
-        self.state = AppStateMachine(SimpleEventBus())
+        if not saves:
+            self.history.transcription_finished.return_value = None
+        self.events = RecordingEventBus()
+        self.state = AppStateMachine(self.events)
         self._said = 0.0
         self.skryb = RecordAndTranscribeUseCase(
             recorder=self.microphone, engine=self.model, output=self.typed, state_machine=self.state,
-            event_bus=SimpleEventBus(), action_dispatcher=threads or InlineActionDispatcher(), diagnostics=self.history,
+            event_bus=self.events, action_dispatcher=threads or InlineActionDispatcher(), diagnostics=self.history,
             unfinished_recording=lambda: UnfinishedRecording(
-                unfinished_file(folder, THE_START_THAT_CRASHED), piece_seconds=piece_seconds,
+                unfinished_file(folder, THE_START_THAT_CRASHED), piece_seconds=piece_seconds, wanted=lambda: saves,
             ),
             **settings,
         )

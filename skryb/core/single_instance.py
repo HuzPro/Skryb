@@ -7,6 +7,7 @@ stuck, so the second launch ends it and takes its place.
 
 import ctypes
 import ctypes.wintypes as wintypes
+import math
 import os
 import subprocess
 import time
@@ -25,6 +26,7 @@ _MUTEX_NAME = "Local\\Skryb"
 # to answer it.
 LAUNCH_EVENT_NAMES = ("Local\\Skryb-launched-again", "Local\\Skryb-launch-answered")
 _RETRY_SECONDS = 0.1
+_ASK_AGAIN_SECONDS = 0.5
 _POLL_MS = 250
 _TASKKILL_TIMEOUT_SECONDS = 15
 
@@ -151,11 +153,11 @@ class SingleInstanceMutex:
         self._clock = clock
         self._handle = 0
 
-    def acquire(self, wait_seconds: float = 0.0) -> bool:
-        """Take the lock, waiting up to *wait_seconds* for the copy holding it to exit."""
+    def acquire(self, wait_seconds: float = 0.0, give_up: Callable[[], bool] = lambda: False) -> bool:
+        """Take the lock, waiting up to *wait_seconds* for the copy holding it to exit, unless *give_up* says to stop."""
         deadline = self._clock() + wait_seconds
         while not self._try_acquire():
-            if self._clock() >= deadline:
+            if self._clock() >= deadline or give_up():
                 return False
             self._sleep(_RETRY_SECONDS)
         return True
@@ -188,11 +190,15 @@ class LaunchSignal:
         self._answered = self._api.create_event(names[1])
 
     def ask(self, timeout_seconds: float) -> bool:
-        """From the second launch: True once the copy running has answered."""
+        """From the second launch: True once the copy running has answered.
+
+        It asks again and again, as one answer frees only one of several launches that ask in the same moment.
+        """
         self._api.reset_event(self._answered)
-        self._api.set_event(self._asked)
-        if self._api.wait(self._answered, round(timeout_seconds * 1000)):
-            return True
+        for _ in range(math.ceil(timeout_seconds / _ASK_AGAIN_SECONDS)):
+            self._api.set_event(self._asked)
+            if self._api.wait(self._answered, round(_ASK_AGAIN_SECONDS * 1000)):
+                return True
         # Unanswered, so the copy that replaces the stuck one must not find
         # this request waiting for it.
         self._api.reset_event(self._asked)
@@ -253,12 +259,11 @@ class RunningCopy:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(f"{pid} {self._api.process_started(pid)}", encoding="ascii")
 
-    def end(self) -> bool:
-        """End the recorded copy and what it started; False when it is not the same process."""
-        recorded = self._read()
-        if recorded is None:
+    def end(self, copy: tuple[int, int] | None) -> bool:
+        """End *copy*, as :meth:`recorded` gave it, and what it started; False when that is not there any more."""
+        if copy is None:
             return False
-        pid, started = recorded
+        pid, started = copy
         # Matching the start time means a pid Windows has since reused for
         # some other program is never ended.
         if self._api.process_started(pid) != started:
@@ -275,7 +280,8 @@ class RunningCopy:
         self._api.terminate(pid, started)
         return True
 
-    def _read(self) -> tuple[int, int] | None:
+    def recorded(self) -> tuple[int, int] | None:
+        """The process that holds the lock, and when it was created."""
         try:
             return _parse_record(self._path.read_text(encoding="ascii"))
         except (OSError, ValueError, UnicodeError):

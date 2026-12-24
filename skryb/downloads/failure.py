@@ -4,7 +4,7 @@ import errno
 import logging
 from collections.abc import Callable, Iterator
 
-from skryb.core.exceptions import EngineDependencyMissingError
+from skryb.core.exceptions import EngineDependencyMissingError, GpuEngineError
 
 _logger = logging.getLogger(__name__)
 
@@ -24,6 +24,15 @@ def disk_is_full(exc: BaseException | None) -> bool:
 def graphics_memory_is_full(exc: BaseException | None) -> bool:
     """PyTorch and Skryb's own engines only say it in their text."""
     return isinstance(exc, RuntimeError) and _says(exc, "out of memory")
+
+
+def graphics_driver_refused(exc: BaseException | None) -> bool:
+    """Whether the driver turned down a call of Skryb's own engines, and not for want of memory, which a game gives back.
+
+    AMD's and NVIDIA's reasons read the same, and before them is the call by AMD's name for it.
+    """
+    refused = (error for error in _with_causes(exc) if isinstance(error, GpuEngineError) and _says(error, " hip"))
+    return any(not graphics_memory_is_full(error) for error in refused)
 
 
 def could_not_connect(exc: BaseException | None) -> bool:

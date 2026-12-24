@@ -13,8 +13,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from skryb.core.exceptions import ConfigurationError, GpuEngineError
+from skryb.core.exceptions import ConfigurationError, GpuEngineError, ModelReloadError
 from skryb.core.paths import AppPaths
+from skryb.downloads.failure import in_words
 from skryb.meetings import asr
 from skryb.meetings.asr import ONE_SPEAKER_WARNING, MeetingModels, build_meeting_asr
 from skryb.people.hints import read_again
@@ -545,6 +546,41 @@ def test_where_the_card_fails_at_a_line_with_dictations_model_the_processor_writ
     assert (meeting.models.take_news(), meeting.models.take_news()) == (_TOOK_OVER, None)
     meeting.models.release()
     assert on_the_processor.disposed and not shared.disposed
+
+
+def _does_not_come_back(cohere: FakeCohere, why: str, times: int = 1_000) -> FakeCohere:
+    """Dictation's model, which rests. The first *times* it is asked for, the card refuses it as :class:`NativeGpuEngine` tells it."""
+
+    def come_back(_so_far: TextSoFar | None) -> None:
+        if len(cohere.known) > times:
+            return
+        refused = GpuEngineError(f"Cohere Transcribe didn't start on your graphics card. {why}")
+        raise ModelReloadError(in_words(refused)) from refused
+
+    cohere.before_it_writes = come_back
+    return cohere
+
+
+def test_where_the_card_was_lost_while_dictations_model_rested_the_processor_writes_the_whole_meeting() -> None:
+    shared = _does_not_come_back(FakeCohere("From the card."), "hipStreamCreateWithFlags(&s, hipStreamNonBlocking): unspecified launch failure")
+    meeting = Meeting(shared, FakeCohere("From the processor."))
+
+    assert [meeting.write() for _ in range(3)] == ["From the processor."] * 3
+    assert meeting.built == [(NANO, "processor")] and len(shared.known) == 1
+    assert meeting.models.take_news() == (
+        "Your graphics card couldn't run the model, so your processor took over. What went wrong is in Skryb's logs. You can open them in Settings."
+    )
+
+
+def test_where_a_game_has_the_cards_memory_a_line_still_waits_for_dictations_model_which_rested() -> None:
+    meeting = Meeting(_does_not_come_back(FakeCohere("From the card."), "hipMalloc: out of memory", times=2))
+
+    for _ in range(2):
+        with pytest.raises(ModelReloadError):
+            meeting.write()
+
+    assert meeting.write() == "From the card."
+    assert meeting.built == [] and meeting.models.take_news() is None
 
 
 def test_a_dictation_does_not_wait_until_the_processor_has_the_model_that_failed_on_the_card() -> None:

@@ -9,9 +9,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from skryb.meetings import cpu_diarizer
+from skryb.core.exceptions import GpuEngineError
+from skryb.meetings import cpu_diarizer, diarization
 from skryb.meetings.cpu_diarizer import CpuDiarizer, _Engine, _live_sizes
 from skryb.meetings.cpu_diarizer_pack import FullSize, Gguf, pack
+from skryb.meetings.diarization import NativeDiarizer
 from skryb.meetings.models import SMALL_DIARIZER
 from skryb.transcription import native_engine_dll
 from skryb.transcription.cpu_pack_file import packed_once
@@ -144,6 +146,37 @@ def test_a_meeting_gets_a_label_for_every_10_ms_and_its_files_can_go_afterwards(
     assert len(labels) == pytest.approx(5_000, abs=8)
     assert set(labels) <= set(range(-1, 8))
     (tmp_path / cpu_diarizer.PACK_DIRECTORY_NAME / "diarizer.bin").unlink()
+
+
+def test_it_goes_on_where_a_graphics_card_failed_and_finds_the_same_speakers(build: Path, tiny, tmp_path: Path, monkeypatch) -> None:
+    folder = tmp_path / "with its weights"
+    folder.mkdir()
+    for name in ("config.json", "processor_config.json", "model.safetensors"):
+        (folder / name).write_bytes((tiny[1] / name).read_bytes())
+    monkeypatch.setattr(cpu_diarizer, "processor_engine", lambda _name: build)
+    sound = np.random.default_rng(0).normal(0, 0.1, 16_000 * 20).astype(np.float32)
+
+    class Card(_Engine):
+        """Hears what this processor hears, but not after *left* more steps."""
+
+        def __init__(self, left: int) -> None:
+            super().__init__(build, packed_once(tmp_path / "card.bin", lambda out: pack(folder, out)), 2)
+            self.left = left
+
+        def forward(self, step_input: np.ndarray) -> np.ndarray:
+            self.left -= 1
+            if self.left < 0:
+                raise GpuEngineError("The native diarizer failed: hipStreamSynchronize(s): unspecified launch failure")
+            return super().forward(step_input)
+
+    def labels(steps: int) -> list[int]:
+        monkeypatch.setattr(diarization, "_Engine", lambda *_given: Card(steps))
+        diarizer = NativeDiarizer(folder, build)
+        found = diarizer.push(sound, last=True)
+        diarizer.dispose()
+        return found
+
+    assert labels(steps=12) == labels(steps=1_000)
 
 
 def test_an_engine_that_was_let_go_says_so(build: Path, tiny, tmp_path: Path) -> None:

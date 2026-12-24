@@ -76,12 +76,13 @@ class UnfinishedRecording:
         self._ended.set()
         self._settled.set()
 
-    def leave(self, seconds: float) -> None:
-        """Skryb closes, so the next start finds the file. Waits up to *seconds* until the rest is in it."""
+    def leave(self, seconds: float) -> bool:
+        """Skryb closes, so the next start finds the file. Waits up to *seconds* until the rest is in it, and says if it is."""
         self._ended.set()
         self._settled.set()
         if self._thread.is_alive():
             self._thread.join(seconds)
+        return self._needed and self._file is not None and not self._thread.is_alive()
 
     def _run(self) -> None:
         try:

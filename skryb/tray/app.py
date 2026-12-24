@@ -272,15 +272,15 @@ class SystemTrayApp:
             return
         self._on_open_settings()
 
-    def restart(self) -> None:
+    def restart(self, *, close_windows: bool = False) -> None:
         """Quit, with a fresh copy of the app already starting in its place.
 
         The fresh copy waits for this one to exit, so it starts first and
         loads its libraries while this one cleans up. An open Settings window
-        stays, for that copy to use.
+        stays, for that copy to use, unless *close_windows*.
         """
         self._start_replacement()
-        self._quit(close_windows=False)
+        self._quit(close_windows=close_windows)
 
     def quit(self) -> None:
         self._quit(close_windows=True)

@@ -39,11 +39,19 @@ class CpuDiarizer(NativeDiarizer):
         dll = processor_engine("nd")
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         self._cache = SpeakerCache(speaker_cache_settings(config | OFFLINE, finished))
-        packed = snapshot / PACK_DIRECTORY_NAME / "diarizer.bin"
-        self._embedder, self._silence, self._engine = load_packed(packed, partial(pack, snapshot), partial(_open, dll))
+        self._embedder, self._silence, self._engine = _load(snapshot, dll)
         sizes = OFFLINE if finished else _live_sizes(self._engine)
         self._stream = DiarizerStream(snapshot, self._model_step, finished, sizes)
         _logger.info("[load diarizer cpu] %s in %.2fs, %d rows a step", dll.stem, time.monotonic() - started_at, sizes["chunk_length"])
+
+
+def open_engine(snapshot: Path) -> "_Engine":
+    """The model step alone, for a meeting whose graphics card fails in the middle."""
+    return _load(snapshot, processor_engine("nd"))[-1]
+
+
+def _load(snapshot: Path, dll: Path) -> "tuple[np.ndarray, np.ndarray, _Engine]":
+    return load_packed(snapshot / PACK_DIRECTORY_NAME / "diarizer.bin", partial(pack, snapshot), partial(_open, dll))
 
 
 def _open(dll: Path, packed: Path) -> "tuple[np.ndarray, np.ndarray, _Engine]":
