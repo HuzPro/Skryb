@@ -234,9 +234,8 @@ static Look over_sound(Ct* q, int layer) {
 
 /* ---- what the app calls ------------------------------------------------------------------------------------------------------ */
 
-/* Takes in a piece of 16 kHz sound, whose words ct_read then writes. Gives how many rows it made of it, and those in *out*, [rows][hidden],
-   unless it is NULL. None for less than two frames or more than FRAMES, or once *drop is 1: nobody needs the text any more. */
-EXPORT int ct_listen(Ct* q, const float* samples, int n, float* out, const volatile int* drop) {
+/* The front end's rows of a piece of 16 kHz sound, in x. Gives how many, none for less than two frames or more than FRAMES. */
+static int begin(Ct* q, const float* samples, int n) {
     Pool* p = &q->p;
     const int T = HALVE(HALVE(HALVE(n / HOP)));
     memset(p->us, 0, sizeof p->us);
@@ -256,18 +255,10 @@ EXPORT int ct_listen(Ct* q, const float* samples, int n, float* out, const volat
     run(p, level_chunk, BANDS / W, C_FRONT);
     run(p, front_chunk, (T + PIECE - 1) / PIECE, C_FRONT);
     ggemm(q, &q->sub, T, q->x, q->xs, G_STORE, C_FRONT);
-    const Look around = {.K = q->EK, .V = q->EV, .turn = q->turn_heard, .cap = HEARD, .heads = q->heads, .kheads = q->heads, .dim = q->width / q->heads, .all = T};
-    for (const Hear* l = q->hear; l < q->hear + q->alayers; l++) {
-        if (drop && *drop) return 0;
-        feed_forward(q, &l->ff1, q->width, q->middle, T);
-        attend(q, &l->att, &around, q->width, T, q->heads);
-        to_groups(q, q->x, q->xs, q->width, T, l->n_conv, NULL);
-        ggemm(q, &l->pw1, T, q->g, q->xs, G_GLU, C_CONV);
-        q->layer = l;
-        run(p, depthwise, ROW_CHUNKS(T), C_CONV);
-        ggemm(q, &l->pw2, T, q->x, q->xs, G_ADD, C_CONV);
-        feed_forward(q, &l->ff2, q->width, q->middle, T);
-    }
+    return T;
+}
+/* From x as the last layer left it to the keys and values the decoder looks at. *out* gets the rows they are made of, unless it is NULL. */
+static int finish(Ct* q, int T, float* out) {
     to_groups(q, q->x, q->xs, q->width, T, q->n_heard, NULL);
     ggemm(q, &q->bridge, T, q->g, q->xs, G_STORE, C_LOOK);
     for (int t = 0; t < T && out; t++) memcpy(out + (size_t)t * q->hidden, q->g + t * q->xs, q->hidden * 4);
@@ -279,6 +270,41 @@ EXPORT int ct_listen(Ct* q, const float* samples, int n, float* out, const volat
         file(q, &sound, T, NULL, q->write[i].cross.kn, q->qheads);
     }
     return T;
+}
+
+/* Takes in a piece of 16 kHz sound, whose words ct_read then writes. Gives how many rows it made of it, and those in *out*, [rows][hidden],
+   unless it is NULL. None for less than two frames or more than FRAMES, or once *drop is 1: nobody needs the text any more. */
+EXPORT int ct_listen(Ct* q, const float* samples, int n, float* out, const volatile int* drop) {
+    Pool* p = &q->p;
+    const int T = begin(q, samples, n);
+    const Look around = {.K = q->EK, .V = q->EV, .turn = q->turn_heard, .cap = HEARD, .heads = q->heads, .kheads = q->heads, .dim = q->width / q->heads, .all = T};
+    if (!T) return 0;
+    for (const Hear* l = q->hear; l < q->hear + q->alayers; l++) {
+        if (drop && *drop) return 0;
+        feed_forward(q, &l->ff1, q->width, q->middle, T);
+        attend(q, &l->att, &around, q->width, T, q->heads);
+        to_groups(q, q->x, q->xs, q->width, T, l->n_conv, NULL);
+        ggemm(q, &l->pw1, T, q->g, q->xs, G_GLU, C_CONV);
+        q->layer = l;
+        run(p, depthwise, ROW_CHUNKS(T), C_CONV);
+        ggemm(q, &l->pw2, T, q->x, q->xs, G_ADD, C_CONV);
+        feed_forward(q, &l->ff2, q->width, q->middle, T);
+    }
+    return finish(q, T, out);
+}
+
+/* ct_listen for an encoder whose layers run elsewhere, on an NPU: ct_begin gives what goes into the first of them, [rows][width], and
+   ct_finish takes what came out of the last. */
+EXPORT int ct_begin(Ct* q, const float* samples, int n, float* x) {
+    const int T = begin(q, samples, n);
+    for (int t = 0; t < T; t++) memcpy(x + (size_t)t * q->width, q->x + t * q->xs, q->width * 4);
+    return T;
+}
+EXPORT int ct_finish(Ct* q, const float* x, int T, float* out) {
+    if (T < 1 || T > HEARD) return 0;
+    q->n = T, q->from = 0;
+    for (int t = 0; t < T; t++) memcpy(q->x + t * q->xs, x + (size_t)t * q->width, q->width * 4);
+    return finish(q, T, out);
 }
 
 /* Reads n tokens at positions start .. start + n - 1, over whatever was read there and behind it before, and gives every token's score for

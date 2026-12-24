@@ -364,6 +364,16 @@ def _build_cpu_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
     return engine
 
 
+def _build_openvino_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+    from skryb.transcription.openvino_cohere_adapter import OpenVinoCohereAdapter
+
+    engine = OpenVinoCohereAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language)
+    # On the processor, too: there it is loaded within half a second, and it is seldom asked.
+    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
+    return engine
+
+
 def _qwen_as_second_reader(
     spec: EngineSpec, build: Callable[[EngineSpec], TranscriptionEngine | None], patience: float,
 ) -> SecondReader:

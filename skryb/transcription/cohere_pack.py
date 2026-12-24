@@ -45,6 +45,16 @@ class _Pack:
             self.tensor(name + ".b", bias)
 
 
+def unpacked(packed: dict[str, np.ndarray], name: str, inputs: int, gated: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """A matrix as it was before ``_Pack.matrix`` put it in blocks, in 8 bits; a scale for each of its rows; and what comes on top of their outputs."""
+    blocks, halves = packed[name + ".q"].view(np.uint32), 2 if gated else 1
+    together = 64 // halves  # rows of one half in a block
+    rows = blocks.reshape(-1, inputs // 4, halves, together).transpose(2, 0, 3, 1)
+    in_order = lambda each: each.view(np.float32).reshape(-1, halves, together).transpose(1, 0, 2).ravel()
+    return (np.ascontiguousarray(rows).view(np.int8).reshape(-1, inputs), in_order(packed[name + ".s"]),
+            in_order(packed[name + ".b"]) if name + ".b" in packed else None)
+
+
 def pack(snapshot: Path, file: PackWriter, bits: int = 8) -> None:
     out = _Pack(file, bits)
     config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
