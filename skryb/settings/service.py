@@ -522,6 +522,18 @@ class SettingsService:
             self._registry.all_descriptors(),
         )
 
+    def runs_well(self, name: str) -> bool:
+        """False where *name* takes far more memory than it says it needs. True until the hardware is known."""
+        return not any(engine.last_resort for engine in self.engine_candidates_for(name)[:1])
+
+    def only_if_here(self, name: str) -> bool:
+        """Whether nobody is offered *name* any more, except whoever has it."""
+        return ALL_MODELS[name].only_if_here or not self.runs_well(name)
+
+    def can_be_used(self, name: str) -> bool:
+        """Whether this PC runs *name*, and it is here or can be downloaded."""
+        return bool(self.engine_candidates_for(name)) and (self.is_installed(name) or not self.only_if_here(name))
+
     def supports_streaming_hardware(self) -> bool:
         """Whether the detected hardware can run the GPU-only streaming engine.
 

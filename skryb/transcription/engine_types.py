@@ -49,6 +49,8 @@ class EngineDescriptor:
     needs_npu: bool = False
     # False when the engine's native library isn't on this machine.
     available: bool = True
+    # It takes far more memory here than the model's ``needs`` says. A model with nothing better is only for whoever has it.
+    last_resort: bool = False
 
 
 @dataclass(frozen=True)
@@ -58,3 +60,4 @@ class EngineCandidate:
     score: int
     is_recommended: bool
     reason: str
+    last_resort: bool = False

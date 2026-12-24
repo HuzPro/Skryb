@@ -2136,7 +2136,7 @@ def build_app(
         paste_again=record_and_transcribe_use_case.paste_last,
         always_paste_in=always_paste_in,
         open_history=functools.partial(show_page, "history"),
-        other_models=lambda: models_for_other_languages(lambda name: bool(settings_service.engine_candidates_for(name))),
+        other_models=lambda: models_for_other_languages(settings_service.can_be_used),
         choose_model=functools.partial(show_page, "transcription"),
     )
     MicrophoneNotices(

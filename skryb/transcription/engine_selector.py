@@ -110,6 +110,7 @@ def _to_candidates(
             score=score,
             is_recommended=(idx == 0),
             reason=_reason_for(hardware, d.engine_id) if idx == 0 else "",
+            last_resort=d.last_resort,
         )
         for idx, (d, score) in enumerate(ordered)
     )

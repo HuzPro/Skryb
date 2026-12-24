@@ -122,6 +122,16 @@ class TestWhatRunsHere:
         assert not any(without[engine] for engine in ("cpu_qwen3_asr", "openvino_qwen3_asr"))
         assert with_openvino["openvino_qwen3_asr"]  # for whoever has had Qwen there
 
+    @pytest.mark.parametrize(("on_the_processor", "too_much"), [
+        (("npk", "ct"), ["openvino_qwen3_asr"]),
+        (("npk", "ct", "qasr", "nd"), []),
+        ((), []),  # a checkout without Skryb's own engines, where nothing else can take Qwen's place
+    ])
+    def test_only_without_avx2_openvino_takes_too_much_memory_for_qwen_to_be_offered(self, monkeypatch, on_the_processor, too_much):
+        self._available(monkeypatch, "torch", on_the_processor=on_the_processor)
+
+        assert [descriptor.engine_id for descriptor in descriptors_here() if descriptor.last_resort] == too_much
+
     def test_where_none_of_skrybs_own_engines_runs_openvino_comes_along_with_parakeet_and_qwen(self, monkeypatch):
         available = self._available(monkeypatch, "torch", "openvino", on_the_processor=())
 
