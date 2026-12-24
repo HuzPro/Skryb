@@ -53,7 +53,7 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
         started_at = time.monotonic()
         dll = processor_engine("qasr")
         snapshot = loadable_snapshot_dir(self._model_dir, self._repo_id, self._revision)
-        self._packed = snapshot / PACK_DIRECTORY_NAME / "qwen3-asr.bin"
+        self._packed = self.packed_file()
         self._embedding = _load_embedding(snapshot)
         self._tokenizer, self._eos = _tokenizer(snapshot)
         self._decoder = load_packed(self._packed, partial(pack, snapshot), partial(_NativeQwen, dll))
@@ -61,6 +61,9 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
         _logger.info("[load_model %s cpu] %s in %.2fs", self.name, self._decoder.build, time.monotonic() - started_at)
         if self._language == "en":
             self._ask_for_drafter()
+
+    def packed_file(self) -> Path:
+        return loadable_snapshot_dir(self._model_dir, self._repo_id, self._revision) / PACK_DIRECTORY_NAME / "qwen3-asr.bin"
 
     def recording_begins(self) -> None:
         if self.drafter is not None and self._draft_engine is not None:

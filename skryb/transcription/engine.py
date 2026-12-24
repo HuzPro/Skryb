@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from skryb.recording.audio_segment import AudioSegment
@@ -46,6 +47,10 @@ class TranscriptionEngine(ABC):
     def is_resting(self) -> bool:
         """Whether the next ``transcribe`` loads the model again first."""
         return False
+
+    def packed_file(self) -> Path | None:
+        """What ``load_model`` reads, where that is one large file."""
+        return None
 
     def recording_begins(self) -> None:
         """Have back what Windows may have dropped from memory, by the time the text's turn comes. Must return at once."""

@@ -576,6 +576,9 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
             question_probability=self._last_question_probability,
         )
 
+    def packed_file(self) -> Path:
+        return self._packed_path()
+
     def _packed_path(self) -> Path:
         return packed_model_path(self._snapshot)
 
