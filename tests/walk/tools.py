@@ -780,7 +780,10 @@ def _watch_for_notices() -> None:
         now = {(hwnd, right - left) for hwnd, (left, _, right, _) in windows("SkrybRecordingOverlay") if right - left > 300}  # the pill is narrower
         for hwnd, width in now - shown:
             time.sleep(0.5)  # until it has faded in, and moved up if the pill is there
-            picture = ImageGrab.grab(dict(windows("SkrybRecordingOverlay")).get(hwnd), all_screens=True, include_layered_windows=True)
+            place = dict(windows("SkrybRecordingOverlay")).get(hwnd)
+            if place is None:  # gone again already
+                continue
+            picture = ImageGrab.grab(place, all_screens=True, include_layered_windows=True)
             name = f"{PART}-notice-{datetime.datetime.now():%H%M%S}.png"
             picture.save(OUT / name)
             if has_an_amber_dot(picture):
