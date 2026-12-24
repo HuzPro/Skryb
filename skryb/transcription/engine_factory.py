@@ -194,6 +194,16 @@ _CPU_COHERE_DESCRIPTOR = EngineDescriptor(
     base_priority=95,
     requires_torch=False,
 )
+# The same with the hearing on an Intel NPU. It has only run on a stand-in for one, so it has to be picked by hand until
+# ``scripts/check_npu.py --cohere`` has passed on a laptop. Then it goes into the models' ``npu_engine_priorities``.
+_OPENVINO_COHERE_DESCRIPTOR = EngineDescriptor(
+    engine_id="openvino_cohere",
+    display_name="NPU (not tried yet)",
+    supported_hardware=("cpu",),
+    base_priority=50,
+    requires_torch=False,
+    needs_npu=True,
+)
 
 
 _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
@@ -211,6 +221,7 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "cpu_qwen3_asr": 1,
     "native_cohere": 1,
     "cpu_cohere": 1,
+    "openvino_cohere": 1,
 }
 _FALLBACK_BEAM_SIZE = 1
 
@@ -226,6 +237,7 @@ def descriptors_here() -> list[EngineDescriptor]:
     pytorch = importlib.util.find_spec("torch") is not None
     openvino = importlib.util.find_spec("openvino") is not None
     parakeet_on_processor, qwen_on_processor = native_cpu_dll("npk") is not None, native_cpu_dll("qasr") is not None
+    cohere_on_processor = native_cpu_dll("ct") is not None
     nothing_else = FOR_THIS_PYTHON and not pytorch
     return [
         replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
@@ -241,7 +253,8 @@ def descriptors_here() -> list[EngineDescriptor]:
         replace(_CPU_PARAKEET_DESCRIPTOR, available=parakeet_on_processor),
         replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=qwen_on_processor),
         replace(_NATIVE_COHERE_DESCRIPTOR, available=_either_build(native_engine_dll)),
-        replace(_CPU_COHERE_DESCRIPTOR, available=native_cpu_dll("ct") is not None),
+        replace(_CPU_COHERE_DESCRIPTOR, available=cohere_on_processor),
+        replace(_OPENVINO_COHERE_DESCRIPTOR, available=openvino and cohere_on_processor),
     ]
 
 
@@ -264,6 +277,7 @@ def build_engine_registry() -> EngineRegistry:
             "cpu_qwen3_asr": _build_cpu_qwen3_asr_engine,
             "native_cohere": _build_native_cohere_engine,
             "cpu_cohere": _build_cpu_cohere_engine,
+            "openvino_cohere": _build_openvino_cohere_engine,
         },
     )
 
@@ -949,6 +963,7 @@ def build_composite_model_manager(
             "openvino_jais_asr": jais_asr_manager,
             "native_cohere": cohere_manager,
             "cpu_cohere": cohere_manager,
+            "openvino_cohere": cohere_manager,
         },
         active_engine_provider=active_engine_provider,
     )

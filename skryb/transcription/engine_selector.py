@@ -76,6 +76,7 @@ def _filter_compatible(
         and hardware.kind in d.supported_hardware
         and d.available
         and (not d.supported_gfx or _base_arch(hardware.gfx_arch) in d.supported_gfx)
+        and (not d.needs_npu or hardware.npu is not None)
     ]
 
 
@@ -111,7 +112,7 @@ def _to_candidates(
 
 
 def _reason_for(hardware: HardwareProfile, engine_id: str) -> str:
-    if (hardware.npu or hardware.has_npu) and engine_id in ("openvino_parakeet", "openvino_qwen3_asr", "openvino_jais_asr"):
+    if (hardware.npu or hardware.has_npu) and engine_id.startswith("openvino"):
         return "Best for your Intel NPU."
     return f"Best for your {_HARDWARE_LABELS[hardware.kind]}."
 

@@ -150,8 +150,8 @@ PHONON2_MODELS: dict[str, ModelInfo] = {
 CPU_DEFAULT_MODEL = "phonon-2.5-english"
 
 
-_COHERE_ENGINES: tuple[EngineId, ...] = ("native_cohere", "cpu_cohere")
-_COHERE_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType({"native_cohere": 100, "cpu_cohere": 95})
+_COHERE_ENGINES: tuple[EngineId, ...] = ("native_cohere", "cpu_cohere", "openvino_cohere")
+_COHERE_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType({"native_cohere": 100, "cpu_cohere": 95, "openvino_cohere": 50})
 
 # Cohere Transcribe 2.0 in its two sizes, on this repo's own engines for graphics cards (native/engine/cohere.hip) and processors
 # (native/cpu/ct_cpu.c). Pinned because the packer's tensor layout is written against these checkpoints, and Skryb.exe opens the packed

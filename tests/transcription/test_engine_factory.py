@@ -375,14 +375,19 @@ class TestCohereTranscribe:
     _CARD = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon RX 9060 XT", gfx_arch="gfx1200")
     _OLD_CARD = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon VII", gfx_arch="gfx906")
     _NO_CARD = HardwareProfile(kind="cpu", device_name="", gfx_arch=None)
+    _CORE_5_320 = replace(_NO_CARD, npu="FD3E", has_npu=True)
+    _ANOTHER_NPU = replace(_NO_CARD, has_npu=True)
 
     @pytest.mark.parametrize("model", ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"])
     @pytest.mark.parametrize(("hardware", "runs_on"), [
         (_CARD, ["Graphics card"]),
         (_OLD_CARD, []),
         (_NO_CARD, ["Processor"]),
+        (_ANOTHER_NPU, ["Processor"]),
+        # Nobody has tried it on a real one, so it is there to be picked and never picks itself.
+        (_CORE_5_320, ["Processor", "NPU (not tried yet)"]),
     ])
-    def test_it_runs_on_a_card_or_the_processor(
+    def test_it_runs_on_a_card_or_the_processor_and_on_the_one_npu_only_when_that_is_picked(
         self, hardware: HardwareProfile, runs_on: list[str], model: str,
     ) -> None:
         from skryb.transcription.engine_selector import rank_engines
@@ -392,13 +397,15 @@ class TestCohereTranscribe:
         assert [engine.display_name for engine in rank_engines(get_model_info(model), hardware, descriptors)] == runs_on
 
     @pytest.mark.parametrize(("missing", "there"), [
-        ((), {"native_cohere", "cpu_cohere"}),
+        ((), {"native_cohere", "cpu_cohere", "openvino_cohere"}),
+        (("openvino",), {"native_cohere", "cpu_cohere"}),
         (("ct",), {"native_cohere"}),
-        (("qasr",), {"cpu_cohere"}),
+        (("qasr",), {"cpu_cohere", "openvino_cohere"}),
     ])
     def test_each_engine_is_there_once_all_it_is_made_of_is(self, monkeypatch, missing: tuple[str, ...], there: set[str]) -> None:
         monkeypatch.setattr(engine_factory, "native_engine_dll", lambda **_build: None if "qasr" in missing else Path("qasr.dll"))
         monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: None if name in missing else Path(f"{name}_cpu.dll"))
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: None if name in missing else MagicMock())
 
         assert {d.engine_id for d in descriptors_here() if d.available and d.engine_id.endswith("cohere")} == there
 
@@ -425,7 +432,7 @@ class TestBuildEngineRegistry:
         assert {d.engine_id for d in registry.all_descriptors()} == {
             "nano_parakeet", "nemotron_streaming", "phonon2_cpu", "native_qwen3_asr", "openvino_parakeet",
             "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr",
-            "cpu_parakeet", "cpu_qwen3_asr", "native_cohere", "cpu_cohere",
+            "cpu_parakeet", "cpu_qwen3_asr", "native_cohere", "cpu_cohere", "openvino_cohere",
         }
 
 
