@@ -194,11 +194,15 @@ class MeetingModels:
                 return self._diarizer, None
             except TranscriptionError as error:
                 _logger.warning("The native diarizer didn't load, so another one runs: %s", error)
-        if gpu_available():
-            self._diarizer = Diarizer(self._diarizer_snapshot())
-        else:
-            self._diarizer = self._npu_diarizer(finished) or self._processor_diarizer(finished)
+        self._diarizer = self._pytorch_diarizer() or self._npu_diarizer(finished) or self._processor_diarizer(finished)
         return (self._diarizer, None) if self._diarizer is not None else (Vad(), ONE_SPEAKER_WARNING)
+
+    def _pytorch_diarizer(self) -> Diarizer | None:
+        try:
+            return Diarizer(self._diarizer_snapshot()) if gpu_available() else None
+        except Exception:
+            _logger.warning("PyTorch's diarizer didn't load on the graphics card, so another one runs", exc_info=True)
+            return None
 
     def _npu_diarizer(self, finished: bool) -> OpenVinoDiarizer | None:
         if not has_intel_npu() or importlib.util.find_spec("openvino") is None:
