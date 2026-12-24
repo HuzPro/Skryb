@@ -58,17 +58,23 @@ class LostCard:
 
     def restart_soon(self, recording_is_saved: bool) -> None:
         """Say so and restart, or leave that to the user while anything goes on that it would end."""
-        busy = self.is_busy()
-        what_now = ". Restart Skryb when you can." if busy else ", so Skryb is restarting."
-        news = f"Your graphics card stopped answering{what_now}{' Your recording is saved.' if recording_is_saved else ''}"
-        _logger.warning(news)
-        self.tell(news)
-        if not busy:
+        if not self._is_left_to_the_user(recording_is_saved):
+            self._say(", so Skryb is restarting.", recording_is_saved)
             self.sleep(_TIME_TO_READ_SECONDS)
-            self.on_gui_thread(self._restart_unless_busy)
+            self.on_gui_thread(lambda: self._restart_unless_busy(recording_is_saved))
 
-    def _restart_unless_busy(self) -> None:
-        if not self.is_busy():  # with a dictation, which fails like the last one and then comes here itself
+    def _restart_unless_busy(self, recording_is_saved: bool) -> None:
+        if not self._is_left_to_the_user(recording_is_saved):
             with contextlib.suppress(OSError):  # it could be noted 4 seconds ago, and the restart is announced
                 self.last_restart.touch()
             self.restart()
+
+    def _is_left_to_the_user(self, recording_is_saved: bool) -> bool:
+        if busy := self.is_busy():
+            self._say(". Restart Skryb when you can.", recording_is_saved)
+        return busy
+
+    def _say(self, what_now: str, recording_is_saved: bool) -> None:
+        news = f"Your graphics card stopped answering{what_now}{' Your recording is saved.' if recording_is_saved else ''}"
+        _logger.warning(news)
+        self.tell(news)

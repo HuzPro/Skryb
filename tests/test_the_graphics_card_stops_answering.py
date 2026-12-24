@@ -164,6 +164,31 @@ def test_somebody_who_already_says_the_next_sentence_is_not_cut_off_and_both_are
     assert all(np.array_equal(kept, said) for kept, said in zip(desk.on_disk(), (first, second), strict=True))
 
 
+@pytest.mark.parametrize("restarts", [True, False], ids=["and that one fails too", "and cancels that"])
+def test_whoever_begins_to_speak_while_skryb_is_about_to_restart_is_told_that_it_does_not_yet(tmp_path: Path, restarts: bool) -> None:
+    desk = LostCardDesk(tmp_path, piece_seconds=60.0)
+    desk.model.will_fail(GONE)
+
+    def speak_meanwhile(_seconds: float) -> None:
+        desk.app.sleep.side_effect = None
+        desk.press()
+        desk.say(2.5)
+
+    desk.app.sleep.side_effect = speak_meanwhile
+    desk.dictate(1.5)
+
+    assert desk.told() == [RESTARTING + SAVED, WHEN_YOU_CAN + SAVED]
+    assert desk.state.state is AppState.RECORDING and not desk.app.restart.called
+
+    if restarts:
+        desk.press()
+    else:
+        desk.skryb.on_cancel()
+
+    assert desk.told()[2:] == [RESTARTING + SAVED] * restarts
+    assert desk.app.restart.call_count == restarts
+
+
 def test_right_after_such_a_restart_the_processor_takes_over_and_what_was_said_can_be_tried_again(tmp_path: Path) -> None:
     desk = LostCardDesk(tmp_path)
     (tmp_path / "restarted").touch()
