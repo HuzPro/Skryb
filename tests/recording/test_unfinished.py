@@ -176,6 +176,38 @@ def test_a_recording_that_ends_in_a_password_box_goes_at_the_stop_key_without_a_
     assert app_caplog.records == []
 
 
+def test_whoever_keeps_a_recording_can_wait_until_it_is_known_whether_it_ended_in_a_password_box(tmp_path: Path) -> None:
+    looks, box_answers = iter([False, True]), threading.Event()
+
+    def slow_box() -> bool:
+        in_one = next(looks)
+        return in_one and box_answers.wait(10)
+
+    recording, _path = _begin(tmp_path, secret=slow_box, piece_seconds=60.0)
+    _say(recording, _sound(2.0))
+    recording.end()
+    assert not recording.was_secret(wait=False)
+
+    threading.Timer(0.05, box_answers.set).start()
+    assert recording.was_secret()
+    recording.discard()
+    assert recording.was_secret()
+
+
+def test_a_full_disk_makes_nobody_forget_that_a_recording_ended_in_a_password_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
+) -> None:
+    looks = iter([False, True])
+    monkeypatch.setattr(unfinished, "put_on_disk", MagicMock(side_effect=OSError(errno.ENOSPC, "No space left on device")))
+    recording, _path = _begin(tmp_path, secret=lambda: next(looks))
+    _say(recording, _sound(2.0))
+    _until(lambda: app_caplog.records != [])
+
+    recording.end()
+
+    assert recording.was_secret()
+
+
 def test_switching_off_save_my_dictations_in_the_middle_of_one_deletes_what_is_on_disk(tmp_path: Path) -> None:
     saving = [True]
     recording, path = _begin(tmp_path, wanted=lambda: saving[0])
@@ -293,6 +325,16 @@ def test_closing_skryb_waits_until_the_last_words_are_on_disk_but_not_for_a_disk
     assert not stuck.leave(0.1)
     assert time.monotonic() - began < 5
     spinning_up.set()
+
+
+@pytest.mark.parametrize("seconds", [0.3, 0.4999375, 0.5, 6.0])
+def test_a_recording_counts_as_left_for_the_next_start_only_when_that_brings_it_back(tmp_path: Path, seconds: float) -> None:
+    recording, _path = _begin(tmp_path)
+    _say(recording, _sound(seconds))
+
+    kept = recording.leave(10)
+
+    assert kept is (bring_back(tmp_path, "20261224T080000Z-the-next", History(tmp_path).save) is not None) is (seconds >= 0.5)
 
 
 def test_everything_left_behind_goes_into_history_in_the_order_it_was_said_and_does_so_once(tmp_path: Path) -> None:

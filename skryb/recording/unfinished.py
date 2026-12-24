@@ -53,8 +53,9 @@ class UnfinishedRecording:
         self._writing = path is not None and wanted()
         self._new: deque[np.ndarray] = deque()
         self._file: BinaryIO | None = None
-        self._ended, self._settled = threading.Event(), threading.Event()
-        self._needed = True
+        self._samples_written = 0
+        self._ended, self._settled, self._looked = threading.Event(), threading.Event(), threading.Event()
+        self._needed, self._was_secret = True, False
         self._thread = threading.Thread(target=self._run, daemon=True, name="unfinished-recording")
 
     def start(self) -> None:
@@ -70,6 +71,12 @@ class UnfinishedRecording:
         """The recording is over, so the rest of it goes on disk now. The text is still to come."""
         self._ended.set()
 
+    def was_secret(self, wait: bool = True) -> bool:
+        """Whether the caret was in a password box as it began or as it ended, which this can *wait* for once it is over."""
+        if wait and self._ended.is_set() and self._thread.is_alive():
+            self._looked.wait()
+        return self._was_secret
+
     def discard(self) -> None:
         """The text is there, or nobody wants it."""
         self._needed = False
@@ -77,12 +84,15 @@ class UnfinishedRecording:
         self._settled.set()
 
     def leave(self, seconds: float) -> bool:
-        """Skryb closes, so the next start finds the file. Waits up to *seconds* until the rest is in it, and says if it is."""
+        """Skryb closes, so the next start finds the file. Waits up to *seconds* until the rest is in it.
+
+        Says whether it is, and long enough for the next start not to take it for somebody brushing the shortcut.
+        """
         self._ended.set()
         self._settled.set()
         if self._thread.is_alive():
             self._thread.join(seconds)
-        return self._needed and self._file is not None and not self._thread.is_alive()
+        return not self._thread.is_alive() and self._needed and self._samples_written >= _LEAST_SECONDS * _SAMPLE_RATE
 
     def _run(self) -> None:
         try:
@@ -94,18 +104,27 @@ class UnfinishedRecording:
         self._new.clear()
         if self._file is not None:
             self._close(self._file)
+        if not self._looked.is_set():
+            self._ended.wait()
+            self._is_secret(over=True)
 
     def _write_until_settled(self) -> None:
-        if self._secret():
+        if self._is_secret():
             return
         over = False
         while not over:
             over = self._ended.wait(self._piece_seconds)
-            if not self._needed or not self._wanted() or (over and self._secret()):
+            if not self._wanted() or (over and self._is_secret(over)) or not self._needed:
                 self._needed = False
                 return
             self._append()
         self._settled.wait()
+
+    def _is_secret(self, over: bool = False) -> bool:
+        self._was_secret = self._secret()
+        if over or self._was_secret:
+            self._looked.set()  # and nothing changes the answer any more
+        return self._was_secret
 
     def _append(self) -> None:
         import numpy as np
@@ -116,8 +135,10 @@ class UnfinishedRecording:
         if self._file is None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._file = self._path.open("xb")
-        self._file.write(as_pcm(np.concatenate(new)).tobytes())
+        samples = np.concatenate(new)
+        self._file.write(as_pcm(samples).tobytes())
         put_on_disk(self._file)
+        self._samples_written += samples.size
 
     def _close(self, file: BinaryIO) -> None:
         with contextlib.suppress(OSError):  # a full disk refuses the last bytes once more

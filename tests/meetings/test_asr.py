@@ -559,6 +559,24 @@ def test_a_native_diarizer_that_fails_to_load_leaves_the_pytorch_one_to_run(monk
     assert warning is None
 
 
+@pytest.mark.parametrize("native", [Path("nd.dll"), None], ids=["a new card", "a card that only PyTorch runs on"])
+def test_on_a_card_that_is_full_or_has_stopped_answering_the_processor_tells_the_speakers_apart(
+    monkeypatch: pytest.MonkeyPatch, native: Path | None,
+) -> None:
+    def refuse(_snapshot: Path) -> None:
+        raise RuntimeError("CUDA error: unspecified launch failure")
+
+    monkeypatch.setattr(asr, "NativeDiarizer", lambda *given: _FakeNativeDiarizer(*given, fail=True))
+    monkeypatch.setattr(asr, "Diarizer", refuse)
+    monkeypatch.setattr(asr, "has_intel_npu", lambda: False)
+    models, _built = _models(FakeQwen())
+    models._native_diarizer = lambda: native
+
+    labeller, warning = models.speaker_labeller()
+
+    assert isinstance(labeller, _FakeProcessorDiarizer) and warning is None
+
+
 def test_the_native_diarizer_lets_go_of_the_gpu_when_the_meeting_ends(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asr, "NativeDiarizer", _FakeNativeDiarizer)
     models, _built = _models(FakeQwen())

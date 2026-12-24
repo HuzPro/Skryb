@@ -9,7 +9,7 @@ import pytest
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.events import EngineLoadFailedEvent, TranscriptionFailedEvent
-from skryb.core.exceptions import GpuEngineError
+from skryb.core.exceptions import EngineSwapError, GpuEngineError
 from skryb.core.state_machine import AppState
 from skryb.history.entries import load_history
 from skryb.recording.audio_segment import load_recording
@@ -95,6 +95,18 @@ def test_whoever_saves_no_dictations_is_not_promised_a_recording(tmp_path: Path)
     assert desk.files() == []
 
 
+def test_one_short_word_goes_into_history_at_once_as_the_next_start_takes_it_for_a_brush_of_the_shortcut(tmp_path: Path) -> None:
+    next_start = NextStart(tmp_path)
+    desk = LostCardDesk(next_start.paths.diagnostics_dir)
+    desk.model.will_fail(GONE)
+
+    desk.dictate(0.4)
+
+    assert desk.told() == [RESTARTING + SAVED]
+    desk.history.transcription_finished.assert_called_once()
+    assert next_start.bring_back() is None
+
+
 def test_a_recording_that_is_tried_again_is_saved_in_history(tmp_path: Path) -> None:
     desk = LostCardDesk(tmp_path)
     desk.model.will_fail(GONE)
@@ -152,6 +164,31 @@ def test_somebody_who_already_says_the_next_sentence_is_not_cut_off_and_both_are
     assert all(np.array_equal(kept, said) for kept, said in zip(desk.on_disk(), (first, second), strict=True))
 
 
+@pytest.mark.parametrize("restarts", [True, False], ids=["and that one fails too", "and cancels that"])
+def test_whoever_begins_to_speak_while_skryb_is_about_to_restart_is_told_that_it_does_not_yet(tmp_path: Path, restarts: bool) -> None:
+    desk = LostCardDesk(tmp_path, piece_seconds=60.0)
+    desk.model.will_fail(GONE)
+
+    def speak_meanwhile(_seconds: float) -> None:
+        desk.app.sleep.side_effect = None
+        desk.press()
+        desk.say(2.5)
+
+    desk.app.sleep.side_effect = speak_meanwhile
+    desk.dictate(1.5)
+
+    assert desk.told() == [RESTARTING + SAVED, WHEN_YOU_CAN + SAVED]
+    assert desk.state.state is AppState.RECORDING and not desk.app.restart.called
+
+    if restarts:
+        desk.press()
+    else:
+        desk.skryb.on_cancel()
+
+    assert desk.told()[2:] == [RESTARTING + SAVED] * restarts
+    assert desk.app.restart.call_count == restarts
+
+
 def test_right_after_such_a_restart_the_processor_takes_over_and_what_was_said_can_be_tried_again(tmp_path: Path) -> None:
     desk = LostCardDesk(tmp_path)
     (tmp_path / "restarted").touch()
@@ -167,3 +204,21 @@ def test_right_after_such_a_restart_the_processor_takes_over_and_what_was_said_c
 
     assert desk.typed.outputs == [SAID]
     _until(lambda: desk.files() == [])
+
+
+@pytest.mark.parametrize("on_disk", ["the last restart was just now", "a disk that takes no note of a restart"])
+def test_a_dictation_ends_and_can_be_tried_again_whatever_goes_wrong_instead_of_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_disk: str,
+) -> None:
+    desk = LostCardDesk(tmp_path)
+    (tmp_path / "restarted").touch()
+    if "takes no note" in on_disk:
+        monkeypatch.setattr(Path, "touch", MagicMock(side_effect=PermissionError(13, "Access is denied")))
+    desk.app.use_the_processor.side_effect = EngineSwapError("Skryb is still loading a model. Try again in a moment.")
+    desk.model.will_fail(GONE)
+
+    desk.dictate()
+
+    assert desk.state.state is AppState.IDLE and not desk.skryb.is_dictating()
+    assert [event.recoverable for event in desk.events.events_of(TranscriptionFailedEvent)] == [True]
+    assert desk.told() == [] and not desk.app.restart.called

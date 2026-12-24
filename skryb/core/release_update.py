@@ -242,6 +242,11 @@ class ReleaseUpdater:
         with self._lock:
             return self._ready.version if self._ready is not None else ""
 
+    def is_installing(self) -> bool:
+        """From the click on, so while GitHub is asked for a newer one too, which its state calls checking."""
+        with self._lock:
+            return self._installing
+
     def window_to_restore(self) -> bool:
         """Whether the last version's Settings window handed its place over to this one.
 

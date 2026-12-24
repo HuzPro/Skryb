@@ -219,7 +219,7 @@ class RecordAndTranscribeUseCase:
         self._last_dictation = last_dictation or LastDictation()
         # The last recording that was cancelled or failed to transcribe,
         # kept in memory so the notice beside it can still transcribe it.
-        self._unfinished_audio: AudioSegment | None = None
+        self._unfinished: tuple[AudioSegment, UnfinishedRecording] | None = None
         self._unfinished_lock = threading.Lock()
         # Empties the graphics memory of what can wait, before a resting model comes back to it.
         self._make_room = make_room
@@ -301,7 +301,7 @@ class RecordAndTranscribeUseCase:
 
     def transcribe_saved(self, recording: Path) -> None:
         """Transcribe a recording that is in history and deliver its text."""
-        self._dispatcher.dispatch(lambda: self._transcribe_again(load_recording(recording)))
+        self._dispatcher.dispatch(lambda: self._transcribe_again(load_recording(recording), UnfinishedRecording()))
 
     def _repeat_last_dictation(self, send: Callable[[], bool]) -> None:
         if not send():
@@ -314,31 +314,31 @@ class RecordAndTranscribeUseCase:
         elif outcome is UndoOutcome.NOT_IN_PLACE:
             self._event_bus.publish(UndoUnavailableEvent())
 
-    def _keep_unfinished(self, audio: AudioSegment | None) -> bool:
+    def _keep_unfinished(self, audio: AudioSegment | None, on_disk: UnfinishedRecording) -> bool:
         if audio is None or audio.duration_seconds < _MIN_DURATION_SECONDS:
             return False
         with self._unfinished_lock:
-            self._unfinished_audio = audio
+            self._unfinished = audio, on_disk
         return True
 
     def kept_recording(self) -> AudioSegment | None:
         """The recording ``retry_last_recording`` would transcribe."""
         with self._unfinished_lock:
-            return self._unfinished_audio
+            return self._unfinished[0] if self._unfinished else None
 
     def _transcribe_unfinished(self) -> None:
         with self._unfinished_lock:
-            audio, self._unfinished_audio = self._unfinished_audio, None
-        if audio is not None:
-            self._transcribe_again(audio)
+            unfinished, self._unfinished = self._unfinished, None
+        if unfinished is not None:
+            self._transcribe_again(*unfinished)
 
-    def _transcribe_again(self, audio: AudioSegment) -> None:
+    def _transcribe_again(self, audio: AudioSegment, on_disk: UnfinishedRecording) -> None:
         self._event_bus.publish(RetryStartedEvent())
         requested_at = datetime.now(UTC)
         self._on_transcription_starting()
         with self._action_lock:
             before, written = self._line_up()
-        self._do_transcription(audio, requested_at, None, before, written, UnfinishedRecording())
+        self._do_transcription(audio, requested_at, None, before, written, on_disk)
 
     def _transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         return self._read(self._prepare_audio(audio))
@@ -477,14 +477,15 @@ class RecordAndTranscribeUseCase:
                     lambda why: ErrorOccurredEvent(error=f"Skryb couldn't stop the recording. {why}"),
                 )
                 return
+            on_disk.end()
             self._settle()
             self._event_bus.publish(
-                RecordingCancelledEvent(recoverable=self._keep_unfinished(audio)),
+                RecordingCancelledEvent(recoverable=self._keep_unfinished(audio, on_disk)),
             )
             _logger.info("Recording cancelled.")
 
             def keep_in_history() -> None:
-                self._diagnostics.recording_cancelled(None if self._into_password_box() else audio)
+                self._diagnostics.recording_cancelled(None if self._untyped(on_disk) else audio)
                 on_disk.discard()
 
             self._dispatcher.dispatch(keep_in_history)
@@ -776,7 +777,8 @@ class RecordAndTranscribeUseCase:
         self._finish_streaming()
         requested_at = self._stream_requested_at or datetime.now(UTC)
         self._stream_requested_at = None
-        trace = DictationTrace(secret=True) if self._stream_is_secret else self._untyped()
+        on_disk = UnfinishedRecording()  # live text has none
+        trace = DictationTrace(secret=True) if self._stream_is_secret else self._untyped(on_disk)
         if error is not None:
             self._diagnostics.transcription_finished(
                 audio, error, requested_at, trace=trace,
@@ -799,7 +801,7 @@ class RecordAndTranscribeUseCase:
             audio, result, requested_at, trace=trace,
         )
         self._state_machine.transition_to(AppState.IDLE)
-        self._say_if_empty(result, audio)
+        self._say_if_empty(result, audio, on_disk)
         self._event_bus.publish(
             TranscriptionCompletedEvent(
                 text=result.text,
@@ -807,9 +809,10 @@ class RecordAndTranscribeUseCase:
             )
         )
 
-    def _untyped(self) -> DictationTrace | None:
-        """The trace of a dictation that didn't read the box it was meant for."""
-        return DictationTrace(secret=True) if self._into_password_box() else None
+    def _untyped(self, on_disk: UnfinishedRecording) -> DictationTrace | None:
+        """The trace of a dictation that didn't read the box it was meant for, which the caret may have left by now."""
+        now = self._into_password_box()  # asked in any case, as "Record my corrections" goes by it as well
+        return DictationTrace(secret=True) if now or on_disk.was_secret() else None
 
     def _reset_cap(self) -> None:
         self._cap_seconds = self._max_recording_seconds()
@@ -920,7 +923,7 @@ class RecordAndTranscribeUseCase:
             on_disk.discard()
             self._stop_working_ahead()
             self._end_text(written)
-            self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio))
+            self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio, on_disk))
             return
         self._ahead = None  # the text needs it from here on, so the next recording must not stop it
         if ahead is not None:
@@ -978,23 +981,23 @@ class RecordAndTranscribeUseCase:
         before: threading.Event | None, written: threading.Event, on_disk: UnfinishedRecording,
     ) -> None:
         try:
-            result = self._transcribe_and_type(audio, requested_at, ahead, before)
+            result = self._transcribe_and_type(audio, requested_at, ahead, before, on_disk)
         except Exception as exc:
             _logger.error("Transcription failed: %s", exc)
             restart = self._card_is_lost(exc) and self._lost_card.a_restart_helps()
             saved = (restart and on_disk.leave(_LAST_PIECE_SECONDS)) or self._diagnostics.transcription_finished(
-                audio, exc, requested_at, trace=self._untyped(),
+                audio, exc, requested_at, trace=self._untyped(on_disk),
             ) is not None
             if restart:
                 self._end_text(written)
                 self._dispatcher.dispatch(lambda: self._lost_card.restart_soon(saved))
                 return
             self._end_text(written, lambda: TranscriptionFailedEvent(
-                error=in_words(exc), recoverable=self._keep_unfinished(audio),
+                error=in_words(exc), recoverable=self._keep_unfinished(audio, on_disk),
             ))
         else:
             self._end_text(written)
-            self._say_if_empty(result, audio)
+            self._say_if_empty(result, audio, on_disk)
             self._say_if_often_unsure(result)
             self._event_bus.publish(
                 TranscriptionCompletedEvent(
@@ -1018,6 +1021,7 @@ class RecordAndTranscribeUseCase:
 
     def _transcribe_and_type(
         self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None, before: threading.Event | None,
+        on_disk: UnfinishedRecording,
     ) -> TranscriptionResult:
         if before is not None:
             before.wait()
@@ -1026,7 +1030,7 @@ class RecordAndTranscribeUseCase:
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.
         output_started = time.monotonic()
-        trace = self._deliver_transcribed_text(result)
+        trace = self._deliver_transcribed_text(result, on_disk)
         self._diagnostics.transcription_finished(
             audio, result, requested_at,
             output_seconds=time.monotonic() - output_started,
@@ -1058,11 +1062,11 @@ class RecordAndTranscribeUseCase:
         if self._state_machine.state is not state:
             self._state_machine.transition_to(state)
 
-    def _deliver_transcribed_text(self, result: TranscriptionResult) -> DictationTrace | None:
+    def _deliver_transcribed_text(self, result: TranscriptionResult, on_disk: UnfinishedRecording) -> DictationTrace | None:
         if result.is_empty:
-            return self._untyped()
+            return self._untyped(on_disk)
         _logger.debug("output.output: calling")
-        begin_trace(result.language)
+        begin_trace(result.language).secret = on_disk.was_secret(wait=False)
         try:
             self._output.output(result.text)
         except ClipboardWriteError as exc:
@@ -1070,11 +1074,13 @@ class RecordAndTranscribeUseCase:
         finally:
             trace = end_trace()
         _logger.debug("output.output: returned")
+        if trace is not None and on_disk.was_secret():
+            trace.secret = True
         return trace
 
-    def _say_if_empty(self, result: TranscriptionResult, audio: AudioSegment | None) -> None:
+    def _say_if_empty(self, result: TranscriptionResult, audio: AudioSegment | None, on_disk: UnfinishedRecording) -> None:
         if result.is_empty:
-            self._say_no_words_were_heard(audio, result.transcription_seconds)
+            self._say_no_words_were_heard(audio, on_disk, result.transcription_seconds)
 
     def _say_if_often_unsure(self, result: TranscriptionResult) -> None:
         self._unsure.append(result.unsure and not hears_arabic(result))  # no other model does better in that
@@ -1083,7 +1089,7 @@ class RecordAndTranscribeUseCase:
             self._event_bus.publish(OftenUnsureEvent())
 
     def _say_no_words_were_heard(
-        self, audio: AudioSegment | None, transcription_seconds: float = 0.0,
+        self, audio: AudioSegment | None, on_disk: UnfinishedRecording, transcription_seconds: float = 0.0,
     ) -> None:
         if audio is None or audio.duration_seconds < _BRUSH_SECONDS:
             return
@@ -1091,7 +1097,7 @@ class RecordAndTranscribeUseCase:
             audio_seconds=audio.duration_seconds,
             transcription_seconds=transcription_seconds,
             silent=self._is_too_quiet(audio),
-            recoverable=self._may_hold_words(audio) and self._keep_unfinished(audio),
+            recoverable=self._may_hold_words(audio) and self._keep_unfinished(audio, on_disk),
         ))
 
     def _may_hold_words(self, audio: AudioSegment) -> bool:

@@ -2311,20 +2311,24 @@ def test_an_update_waits_for_a_dictation_and_for_a_meeting_until_its_last_line_i
     assert bootstrap._still_writing(use_case, rig.recorder)
 
 
-@pytest.mark.parametrize(("in_meeting", "downloading", "update", "going_on"), [
-    (False, False, None, False),
-    (False, False, "ready", False),
-    (False, False, "up_to_date", False),
-    (True, False, None, True),
-    (False, True, "off", True),
-    (False, False, "downloading", True),
-    (False, False, "installing", True),
+@pytest.mark.parametrize(("in_meeting", "downloading", "update", "installing", "going_on"), [
+    (False, False, None, False, False),
+    (False, False, "ready", False, False),
+    (False, False, "up_to_date", False, False),
+    (False, False, "checking", False, False),
+    (True, False, None, False, True),
+    (False, True, "off", False, True),
+    (False, False, "downloading", False, True),
+    (False, False, "checking", True, True),
+    (False, False, "installing", True, True),
 ])
 def test_the_closed_window_stays_ready_only_while_a_meeting_a_download_or_an_update_is_under_way(
-    in_meeting: bool, downloading: bool, update: str | None, going_on: bool,
+    in_meeting: bool, downloading: bool, update: str | None, installing: bool, going_on: bool,
 ) -> None:
     meetings = SimpleNamespace(live=lambda: "a-meeting" if in_meeting else None)
     hub = SimpleNamespace(is_downloading=lambda: downloading)
-    updater = None if update is None else SimpleNamespace(status=lambda: UpdateStatus(state=update))
+    updater = None if update is None else SimpleNamespace(
+        status=lambda: UpdateStatus(state=update), is_installing=lambda: installing,
+    )
 
     assert bootstrap._something_is_going_on(meetings, hub, updater) is going_on

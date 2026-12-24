@@ -1,12 +1,15 @@
 """4. What was said is kept and found again, and the names and replacements I add are used at once."""
 
+import time
+
 from tools import (
-    assert_same_words, clipboard, close_the_window, dictate, go_to, notepad, open_skryb, put_on_the_clipboard, step, text_that_lands,
-    what_the_loudspeaker_plays,
+    DATA, DICTATE, a_password_box, assert_same_words, click_into_notepad, clipboard, close_the_window, dictate, go_to, notepad, open_skryb, press,
+    put_on_the_clipboard, say, step, text_that_lands, voice, what_the_loudspeaker_plays,
 )
 
 BOAT = "The boat leaves the island at noon and comes back before dark."
 SOUP = "Grandmother cooks a big pot of lentil soup every Thursday."
+SECRET = "Nine purple lanterns float down the quiet river."
 
 with step("History keeps my dictations once I tell it to"):
     open_skryb()
@@ -47,6 +50,23 @@ with step("Delete takes it away for good"):
     page.get_by_role("textbox", name="Search history").fill("")
     listed.filter(has_text="soup").wait_for()
     listed.filter(has_text="island").wait_for(state="detached")  # the list as it was shows for a moment
+    close_the_window()
+
+with step("What I say with the cursor in a password box is kept nowhere, though I go on to Notepad before I end it"):
+    voice(SECRET)
+    box, sounds = notepad(), sorted(DATA.glob("diagnostics/*/audio/*"))
+    with a_password_box():
+        press(*DICTATE)
+        time.sleep(0.6)
+        say(SECRET)
+        click_into_notepad()
+        press(*DICTATE)
+        assert_same_words(text_that_lands(box), SECRET)
+    assert sorted(DATA.glob("diagnostics/*/audio/*")) == sounds, "Its sound is saved"
+    open_skryb()
+    page = go_to("History", "Dictation")
+    newest = page.get_by_role("listbox", name="Dictations").get_by_role("option").first.inner_text()
+    assert "Not saved" in newest and "lanterns" not in newest, f"The newest in History is “{newest}”"
 
 with step("A name and a replacement I add are used in the next dictation"):
     go_to("Dictionary")
