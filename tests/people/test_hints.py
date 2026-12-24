@@ -3,11 +3,15 @@ from collections.abc import Sequence
 import numpy as np
 import pytest
 
-from skryb.people.hints import MIN_HINT_SECONDS, echoes_hint, hint_text, transcribe_with_hint, transcribe_with_terms
+from skryb.people.hints import (
+    MIN_HINT_SECONDS, echoes_hint, expect_with_terms, hint_text, read_again, transcribe_with_hint, transcribe_with_terms, with_names,
+)
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
+from skryb.transcription.qwen3_asr_prompt import ExpectedLine
 from skryb.transcription.result import TranscriptionResult
+from skryb.transcription.second_reader import SecondReader
 from skryb.transcription.work_ahead import TextSoFar
 
 _RATE = 16000
@@ -76,14 +80,14 @@ class FakePhonon(TranscriptionEngine):
 
 
 def test_the_hint_lists_every_entry_with_its_note_then_new_speaker_names() -> None:
-    names = ["", "  ", "ngozi adébáyọ̀", "Omar Haddad", "Omar Haddad", "نادیہ رحمان"]
-    assert hint_text(_TERMS, names) == (
+    names = ["", "  ", "ngozi adébáyọ̀", "Omar Haddad", " Omar Haddad", "نادیہ رحمان"]
+    assert hint_text(with_names(_TERMS, names)) == (
         "Names and terms that may come up: Skryb (the app I'm building), Ngozi Adébáyọ̀, QuoteDesk, Omar Haddad, نادیہ رحمان."
     )
 
 
 def test_an_empty_list_and_no_names_give_no_hint() -> None:
-    assert hint_text((), ["", " "]) is None
+    assert hint_text(with_names((), ["", " "])) is None
 
 
 @pytest.mark.parametrize("text", [
@@ -166,6 +170,41 @@ def test_an_engine_that_writes_many_languages_is_told_before_every_dictation_whi
     for language in ("de", "ar"):
         transcribe_with_terms(engine, _clip(3), _TERMS, language)
         assert engine.language == language
+
+
+def test_an_engine_that_writes_several_lines_at_once_gets_the_names_and_the_language_before_it_hears_of_them() -> None:
+    class CohereKnowingAhead(FakePhonon):
+        def set_language(self, language: str) -> None:
+            self.language = language
+
+        def expect(self, lines: Sequence[ExpectedLine]) -> None:
+            self.expected = [(line.duration_seconds, hint, language, self.language, self.hotwords[-1]) for line, hint, language in lines]
+
+    class QwenKnowingAhead(FakeQwen):
+        def expect(self, lines: Sequence[ExpectedLine]) -> None:
+            self.expected = [(line.duration_seconds, hint, language) for line, hint, language in lines]
+
+    cohere, qwen, names = CohereKnowingAhead(), QwenKnowingAhead(), ["Skryb", "Ngozi Adébáyọ̀", "QuoteDesk"]
+    transcribe_with_terms(cohere, _clip(3), [Term("Nur Haddad")], "de")  # a dictation in between
+
+    for engine in (cohere, qwen):
+        expect_with_terms(engine, [_clip(4), _clip(0.5)], _TERMS, "en")
+
+    assert cohere.expected == [(4.0, None, "en", "en", names), (0.5, None, "en", "en", names)]
+    assert qwen.expected == [(4.0, _HINT, "en"), (0.5, None, "en")]
+
+
+def test_what_is_in_doubt_is_read_again_with_the_same_names_in_the_same_language_and_stays_where_nobody_can() -> None:
+    engine, qwen, doubted = FakePhonon(), QwenReadingAhead("Skryb pasted it."), _result("Scribe basted it.")
+
+    assert read_again(engine, _clip(3), _TERMS, doubted) is doubted
+
+    engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
+    assert read_again(engine, _clip(3), _TERMS, doubted, patience=10).text == "Skryb pasted it."
+    assert qwen.calls == [(3.0, _HINT, "en")]
+
+    engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: False, patience=10)
+    assert read_again(engine, _clip(3), _TERMS, doubted) is doubted
 
 
 def test_dictation_with_an_empty_list_asks_qwen_without_a_hint() -> None:

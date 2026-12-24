@@ -39,6 +39,9 @@ class TranscriptionResult:
     transcription_seconds: float
     question_probability: float | None = None
     unsure: bool = False  # the model had so much doubt about the words that another may well read them better
+    # How likely the model found the text, as the average of the logs, and from how many pieces of it. Of none where it doesn't say.
+    log_chance: float = 0.0
+    pieces: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "text", in_known_letters(self.text))

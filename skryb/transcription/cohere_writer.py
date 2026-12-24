@@ -65,6 +65,8 @@ class Written(NamedTuple):
     language: str | None = None  # None where the model was left to find out
     unsure: bool = False  # so much in doubt that another model may well do better
     draft: Sequence[int] = ()  # what the model would write again for the same sound, with the commas that were left out
+    log_chance: float = 0.0  # how likely it found the text, as the average of the logs
+    steps: int = 0  # of so many steps
 
 
 class CohereWriter:
@@ -141,10 +143,10 @@ class CohereWriter:
             return read([*text[start:], *guess], start, wanted)
 
         def so_far() -> Written:
-            language = self._languages.get(prompt[-1])
-            unsure = len(steps) >= _FEWEST_STEPS and sum(steps) / len(steps) < _DOUBTED
+            language, log_chance = self._languages.get(prompt[-1]), sum(steps) / max(len(steps), 1)
+            unsure = len(steps) >= _FEWEST_STEPS and log_chance < _DOUBTED
             tokens = self._without_spare_commas(written, halts) if language == "en" else written  # "um" is a word in German
-            return Written(tokens, language if language in LANGUAGES else None, unsure, written)
+            return Written(tokens, language if language in LANGUAGES else None, unsure, written, log_chance, len(steps))
 
         while not dropped():
             guesses, began, opening = ahead.propose(_IN_ONE_PASS), len(written), not held

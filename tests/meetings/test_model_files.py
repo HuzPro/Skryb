@@ -12,7 +12,8 @@ from skryb.transcription.engine_types import HardwareProfile
 
 _ALL = ("nemotron-3-diarization", "nemotron-3-diarization-small", "qwen3-asr-1.7b", "whisper-hindi2hinglish-apex", "jais-asr")
 _ONLY_A_PROCESSOR = HardwareProfile("cpu", "Intel(R) Core(TM) i5-10210U", None)
-_DICTATION_MODELS = ("qwen3-asr-1.7b", "jais-asr")
+_BIG, _NANO, _QWEN = "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "qwen3-asr-1.7b"
+_DICTATION_MODELS = (_QWEN, "jais-asr", _BIG, _NANO)
 
 
 @pytest.fixture(autouse=True)
@@ -21,14 +22,21 @@ def _a_processor_that_tells_people_apart(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 class Rig:
-    def __init__(self, language: str, *, missing: tuple[str, ...] = (), hardware: HardwareProfile | None = None) -> None:
-        self.language = language
-        self.installed = {name: name not in missing for name in _ALL}
+    """A PC with every model but Cohere's and the *missing* ones, and with those that are *here*."""
+
+    def __init__(
+        self, language: str, *, missing: tuple[str, ...] = (), here: tuple[str, ...] = (), dictation: str = "parakeet-ultra",
+        offered: str = _QWEN, hardware: HardwareProfile | None = None,
+    ) -> None:
+        self.language, self.dictation = language, dictation
+        self.installed = {name: name in here or name in _ALL and name not in missing for name in (*_ALL, _BIG, _NANO)}
         self.meeting_only_downloads: list[str] = []
         self.dictation_downloads: list[str] = []
         self.meeting_only = [DIARIZER, ROMAN_URDU, SMALL_DIARIZER]
         self.files = MeetingModelFiles(
             language=lambda: self.language,
+            dictation_model=lambda: self.dictation,
+            offered=lambda: offered,
             diarizer=lambda: diarizer_for(hardware),
             meeting_only=lambda: self.meeting_only,
             meeting_only_installed=self._meeting_only_installed,
@@ -147,6 +155,56 @@ def test_an_arabic_meeting_runs_on_jais_asr_once_it_is_downloaded() -> None:
 @pytest.mark.parametrize("language", ["en", "ur", "auto"])
 def test_only_arabic_meetings_run_jais_asr(language: str) -> None:
     assert Rig(language).files.asr_model(language) == "qwen3-asr-1.7b"
+
+
+@pytest.mark.parametrize(("dictation", "here", "written_by"), [
+    (_BIG, (_QWEN, _BIG, _NANO), _BIG),
+    (_NANO, (_QWEN, _BIG, _NANO), _NANO),
+    (_QWEN, (_QWEN, _BIG, _NANO), _QWEN),
+    ("phonon-2.5-english", (_QWEN, _BIG, _NANO), _QWEN),
+    ("parakeet-ultra", (_BIG, _NANO), _BIG),
+    ("nemotron-speech-streaming-en-0.6b", (_NANO,), _NANO),
+])
+@pytest.mark.parametrize("language", ["en", "ur", "auto"])
+def test_a_meeting_is_written_by_dictations_model_if_it_can_be_and_else_by_one_that_is_there(
+    language: str, dictation: str, here: tuple[str, ...], written_by: str,
+) -> None:
+    rig = Rig(language, missing=(_QWEN,), here=here, dictation=dictation)
+
+    assert rig.files.asr_model(language) == written_by
+    assert rig.files.missing() == [] and rig.files.overview()[0]
+
+
+def test_a_model_picked_for_dictation_during_a_meeting_decides_and_not_the_one_in_the_settings() -> None:
+    rig = Rig("en", here=(_BIG, _NANO), dictation="phonon-2.5-english")
+
+    assert [rig.files.asr_model("en", dictation) for dictation in (_BIG, _QWEN, _NANO, "")] == [_BIG, _QWEN, _NANO, _QWEN]
+
+
+@pytest.mark.parametrize(("dictation", "offered", "label"), [
+    ("phonon-2.5-english", _NANO, "Cohere Transcribe 2.0 Nano"),
+    ("parakeet-ultra", _QWEN, "Qwen3-ASR speech-to-text"),
+    (_BIG, _NANO, "Cohere Transcribe 2.0"),  # still on its way
+])
+def test_where_no_model_can_write_a_meeting_one_is_offered_and_nothing_else_is_downloaded(
+    dictation: str, offered: str, label: str,
+) -> None:
+    rig = Rig("en", missing=(_QWEN, "whisper-hindi2hinglish-apex", "jais-asr"), dictation=dictation, offered=offered)
+
+    ready, views = rig.files.overview()
+
+    assert not ready and rig.files.missing() == [label]
+    assert [view["label"] for view in views] == ["Speaker labels", label, "Roman Urdu speech-to-text", "Jais-ASR Arabic speech-to-text"]
+    rig.files.download_missing()
+    assert rig.dictation_downloads == [_BIG if dictation == _BIG else offered] and rig.meeting_only_downloads == []
+
+
+@pytest.mark.parametrize("here", [(_NANO,), (_BIG, _NANO)])
+def test_a_cohere_model_writes_no_arabic_meeting(here: tuple[str, ...]) -> None:
+    with_qwen, without = Rig("ar", missing=("jais-asr",), here=here, dictation=_NANO), Rig("ar", missing=(_QWEN, "jais-asr"), here=here)
+
+    assert (with_qwen.files.asr_model("ar"), without.files.asr_model("ar")) == (_QWEN, "jais-asr")
+    assert [view["label"] for view in with_qwen.files.overview()[1]][1:3] == ["Cohere Transcribe 2.0 Nano", "Qwen3-ASR speech-to-text"]
 
 
 def test_downloading_the_rest_never_fetches_eleven_gigabytes_of_arabic() -> None:

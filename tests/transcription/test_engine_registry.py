@@ -52,6 +52,7 @@ class TestEngineRegistry:
 
         assert isinstance(engine, _FakeEngine)
         assert engine.spec is spec
+        assert engine.model_name == "parakeet-ultra"
 
     def test_should_raise_on_unknown_engine_id(self):
         registry = EngineRegistry(

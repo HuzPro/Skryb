@@ -17,6 +17,8 @@ _WARMUP_DURATION_SECONDS = 2.0
 
 class TranscriptionEngine(ABC):
 
+    # The model it runs, by its name in the list of models. Empty where there is none.
+    model_name: str = ""
     # Why this engine runs and not the one this PC's graphics card should, in a sentence; None when nothing went wrong.
     fell_back: str | None = None
     # Whether PyTorch, which this PC doesn't have, could use that card where Skryb's own engine couldn't.

@@ -2,7 +2,7 @@
 
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from skryb.meetings.file_session import FileSession
 from skryb.meetings.media_file import MediaFileError
 from skryb.meetings.thumbnail import THUMBNAIL_JPG, Grab
 from skryb.meetings.transcript import Event, Transcript
+from skryb.people.terms import Term
 from skryb.transcription.native_qwen3_asr_adapter import _LONG_CLIP_PIECE_SECONDS
 from skryb.transcription.openvino_qwen3_asr_adapter import HINDI_PIECE_SECONDS
 from tests.meetings.fakes import PHRASES, FakeModels, no_thumbnail, silence, talk, video_frame, voice
@@ -156,10 +157,10 @@ class _ToldAhead(FakeModels):
         super().__init__(ahead=ahead)
         self._next: np.ndarray | None = None
 
-    def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+    def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         assert self._next is None or audio is self._next
         self._next = self._expected[0] if self._expected else None
-        return super().transcribe(audio, context)
+        return super().transcribe(audio, terms)
 
 
 def test_a_model_that_writes_several_lines_at_once_knows_what_follows_and_the_lines_stay_in_order(tmp_path: Path) -> None:

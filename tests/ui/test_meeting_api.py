@@ -55,6 +55,8 @@ class MeetingRig:
         self.server.start()
         files = MeetingModelFiles(
             language=lambda: "en",
+            dictation_model=lambda: "qwen3-asr-1.7b",
+            offered=lambda: "qwen3-asr-1.7b",
             diarizer=lambda: DIARIZER,
             meeting_only=lambda: (DIARIZER, ROMAN_URDU),
             meeting_only_installed=lambda name: self.installed.get(name, False),

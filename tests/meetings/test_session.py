@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -158,7 +159,7 @@ def test_every_clip_is_handed_the_people_and_terms_list(tmp_path: Path) -> None:
 
     _run(tmp_path, FakeCapture(them), models, record_microphone=False)
 
-    assert models.contexts == ["Names and terms that may come up: Northwind, BRIGHTLINE."] * 2
+    assert models.told == [["Northwind", "BRIGHTLINE"]] * 2
 
 
 def test_when_speech_to_text_fails_the_audio_is_still_saved_and_the_window_is_told(tmp_path: Path) -> None:
@@ -202,11 +203,11 @@ def test_an_error_in_a_line_still_to_write_when_the_meeting_is_stopped_ends_it_a
     tmp_path: Path, after_it: list[np.ndarray],
 ) -> None:
     class FailsOnceStopped(FakeModels):
-        def transcribe(self, audio: np.ndarray, context: str | None) -> str:
-            if self.contexts:
+        def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
+            if self.told:
                 assert session._stopping.wait(_WAIT_SECONDS)
                 raise RuntimeError("The graphics driver was reset.")
-            return super().transcribe(audio, context)
+            return super().transcribe(audio, terms)
 
     # With nothing after it, the second voice's line is only cut when the meeting is stopped.
     capture = FakeCapture(np.concatenate([voice(0, 3), silence(2.5), voice(1, 2.5), *after_it]))
@@ -297,9 +298,9 @@ def test_every_line_of_a_meeting_is_on_the_disk_itself_before_the_next_is_transc
     happened: list[str] = []
 
     class Watched(FakeModels):
-        def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+        def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
             happened.append("transcribed")
-            return super().transcribe(audio, context)
+            return super().transcribe(audio, terms)
 
     monkeypatch.setattr(os, "fsync", lambda _file: happened.append("on the disk"))
 

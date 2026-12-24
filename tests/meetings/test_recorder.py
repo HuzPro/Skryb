@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from skryb.meetings import recorder as recorder_module
 from skryb.meetings.recorder import MeetingError, MeetingRecorder
 from skryb.meetings.storage import MeetingSettings
 from skryb.meetings.transcript import Event
+from skryb.people.terms import Term
 from tests.meetings.fakes import PHRASES, FakeCapture, FakeModels, no_thumbnail, silence, voice
 
 _WAIT_SECONDS = 10.0
@@ -162,11 +164,11 @@ def test_quitting_while_a_stopped_meeting_is_still_being_written_down_completes_
     third_line, quit_done = threading.Event(), threading.Event()
 
     class SlowThirdLine(FakeModels):
-        def transcribe(self, audio: np.ndarray, context: str | None) -> str:
-            if len(self.contexts) == 2:
+        def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
+            if len(self.told) == 2:
                 third_line.set()
                 quit_done.wait(_WAIT_SECONDS)
-            return super().transcribe(audio, context)
+            return super().transcribe(audio, terms)
 
     said = np.concatenate([voice(0, 2), silence(1), voice(1, 2), silence(1), voice(2, 2), silence(1)])
     rig.recorder._make_models = lambda _settings: SlowThirdLine()

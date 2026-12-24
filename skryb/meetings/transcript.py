@@ -31,8 +31,8 @@ from skryb.core.text_file import open_patiently, put_on_disk, replace_patiently
 from skryb.meetings import journal
 from skryb.meetings.journal import TRANSCRIPT_JSON, read_transcript, recorded_seconds
 from skryb.meetings.segmenter import Segment
-from skryb.people.hints import hint_text
-from skryb.people.terms import load_terms
+from skryb.people.hints import with_names
+from skryb.people.terms import Term, load_terms
 from skryb.translation.translator import Translation, has_arabic
 
 Event = dict[str, object]
@@ -63,10 +63,10 @@ class EditRefused(Exception):
     """A change the transcript can't make as it stands; the message is a sentence to show as is."""
 
 
-def asr_context(people: Path, names: dict[str, str]) -> str | None:
-    """The names-and-terms hint for one clip: the people and terms list, re-read each time so edits apply
+def terms_here(people: Path, names: dict[str, str]) -> list[Term]:
+    """The names and terms one clip may hold: the people and terms list, re-read each time so edits apply
     mid-meeting, and the speaker names typed in this meeting."""
-    return hint_text(load_terms(people), names.values())
+    return with_names(load_terms(people), names.values())
 
 
 @dataclass

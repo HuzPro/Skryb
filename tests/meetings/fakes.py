@@ -15,6 +15,7 @@ from PIL import Image
 from skryb.core.exceptions import ModelReloadError
 from skryb.meetings.capture import RATE
 from skryb.meetings.segmenter import SILENCE
+from skryb.people.terms import Term
 
 _VOICE_LEVELS = (0.2, 0.4, 0.6)
 # What each voice says, so the mic and the speakers never read as an echo of each other.
@@ -114,7 +115,7 @@ class FakeModels:
         missing: float = 0, ahead: int = 0,
     ) -> None:
         self.texts = list(texts or [])
-        self.contexts: list[str | None] = []
+        self.told: list[list[str]] = []  # the names and terms handed over with each clip
         self.voice_asked = 0
         self.released = 0
         self.speakers: LevelLabeller | None = None
@@ -146,11 +147,11 @@ class FakeModels:
     def expect(self, lines: Sequence[np.ndarray]) -> None:
         self._expected = list(lines)
 
-    def transcribe(self, audio: np.ndarray, context: str | None) -> str:
+    def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         if self.missing > 0:
             self.missing -= 1
             raise ModelReloadError("Not enough graphics memory.")
-        self.contexts.append(context)
+        self.told.append([term.written for term in terms])
         self.known.append(len(self._expected))
         if self.texts:
             return self.texts.pop(0)
