@@ -1,3 +1,4 @@
+import ctypes
 from collections.abc import Callable, Iterable
 
 from skryb.core.events import SessionChange
@@ -32,6 +33,15 @@ class FakeHotkeyListener(HotkeyListener):
 
     def session_changed(self, change: SessionChange) -> None:
         self.session_changes.append(change)
+
+
+def raw_input_says(vk: int, flags: int, place: int, extra: int = 0) -> Callable[..., int]:
+    """In place of Windows' GetRawInputData."""
+    def get_raw_input_data(_handle: int, _what: int, into: object, _size: object, _header: int) -> int:
+        raw = into._obj
+        raw.VKey, raw.Flags, raw.MakeCode, raw.ExtraInformation = vk, flags, place, extra
+        return ctypes.sizeof(raw)
+    return get_raw_input_data
 
 
 class FakeClock:

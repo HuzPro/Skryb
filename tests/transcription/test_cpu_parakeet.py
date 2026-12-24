@@ -2,11 +2,15 @@
 itself needs real weights, so here it only has to refuse what it can't run."""
 
 import ctypes
-import itertools
+import mmap
 import sys
+import time
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
+from queue import SimpleQueue
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -15,7 +19,7 @@ from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import cpu_pack_file, cpu_qwen3_asr_pack, native_engine_dll
-from skryb.transcription.cpu_pack_file import PackWriter, packed_once, read_in_one_go, read_pack
+from skryb.transcription.cpu_pack_file import PackWriter, fetch, packed_once, read_in_one_go, read_pack
 from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 from skryb.transcription.cpu_parakeet_pack import linear
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
@@ -160,40 +164,111 @@ def _two_tensors(out: PackWriter) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="these engines are for Windows")
-def test_a_pack_can_be_had_back_in_memory_and_is_not_held_open_afterwards(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("since", [None, "last"])
+def test_a_pack_can_be_had_back_in_memory_and_is_not_held_open_afterwards(tmp_path, monkeypatch, since) -> None:
     target = packed_once(tmp_path / "pack.bin", _two_tensors)
-    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda _raw: False)
+    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda _start, _size: False)
 
-    assert read_in_one_go(target)
+    assert read_in_one_go(target, since)
 
     target.unlink()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="these engines are for Windows")
+@pytest.mark.parametrize("since", [None, "last"])
+def test_the_start_of_a_recording_asks_for_the_weights_that_its_run_reads(tmp_path, monkeypatch, since) -> None:
+    target, looked_at = packed_once(tmp_path / "pack.bin", _two_tensors), SimpleQueue()
+    first, last = np.arange(2000, dtype=np.int32).tobytes(), np.arange(10, dtype=np.float32).tobytes()
+    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda *place: looked_at.put(ctypes.string_at(*place)) or True)
+
+    fetch(target, since)
+
+    assert looked_at.get(timeout=10) == (last if since else first.ljust(8192, b"\0") + last)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="these engines are for Windows")
+def test_windows_says_whether_a_pack_is_in_memory(tmp_path) -> None:
+    target = packed_once(tmp_path / "pack.bin", lambda out: out.tensor("weights", np.arange(3_000_000, dtype=np.float32)))
+
+    def is_in_memory() -> bool:
+        with cpu_pack_file._mapped(target) as place:
+            return cpu_pack_file._is_in_memory(*place)
+
+    assert is_in_memory()  # just written
+
+    give_up_at = time.monotonic() + 10  # a virus scanner may still have it open
+    while is_in_memory() and time.monotonic() < give_up_at:
+        _have_windows_forget(target)
+    assert not is_in_memory()
+
+    target.read_bytes()
+    assert is_in_memory()
+
+
+def _have_windows_forget(file: Path) -> None:
+    """It drops what it keeps of a file when somebody opens it to read from the disk alone."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype, kernel32.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    read, share_all, open_existing, no_buffering = 0x80000000, 7, 3, 0x20000000
+    handle = kernel32.CreateFileW(str(file), read, share_all, None, open_existing, no_buffering, None)
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    kernel32.CloseHandle(handle)
+    time.sleep(0.1)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="these engines are for Windows")
+def test_a_pack_is_fetched_without_pythons_own_mmap_which_keeps_every_other_thread_waiting_for_the_disk(
+    tmp_path, monkeypatch,
+) -> None:
+    target = packed_once(tmp_path / "pack.bin", _two_tensors)
+    monkeypatch.setattr(mmap, "mmap", MagicMock(side_effect=AssertionError("every thread waits now")))
+
+    assert read_in_one_go(target)
+
+
 def test_a_pack_can_be_had_back_from_one_tensor_on(tmp_path, monkeypatch) -> None:
     target, looked_at = packed_once(tmp_path / "pack.bin", _two_tensors), []
-    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda raw: looked_at.append(raw.tobytes()) or True)
+    whole = target.read_bytes()
+    monkeypatch.setattr(cpu_pack_file, "_mapped", lambda _path: nullcontext((7 << 40, len(whole))))
+    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda start, size: looked_at.append(whole[start - (7 << 40):][:size]) or True)
 
     read_in_one_go(target, since="last")
 
     assert looked_at == [np.arange(10, dtype=np.float32).tobytes()]
 
 
-@pytest.mark.parametrize(("seconds_for_a_page", "asked_for"), [(0.000_002, []), (0.000_1, ["all of it"])])
-def test_windows_is_asked_for_a_pack_only_when_a_page_of_it_takes_as_long_as_a_disk_does(
-    tmp_path, monkeypatch, seconds_for_a_page, asked_for,
-) -> None:
-    target, asked = packed_once(tmp_path / "pack.bin", _two_tensors), []
+_HERE, _KEPT, _CHANGED, _GONE = 0x4A40_8001, 0x4240_8000, 0x4A40_8000, 0x4000_8000  # as Windows 11 24H2 answers
 
-    def prefetch(_process, _ranges, whole_file, _flags) -> int:
-        asked.append("all of it" if whole_file[1] == target.stat().st_size else whole_file[1])
+
+@pytest.mark.parametrize(("pages", "is_read"), [
+    ([_HERE] * 1500, False),
+    ([_KEPT, _HERE, _CHANGED] * 500, False),
+    ([_GONE] * 1500, True),
+    ([_KEPT] * 1499 + [_GONE], True),
+    ([0] * 1500, True),
+    ([_KEPT], False),
+])
+def test_windows_is_asked_for_a_pack_only_when_a_page_of_it_is_not_in_memory(tmp_path, monkeypatch, pages, is_read) -> None:
+    target, asked = packed_once(tmp_path / "pack.bin", _two_tensors), []
+    size = cpu_pack_file._HEADER + (len(pages) - 1 << 20) + 5000
+
+    def answer(_process, about, bytes_of_it) -> int:
+        assert ([page for page, _ in about], bytes_of_it) == ([(7 << 40) + cpu_pack_file._HEADER + (n << 20) for n in range(len(pages))], 16 * len(pages))
+        for one, flags in zip(about, pages, strict=True):
+            one[1] = flags
         return 1
 
-    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(PrefetchVirtualMemory=prefetch)), raising=False)
-    monkeypatch.setattr(cpu_pack_file.time, "perf_counter", itertools.count(0, seconds_for_a_page).__next__)
+    def prefetch(_process, _ranges, place, _flags) -> int:
+        asked.append(tuple(place))
+        return 1
+
+    monkeypatch.setattr(cpu_pack_file, "_mapped", lambda _path: nullcontext((7 << 40, size)))
+    kernel32 = SimpleNamespace(K32QueryWorkingSetEx=answer, PrefetchVirtualMemory=prefetch)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
 
     assert read_in_one_go(target)
 
-    assert asked == asked_for
+    assert asked == [((7 << 40) + cpu_pack_file._HEADER, size - cpu_pack_file._HEADER)] * is_read
 
 
 def test_a_pack_that_fails_half_way_leaves_nothing_behind(tmp_path) -> None:

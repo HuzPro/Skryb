@@ -8,9 +8,16 @@ Wrapping with try/except + ``logger.exception`` ensures the failure
 also lands in the persistent debug log.
 """
 
+import _thread
+import functools
 import logging
 import threading
 import time
+from collections.abc import Callable
+from queue import SimpleQueue
+from unittest.mock import MagicMock
+
+import pytest
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 
@@ -82,3 +89,34 @@ class TestThreadedActionDispatcherDispatch:
         dispatcher.dispatch(ran.set)
 
         assert ran.wait(timeout=1.0) is True
+
+    def test_nobody_waits_for_a_thread_that_gets_no_turn_on_a_busy_pc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        gets_a_turn = threading.Event()
+        done: SimpleQueue[int] = SimpleQueue()
+
+        def once_it_gets_a_turn(start: Callable[..., object]) -> Callable[..., object]:
+            def wait_and_start(*thread: object) -> object:
+                assert gets_a_turn.wait(timeout=10)
+                return start(*thread)
+            return wait_and_start
+
+        dispatcher = ThreadedActionDispatcher()
+        monkeypatch.setattr(threading.Thread, "start", once_it_gets_a_turn(threading.Thread.start))
+        monkeypatch.setattr(_thread, "start_new_thread", once_it_gets_a_turn(_thread.start_new_thread))
+        for number in range(50):
+            dispatcher.dispatch(functools.partial(done.put, number))
+        assert done.empty()
+
+        gets_a_turn.set()
+
+        assert {done.get(timeout=10) for _ in range(50)} == set(range(50))
+
+    def test_actions_run_one_by_one_when_windows_has_no_thread_left(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        done: SimpleQueue[int] = SimpleQueue()
+        dispatcher = ThreadedActionDispatcher()
+        monkeypatch.setattr(_thread, "start_new_thread", MagicMock(side_effect=RuntimeError("can't start new thread")))
+
+        for number in range(50):
+            dispatcher.dispatch(functools.partial(done.put, number))
+
+        assert [done.get(timeout=10) for _ in range(50)] == list(range(50))
