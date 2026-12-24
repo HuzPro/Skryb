@@ -51,8 +51,12 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
         self._come_back()
         return super().transcribe(audio, so_far, clean)
 
-    def _free(self, handle: int) -> None:
+    def dispose(self) -> None:
+        super().dispose()
         CohereAdapter.dispose(self)
+
+    def _free(self, handle: int) -> None:
+        self._close()
 
 
 def _loaded(lib: ctypes.CDLL, packed: Path) -> int:

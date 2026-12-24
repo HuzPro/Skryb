@@ -1,18 +1,22 @@
 """A dictation the model is unsure of is read again by a second model. Without one, Skryb is told once that happens often."""
 
+import threading
+import time
 from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
-from skryb.core.events import OftenUnsureEvent
+from skryb.core.events import EngineLoadStartedEvent, OftenUnsureEvent
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription import second_reader
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.second_reader import SecondReader
+from skryb.transcription.work_ahead import TextSoFar
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from tests.fakes import FakeAudioRecorder, FakeTextOutputHandler, FakeTranscriptionEngine, InlineActionDispatcher, RecordingEventBus
 
@@ -72,6 +76,38 @@ def test_the_first_text_is_typed_where_the_second_model_fails() -> None:
     desk = _Desk(_second(lambda: qwen))
 
     assert desk.dictate(unsure=True) == _MISHEARD
+
+
+def test_a_second_reading_nobody_waits_for_any_more_stops_so_that_the_next_dictation_has_the_card_to_itself() -> None:
+    stopped = threading.Event()
+
+    class _OnACard(_Qwen):
+        works_ahead = True
+
+        def transcribe_prompted(
+            self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+        ) -> TranscriptionResult:
+            while not so_far.drop.value:
+                time.sleep(0.005)
+            stopped.set()
+            return super().transcribe_prompted(audio, context, language)
+
+    desk = _Desk(SecondReader(_OnACard, lambda: True, patience=1))
+
+    assert desk.dictate(unsure=True) == _MISHEARD
+    assert stopped.wait(10)
+
+
+def test_the_second_model_makes_room_as_soon_as_another_one_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(second_reader, "_LAST_READING_SECONDS", 60)
+    qwen = _Qwen()
+    desk = _Desk(_second(lambda: qwen))
+    desk.dictate(unsure=True)
+    assert not qwen.dispose_called
+
+    desk.events.publish(EngineLoadStartedEvent(model_name="qwen3-asr-1.7b"))
+
+    assert qwen.dispose_called
 
 
 @pytest.mark.parametrize("second", [None, _second(lambda: None, installed=False)])

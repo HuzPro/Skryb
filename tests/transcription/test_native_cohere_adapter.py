@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -163,6 +164,16 @@ def test_after_a_rest_the_next_recording_has_the_model_back_with_the_names_given
 
     assert "Zoë" in text
     assert (adapter.is_resting(), len(card.opened), packed) == (False, 2, [8])
+
+
+def test_who_reads_after_it_stays_while_it_only_rests(tmp_path: Path, card: _Card, packed: list[int]) -> None:
+    adapter = _loaded(tmp_path)
+    adapter.second_reader = MagicMock()
+
+    adapter.rest()
+
+    assert adapter.is_resting()
+    adapter.second_reader.dispose.assert_not_called()
 
 
 def test_the_memory_is_given_back_once(tmp_path: Path, card: _Card, packed: list[int]) -> None:

@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 
 from skryb.recording.audio_segment import AudioSegment
-from skryb.transcription import native_engine_dll
+from skryb.transcription import native_engine_dll, second_reader
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_factory import (
     _build_cpu_cohere_engine,
@@ -46,6 +47,19 @@ class _Shelf:
     def __call__(self) -> FakeTranscriptionEngine:
         self.given.append(self._first.pop(0) if self._first else _Model())
         return self.given[-1]
+
+
+class _Slow(_Model):
+    """Takes as long to read as the test wants."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.began, self.may_end = threading.Event(), threading.Event()
+
+    def transcribe(self, audio: AudioSegment) -> TranscriptionResult:
+        self.began.set()
+        self.may_end.wait(10)
+        return super().transcribe(audio)
 
 
 def _read(model: TranscriptionEngine) -> TranscriptionResult:
@@ -131,6 +145,57 @@ def test_when_it_does_not_even_end_well_the_next_recording_still_gets_a_new_one(
     assert reader.read(_read).text == "Kal subah milte hain."
 
 
+def test_its_end_waits_for_what_it_is_reading_and_nothing_is_read_after_that(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(second_reader, "_LAST_READING_SECONDS", 60)
+    slow, too_late = _Slow(), []
+    shelf = _Shelf(slow)
+    reader = SecondReader(shelf, lambda: True, patience=60)
+
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(reader.read, _read)
+        assert slow.began.wait(10)
+        second = pool.submit(reader.read, lambda model: too_late.append(model) or _read(model))
+        end = pool.submit(reader.dispose)
+        assert _comes_true(lambda: reader._is_over)
+        assert not (end.done() or slow.dispose_called)
+        slow.may_end.set()
+
+        assert first.result(10).text == "Kal subah milte hain."
+        assert second.result(10) is None
+        end.result(10)
+
+    assert slow.dispose_called
+    assert reader.read(_read) is None
+    assert (too_late, len(shelf.given)) == ([], 1)
+
+
+def test_nobody_is_held_up_for_long_by_its_last_reading_and_it_goes_after_that_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(second_reader, "_LAST_READING_SECONDS", 0.05)
+    slow = _Slow()
+    reader = SecondReader(_Shelf(slow), lambda: True, patience=60)
+    assert reader.read(_read, dropped=slow.began.is_set) is None
+
+    reader.dispose()
+
+    assert not slow.dispose_called
+    slow.may_end.set()
+    assert _comes_true(lambda: slow.dispose_called)
+
+
+def test_it_makes_room_at_once_and_is_back_for_the_next_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(second_reader, "_LAST_READING_SECONDS", 60)
+    shelf = _Shelf()
+    reader = SecondReader(shelf, lambda: True, patience=60)
+
+    reader.rest()
+    assert reader.read(_read).text == "Kal subah milte hain."
+    reader.rest()
+    assert shelf.given[0].dispose_called
+
+    assert reader.read(_read).text == "Kal subah milte hain."
+    assert len(shelf.given) == 2
+
+
 def test_a_disk_that_does_not_answer_has_no_second_model() -> None:
     reader = SecondReader(_Shelf(), MagicMock(side_effect=PermissionError("the drive was taken out")), patience=10)
 
@@ -174,6 +239,17 @@ def test_cohere_has_qwen_as_its_second_model_as_soon_as_that_is_downloaded(tmp_p
     assert not second.is_there()
     _download(tmp_path, _QWEN.repo_id, _QWEN.revision)
     assert second.is_there()
+
+
+@pytest.mark.parametrize("build", [_build_native_cohere_engine, _build_cpu_cohere_engine])
+def test_it_ends_with_cohere(tmp_path: Path, build: EngineBuilder) -> None:
+    _download(tmp_path, "example/cohere", "1")
+    cohere = build(_spec(tmp_path, "example/cohere", "1"))
+    cohere.second_reader = MagicMock()
+
+    cohere.dispose()
+
+    cohere.second_reader.dispose.assert_called_once_with()
 
 
 @pytest.mark.parametrize(("free", "comes"), [(400_000_000, False), (500_000_000, True), (None, True)])

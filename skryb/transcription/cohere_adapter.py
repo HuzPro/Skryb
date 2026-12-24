@@ -165,6 +165,11 @@ class CohereAdapter(TranscriptionEngine):
         return self._writer.write(self._engine.read, prompt, budget, draft, lambda: bool(drop.value), voice)
 
     def dispose(self) -> None:
+        if self.second_reader is not None:
+            self.second_reader.dispose()
+        self._close()
+
+    def _close(self) -> None:
         engine, self._engine = self._engine, None
         if engine is not None:
             engine.close()

@@ -15,6 +15,7 @@ from skryb.core.events import (
     DomainEvent,
     EngineLoadCompletedEvent,
     EngineLoadFailedEvent,
+    EngineLoadStartedEvent,
     ErrorOccurredEvent,
     MicrophoneFailedEvent,
     MicrophoneLateEvent,
@@ -242,6 +243,7 @@ class RecordAndTranscribeUseCase:
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
         event_bus.subscribe(MicrophoneStoppedEvent, self._on_microphone_stopped)
         event_bus.subscribe(SessionChangedEvent, self._on_session_changed)
+        event_bus.subscribe(EngineLoadStartedEvent, self._on_engine_load_started)
 
     def on_hotkey_activated(self) -> None:
         self._dispatcher.dispatch(self._handle_activate)
@@ -344,8 +346,13 @@ class RecordAndTranscribeUseCase:
             result = transcribe_with_terms(engine, heard, terms, language, so_far)
         if not result.unsure or engine.second_reader is None:
             return result
-        dropped = lambda: so_far is not None and bool(so_far.drop.value)
-        return engine.second_reader.read(lambda other: transcribe_with_terms(other, heard, terms, result.language), dropped) or result
+        dropped, again = lambda: so_far is not None and bool(so_far.drop.value), TextSoFar()
+        reading = lambda other: transcribe_with_terms(
+            other, heard, terms, result.language, again if getattr(other, "works_ahead", False) is True else None)
+        try:
+            return engine.second_reader.read(reading, dropped) or result
+        finally:
+            again.drop.value = 1  # if it still reads, nobody waits for that any more, and the next dictation needs the card
 
     def meeting_turn(self) -> AbstractContextManager[ctypes.c_int]:
         """A turn on the model for a line of a meeting, and how many dictations wait for its end. Each goes before the next line."""
@@ -569,6 +576,11 @@ class RecordAndTranscribeUseCase:
             self._queued_activation = False
         _logger.info("Engine ready - firing queued hotkey.")
         self._dispatcher.dispatch(self._handle_activate)
+
+    def _on_engine_load_started(self, _event: EngineLoadStartedEvent) -> None:
+        """The model in use stays until the next one is loaded, but the one that reads after it gives its room to that one."""
+        if self._engine.second_reader is not None:
+            self._engine.second_reader.rest()
 
     def _on_session_changed(self, event: SessionChangedEvent) -> None:
         if event.change in (SessionChange.LOCKED, SessionChange.ASLEEP):
