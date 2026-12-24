@@ -1,6 +1,7 @@
 """The small reader of Qwen3-ASR's and Jais-ASR's vocabulary against the tokenizers library, on vocabularies made here."""
 
 import random
+import re
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
@@ -8,7 +9,9 @@ from pathlib import Path
 import pytest
 from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers, trainers
 
-from skryb.transcription import qwen3_asr_vocabulary
+from skryb.core.exceptions import TranscriptionError
+from skryb.downloads.failure import in_words
+from skryb.transcription import jais_asr_pack, qwen3_asr_pack, qwen3_asr_vocabulary
 from skryb.transcription.qwen3_asr_vocabulary import Vocabulary, in_bytes
 
 QWEN, JAIS = qwen3_asr_vocabulary._WORDS
@@ -107,3 +110,26 @@ def test_each_of_the_256_bytes_has_a_letter_of_its_own() -> None:
 
     assert len(set(letters)) == 256 and in_bytes(letters) == bytes(range(256))
     assert in_bytes("Ġworld") == b" world" and in_bytes("Ċ") == b"\n"
+
+
+def test_a_file_that_lost_its_end_or_has_a_hole_is_a_damaged_model_and_never_one_with_fewer_words(tmp_path) -> None:
+    write_vocabulary(tmp_path, 300, _MARKS, "merges merges", JAIS)
+    file = tmp_path / "tokenizer.json"
+    whole = file.read_bytes()
+    assert re.search(rb'"merges": \d', whole)  # a piece is called that, as in Jais-ASR's
+
+    for damaged in (*(whole[:line.start()] for line in re.finditer(rb"\n", whole)), whole.replace(b'"merges": [', bytes(11))):
+        file.write_bytes(damaged)
+        with pytest.raises(TranscriptionError) as error:
+            Vocabulary(tmp_path)
+
+    assert in_words(error.value) == "The model is damaged. Delete it on the Model page, then download it again or pick another one."
+
+
+@pytest.mark.parametrize("pack", [qwen3_asr_pack.pack, jais_asr_pack.pack], ids=["qwen", "jais"])
+def test_a_card_finds_a_damaged_model_out_before_it_packs_it(pack, tmp_path) -> None:
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "tokenizer.json").write_text("{\n", encoding="utf-8")
+
+    with pytest.raises(TranscriptionError, match="^The model is damaged. "):
+        pack(tmp_path, tmp_path / "packed.bin")

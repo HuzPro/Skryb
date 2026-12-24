@@ -192,9 +192,9 @@ def prompt_ids(model_dir: Path, prompt: tuple[str, str]) -> list[np.ndarray]:
 
 def pack(model_dir: Path, out: Path, *, q8: bool = True, q8_encoder: bool = True) -> None:
     """Write *out* from the snapshot in *model_dir*."""
+    prefix, suffix = prompt_ids(model_dir, prompt_text(None, "en"))
     tensors = _device_tensors(read_checkpoint(model_dir), q8=q8, q8_encoder=q8_encoder)
     offsets, blob = _vocab(model_dir)
-    prefix, suffix = prompt_ids(model_dir, prompt_text(None, "en"))
     host = [("vocab.offsets", offsets), ("vocab.bytes", blob), ("prompt.prefix", prefix), ("prompt.suffix", suffix)]
     write_pack(out, tensors, host, magic=PACK_MAGIC_Q8 if q8 else PACK_MAGIC_BF16)
 
