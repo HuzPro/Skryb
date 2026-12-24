@@ -134,7 +134,7 @@ def test_a_windows_key_held_on_after_setup_has_recorded_it_with_ctrl_does_not_op
 ) -> None:
     windows = FakeWindows().stand_in(monkeypatch)
     monkeypatch.setattr(win32_hook_adapter, "Win32RawKeyboard", lambda: RawKeyboard(windows))
-    monkeypatch.setattr(win32_hook_adapter, "_pressed_while_paused", set())
+    monkeypatch.setattr(win32_hook_adapter, "_pressed_while_paused", {})
     monkeypatch.setattr(Win32LowLevelHook, "start", lambda hook: hook._install_hook())
     monkeypatch.setattr(Win32LowLevelHook, "stop", lambda hook: hook._uninstall_hook())
 

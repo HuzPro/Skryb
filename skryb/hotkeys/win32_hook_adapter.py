@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterable, Sequence
 
 from skryb.core.events import SessionChange
@@ -20,9 +21,11 @@ _logger = logging.getLogger(__name__)
 # Released on their own, these open the Start menu or the focused app's menu bar.
 _MENU_KEYS = frozenset({keys.VK_LMENU, keys.VK_RMENU, keys.VK_LWIN, keys.VK_RWIN})
 
-# Keys that went down while the listener was paused, and haven't come up yet. Over the whole
-# run of the app: every saved shortcut change builds a new listener.
-_pressed_while_paused: set[int] = set()
+# Keys that went down while the listener was paused and haven't come up yet, with when each last did. Over the
+# whole run of the app: every saved shortcut change builds a new listener.
+_pressed_while_paused: dict[int, float] = {}
+# Windows' settings let a held key wait 2 s before it repeats, and no longer.
+_REPEATS_WITHIN_SECONDS = 2.5
 
 
 def _never_cancels() -> bool:
@@ -109,11 +112,13 @@ class Win32HookAdapter(HotkeyListener):
     def _handle_key(self, is_key_down: bool, vk: int, late_by: float = 0.0) -> bool:
         with self._lock:
             # A key pressed while paused is for no shortcut, and held on after that it isn't for the app either.
-            held_on = vk in _pressed_while_paused
+            # One that doesn't go on repeating has come up, even if nobody could hear it.
+            went_down_at = time.monotonic() - late_by
+            held_on = went_down_at - _pressed_while_paused.get(vk, float("-inf")) < _REPEATS_WITHIN_SECONDS
             if is_key_down and (self._paused or held_on):
-                _pressed_while_paused.add(vk)
+                _pressed_while_paused[vk] = went_down_at
                 return held_on
-            _pressed_while_paused.discard(vk)
+            _pressed_while_paused.pop(vk, None)
             self._track_menu_key(is_key_down, vk)
             if vk == keys.VK_ESCAPE and self._handle_escape(is_key_down):
                 return True
