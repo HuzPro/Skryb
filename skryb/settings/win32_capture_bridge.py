@@ -40,6 +40,14 @@ class Win32CaptureBridge:
         self._users += 1
         if self._users > 1:
             return
+        try:
+            self._start_both_hooks()
+        except Exception:
+            # The keyboard hook on its own would go on keeping every key to itself.
+            self.stop()
+            raise
+
+    def _start_both_hooks(self) -> None:
         self._hook.start()
         self._mouse_hook.start()
 
