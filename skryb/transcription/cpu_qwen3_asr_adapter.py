@@ -87,7 +87,7 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
         budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
         told = len(self._told(suffix))
         tokens = self._decoder.decode(prompt, draft, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0], self._drop)
-        return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
+        return self._finish(self._tokenizer.decode(tokens))
 
     def _audio(self, samples: np.ndarray) -> np.ndarray:
         mel = log_mel_features(np.pad(samples, (0, max(0, _SHORTEST_SAMPLES - samples.size))))

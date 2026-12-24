@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from skryb.transcription.qwen3_asr_pack import _vocab, encoder_tensors, read_checkpoint, write_pack
+from skryb.transcription.qwen3_asr_pack import _vocab, encoder_tensors, prompt_ids, read_checkpoint, write_pack
 
 # Rows quantized at a time: bounds the float32 working copy of the 250k-row embedding to ~170 MB.
 _ROW_BLOCK = 16384
@@ -101,21 +101,12 @@ def prompt_text(code_switch: bool) -> tuple[str, str]:
     )
 
 
-def _prompt_ids(model_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    from tokenizers import Tokenizer
-
-    tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
-    enc = lambda s: np.array(tok.encode(s, add_special_tokens=False).ids, np.int32)  # noqa: E731
-    prefix, suffix = prompt_text(code_switch=True)
-    return enc(prefix), enc(suffix)
-
-
 def pack(model_dir: Path, out: Path) -> None:
     """Write *out* from the snapshot in *model_dir*, via a temporary name renamed into place."""
     config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
     tensors = _device_tensors(read_checkpoint(model_dir), config)
     offsets, blob = _vocab(model_dir, config["text_config"]["vocab_size"])
-    prefix, suffix = _prompt_ids(model_dir)
+    prefix, suffix = prompt_ids(model_dir, prompt_text(code_switch=True))
     host = [
         ("vocab.offsets", offsets), ("vocab.bytes", blob), ("prompt.prefix", prefix), ("prompt.suffix", suffix),
         ("config", engine_config(config)),

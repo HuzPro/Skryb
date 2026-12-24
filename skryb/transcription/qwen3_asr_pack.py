@@ -2,8 +2,7 @@
 
 The file is the device image: every tensor 256-byte aligned and already in
 the layout the kernels read, so loading is one stream from disk to VRAM.
-Needs only numpy and tokenizers (both in the app venv). The adapter packs
-once, on first load; by hand:
+Needs only numpy. The adapter packs once, on first load; by hand:
 
     python -m skryb.transcription.qwen3_asr_pack <hf_snapshot_dir> <out.bin>
 
@@ -23,6 +22,8 @@ import numpy as np
 
 from skryb.transcription.cpu_pack_file import in_order, small_blocks
 from skryb.transcription.openvino_graph import widen_bf16
+from skryb.transcription.qwen3_asr_prompt import prompt_text
+from skryb.transcription.qwen3_asr_vocabulary import Vocabulary, in_bytes
 from skryb.transcription.whole_file import written_whole
 
 _ALIGN = 256
@@ -168,24 +169,10 @@ def _device_tensors(w: dict[str, np.ndarray], *, q8: bool = True, q8_encoder: bo
             ]
 
 
-def _byte_decoder() -> dict[str, int]:
-    """Inverse of GPT-2's bytes_to_unicode, which byte-level BPE token strings use."""
-    bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
-    cs = bs[:]
-    n = 0
-    for b in range(256):
-        if b not in bs:
-            bs.append(b)
-            cs.append(256 + n)
-            n += 1
-    return {chr(c): b for b, c in zip(bs, cs)}
-
-
 def _vocab(model_dir: Path, n: int = 151936) -> tuple[np.ndarray, np.ndarray]:
     """Token bytes as (offsets[n+1] u32, blob u8). Special tokens decode to nothing."""
     tok = json.loads((model_dir / "tokenizer.json").read_text(encoding="utf-8"))
-    decoder = _byte_decoder()
-    pieces: dict[int, bytes] = {i: bytes(decoder[c] for c in s) for s, i in tok["model"]["vocab"].items()}
+    pieces = {i: in_bytes(s) for s, i in tok["model"]["vocab"].items()}
     for added in tok["added_tokens"]:
         pieces[added["id"]] = b"" if added["special"] else added["content"].encode()
     offsets = np.zeros(n + 1, np.uint32)
@@ -197,23 +184,17 @@ def _vocab(model_dir: Path, n: int = 151936) -> tuple[np.ndarray, np.ndarray]:
     return offsets, np.frombuffer(bytes(blob), np.uint8)
 
 
-def _prompt_ids(model_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Token ids around the audio placeholders, as the chat template renders them."""
-    from tokenizers import Tokenizer
-
-    from skryb.transcription.qwen3_asr_prompt import prompt_text
-
-    tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
-    prefix, suffix = prompt_text(None, "en")
-    enc =lambda s: np.array(tok.encode(s, add_special_tokens=False).ids, np.int32)
-    return enc(prefix), enc(suffix)
+def prompt_ids(model_dir: Path, prompt: tuple[str, str]) -> list[np.ndarray]:
+    """Token ids before the audio and after it."""
+    vocabulary = Vocabulary(model_dir)
+    return [np.array(vocabulary.encode(text), np.int32) for text in prompt]
 
 
 def pack(model_dir: Path, out: Path, *, q8: bool = True, q8_encoder: bool = True) -> None:
     """Write *out* from the snapshot in *model_dir*."""
     tensors = _device_tensors(read_checkpoint(model_dir), q8=q8, q8_encoder=q8_encoder)
     offsets, blob = _vocab(model_dir)
-    prefix, suffix = _prompt_ids(model_dir)
+    prefix, suffix = prompt_ids(model_dir, prompt_text(None, "en"))
     host = [("vocab.offsets", offsets), ("vocab.bytes", blob), ("prompt.prefix", prefix), ("prompt.suffix", suffix)]
     write_pack(out, tensors, host, magic=PACK_MAGIC_Q8 if q8 else PACK_MAGIC_BF16)
 

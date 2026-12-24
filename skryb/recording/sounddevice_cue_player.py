@@ -176,7 +176,7 @@ class SoundDeviceCuePlayer(RecordingCuePlayer, ReadyCuePlayer):
         import sounddevice as sd
 
         # sd.play feeds the device from a Python callback as it plays, so a thread holding the GIL
-        # stutters the cue; the first dictation after a load held it ~0.5 s reading the tokenizer.
+        # stutters the cue.
         # Priming hands the whole cue to the device inside start(), before anything else runs.
         with self._lock:
             self._stream = start_stream(lambda: sd.OutputStream(

@@ -21,8 +21,6 @@ import torch
 
 openvino = pytest.importorskip("openvino")
 
-from tokenizers import Tokenizer, models, pre_tokenizers  # noqa: E402
-from tokenizers import AddedToken  # noqa: E402
 from transformers import Qwen3ASRConfig, Qwen3ASRFeatureExtractor, Qwen3ASRForConditionalGeneration  # noqa: E402
 from transformers.models.qwen3_asr.modeling_qwen3_asr import _get_feat_extract_output_lengths  # noqa: E402
 
@@ -44,6 +42,7 @@ from skryb.transcription.openvino_qwen3_asr_graph import (  # noqa: E402
 from skryb.transcription.result import TranscriptionResult  # noqa: E402
 from skryb.transcription.speculative_draft import Draft  # noqa: E402
 from skryb.transcription.whisper_features import log_mel_features  # noqa: E402
+from tests.transcription.test_qwen3_asr_vocabulary import write_vocabulary  # noqa: E402
 
 _REPO = "test/tiny-qwen3-asr"
 _SHA = "0" * 40
@@ -52,7 +51,7 @@ _EOS = (_VOCAB - 2, _VOCAB - 1)
 _SPECIALS = ["<|im_start|>", "<|im_end|>", "<|audio_start|>", "<|audio_end|>", "<asr_text>"]
 
 
-def _tiny_model() -> Qwen3ASRForConditionalGeneration:
+def _tiny_model(writes: list[int]) -> Qwen3ASRForConditionalGeneration:
     torch.manual_seed(0)
     config = Qwen3ASRConfig(
         audio_config={"num_mel_bins": 128, "d_model": 64, "encoder_layers": 2, "encoder_attention_heads": 4,
@@ -64,8 +63,9 @@ def _tiny_model() -> Qwen3ASRForConditionalGeneration:
         audio_token_id=_VOCAB - 3,
     )
     model = Qwen3ASRForConditionalGeneration(config).eval().to(torch.bfloat16)
-    # Random weights repeat the token they were last given. After a prompt that is this mark, which never reaches the text.
-    model.get_input_embeddings().weight.data[1 + _SPECIALS.index("<asr_text>")] = 0
+    never = torch.ones(_VOCAB, dtype=torch.bool)
+    never[writes] = False
+    model.get_input_embeddings().weight.data[never] = 0
     return model
 
 
@@ -75,17 +75,14 @@ def models_dir(tmp_path_factory):
     root = tmp_path_factory.mktemp("models")
     repo = root / f"models--{_REPO.replace('/', '--')}"
     snapshot = repo / "snapshots" / _SHA
-    _tiny_model().save_pretrained(snapshot)
+    snapshot.mkdir(parents=True)
+    vocabulary = write_vocabulary(snapshot, _VOCAB, _SPECIALS, "language English\nlanguage Hindi\nlanguage Arabic\nlanguage None\n")
+    # Half a character, a mark or white space would leave no text, or one that is read back as other pieces.
+    letters = [number for piece, number in vocabulary.get_vocab().items() if piece.isascii() and piece.isalnum()]
+    _tiny_model(letters).save_pretrained(snapshot)
     (repo / "refs").mkdir(parents=True)
     (repo / "refs" / "main").write_text(_SHA)
     (snapshot / "generation_config.json").write_text(json.dumps({"eos_token_id": list(_EOS)}))
-    words = [f"w{i}" for i in range(_VOCAB - len(_SPECIALS) - 1)]
-    words[400:403] = "language", "English", "None"
-    vocab = {word: i for i, word in enumerate(["[UNK]", *_SPECIALS, *words])}
-    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer.add_special_tokens([AddedToken(t, special=True) for t in _SPECIALS])
-    tokenizer.save(str(snapshot / "tokenizer.json"))
     return root
 
 
@@ -655,8 +652,8 @@ def test_a_smaller_engine_loads_behind_qwen_on_the_npu_and_its_guess_saves_passe
 ) -> None:
     clip = AudioSegment(_speechlike(6.0, seed=11), 16000)
     plain = engine.transcribe(clip).text
-    written = plain.split()[:1] * 36  # random weights get stuck on their first word, which the text then has only twice
-    small = _SmallEngine(" ".join(written)) if guess == "all of it right" else _SmallEngine()
+    written = plain * 36  # random weights get stuck on their first letter, which the text then has only once
+    small = _SmallEngine(written) if guess == "all of it right" else _SmallEngine()
     qwen, _ = engine_with_npu(draft_engine=small)
     qwen.load_model()
     decoder = qwen._decoder._compiled
@@ -930,7 +927,7 @@ def test_a_list_of_thousands_of_names_goes_in_without_the_oldest_and_qwen_stays_
 
     assert engine.encoder_device == "NPU" and engine.device_note is None
     (before, after), audio = fed[-1], round(seconds * 13)
-    assert MAX_PROMPT_TOKENS - 10 < len(before) + audio + len(after) <= MAX_PROMPT_TOKENS, "there is no room for one more"
+    assert MAX_PROMPT_TOKENS - 20 < len(before) + audio + len(after) <= MAX_PROMPT_TOKENS, "there is no room for one more"
     everything = engine._ids(engine._prompt(hint, "en")[0])
     first_name = everything.index(engine._ids("w0")[0])
     assert before == everything[:first_name] + everything[first_name - len(before):], "only the oldest names are missing"
@@ -941,7 +938,7 @@ def test_a_list_that_fits_goes_in_whole_and_one_endless_name_is_left_out(engine_
     engine.load_model()
     clip = AudioSegment(_speechlike(3.0, seed=4), 16000)
     fed = _fed_before_the_audio(engine, monkeypatch)
-    few = hint_text([Term(f"w{i}", "w1") for i in range(100)])
+    few = hint_text([Term(f"w{i}", "w1") for i in range(50)])
 
     engine.transcribe_prompted(clip, few, "en")
     engine.transcribe_prompted(clip, None, "en")
