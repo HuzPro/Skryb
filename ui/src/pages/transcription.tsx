@@ -76,7 +76,9 @@ export function comparedWithYours(name: string, { model_size: yours, language }:
 /** For whoever has Jais-ASR and a Cohere model: why the first is only in the way. */
 export function noLongerNeeded(card: Model, models: Model[]): string {
   const better = models.findLast((model) => model.installed && isCohere(model.name));
-  return card.name === JAIS && better ? `${better.label} makes fewer mistakes in Arabic. Deleting this one frees ${card.display_size} or more.` : "";
+  if (card.name !== JAIS || !better) return "";
+  const but = better.name === COHERE_NANO ? ", except in Moroccan and Algerian Arabic" : "";
+  return `${better.label} makes fewer mistakes in Arabic${but}. Deleting this one frees ${card.display_size} or more.`;
 }
 
 const TIERS = ["Small", "Medium", "Large"];

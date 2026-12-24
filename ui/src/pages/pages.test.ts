@@ -444,6 +444,7 @@ describe("the model and the language of dictation", () => {
     const large = { ...cohere, label: "Cohere Transcribe 2.0" };
 
     expect(noLongerNeeded(eleven, [qwen, eleven, nano, large])).toBe("Cohere Transcribe 2.0 makes fewer mistakes in Arabic. Deleting this one frees 11.5 GB or more.");
+    expect(noLongerNeeded(eleven, [qwen, eleven, { ...nano, label: "Nano" }, without(large)])).toMatch(/^Nano makes fewer mistakes in Arabic, except in Moroccan and Algerian Arabic\. /);
     expect(noLongerNeeded(eleven, [qwen, eleven, without(nano), without(large)])).toBe("");
     expect(noLongerNeeded(qwen, [qwen, eleven, nano, large])).toBe("");
     expect(deleteNote(eleven, [eleven, nano])).toBe("This frees 11.5 GB or more. You can't download it again on this page.");
