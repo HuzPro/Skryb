@@ -19,7 +19,7 @@ from skryb.core.config import ConfigurationStore
 from skryb.core.rocm_env import prepare_rocm_environment
 from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader, unpack
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.hf_model_manager import delete_whole
+from skryb.transcription.hf_model_manager import delete_unless_in_use
 from skryb.transcription.model_info import ALL_MODELS, ModelInfo
 from skryb.transcription.torch_hardware_detector import pytorch_runs_on, skrybs_pytorch_runs_on
 
@@ -105,11 +105,11 @@ def delete_unneeded_pytorch(models_dir: Path, hardware: HardwareProfile | None, 
     in_use = hardware is not None and str(_folder(models_dir, hardware)) in sys.path
     installed_one_will_do = hardware is not None and pytorch_runs_on(hardware)
     if not in_use and (not needed or installed_one_will_do):
-        delete_whole(everything, models_dir)
+        delete_unless_in_use(everything, models_dir)
     elif hardware is not None and hardware.kind != "cpu":  # a card that is out for now gets its own one back
         for kind in ("amd_rocm", "nvidia_cuda"):
             if kind != hardware.kind:
-                delete_whole(everything / kind, models_dir)
+                delete_unless_in_use(everything / kind, models_dir)
 
 
 def _folder(models_dir: Path, hardware: HardwareProfile) -> Path:

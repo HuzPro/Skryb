@@ -1389,6 +1389,28 @@ def test_what_an_older_skryb_unpacked_of_phonon_is_deleted_at_a_start(tmp_path: 
     assert [path.name for path in snapshot.iterdir()] == ["phonon.bps.tar.zst"]
 
 
+def test_a_library_with_a_file_open_waits_for_the_next_start_and_what_was_made_of_the_models_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    libraries, snapshot = [tmp_path / name for name in ("pytorch", "openvino")], tmp_path / "models--phonon" / "snapshots" / "abc"
+    made = [snapshot / name for name in (".openvino", ".phonon2")]
+    for folder in (*libraries, *made):
+        folder.mkdir(parents=True)
+    monkeypatch.delitem(sys.modules, "openvino", raising=False)
+    rename = Path.rename
+
+    def as_windows_does(folder: Path, target: Path) -> Path:
+        if folder in libraries:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(folder))
+        return rename(folder, target)
+
+    monkeypatch.setattr(Path, "rename", as_windows_does)
+
+    delete_libraries_nothing_needs(FakeConfig({}), tmp_path, _ROCM_DETECTOR.peek(), MagicMock())
+
+    assert all(folder.exists() for folder in libraries) and not any(folder.exists() for folder in made)
+
+
 def test_an_engine_that_ran_on_an_openvino_just_deleted_cannot_be_picked_any_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     openvino = tmp_path / "openvino"
     openvino.mkdir()
