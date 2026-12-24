@@ -192,7 +192,7 @@ bool is_matrix(const std::string& name) {
 
 struct CtEngine {
     int layers, hidden, heads, kv_heads, ff, vocab, heard_layers, width, heard_heads, middle;
-    hipStream_t s{};
+    Stream s;
     WeightBlocks matrices;
     std::vector<void*> memory;
     std::vector<Hear> hear;
@@ -217,7 +217,6 @@ struct CtEngine {
     ~CtEngine() {
         if (s) (void)hipStreamSynchronize(s);
         for (void* p : memory) (void)hipFree(p);
-        if (s) (void)hipStreamDestroy(s);
     }
 
    private:
@@ -363,7 +362,7 @@ void CtEngine::load(const char* path) {
     heard_layers = config[6], width = config[7], heard_heads = config[8], middle = config[9];
     if (width != heard_heads * 96 && width != heard_heads * 160) throw std::runtime_error("no kernels for a model of this shape");
 
-    s = open_card();
+    open_card(s);
     HIP_OK(matrices.allocate(spans));
     const size_t picture = (size_t)halved(halved(kFrames)) * kBands / 4 * kChannels;  // the front end's, once it is halved twice
     x = room<bf16>((size_t)kHeard * std::max(width, hidden));

@@ -59,7 +59,7 @@ std::vector<float> mel_filterbank() {
 }  // namespace
 
 struct NpkEngine {
-    hipStream_t s{};
+    Stream s;
     WeightBlocks weights;
     std::unordered_map<std::string, Entry> table;
     std::vector<uint32_t> vocab_off;
@@ -108,8 +108,7 @@ struct NpkEngine {
 
 void NpkEngine::load(const char* path) {
     const auto t0 = Clock::now();
-    HIP_OK(hipSetDevice(0));
-    HIP_OK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    s.open();
     if (const std::string bad = gpu_self_check(s); !bad.empty()) throw std::runtime_error("GPU self-check failed: " + bad);
     HANDLE f = open_to_read(path, FILE_ATTRIBUTE_NORMAL);
     if (f == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
@@ -404,14 +403,13 @@ NPK_API const char* npk_stats(NpkEngine* e) { return e->stats.c_str(); }
 
 NPK_API void npk_free(NpkEngine* e) {
     if (!e) return;
-    (void)hipDeviceSynchronize();
+    if (e->s) (void)hipStreamSynchronize(e->s);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     for (auto& g : e->step) if (g) (void)hipGraphExecDestroy(g);
     void* devs[] = {e->window, e->cos_sin, e->fb, e->H[0], e->H[1], e->C[0], e->C[1], e->pred, e->x_dec,
                     e->h0_bf16, e->h1_bf16, e->z, e->logits, e->label_t, e->td};
     for (void* p : devs) if (p) (void)hipFree(p);
     if (e->io) (void)hipHostFree(e->io);
-    if (e->s) (void)hipStreamDestroy(e->s);
     delete e;
 }
 
