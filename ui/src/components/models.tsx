@@ -4,11 +4,18 @@ import { useState, type MouseEvent } from "react";
 import { api, errorText } from "../lib/api";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
-import type { Download, Model } from "../lib/types";
+import type { Download, MeetingLanguage, Model } from "../lib/types";
 import { cn } from "../lib/utils";
 import { InlineError, ProgressBar } from "./parts";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+
+// Models a text on the page is about, by the names the core uses.
+export const COHERE = "cohere-transcribe-2.0";
+export const COHERE_NANO = "cohere-transcribe-2.0-nano";
+export const QWEN = "qwen3-asr-1.7b";
+export const JAIS = "jais-asr";
+export const isCohere = (name: string) => name === COHERE || name === COHERE_NANO;
 
 const MB = 1_000_000;
 const GB = 1_000_000_000;
@@ -46,9 +53,19 @@ export function downloadLine(download: Download): string {
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 
-/** One speech model: select it when installed, or download, pause, resume, cancel or delete it. */
-export function ModelCard({ model, selected, onSelect }: { model: Model; selected: boolean; onSelect: () => void }) {
-  const { withLicense, confirm } = useStore();
+/** What deleting a model frees, and what goes with it. */
+export function deleteNote(model: Model, models: Model[], meetingLanguage: MeetingLanguage): string {
+  const here = models.filter((other) => other.installed).map((other) => other.name);
+  if (model.name !== QWEN || !here.some(isCohere)) return `This frees ${model.display_size}. You can download it again any time.`;
+  // Jais-ASR writes Arabic meetings down in its place.
+  const meetings = meetingLanguage === "ar" && here.includes(JAIS) ? "" : " Meetings need it too.";
+  return `This frees ${model.display_size}. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense.${meetings}`;
+}
+
+/** One speech model: select it when installed, or download, pause, resume, cancel or delete it. `note` is a second sentence about it. */
+export function ModelCard({ model, note, selected, onSelect }: { model: Model; note?: string; selected: boolean; onSelect: () => void }) {
+  const { settings, withLicense, confirm } = useStore();
+  const models = useModels() ?? [];
   const client = useQueryClient();
   const [error, setError] = useState("");
   const path = `/api/models/${encodeURIComponent(model.name)}`;
@@ -65,7 +82,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
       if (verb === "download") {
         await withLicense(() => api.post(`${path}/download`));
       } else if (verb === "delete") {
-        const sure = await confirm(`Delete ${model.label}?`, `This frees ${model.display_size}. You can download it again any time.`, "Delete");
+        const sure = await confirm(`Delete ${model.label}?`, deleteNote(model, models, settings?.saved.meetings.language ?? "en"), "Delete");
         if (!sure) return;
         await api.post(`${path}/delete`);
         await client.invalidateQueries({ queryKey: ["models"] });
@@ -107,6 +124,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
             ) : null}
           </div>
           <div className="mt-0.5 text-[12.5px] text-muted-foreground">{model.description}</div>
+          {note ? <div className="mt-0.5 text-[12.5px] text-muted-foreground">{note}</div> : null}
           {model.needs ? <div className="mt-0.5 text-[12px] text-muted-foreground">Needs {model.needs}.</div> : null}
           {blocked ? (
             <div className="mt-1.5 flex items-start gap-1.5 text-[12px]">

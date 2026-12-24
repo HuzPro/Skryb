@@ -350,19 +350,23 @@ class TestTheWayDownFromAFailedEngine:
             self._engine("CPU"),
         ]
 
-        loaded, tried, device = self._load(monkeypatch, engines, pytorch_for_the_card=True)
+        loaded, tried, device = self._load(
+            monkeypatch, engines, pytorch_for_the_card=True, settings={"transcription.model_size": "qwen3-asr-1.7b"},
+        )
 
         assert loaded is engines[2]
         assert (tried, device) == ([None, "cuda", "cpu"], "cpu")
         assert loaded.fell_back.startswith(
-            "Your processor took over. Phonon 2.5 English is the fastest model for it. What went wrong is in Skryb's logs.",
+            "Your processor took over. Phonon 2.5 English is much faster there. What went wrong is in Skryb's logs.",
         )
 
     @pytest.mark.parametrize("settings", [
         {"transcription.model_size": "phonon-2.5-english"},
+        {"transcription.model_size": "cohere-transcribe-2.0-nano"},  # as fast there
+        {"transcription.model_size": "cohere-transcribe-2.0", "transcription.language": "ja"},
         {"transcription.model_size": "qwen3-asr-1.7b", "transcription.language": "hi"},
     ])
-    def test_the_small_model_is_not_named_to_someone_who_has_it_or_speaks_another_language(self, monkeypatch, settings):
+    def test_the_small_model_is_not_named_to_someone_it_wouldnt_help(self, monkeypatch, settings):
         engines = [self._engine("GPU", self._SELF_CHECK), self._engine("CPU")]
 
         loaded, _tried, _device = self._load(monkeypatch, engines, pytorch_for_the_card=False, settings=settings)
@@ -381,6 +385,38 @@ class TestTheWayDownFromAFailedEngine:
 
         assert loaded is engines[1]
         assert (tried, device) == ([None, "cpu"], "cpu")
+
+    @pytest.mark.parametrize("card", [_ROCM_DETECTOR.peek(), HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4070", "sm_89")])
+    @pytest.mark.parametrize(("model", "advice"), [
+        ("cohere-transcribe-2.0", "Phonon 2.5 English is much faster there."), ("cohere-transcribe-2.0-nano", "Dictation is slower there."),
+    ])
+    def test_the_processor_takes_over_a_cohere_model_where_the_card_fails_its_self_check(self, monkeypatch, tmp_path, card, model, advice):
+        """All of it but the card and the processor is as in the app, from the engine's own words to the notice."""
+        info, on_the_processor, library = ALL_MODELS[model], self._engine("CPU"), MagicMock()
+        download = tmp_path / f"models--{info.repo_id.replace('/', '--')}"
+        (download / "snapshots" / info.revision).mkdir(parents=True)
+        (download / "refs").mkdir()
+        (download / "refs" / "main").write_text(info.revision)
+
+        def fails_its_self_check(_file, error, _size):
+            error.value = b"GPU self-check failed: attention 160 off by 0.4"
+
+        library.ct_open.side_effect = fails_its_self_check
+        monkeypatch.setattr("skryb.transcription.native_cohere_adapter._open_library", lambda _dll: library)
+        monkeypatch.setattr("skryb.transcription.cohere_adapter.pack", lambda _snapshot, out, bits: out.tensor("vocab", np.zeros(1, np.uint8)))
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda _name: tmp_path / "ct_cpu_avx2.dll")
+        monkeypatch.setattr("skryb.transcription.engine_factory._build_cpu_cohere_engine", lambda _spec: on_the_processor)
+
+        loaded = _load_engine_with_fallback(
+            FakeConfig({"transcription.model_size": model}), SimpleNamespace(models_dir=tmp_path), build_engine_registry(),
+            FakeHardwareDetector(card), _ALLOW_ALL_LICENCES, _DIAGNOSTICS,
+        )
+
+        assert (library.ct_open.call_count, loaded) == (1, on_the_processor)
+        assert _device_of(loaded) == (
+            "CPU", f"Your processor took over. {advice} What went wrong is in Skryb's logs. You can open them in Settings.",
+        )
 
     def test_a_model_that_pytorch_only_runs_on_the_processor_goes_there_at_once_and_pytorch_is_not_kept_for_it(self, monkeypatch):
         config = FakeConfig({"transcription.model_size": "phonon-2.5-english"})
@@ -426,6 +462,7 @@ class TestTheWayDownFromAFailedEngine:
         ({"transcription.model_size": "qwen3-asr-1.7b"}, HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89"), _SELF_CHECK, True),
         ({"transcription.model_size": "jais-asr"}, _ROCM_DETECTOR.peek(), _SELF_CHECK, False),  # PyTorch doesn't run that model
         ({"transcription.model_size": "phonon-2.5-english"}, HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89"), _SELF_CHECK, False),
+        ({"transcription.model_size": "cohere-transcribe-2.0"}, HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4060", "sm_89"), _SELF_CHECK, False),
         ({}, HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032"), _SELF_CHECK, False),  # nor anything on that card
         ({}, _ROCM_DETECTOR.peek(), GpuEngineError("Parakeet stopped with an error. hipMalloc(&p, bytes): out of memory"), False),  # a game's
         ({}, _ROCM_DETECTOR.peek(), OSError("model.safetensors is damaged"), False),
@@ -483,13 +520,14 @@ class TestTheWayDownFromAFailedEngine:
 
         loaded, tried, _device = self._load(
             monkeypatch, [self._engine("CPU")], pytorch_for_the_card=True, hardware=FakeHardwareDetector(crashed),
+            settings={"transcription.model_size": "cohere-transcribe-2.0"},
         )
 
         assert tried == [None]
         assert _device_of(loaded) == (
             "CPU",
             "Skryb isn't using your AMD Radeon RX 6800 XT. Update the driver. "
-            "Until then your processor does the work. Phonon 2.5 English is the fastest model for it.",
+            "Until then your processor does the work. Phonon 2.5 English is much faster there.",
         )
 
 
@@ -1528,6 +1566,11 @@ class TestMicrophoneWiring:
 
 
 class TestLanguageAndModelInTheTray:
+    _QWENS_AND_ULTRAS = [
+        ("en", "English"), ("ar", "Arabic"), ("nl", "Dutch"), ("fr", "French"), ("de", "German"), ("el", "Greek"),
+        ("it", "Italian"), ("pl", "Polish"), ("pt", "Portuguese"), ("es", "Spanish"),
+    ]
+
     def _service(self, **settings: object):
         service, config, *_ = _build_service(
             installed={"qwen3-asr-1.7b": True, "parakeet-ultra": True},
@@ -1538,21 +1581,21 @@ class TestLanguageAndModelInTheTray:
     def test_the_tray_offers_what_is_downloaded_and_ticks_what_is_in_use(self):
         service, config = self._service(**{"transcription.language": "ar", "transcription.model_size": "qwen3-asr-1.7b"})
 
-        assert bootstrap._language_menu(config, service) == ([("en", "English"), ("ar", "Arabic")], "ar")
+        assert bootstrap._language_menu(config, service) == (self._QWENS_AND_ULTRAS, "ar")
         assert bootstrap._model_menu(service) == (
             [("parakeet-ultra", "Parakeet Ultra"), ("qwen3-asr-1.7b", "Qwen3-ASR 1.7B")], "qwen3-asr-1.7b",
         )
 
-    @pytest.mark.parametrize("saved", [None, "", "auto", "fr", 7])
+    @pytest.mark.parametrize("saved", [None, "", "auto", "sv", 7])
     def test_a_saved_language_skryb_does_not_know_is_shown_as_english(self, saved):
         service, config = self._service(**{"transcription.language": saved})
 
-        assert bootstrap._language_menu(config, service) == ([("en", "English"), ("ar", "Arabic")], "en")
+        assert bootstrap._language_menu(config, service) == (self._QWENS_AND_ULTRAS, "en")
 
-    def test_while_text_appears_as_you_talk_there_is_no_language_to_pick(self):
+    def test_while_text_appears_as_you_talk_only_what_can_do_that_is_on_offer(self):
         service, config = self._service(**{"transcription.mode": "streaming"})
 
-        assert bootstrap._language_menu(config, service) == ([("en", "English")], "en")
+        assert ("ar", "Arabic") not in bootstrap._language_menu(config, service)[0]
         assert bootstrap._model_menu(service) == ([("parakeet-ultra", "Parakeet Ultra")], "parakeet-ultra")
 
     def test_a_pick_that_cannot_be_saved_now_says_why(self):

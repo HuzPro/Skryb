@@ -52,19 +52,27 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 
 | Your PC | What a fresh install picks |
 |---|---|
-| NVIDIA or AMD graphics card | `parakeet-ultra`: 25 languages, 1.3 GB |
+| AMD graphics card | `cohere-transcribe-2.0-nano`: 14 languages, 0.9 GB |
+| The same without Skryb's own engines, or with Windows in a language that only Ultra knows, such as Czech or Russian | `parakeet-ultra`: 25 languages, 1.3 GB |
+| NVIDIA graphics card | `parakeet-ultra`, because no Cohere model has run on one yet |
 | Neither | `phonon-2.5-english`: English only, 164 MB, runs on the processor |
 | Intel Core Series 3 with an NPU | `phonon-2.5-english`, on the NPU |
 
-`qwen3-asr-1.7b` makes fewer mistakes than either and is a bigger download. It
-runs on graphics cards, Intel NPUs and processors. On a processor, keep Phonon
-downloaded too: for English it guesses the text first and Qwen only checks it,
-which is up to twice as fast.
+`cohere-transcribe-2.0` made the fewest mistakes in our English tests. It's a
+4.3 GB download, and needs 2.1 GB more on the disk for the file it is packed into.
+Both Cohere models run on graphics cards and processors, and only on Skryb's own
+engines. When one isn't sure what you said, `qwen3-asr-1.7b` reads the dictation
+again, if you have it.
+
+`qwen3-asr-1.7b` knows Urdu and Hindi. It runs on graphics cards, Intel NPUs and
+processors. On a processor, keep Phonon downloaded too: for English it guesses the
+text first and Qwen only checks it, which is up to twice as fast.
 
 On a 6-core desktop limited to AVX2, Skryb's own engines turned 10 seconds of
 speech into text in about 0.2 s with Phonon and Parakeet, and in about 1 s with
-Qwen. That takes AVX2, which Intel Core processors have since 2013 and AMD's since
-2015.
+Qwen. Cohere Transcribe 2.0 Nano is as fast as Phonon, and the big one takes about
+five times as long. That takes AVX2, which Intel Core processors have since 2013
+and AMD's since 2015.
 
 Meetings tell people apart on all of these PCs. On the processor that takes AVX2
 too, and about 30 s for an hour of recording on that desktop. Without AVX2, everyone
@@ -83,6 +91,9 @@ need Intel's NPU driver 32.0.100.5540 or newer.
 - **Qwen3-ASR** and the models that only meetings use need no PyTorch there. The
   first load takes under a minute per part. If you have Phonon too, it guesses
   the text first and Qwen only checks it, which is much faster.
+- **Cohere Transcribe** runs on the processor. On an Intel Core Series 3 you can
+  pick the NPU for it under **Advanced**, **Runs on**. It says "not tried yet" there,
+  because it has never run on a real one. It needs OpenVINO and AVX2.
 - **Intel graphics are experimental**, because nobody has tried them yet. To use
   Arc or Iris Xe graphics on a PC without an NPU, an NVIDIA or an AMD card, pick
   **NPU or processor** under **Advanced**, **Runs on**. Qwen3-ASR prefers an Arc
@@ -115,10 +126,10 @@ shows the words sooner.
 - `torch.distributed` isn't in AMD's Windows build. Packages that import it, such
   as `torchao`, `bitsandbytes`, `flash-attn`, `deepspeed` and `triton`, crash
   there, so don't add them.
-- Skryb's own engines for Parakeet, Qwen3-ASR and speaker labels don't use
-  PyTorch. They're faster, and Skryb picks them on the RX 5000 to RX 9000 series
-  and on Radeon 680M to 890M graphics. Only the RX 9060 XT has been tested, so on
-  any other card they check themselves when they load.
+- Skryb's own engines for Parakeet, Cohere Transcribe, Qwen3-ASR and speaker
+  labels don't use PyTorch. They're faster, and Skryb picks them on the RX 5000 to
+  RX 9000 series and on Radeon 680M to 890M graphics. Only the RX 9060 XT has been
+  tested, so on any other card they check themselves when they load.
 
 ### NVIDIA
 

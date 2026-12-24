@@ -19,11 +19,13 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from release import APP_NAME
 from release.app_exe import CONSOLE_EXE, build_host, build_programs, check_they_run
 from release.errors import InstallerBuildError
+from skryb.core.installed_versions import LEFT_BY_SETUPS_UP_TO_035, PROGRAMS, PYTHON_UP_TO_035
 
 
 # The packages of an installed Skryb with the SHA-256 of each file, from scripts/list_packages.py.
@@ -58,13 +60,20 @@ _NATIVE_TDT_IN_WHEEL = "skryb/transcription/tdt_cpu.dll"
 # The engines for PCs without a GPU, from native/cpu/build.py: one build per instruction set.
 _NATIVE_CPU_BUILDS = tuple(
     Path("native") / "cpu" / "build" / f"{engine}_cpu_{instructions}.dll"
-    for engine in ("npk", "qasr", "nd") for instructions in ("avx2", "avxvnni", "avx512")
+    for engine in ("npk", "qasr", "nd", "ct") for instructions in ("avx2", "avxvnni", "avx512")
 )
 
 
 def iss_defines(version: str, payload_dir: Path) -> dict[str, str]:
     """Build the ``/D`` defines the ``.iss`` script reads."""
-    return {"AppVersion": version, "PayloadDir": str(payload_dir), "NeededMB": str(_room_needed_mb(payload_dir))}
+    return {
+        "AppVersion": version, "PayloadDir": str(payload_dir), "NeededMB": str(_room_needed_mb(payload_dir)),
+        "LeftUpTo035": _names(LEFT_BY_SETUPS_UP_TO_035), "PythonUpTo035": _names(f"{PROGRAMS}/{name}" for name in PYTHON_UP_TO_035),
+    }
+
+
+def _names(paths: Iterable[str]) -> str:
+    return ",".join(paths).replace("/", "\\")
 
 
 def _room_needed_mb(payload_dir: Path) -> int:

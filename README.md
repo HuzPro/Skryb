@@ -46,9 +46,10 @@ prints in your bug report.
   numbers, F keys or mouse buttons 3 to 5. Press one to start and stop, or hold
   it while you talk. Double-tap a hold shortcut to keep recording with your hands
   free. What you had copied is still on the clipboard afterwards.
-- **Three sizes of model.** Small is Phonon-2.5 (164 MB, English only), and it's
-  fast on any PC. Medium is Parakeet Ultra, in 25 languages. Large is Qwen3-ASR
-  1.7B, which makes the fewest mistakes. There's also Jais-ASR, for Arabic.
+- **Three sizes of model.** Small is Phonon-2.5 (164 MB, English only). Medium is
+  Cohere Transcribe 2.0 Nano (0.9 GB) and Large Cohere Transcribe 2.0 (4.3 GB),
+  both in 14 languages. Parakeet Ultra knows 25, and Qwen3-ASR also Urdu and
+  Hindi.
 - **Uses what your PC has.** That can be an NVIDIA or AMD graphics card, an Intel
   NPU, or only the processor. Without an NVIDIA or AMD card, Skryb picks Phonon,
   which writes 10 seconds of speech in about 0.2 s on a 6-core desktop.
@@ -150,7 +151,7 @@ meetings, as described above.
 
 The application is licensed under
 [Apache-2.0](https://github.com/HuzPro/Skryb/blob/main/LICENSE.txt).
-Downloaded models have their own licenses.
+Downloaded models have their own licenses. Cohere Transcribe is Apache-2.0 too.
 
 ## Sponsorship
 

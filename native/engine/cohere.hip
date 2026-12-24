@@ -1,0 +1,592 @@
+// Cohere Transcribe 2.0, both sizes, on the card: sound in, the score of every token out. skryb/transcription/cohere_writer.py picks the
+// tokens. The calls and the packed file are those of native/cpu/ct_cpu.c, and so are the tensors' names (cohere_pack.py).
+#include "kernels.h"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include "stream_load.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr uint64_t kHeader = 131072;  // the file's first tensor comes after this
+constexpr int kHop = 160;             // samples from one frame of sound features to the next
+constexpr int kHalf = 200;            // a frame looks at this many samples to either side
+constexpr int kBins = 256, kBands = 128, kChannels = 256, kTaps = 9;
+constexpr float kHiss = 1.7320508e-5f;  // the loudest sample of the noise added to every sound, as in ct_cpu.c
+constexpr int kFrames = 3500;     // the longest piece: 35 s
+constexpr int kHeard = 448;       // rows the encoder makes of it, as whole tiles of queries
+constexpr int kMostTokens = 512;  // the prompt's included
+constexpr int kMostScored = 64;   // tokens in one call that are asked what comes next
+constexpr int kPass = 8;          // tokens read at once: the most the kernels for a few rows take
+constexpr int kHead = 128;        // width of a decoder's head
+constexpr int kKeys = 128;        // rows of sound one wave looks through; more are split among several
+
+__device__ __forceinline__ float f(bf16 x) { return (float)x; }
+__device__ __forceinline__ bf16 b(float x) { return (bf16)x; }
+__device__ __forceinline__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
+
+// ---- sound features: 128 log-mel bands every 10 ms, each band levelled over the piece ----
+
+// One frame per block. A window is the same forwards and backwards: with its two halves folded onto each other, what is left of the
+// Fourier transform is two products of 200 by 256. The window is in the tables, and there is silence before and after the sound.
+__global__ __launch_bounds__(kBins) void features_kernel(const float* __restrict__ sound, int n, const float* __restrict__ cosines,
+                                                         const float* __restrict__ sines, const float* __restrict__ filters, float* mel) {
+    __shared__ float even[kHalf], odd[kHalf], power[kBins];
+    const int t = blockIdx.x, i = threadIdx.x;
+    auto sample = [&](int at) { return at < 0 || at >= n ? 0.f : at ? sound[at] - 0.97f * sound[at - 1] : sound[0]; };
+    if (i < kHalf) {
+        const float right = sample(t * kHop + i), left = sample(t * kHop - 1 - i);
+        even[i] = right + left;
+        odd[i] = right - left;
+    }
+    __syncthreads();
+    float re = 0.f, im = 0.f;
+    for (int k = 0; k < kHalf; k++) {
+        re = fmaf(even[k], cosines[k * kBins + i], re);
+        im = fmaf(odd[k], sines[k * kBins + i], im);
+    }
+    power[i] = re * re + im * im;
+    __syncthreads();
+    if (i >= kBands) return;
+    float v = 0.f;
+    for (int k = 0; k < kBins; k++) v = fmaf(power[k], filters[k * kBands + i], v);
+    mel[(size_t)t * kBands + i] = logf(v + 0x1p-24f);
+}
+
+// One band per block: its mean taken off, then divided by its spread.
+__global__ __launch_bounds__(256) void level_kernel(const float* __restrict__ mel, int frames, bf16* out) {
+    __shared__ float part[256];
+    const float* band = mel + blockIdx.x;
+    auto sum = [&](auto of) {
+        float v = 0.f;
+        for (int t = threadIdx.x; t < frames; t += 256) v += of(band[(size_t)t * kBands]);
+        __syncthreads();
+        part[threadIdx.x] = v;
+        __syncthreads();
+        v = 0.f;
+        for (int i = 0; i < 256; i++) v += part[i];
+        return v;
+    };
+    // Added up from the first frame's level: in digital silence the rounding errors of a plain sum are larger than what differs.
+    const float first = band[0], mean = first + sum([first](float v) { return v - first; }) / frames;
+    const float spread = sqrtf(sum([mean](float v) { return (v - mean) * (v - mean); }) / (frames - 1)) + 1e-5f;
+    for (int t = threadIdx.x; t < frames; t += 256) out[(size_t)t * kBands + blockIdx.x] = b((band[(size_t)t * kBands] - mean) / spread);
+}
+
+// ---- the front end: 8 frames become one row, through three convolutions of 3x3 with stride 2 ----
+
+// A picture with every channel's value at each place.
+struct Seen {
+    const bf16* p;
+    int bands;
+    __device__ float at(int t, int k, int c) const { return f(p[((size_t)t * bands + k) * kChannels + c]); }
+};
+// What the first convolution makes of the features. Nobody stores it: the second one works out the places it looks at, which is quicker
+// than writing and reading 57 MB for the longest piece.
+struct FirstSeen {
+    const bf16* features;
+    int frames;
+    const float *w, *bias;
+    __device__ float at(int t, int k, int c) const {
+        float v = bias[c];
+        for (int i = 0; i < 9; i++) {
+            const int from = 2 * t - 1 + i / 3, band = 2 * k - 1 + i % 3;
+            if (from >= 0 && from < frames && band >= 0 && band < kBands) v = fmaf(w[i * kChannels + c], f(features[(size_t)from * kBands + band]), v);
+        }
+        return v * sigmoid(v);
+    }
+};
+
+// Every channel on its own. grid (half the bands, half the times), block kChannels.
+template <class Picture>
+__global__ __launch_bounds__(kChannels) void halve_kernel(Picture in, int times, int bands, const float* __restrict__ w,
+                                                          const float* __restrict__ bias, bf16* out) {
+    const int to = blockIdx.y, ko = blockIdx.x, c = threadIdx.x;
+    float v = bias[c];
+    for (int i = 0; i < 9; i++) {
+        const int t = 2 * to - 1 + i / 3, k = 2 * ko - 1 + i % 3;
+        if (t >= 0 && t < times && k >= 0 && k < bands) v = fmaf(w[i * kChannels + c], in.at(t, k, c), v);
+    }
+    out[((size_t)to * (bands / 2) + ko) * kChannels + c] = b(v);
+}
+
+// ---- the short convolution of an encoder layer ----
+
+// Of each row its first half gates its second; then nine neighbours in time, every column on its own, with the batch norm in the weights;
+// then SiLU. grid (width / 256, times), block 256.
+__global__ __launch_bounds__(256) void gated_conv_kernel(const bf16* __restrict__ in, int times, int width, const float* __restrict__ w,
+                                                         const float* __restrict__ bias, bf16* out) {
+    const int t = blockIdx.y, c = blockIdx.x * 256 + threadIdx.x;
+    float v = bias[c];
+    for (int k = 0; k < kTaps; k++) {
+        const int from = t + k - kTaps / 2;
+        if (from < 0 || from >= times) continue;
+        const bf16* row = in + (size_t)from * 2 * width;
+        v = fmaf(w[k * width + c], f(row[width + c]) * sigmoid(f(row[c])), v);
+    }
+    out[(size_t)t * width + c] = b(v * sigmoid(v));
+}
+
+// ---- the file's matrices, as gemm_q8 reads them ----
+
+// Where row n goes. In the file every 64 rows of a gated matrix are 32 of values and 32 of their gates; here all the gates come first.
+__host__ __device__ inline int place_of(int n, int rows, bool gated) {
+    const int block = n / 64 * 32, i = n % 64;
+    return !gated ? n : i < 32 ? rows / 2 + block + i : block + i - 32;
+}
+
+// The file has blocks of 64 rows, with four bytes of the first row, four of the second and so on, and one scale per row; gemm_q8 wants
+// whole rows and a scale for every 32 bytes. One thread for each of those.
+__global__ void unpack_kernel(const unsigned* __restrict__ blocks, const float* __restrict__ scales, int N, int K, bool gated, unsigned* q,
+                              f16* s) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x, groups = K / 32;
+    if (i >= N * groups) return;
+    const int lane = i % 64, g = i / 64 % groups, block = i / 64 / groups, row = place_of(block * 64 + lane, N, gated);
+    for (int four = g * 8; four < g * 8 + 8; four++)
+        q[(size_t)row * (K / 4) + four] = blocks[((size_t)block * (K / 4) + four) * 64 + lane];
+    s[(size_t)row * groups + g] = (f16)scales[block * 64 + lane];
+}
+
+// ---- the host's side ----
+
+int cdiv(int a, int c) { return (a + c - 1) / c; }
+int halved(int n) { return cdiv(n, 2); }
+size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
+
+// N rows of K, in 8 bits or in 16 (w).
+struct Matrix {
+    Q8 q8;
+    const bf16 *w, *bias;
+    int N, K;
+};
+struct Forward { const bf16* norm; Matrix gates, down; };
+struct Look { const bf16 *norm, *qn, *kn; Matrix in, out; };  // qn, kn: norms of one head's queries and keys
+struct Hear { Forward ff1, ff2; Look att; const bf16* conv_norm; const float *w, *bias; Matrix in, out; };
+struct Write { Look self, cross; Matrix kv; Forward ff; };
+
+// The caller packs the model again when it reads "damaged".
+struct Damaged : std::runtime_error {
+    explicit Damaged(const std::string& what) : std::runtime_error("damaged: " + what) {}
+};
+
+struct Tensor { uint64_t from, bytes, to; };  // in the file, and for a matrix also in WeightBlocks
+bool is_matrix(const std::string& name) {
+    return name == "words" || name.ends_with(".bf16") || (name.ends_with(".q") && name != "head.q");
+}
+
+}  // namespace
+
+struct CtEngine {
+    int layers, hidden, heads, kv_heads, ff, vocab, heard_layers, width, heard_heads, middle;
+    hipStream_t s{};
+    WeightBlocks matrices;
+    std::vector<void*> memory;
+    std::vector<Hear> hear;
+    std::vector<Write> write;
+    const float *cosines, *sines, *filters, *conv0, *conv0_bias, *dw1, *dw1_bias, *dw2, *dw2_bias;
+    const float *turn_heard, *turn_text, *no_turn;  // how far one position turns each pair of a head's numbers
+    const bf16 *heard_norm, *text_norm, *words;
+    Matrix pw1, pw2, sub, bridge;
+
+    // x: what runs through the layers, a row per place in time or per token. h, g: what a layer makes of it.
+    bf16 *x, *h, *g, *features;
+    bf16 *self_kv, *cross_kv;  // [layer][keys, then values][row][heads of kHead]
+    float *sound, *mel, *part_o, *part_ml, *scores;
+    AttnTile* tiles;  // the encoder's, then from kHeard / 16 on the decoder's
+    int* ids;
+    int heard = 0;  // rows made of the last piece of sound
+    std::string error;
+
+    void load(const char* path);
+    int listen(const float* samples, int n, float* out, const volatile int* drop);
+    int read(const int* tokens, int n, int start, int rows, float* out);
+    ~CtEngine() {
+        if (s) (void)hipStreamSynchronize(s);
+        for (void* p : memory) (void)hipFree(p);
+        if (s) (void)hipStreamDestroy(s);
+    }
+
+   private:
+    template <class T>
+    T* room(size_t count) {
+        void* p = nullptr;
+        HIP_OK(hipMalloc(&p, count * sizeof(T)));
+        memory.push_back(p);
+        return (T*)p;
+    }
+    template <class T>
+    void send(T* to, const T* from, size_t count) {
+        HIP_OK(hipMemcpyAsync(to, from, count * sizeof(T), hipMemcpyHostToDevice, s));
+    }
+
+    void product(const Matrix& m, const bf16* a, int rows, Epi e) {
+        e.bias = m.bias;
+        e.ldo = m.N;
+        if (m.w) gemm(s, a, m.K, m.w, rows, m.N, m.K, e);
+        else gemm_q8(s, a, m.K, m.q8, rows, m.N, m.K, e);
+    }
+    void store(const Matrix& m, const bf16* a, int rows, bf16* out, int act = ACT_NONE) {
+        Epi e;
+        e.act = act;
+        e.out = out;
+        product(m, a, rows, e);
+    }
+    void add_to_x(const Matrix& m, const bf16* a, int rows) {
+        Epi e;
+        e.res = e.out = x;
+        e.res_ld = m.N;
+        product(m, a, rows, e);
+    }
+
+    void feed_forward(const Forward& l, int rows) {
+        const int wide = l.down.N, mid = l.down.K;
+        rms_norm(s, x, wide, l.norm, h, rows, wide);
+        if (rows <= kPass && l.gates.q8.q && !l.gates.bias) {  // both halves and their product in one kernel
+            Epi e;
+            e.out = g;
+            e.ldo = mid;
+            e.silu_gate = 1;
+            gemm_q8(s, h, wide, l.gates.q8, rows, mid, wide, e);
+            return add_to_x(l.down, g, rows);
+        }
+        store(l.gates, h, rows, g);
+        silu_mul(s, g, h, rows, mid);
+        add_to_x(l.down, h, rows);
+    }
+    void look_around(const Look& l, int rows) {
+        const int head = width / heard_heads;
+        bf16 *k = h, *v = k + (size_t)rows * width, *out = g + (size_t)rows * 3 * width;
+        rms_norm(s, x, width, l.norm, h, rows, width);
+        store(l.in, h, rows, g);
+        qk_norm_rope(s, g, l.qn, l.kn, k, v, rows, 0, turn_heard, heard_heads, heard_heads, nullptr, head);
+        attention(s, AttnArgs{g, 3 * width, head, k, width, head, v, width, head, out, width, head, 1, tiles, cdiv(rows, 16), heard_heads,
+                              0, 0, 1.f / std::sqrt((float)head)}, head);
+        add_to_x(l.out, out, rows);
+    }
+    void look_back(const Look& l, bf16* kv, int rows, int at) {
+        const int q = heads * kHead, kvw = kv_heads * kHead;
+        bf16* v = kv + (size_t)(kMostTokens + kPass) * kvw;
+        rms_norm(s, x, hidden, l.norm, h, rows, hidden);
+        store(l.in, h, rows, g);
+        qk_norm_rope(s, g, l.qn, l.kn, kv, v, rows, at, turn_text, heads, kv_heads);
+        decode_attention(s, AttnArgs{g, q + 2 * kvw, kHead, kv, kvw, kHead, v, kvw, kHead, h, q, kHead, heads / kv_heads, nullptr, 0, heads,
+                                     1, at, 1.f / std::sqrt((float)kHead), part_o, part_ml}, rows);
+        add_to_x(l.out, h, rows);
+    }
+    void look_at_sound(const Look& l, const bf16* kv, int rows) {
+        const int q = heads * kHead, parts = cdiv(heard, kKeys);
+        rms_norm(s, x, hidden, l.norm, h, rows, hidden);
+        store(l.in, h, rows, g);
+        qk_norm_rope(s, g, l.qn, l.qn, nullptr, nullptr, rows, 0, no_turn, heads, 0);
+        const AttnArgs a{g, q, kHead, kv, q, kHead, kv + (size_t)kHeard * q, q, kHead, h, q, kHead, 1, tiles + kHeard / 16, parts, heads,
+                         0, 0, 1.f / std::sqrt((float)kHead), parts > 1 ? part_o : nullptr, part_ml};
+        attention(s, a, kHead);
+        if (parts > 1) attention_combine(s, a, rows, parts);
+        add_to_x(l.out, h, rows);
+    }
+    // Reads up to kPass tokens; x then holds what the model makes of each.
+    void pass(const int* tokens, int rows, int at) {
+        embed(s, tokens, words, nullptr, 0, x, rows, hidden);
+        for (int i = 0; i < layers; i++) {
+            look_back(write[i].self, self_kv + (size_t)i * 2 * (kMostTokens + kPass) * kv_heads * kHead, rows, at);
+            look_at_sound(write[i].cross, cross_kv + (size_t)i * 2 * kHeard * heads * kHead, rows);
+            feed_forward(write[i].ff, rows);
+        }
+    }
+};
+
+void CtEngine::load(const char* path) {
+    // Reading begins before the card is even looked for: that takes a while, too.
+    const std::unique_ptr<void, decltype(&CloseHandle)> file(open_to_read(path, FILE_ATTRIBUTE_NORMAL), CloseHandle);
+    if (file.get() == INVALID_HANDLE_VALUE) throw std::runtime_error(std::string("cannot open ") + path);
+    auto read_at = [&](uint64_t from, void* to, uint64_t bytes) {
+        LARGE_INTEGER at;
+        at.QuadPart = (LONGLONG)from;
+        DWORD got = 0;
+        if (!SetFilePointerEx(file.get(), at, nullptr, FILE_BEGIN) || !ReadFile(file.get(), to, (DWORD)bytes, &got, nullptr) || got != bytes)
+            throw Damaged("it ends too soon");
+    };
+    std::vector<char> header(kHeader);
+    read_at(0, header.data(), kHeader);
+    if (std::memcmp(header.data(), "PKCPU002", 8)) throw Damaged("its beginning");
+    std::map<std::string, Tensor> table;
+    std::map<uint64_t, const Tensor*> in_file;  // the matrices, by where they are
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    uint64_t end = kHeader, matrix_end = 0, small = 0, largest = 0;
+    uint32_t count;
+    std::memcpy(&count, header.data() + 8, 4);
+    for (uint32_t i = 0; i < std::min<uint32_t>(count, (kHeader - 20) / 56); i++) {
+        const char* entry = header.data() + 16 + (size_t)i * 56;
+        const std::string name(entry, strnlen(entry, 40));
+        Tensor& t = table[name];
+        std::memcpy(&t, entry + 40, 16);
+        end = std::max(end, t.from + t.bytes);
+        if (is_matrix(name)) {
+            t.to = matrix_end;
+            matrix_end += align256(t.bytes);
+            if (name.ends_with(".q")) {
+                matrix_end += align256(t.bytes / 16);  // its scales come right behind it
+                largest = std::max(largest, t.bytes);
+            }
+            spans.push_back({t.to, matrix_end});
+            in_file[t.from] = &t;
+        } else if (!name.ends_with(".z") && name != "vocab") small += align256(t.bytes);
+    }
+    WeightPrefetcher reading(path, kHeader, false, 4, end - kHeader);
+
+    auto find = [&](const std::string& name, uint64_t bytes) -> const Tensor& {
+        const auto it = table.find(name);
+        if (it == table.end() || it->second.bytes != bytes) throw Damaged(name);
+        return it->second;
+    };
+    int32_t config[11];
+    read_at(find("config", sizeof config).from, config, sizeof config);
+    float eps, thetas[2];
+    std::memcpy(&eps, config + 10, 4);
+    read_at(find("thetas", sizeof thetas).from, thetas, sizeof thetas);
+    if (eps != 1e-6f || *std::min_element(config, config + 10) < 1 || *std::max_element(config, config + 10) > 1 << 20) throw Damaged("config");
+    layers = config[0], hidden = config[1], heads = config[2], kv_heads = config[3], ff = config[4], vocab = config[5];
+    heard_layers = config[6], width = config[7], heard_heads = config[8], middle = config[9];
+    if (width != heard_heads * 96 && width != heard_heads * 160) throw std::runtime_error("no kernels for a model of this shape");
+
+    s = open_card();
+    HIP_OK(matrices.allocate(spans));
+    const size_t picture = (size_t)halved(halved(kFrames)) * kBands / 4 * kChannels;  // the front end's, once it is halved twice
+    x = room<bf16>((size_t)kHeard * std::max(width, hidden));
+    h = room<bf16>(std::max(picture, (size_t)largest / 2));  // where a matrix is turned round, too
+    g = room<bf16>(std::max(picture, (size_t)kHeard * 2 * middle));
+    features = room<bf16>((size_t)kFrames * kBands);
+    mel = room<float>((size_t)kFrames * kBands);
+    sound = room<float>((size_t)kFrames * kHop);
+    self_kv = room<bf16>((size_t)layers * 2 * (kMostTokens + kPass) * kv_heads * kHead);
+    cross_kv = room<bf16>((size_t)layers * 2 * kHeard * heads * kHead);
+    part_o = room<float>((size_t)kDecSplits * heads * kPass * kHead);  // which holds four parts of 16 rows as well
+    part_ml = room<float>((size_t)kDecSplits * heads * kPass * 2);
+    scores = room<float>((size_t)kMostScored * vocab);
+    tiles = room<AttnTile>(2 * kHeard / 16);
+    ids = room<int>(kMostTokens + 1);
+
+    reading.upload([&](uint64_t at, uint64_t) -> std::pair<char*, uint64_t> {
+        at += kHeader;
+        const auto next = in_file.upper_bound(at);
+        if (next != in_file.begin()) {
+            const Tensor& t = *std::prev(next)->second;
+            if (at < t.from + t.bytes) return {matrices.at(t.to + at - t.from), t.from + t.bytes - at};
+        }
+        return {nullptr, next == in_file.end() ? UINT64_MAX : next->first - at};
+    }, s);
+
+    // Everything else is small and goes over in one piece.
+    small += 4 * 256 * sizeof(float);
+    std::vector<char> here(small);
+    char* there = room<char>(small);
+    size_t used = 0;
+    auto both = [&](size_t bytes) {  // the same place in either
+        const size_t at = used;
+        used += align256(bytes);
+        if (used > small) throw Damaged("a name comes twice");
+        return std::pair<char*, char*>(here.data() + at, there + at);
+    };
+    auto floats = [&](const std::string& name, size_t n) {
+        const auto [to, card] = both(n * 4);
+        read_at(find(name, n * 4).from, to, n * 4);
+        return (const float*)card;
+    };
+    auto halves = [&](const std::string& name, size_t n, bool gated = false) {
+        std::vector<float> v(n);
+        read_at(find(name, n * 4).from, v.data(), n * 4);
+        const auto [to, card] = both(n * 2);
+        for (size_t i = 0; i < n; i++) ((uint16_t*)to)[place_of((int)i, (int)n, gated)] = to_bf16_bits(v[i]);
+        return (const bf16*)card;
+    };
+    auto turns = [&](float theta, int head) {
+        const auto [to, card] = both(head / 2 * 4);
+        for (int i = 0; i < head / 2; i++) ((float*)to)[i] = theta ? 1.f / std::pow(theta, (float)(2 * i) / head) : 0.f;
+        return (const float*)card;
+    };
+    struct Packed { char* q; const float* scales; f16* s; int N, K; bool gated; };
+    std::vector<Packed> packed;
+    auto matrix = [&](const std::string& name, int N, int K, bool bias = false, bool gated = false) {
+        Matrix m{{}, nullptr, nullptr, N, K};
+        const uint64_t bytes = (uint64_t)N * K;
+        const bool in_16_bits = table.count(name + ".bf16");
+        if (in_16_bits) m.w = (const bf16*)matrices.at(find(name + ".bf16", bytes * 2).to);
+        else {
+            char* q = matrices.at(find(name + ".q", bytes).to);
+            m.q8 = {(const int8_t*)q, (const f16*)(q + align256(bytes))};
+            packed.push_back({q, floats(name + ".s", N), (f16*)m.q8.s, N, K, gated});
+        }
+        if (bias) m.bias = halves(name + ".b", N, gated && !in_16_bits);
+        return m;
+    };
+    auto forward = [&](const std::string& name, int wide, int mid, bool bias) {
+        return Forward{halves(name + ".n", wide), matrix(name + ".gu", 2 * mid, wide, bias, true), matrix(name + ".down", wide, mid, bias)};
+    };
+    auto look = [&](const std::string& name, int wide, int q_heads, int filed, int head, bool bias) {
+        return Look{halves(name + ".n", wide), halves(name + ".qn", head), halves(name + ".kn", head),
+                    matrix(name + ".in", (q_heads + 2 * filed) * head, wide), matrix(name + ".out", wide, q_heads * head, bias)};
+    };
+    cosines = floats("cosines", kHalf * kBins), sines = floats("sines", kHalf * kBins), filters = floats("filters", kBins * kBands);
+    conv0 = floats("conv0.w", 9 * kChannels), conv0_bias = floats("conv0.b", kChannels);
+    dw1 = floats("dw1.w", 9 * kChannels), dw1_bias = floats("dw1.b", kChannels), pw1 = matrix("pw1", kChannels, kChannels, true);
+    dw2 = floats("dw2.w", 9 * kChannels), dw2_bias = floats("dw2.b", kChannels), pw2 = matrix("pw2", kChannels, kChannels, true);
+    sub = matrix("sub", width, kBands / 8 * kChannels, true);
+    turn_heard = turns(thetas[0], width / heard_heads), turn_text = turns(thetas[1], kHead), no_turn = turns(0.f, kHead);
+    for (int i = 0; i < heard_layers; i++) {
+        const std::string l = "A" + std::to_string(i) + ".";
+        hear.push_back({forward(l + "ff1", width, middle, true), forward(l + "ff2", width, middle, true),
+                        look(l + "att", width, heard_heads, heard_heads, width / heard_heads, true), halves(l + "conv.n", width),
+                        floats(l + "dw.w", (size_t)kTaps * width), floats(l + "dw.b", width), matrix(l + "pw1", 2 * width, width, true, true),
+                        matrix(l + "pw2", width, width, true)});
+    }
+    heard_norm = halves("heard.n", width), bridge = matrix("bridge", hidden, width);
+    for (int i = 0; i < layers; i++) {
+        const std::string l = "T" + std::to_string(i) + ".";
+        write.push_back({look(l + "self", hidden, heads, kv_heads, kHead, false), look(l + "cross", hidden, heads, 0, kHead, false),
+                         matrix(l + "cross.kv", 2 * heads * kHead, hidden), forward(l + "ff", hidden, ff, false)});
+    }
+    text_norm = halves("text.n", hidden);
+    words = (const bf16*)matrices.at(find("words", (uint64_t)vocab * hidden * 2).to);
+    send(there, here.data(), used);
+
+    for (const Packed& p : packed) {
+        unpack_kernel<<<cdiv(p.N * (p.K / 32), 256), 256, 0, s>>>((const unsigned*)p.q, p.scales, p.N, p.K, p.gated, (unsigned*)h, p.s);
+        HIP_OK(hipMemcpyAsync(p.q, h, (size_t)p.N * p.K, hipMemcpyDeviceToDevice, s));
+    }
+    HIP_OK(hipStreamSynchronize(s));
+}
+
+int CtEngine::listen(const float* samples, int n, float* out, const volatile int* drop) {
+    heard = 0;
+    if (n < 2 * kHop || n > kFrames * kHop) return 0;
+    const int frames = n / kHop, once = halved(frames), twice = halved(once), rows = halved(twice);
+    std::vector<float> with_hiss(n);  // for digital silence: the model never saw it, and without any noise it makes something up
+    uint32_t random = 1;
+    for (int i = 0; i < n; i++) {
+        random = random * 1664525 + 1013904223;
+        with_hiss[i] = samples[i] + (int32_t)random * (kHiss * 0x1p-31f);
+    }
+    std::vector<AttnTile> cut(2 * kHeard / 16);
+    for (int q = 0; q < rows; q += 16) cut[q / 16] = {q, std::min(q + 16, rows), 0, rows};
+    for (int k = 0; k < rows; k += kKeys) cut[kHeard / 16 + k / kKeys] = {0, kPass, k, std::min(k + kKeys, rows)};
+    send(tiles, cut.data(), cut.size());
+    send(sound, with_hiss.data(), n);
+    HIP_OK(hipStreamSynchronize(s));  // from here on what was sent may go
+
+    features_kernel<<<frames, kBins, 0, s>>>(sound, n, cosines, sines, filters, mel);
+    level_kernel<<<kBands, 256, 0, s>>>(mel, frames, features);
+    halve_kernel<<<dim3(kBands / 4, twice), kChannels, 0, s>>>(FirstSeen{features, frames, conv0, conv0_bias}, once, kBands / 2, dw1, dw1_bias, h);
+    store(pw1, h, twice * (kBands / 4), g, ACT_SILU);
+    halve_kernel<<<dim3(kBands / 8, rows), kChannels, 0, s>>>(Seen{g, kBands / 4}, twice, kBands / 4, dw2, dw2_bias, h);
+    store(pw2, h, rows * (kBands / 8), g, ACT_SILU);
+    store(sub, g, rows, x);
+    for (const Hear& l : hear) {
+        if (drop && *drop) return 0;
+        feed_forward(l.ff1, rows);
+        look_around(l.att, rows);
+        rms_norm(s, x, width, l.conv_norm, h, rows, width);
+        store(l.in, h, rows, g);
+        gated_conv_kernel<<<dim3(width / 256, rows), 256, 0, s>>>(g, rows, width, l.w, l.bias, h);
+        add_to_x(l.out, h, rows);
+        feed_forward(l.ff2, rows);
+    }
+    rms_norm(s, x, width, heard_norm, h, rows, width);
+    store(bridge, h, rows, x);
+    for (int i = 0; i < layers; i++) {
+        bf16* k = cross_kv + (size_t)i * 2 * kHeard * heads * kHead;
+        store(write[i].kv, x, rows, g);
+        qk_norm_rope(s, g, write[i].cross.kn, write[i].cross.kn, k, k + (size_t)kHeard * heads * kHead, rows, 0, no_turn, 0, heads);
+    }
+    if (out) {
+        std::vector<uint16_t> bits((size_t)rows * hidden);
+        HIP_OK(hipMemcpyAsync(bits.data(), x, bits.size() * 2, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipStreamSynchronize(s));
+        for (size_t i = 0; i < bits.size(); i++) {
+            const uint32_t wide = (uint32_t)bits[i] << 16;
+            std::memcpy(out + i, &wide, 4);
+        }
+    }
+    return heard = rows;
+}
+
+int CtEngine::read(const int* tokens, int n, int start, int rows, float* out) {
+    if (!heard || rows < 1 || rows > std::min(n, kMostScored) || start < 0 || start > kMostTokens - n) return 0;
+    // The kernels round a single row in another way than two to eight of them. So a last token that would be alone gets company, itself, and
+    // every token has the same scores to the last bit however many are read with it: a right draft can never change a word.
+    std::vector<int> given(tokens, tokens + n);
+    given.push_back(given.back());
+    send(ids, given.data(), given.size());
+    for (int at = 0, unscored = n - rows; at < n; at += kPass) {
+        const int here = std::min(kPass, n - at), first = std::max(0, unscored - at);
+        pass(ids + at, std::max(here, 2), start + at);
+        if (first >= here) continue;
+        rms_norm(s, x + (size_t)first * hidden, hidden, text_norm, h, here - first, hidden);
+        gemm_f32(s, h, hidden, words, here - first, vocab, hidden, scores + (size_t)(at + first - unscored) * vocab);
+    }
+    HIP_OK(hipMemcpyAsync(out, scores, (size_t)rows * vocab * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipStreamSynchronize(s));
+    return rows;
+}
+
+// ---- what the app calls ----
+
+namespace {
+
+template <class Work>
+int guarded(CtEngine* e, Work work) {
+    try {
+        return work();
+    } catch (const std::exception& x) {
+        e->error = x.what();
+        return -1;
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+// Loads what cohere_pack.py wrote; *path* is UTF-8. NULL if that fails, and *err* says why: "damaged: ..." where packing it again helps.
+__declspec(dllexport) CtEngine* ct_open(const char* path, char* err, int err_len) {
+    auto e = std::make_unique<CtEngine>();
+    try {
+        e->load(path);
+        return e.release();
+    } catch (const std::exception& x) {
+        std::snprintf(err, err_len, "%s", x.what());
+        return nullptr;
+    }
+}
+
+// Takes in a piece of 16 kHz sound, whose words ct_read then writes. Gives how many rows it makes of it, and those in *out*, [rows][hidden],
+// unless it is NULL. None for less than two frames or more than kFrames, or once *drop is 1: nobody needs the text any more. Without *out*
+// it doesn't wait for the card. -1 if the card failed: ct_error says how.
+__declspec(dllexport) int ct_listen(CtEngine* e, const float* samples, int n, float* out, const volatile int* drop) {
+    return guarded(e, [&] { return e->listen(samples, n, out, drop); });
+}
+
+// Reads n tokens at positions start .. start + n - 1, over whatever was read there and behind it before, and gives every token's score for
+// coming next after each of the last *rows* of them: [rows][vocab]. 0 if that is more than kMostTokens or kMostScored, or there is no sound.
+__declspec(dllexport) int ct_read(CtEngine* e, const int* tokens, int n, int start, int rows, float* scores) {
+    return guarded(e, [&] { return e->read(tokens, n, start, rows, scores); });
+}
+
+__declspec(dllexport) int ct_vocabulary(CtEngine* e) { return e->vocab; }
+__declspec(dllexport) const char* ct_error(CtEngine* e) { return e->error.c_str(); }
+__declspec(dllexport) void ct_close(CtEngine* e) { delete e; }
+
+}  // extern "C"

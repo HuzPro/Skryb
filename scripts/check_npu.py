@@ -1,6 +1,7 @@
 """Prove the NPU engine runs on the NPU, and race it against the Intel GPU and the CPU.
 
     python scripts\\check_npu.py [--model phonon-2.5-english] [--models DIR] [clip.wav | folder ...]
+    python scripts\\check_npu.py --cohere [--models DIR] [clip.wav | folder ...]
 
 Uses the app's models folder (or --models) and the engine Skryb runs, so the
 model must already be downloaded. Clips are 16 kHz mono 16-bit wavs, like the
@@ -15,11 +16,16 @@ It reports:
 - per device on the same clips: latency, this process's CPU time, NPU and GPU
   busy time, battery drain when unplugged, and word error rate.
 
+With --cohere it does so for each Cohere Transcribe there is in the models folder, whose encoder is the NPU's part,
+and says what is still open about that: the first start and the next one, the memory it takes, whether NPU and processor
+write the same words, the wait and the processor's work for sound of every length, and two other ways to run the encoder.
+
 Windows' counters run in this process's view, so run it outside other work
 on the NPU (camera effects, other AI apps) for clean numbers.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -29,15 +35,18 @@ import sys
 import tempfile
 import time
 import wave
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 
 from skryb.core.paths import AppPaths
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription import openvino_cohere_adapter as cohere
 from skryb.transcription import openvino_parakeet_adapter as npu_engine
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.model_info import get_model_info
+from skryb.transcription.openvino_files import use_downloaded_openvino
 from skryb.transcription.parakeet_numpy import bundled_tokenizer
 
 _RATE = 16_000
@@ -67,6 +76,10 @@ _PASSAGES = (
 def main() -> None:
     args = _arguments()
     models_dir = Path(args.models) if args.models else AppPaths().models_dir
+    use_downloaded_openvino(AppPaths().models_dir)  # an installed Skryb has it beside its models
+    if args.cohere:
+        _check_cohere(models_dir, args.clips)
+        return
     repo_id = get_model_info(args.model).repo_id
     engine = _start(models_dir, repo_id)
     openvino = npu_engine.import_openvino()
@@ -83,6 +96,7 @@ def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("clips", nargs="*", help="16 kHz mono wavs, or folders of them")
     parser.add_argument("--model", default="phonon-2.5-english")
+    parser.add_argument("--cohere", action="store_true", help="check Cohere Transcribe instead, in each size there is")
     parser.add_argument("--models", help="models folder (default: the app's)")
     parser.add_argument("--devices", nargs="+", default=["NPU", "GPU", "CPU"])
     return parser.parse_args()
@@ -180,6 +194,121 @@ def _race(openvino: object, models_dir: Path, repo_id: str, device: str, clips: 
     print(f"  {result['total_s']:.2f}s for all clips, median {result['median_ms']:.0f} ms, "
           f"{result['cpu_s']:.2f}s of CPU, NPU busy {result['npu']:.2f}s, GPU busy {result['gpu']:.2f}s")
     return result
+
+
+def _check_cohere(models_dir: Path, clips: list[str]) -> None:
+    openvino = npu_engine.import_openvino()
+    _describe(openvino)
+    clips = _read_clips(clips) if clips else _spoken_passages()
+    snapshots = sorted(models_dir.glob("models--CohereLabs--cohere-transcribe-2.0*/snapshots/*"), reverse=True)  # Nano first
+    if not snapshots:
+        raise SystemExit(f"There is no Cohere Transcribe in {models_dir}")
+    for snapshot in snapshots:
+        print(f"\n=== {snapshot.parents[1].name}")
+        npu_engine.delete_cache_directory(snapshot / ".openvino")  # so the first start is one
+        _start_cohere(snapshot, "First start").dispose()
+        free = _free_gb()
+        engine = _start_cohere(snapshot, "Next start")
+        print(f"Memory taken: {free - _free_gb():.2f} GB")
+        _prove(engine, clips)
+        if engine.encoder_device == "NPU":
+            _compare_words(engine, clips)
+            _time_cohere(engine, np.concatenate([samples for _, samples, _ in clips]))
+        engine.dispose()
+        _time_ways(openvino, snapshot)
+
+
+def _start_cohere(snapshot: Path, which: str) -> cohere.OpenVinoCohereAdapter:
+    engine = cohere.OpenVinoCohereAdapter(snapshot, "en")
+    started = time.monotonic()
+    engine.load_model()
+    print(f"{which}: taking dictation after {time.monotonic() - started:.2f}s", end="", flush=True)
+    while engine.encoder_device == "CPU" and not (engine.device_note or "").startswith("Your NPU") and time.monotonic() < started + 900:
+        time.sleep(0.01)
+    print(f", on {engine.encoder_device} after {time.monotonic() - started:.2f}s. {engine.device_note or ''}")
+    return engine
+
+
+def _with_layers(engine: cohere.OpenVinoCohereAdapter, layers: object, run: Callable[[], object]) -> object:
+    """What *run* gives while *layers* do the encoder's work, or the processor's own where that is None."""
+    before, engine._engine.layers = engine._engine.layers, layers
+    try:
+        return run()
+    finally:
+        engine._engine.layers = before
+
+
+def _compare_words(engine: cohere.OpenVinoCohereAdapter, clips: list) -> None:
+    write = lambda: [engine.transcribe(AudioSegment(data=samples, sample_rate=_RATE)).text for _, samples, _ in clips]
+    on_npu, on_cpu = write(), _with_layers(engine, None, write)
+    count = sum(len(_words(text)) for text in on_cpu)
+    print(f"Words that differ between NPU and processor: {sum(map(_word_errors, on_cpu, on_npu))} of {count}")
+    if all(reference for *_, reference in clips):
+        for name, texts in (("NPU", on_npu), ("processor", on_cpu)):
+            print(f"  wrong with the {name}: {sum(_word_errors(clip[2], text) for clip, text in zip(clips, texts))}")
+
+
+def _time_cohere(engine: cohere.OpenVinoCohereAdapter, speech: np.ndarray, times: int = 7) -> None:
+    speech = np.tile(speech, 35 * _RATE // speech.size + 1)
+    print("\n sound | hearing: NPU, CPU | whole wait: NPU, CPU | after 5 s of rest: NPU, CPU | CPU time: NPU, CPU  (ms)")
+    for seconds in (2, 5, 10, 15, 20, 25, 35):
+        sound = AudioSegment(data=speech[:seconds * _RATE], sample_rate=_RATE)
+        row = []
+        for layers in (engine._engine.layers, None):
+            hearing = _with_layers(engine, layers, lambda: _median_ms(lambda: engine._engine.listen(sound.data), times))
+            used = time.process_time()
+            waiting = _with_layers(engine, layers, lambda: _median_ms(lambda: engine.transcribe(sound), times))
+            used = 1000 * (time.process_time() - used) / times
+            time.sleep(5)
+            row.append((hearing, waiting, _with_layers(engine, layers, lambda: _median_ms(lambda: engine.transcribe(sound), 1)), used))
+        print(f" {seconds:3} s | " + " | ".join(f"{npu:6.0f} {cpu:6.0f}" for npu, cpu in zip(*row)))
+    if engine.device_note:
+        print(f"  {engine.device_note}")
+
+
+def _median_ms(run: Callable[[], object], times: int) -> float:
+    took = []
+    for _ in range(times):
+        started = time.perf_counter()
+        run()
+        took.append(time.perf_counter() - started)
+    return 1000 * statistics.median(took)
+
+
+def _time_ways(openvino: object, snapshot: Path) -> None:
+    """The encoder's layers alone: as Skryb runs them, all in one program with the weights inside, and on Intel graphics."""
+    packed = snapshot / ".native-cpu" / "cohere.bin"
+    ways = {"NPU, layer by layer": {}, "NPU, all in one": {"whole": True}, "Intel graphics": {"device": "GPU", "config": {"PERFORMANCE_HINT": "LATENCY"}}}
+    if packed.stat().st_size > 1e9:
+        del ways["NPU, all in one"]  # 2 GB for each length
+    for name, how in ways.items():
+        print(f"\n{name}:", end="", flush=True)
+        try:
+            _time_way(openvino, packed, how)
+        except RuntimeError as refusal:
+            print(f" doesn't run. {str(refusal).strip().splitlines()[0]}")
+
+
+def _time_way(openvino: object, packed: Path, how: dict) -> None:
+    for rows in (64, 128, 448):
+        with tempfile.TemporaryDirectory(prefix="skryb-cohere-", ignore_cleanup_errors=True) as folder:
+            started = time.monotonic()
+            layers = cohere.LayersOnNpu(openvino, packed, Path(folder), **how)
+            placed = time.monotonic()
+            layers.add(rows)
+            compiled = time.monotonic()
+            x = np.random.default_rng(0).normal(0, 20, (rows, layers.width)).astype(np.float32)
+            first, again = _median_ms(lambda: layers(x), 1), _median_ms(lambda: layers(x), 15)
+            print(f"\n  {rows * 0.08:4.1f} s of sound on {layers.device}: first {first:.1f} ms, then {again:.1f} ms. Weights in place in {placed - started:.2f}s, "
+                  f"compiled in {compiled - placed:.1f}s, {layers.saved(rows).stat().st_size / 2**20:.0f} MB", end="", flush=True)
+            del layers  # Windows deletes no file that is still open
+
+
+def _free_gb() -> float:
+    """What Windows can still hand out, its page file included. What the NPU reads counts there."""
+    status = (ctypes.c_uint64 * 8)(64)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(status)
+    return status[4] / 2**30
 
 
 def _summarise(results: list[dict]) -> None:

@@ -79,6 +79,36 @@ class TestFillerRemoval:
 
         assert result == "I was, thinking"
 
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("Start the, uh, engine.", "Start the engine. "),
+        ("The, um, uh, engine is warm.", "The engine is warm. "),
+        ("We, um, uh engine room people, agree.", "We engine room people, agree. "),
+        ("Send it to, um, Ana and, uh, Bo.", "Send it to Ana and Bo. "),
+        ("I’m, uh, late because, uh, the bus broke down.", "I’m late because the bus broke down. "),
+        ("The parcel that, uh, Ana sent is here.", "The parcel that Ana sent is here. "),
+    ])
+    def test_no_comma_stays_where_a_filler_was_after_a_word_no_clause_ends_on(self, spoken: str, expected: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
+
+    @pytest.mark.parametrize(("spoken", "expected"), [
+        ("The shed is dry, uh, and the paint is not.", "The shed is dry, and the paint is not. "),
+        ("Whatever it may be, um, we ship on Friday.", "Whatever it may be, we ship on Friday. "),
+        ("Bring the ladder, um, uh, Ana.", "Bring the ladder, Ana. "),
+    ])
+    def test_one_comma_stays_where_a_clause_can_end_before_a_filler(self, spoken: str, expected: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
+
+    @pytest.mark.parametrize("spoken", ["Uh-huh, that works.", "Uh-oh, it leaks.", "Well, uh-huh.", "She said uh-uh."])
+    def test_a_word_with_a_filler_and_a_hyphen_stays_whole(self, spoken: str) -> None:
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == spoken + " "
+
+    def test_two_fillers_at_the_end_both_go(self) -> None:
+        assert _batch("Water the plants, uh, um", options=DictionaryOptions(remove_fillers=True)) == "Water the plants"
+
+    def test_thousands_of_fillers_go_with_their_commas(self) -> None:
+        spoken = " ".join(["Open the, uh, gate, um, please."] * 2000)
+        assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)).strip() == " ".join(["Open the gate, please."] * 2000)
+
     def test_should_drop_the_trailing_comma_of_a_leading_filler(self) -> None:
         options = DictionaryOptions(remove_fillers=True)
 
@@ -134,6 +164,13 @@ class TestFillerRemoval:
         ("This, this, this, this one fits.", "This one fits. "),
         ("Where Where are the scissors?", "Where are the scissors? "),
         ("In, in Lisbon, sure.", "In Lisbon, sure. "),
+        ("It's, it's late.", "It's late. "),
+        ("Well, I’m, I’m, I’m fine.", "Well, I’m fine. "),
+        ("Bring some, some tape.", "Bring some tape. "),
+        ("Not, not ten.", "Not ten. "),
+        ("And then it, it rained.", "And then it rained. "),
+        ("You know, like it, it never starts.", "You know, like it never starts. "),
+        ("You, you can go.", "You can go. "),
     ])
     def test_a_short_word_said_twice_by_accident_is_kept_once(self, spoken: str, expected: str) -> None:
         assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == expected
@@ -148,6 +185,12 @@ class TestFillerRemoval:
         "Born in nineteen nineteen.",
         "The plug-in in the box.",
         "Bora Bora.",
+        "When you click on it, it plays.",
+        "I like it, it works.",
+        "Take the ladder unless you, you know, have one.",
+        "He said that, that was fine.",
+        "What it is, is a plan.",
+        "Don't, don't touch the paint.",
     ])
     def test_doubles_that_can_be_meant_stay(self, spoken: str) -> None:
         assert _batch(spoken, options=DictionaryOptions(remove_fillers=True)) == spoken + " "
@@ -205,7 +248,7 @@ class TestFillerRemoval:
         ("The parcel went to the depot the depot on Friday.", "The parcel went to the depot on Friday. "),
         ("Grab the blue folder, the blue folder from the shelf.", "Grab the blue folder from the shelf. "),
         ("It wasn't the, the cable.", "It wasn't the cable. "),
-        ("Ünïcode café café now.", "Ünïcode café now. "),
+        ("The Ünïcode café café is open.", "The Ünïcode café is open. "),
         ("Paint paint the fence.", "Paint the fence. "),
     ])
     def test_any_short_repeat_said_straight_after_itself_is_kept_once(self, spoken: str, expected: str) -> None:
@@ -219,6 +262,8 @@ class TestFillerRemoval:
         "That's it. It was fine.",
         "That's done. That's done.",
         "If they stay, they stay.",
+        "If it's there, it's there.",
+        "It sank lower and lower, and then it stopped.",
         "We need a whole L L M for that.",
         "From time to time to check in.",
         "Bora Bora was lovely.",
@@ -1256,6 +1301,53 @@ class TestSpokenVersionNumbers:
         assert typed.count("version 1.1.0") == 500
         assert typed.count("version 9.9.0") == 500
         assert " dot " not in typed
+
+
+class TestOtherLanguages:
+    _EVERYTHING = DictionaryOptions(remove_fillers=True, numbers=True, trailing_off=True)
+
+    @pytest.mark.parametrize("spoken", [
+        "Este é um bom livro para as crianças.",
+        "Um momento, por favor.",
+        "Ich fahre nach Hause, um mit den Kindern zu essen.",
+        "Das sind Leute, die die Regeln kennen.",
+        "Wir fangen damit an. Wie geht es weiter?",
+        "Nous nous sommes levés tôt.",
+        "Dat zijn de mensen die die regels kennen.",
+        "W ten sposób zrobimy to jutro.",
+        "Il faut faire faire les travaux avant le six mai.",
+    ])
+    def test_a_right_sentence_in_another_language_stays_as_it_is(self, spoken: str) -> None:
+        config = DictionaryConfig(options=self._EVERYTHING)
+
+        assert _batch(spoken, options=self._EVERYTHING) == spoken + " "
+        assert TextPipeline.for_streaming(config).process(spoken) == spoken
+
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("Um, send the résumé to Zoë by the the end of June.", "Send the résumé to Zoë by the end of June. "),
+        ("Uh, the die is cast, so call the the van der Berg team at nine thirty.",
+         "The die is cast, so call the van der Berg team at 9:30. "),
+        ("Fix the bugs, um, run tests, push.", "Fix the bugs, run tests, push. "),
+    ])
+    def test_an_english_text_with_a_word_or_a_name_from_elsewhere_is_still_cleaned_up(self, spoken: str, typed: str) -> None:
+        assert _batch(spoken, options=self._EVERYTHING) == typed
+
+    @pytest.mark.parametrize(("spoken", "language", "typed"), [
+        ("Comprei um livro ontem.", "pt", "Comprei um livro ontem. "),
+        ("Kto ten pan?", "pl", "Kto ten pan? "),
+        ("Um, ten books.", "en", "10 books. "),
+        ("Um, ten books.", "ar", "10 books. "),  # nothing else in English letters is said there
+        ("Um, ten books.", None, "10 books. "),
+    ])
+    def test_what_the_model_names_settles_a_sentence_too_short_to_tell(self, spoken: str, language: str | None, typed: str) -> None:
+        pipeline = TextPipeline.for_batch(DictionaryConfig(options=self._EVERYTHING))
+
+        assert pipeline.process(spoken, language) == typed
+
+    def test_a_long_text_in_another_language_loses_no_word(self) -> None:
+        spoken = " ".join(["Ele comprou um carro e um barco com o dinheiro."] * 2000)
+
+        assert _batch(spoken, options=self._EVERYTHING) == spoken + " "
 
 
 class TestStreamingPipeline:

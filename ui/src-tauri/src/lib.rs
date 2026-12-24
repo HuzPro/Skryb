@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::{webview::PageLoadEvent, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
-const PAGES: [&str; 6] = ["settings", "history", "microphone", "setup", "updates", "meetings"];
+const PAGES: [&str; 7] = ["settings", "history", "microphone", "setup", "updates", "meetings", "transcription"];
 // The page shows the window once its first view has its data; this only covers a page that never does.
 const SHOW_ANYWAY_AFTER: Duration = Duration::from_secs(4);
 // In the updates folder: the installer's progress during an in-app update,
@@ -463,9 +463,10 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_can_open_the_microphone_page() {
-        let args = parse_args(&argv(&["ui.exe", "--port", "1", "--token", "t", "--page", "microphone"]));
-        assert_eq!(args.page.as_str(), "microphone");
+    fn a_notice_can_open_the_microphone_page_and_the_model_page() {
+        for page in ["microphone", "transcription"] {
+            assert_eq!(parse_args(&argv(&["ui.exe", "--port", "1", "--token", "t", "--page", page])).page.as_str(), page);
+        }
     }
 
     #[test]

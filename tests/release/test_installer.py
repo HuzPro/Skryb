@@ -31,6 +31,7 @@ from release.installer import (
     notice_text,
     stdlib_zip_name,
 )
+from skryb.core.installed_versions import LEFT_BY_SETUPS_UP_TO_035, PYTHON_UP_TO_035
 from skryb.transcription.pytorch_files import FILES as PYTORCH_FILES
 from skryb.ui.launcher import FROM_FLAG, SETTINGS_WINDOW_FLAG
 
@@ -44,7 +45,20 @@ class TestIssDefines:
         for number in range(500):  # each takes a whole block of 4 KB
             (tmp_path / "version" / "Lib" / f"{number}.py").write_text("x = 1\n", encoding="utf-8")
 
-        assert iss_defines("0.2.0", tmp_path) == {"AppVersion": "0.2.0", "PayloadDir": str(tmp_path), "NeededMB": "10"}
+        defines = iss_defines("0.2.0", tmp_path)
+
+        assert (defines["AppVersion"], defines["PayloadDir"], defines["NeededMB"]) == ("0.2.0", str(tmp_path), "10")
+
+    def test_tells_the_uninstaller_by_name_what_older_setups_left(self, tmp_path):
+        defines = iss_defines("0.36.0", tmp_path)
+
+        assert defines["LeftUpTo035"].split(",") == [name.replace("/", "\\") for name in LEFT_BY_SETUPS_UP_TO_035]
+        assert defines["PythonUpTo035"].split(",") == ["python\\" + name for name in PYTHON_UP_TO_035]
+        # Setup takes a space for the end of a name, too.
+        assert not {" ", '"', "/"} & set(defines["LeftUpTo035"] + defines["PythonUpTo035"])
+        # What it declares nowhere stops the build if it isn't given, so the uninstaller never goes without.
+        script = _SETUP_SCRIPT.read_text(encoding="utf-8")
+        assert all(f"{{#{name}}}" in script for name in defines) and "#ifndef LeftUpTo035" not in script and "#ifndef PythonUpTo035" not in script
 
 
 class TestThePackagesInTheInstaller:
@@ -272,7 +286,7 @@ class TestStageWheelSource:
     def test_puts_every_build_of_the_processor_engines_there_too(self, tmp_path):
         source = _stage_wheel_source(_fake_repo(tmp_path), tmp_path / "scratch")
 
-        for name in (f"{engine}_cpu_{build}.dll" for engine in ("npk", "qasr", "nd") for build in ("avx2", "avxvnni", "avx512")):
+        for name in (f"{engine}_cpu_{build}.dll" for engine in ("npk", "qasr", "nd", "ct") for build in ("avx2", "avxvnni", "avx512")):
             assert (source / "skryb" / "transcription" / name).read_bytes() == b"MZ " + name.encode()
 
     def test_puts_each_engines_nvidia_build_beside_it(self, tmp_path):
@@ -412,11 +426,43 @@ class TestTheSetupScript:
         assert {entry["DestDir"] for entry in entries} == {"{code:VersionFolder}", r"{app}\bin", "{app}"}
         # The only file that goes into {app} itself. Skryb paints it, and it comes with the first install only.
         assert [entry["Source"] for entry in entries if entry["DestDir"] == "{app}"] == [r"..\brand\skryb.ico"]
-        assert "onlyifdoesntexist" in entries[-1]["Flags"]
+        assert "onlyifdoesntexist" in entries[0]["Flags"]
         assert "[InstallDelete]" not in script
         # Never a folder that is there already: a Skryb of the same version may be running from it, or another setup be at work.
         assert "while not CreateDir(VersionDir) and DirExists(VersionDir) do" in choosing
         assert "ChooseVersionFolder();" in _code_between("function PrepareToInstall(", "{ Setup run by hand asks")
+
+    def test_skryb_gets_a_folder_of_its_own_wherever_other_things_are(self):
+        """Typed, from the command line or remembered. Everything beside it went with Skryb when it was uninstalled."""
+        choosing = _code_between("procedure KeepToItsOwnFolder();", "{ For the folder from the command line")
+        signs = _code_between("function SkrybIsIn(", "end;")
+        directives = _setup_script_section("Setup")
+
+        _assert_in_this_order(choosing, ["while HoldsAnything(Folder) and not SkrybIsIn(Folder) do", "+ '{#AppName}';", "WizardForm.DirEdit.Text := Folder;"])
+        # With the page for it and without, as in a silent install.
+        assert "KeepToItsOwnFolder();" in _code_between("procedure InitializeWizard();", "end;")
+        _assert_in_this_order(_code_between("function NextButtonClick(", "end;"), ["if CurPageID = wpSelectDir then", "KeepToItsOwnFolder();", "Result := True;"])
+        # Shown before anything is written. Inno Setup would ask about the folder that was typed, which isn't the one Skryb gets.
+        assert "AlwaysShowDirOnReadyPage=yes" in directives and "DirExistsWarning=no" in directives
+        # A Skryb is updated where it is, by what every setup has put there first or early.
+        assert re.findall(r"\) \+ '([^']+)'", signs) == ["skryb.ico", r"python\{#AppName}.exe", r"python\Lib\site-packages\skryb"]
+        assert [_entry(line)["Source"].rsplit("\\", 1)[1] for line in _setup_script_section("Files")[:2]] == ["skryb.ico", "skryb_host.dll"]
+
+    def test_uninstalling_deletes_skryb_by_name_and_the_folder_only_when_nothing_else_is_in_it(self):
+        deleted = [_entry(line) for line in _setup_script_section("UninstallDelete")]
+        deleting = _code_between("procedure DeleteSkryb();", "function InitializeUninstall(")
+
+        in_the_folder = [entry for entry in deleted if entry["Name"].startswith("{app}")]
+        assert {entry["Type"] for entry in in_the_folder} == {"files", "dirifempty"}
+        assert in_the_folder[-1] == {"Type": "dirifempty", "Name": "{app}"}
+        assert not [entry["Name"] for entry in in_the_folder if "*" in entry["Name"]]
+        # The Python in there can be somebody's own, and 0.35's files have names that others use as well.
+        _assert_in_this_order(deleting, [
+            "if IsAVersion(Found.Name) then", "DelTree(", "WildcardMatch(Found.Name, 'unins???.dat') and (Found.SizeLow = 0)",
+            r"if DirExists(App + 'python\Lib\site-packages\skryb') then", "'{#PythonUpTo035}', True",
+            r"if FileExists(App + 'tools\release\notices.py') then", "'{#LeftUpTo035}', False",
+        ])
+        assert "DeleteSkryb();" in _code().split("if CurUninstallStep = usUninstall then", 1)[1]
 
     def test_skryb_is_only_asked_to_close_when_the_new_version_can_start(self):
         steps = _code_between("function HandOver(): Boolean;", "{ [Run] starts the new version.")

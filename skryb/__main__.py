@@ -408,6 +408,17 @@ def _load_settings(config: JsonConfigAdapter, paths: AppPaths) -> str:
     return old_settings
 
 
+def _model_to_start_with(hardware: HardwareProfile, registry: EngineRegistry) -> str:
+    from skryb.core.win32_languages import windows_languages
+    from skryb.transcription.engine_selector import rank_engines
+    from skryb.transcription.model_info import default_model_for, get_model_info
+
+    return default_model_for(
+        hardware.kind, windows_languages(),
+        runs_here=lambda name: bool(rank_engines(get_model_info(name), hardware, registry.all_descriptors())),
+    )
+
+
 def _best_model_left(config: ConfigurationStore, models_dir: Path) -> str:
     """What a config that picked CrisperWhisper moves to, judged by this PC's graphics card."""
     from skryb.transcription.engine_factory import engines_with_model_on_disk
@@ -520,13 +531,8 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     model_manager = create_model_manager(
         paths.models_dir, download_manager, license_policy, hardware_detector.peek,
     )
-    from skryb.transcription.model_info import default_model_for
-
     if not startup.model_was_configured:
-        config.set(
-            "transcription.model_size",
-            default_model_for(hardware_detector.detect().kind),
-        )
+        config.set("transcription.model_size", _model_to_start_with(hardware_detector.detect(), registry))
 
     needs_setup = paths.is_first_run() or not _configured_model_installed(
         config, model_manager,
@@ -614,11 +620,11 @@ def _start_engine_preload(
         create_engine_for_active_model,
         startup_requires_torch,
     )
-    from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
+    from skryb.transcription.model_info import LANGUAGES
 
     if config.get("transcription.mode", "batch") == "streaming":
         return None
-    if config.get("transcription.language") not in LANGUAGE_NAMES:
+    if config.get("transcription.language") not in LANGUAGES:
         return None
     if startup_requires_torch(config, registry, paths.models_dir, hardware_detector.peek()):
         return None

@@ -132,13 +132,14 @@ def test_a_run_dropped_before_it_wrote_anything_is_not_started_again() -> None:
     assert engine.calls == [(3.3, _HINT, "en")]
 
 
-def test_dictation_hands_qwen_the_list_in_the_language_set() -> None:
+@pytest.mark.parametrize(("language", "told"), [("hi", "hi"), ("de", None)])
+def test_dictation_hands_qwen_the_list_in_the_language_set_if_it_is_one_it_can_be_held_to(language: str, told: str | None) -> None:
     engine = FakeQwen()
 
-    result = transcribe_with_terms(engine, _clip(4.0), _TERMS, "hi")
+    result = transcribe_with_terms(engine, _clip(4.0), _TERMS, language)
 
     assert result.text == "Skryb pasted it."
-    assert engine.calls == [(4.0, _HINT, "hi")]
+    assert engine.calls == [(4.0, _HINT, told)]
 
 
 def test_what_is_known_of_a_recording_still_being_made_goes_to_the_engine_that_reads_along() -> None:
@@ -153,6 +154,18 @@ def test_what_is_known_of_a_recording_still_being_made_goes_to_the_engine_that_r
     assert qwen.known is so_far
     assert transcribe_with_terms(phonon, _clip(3), _TERMS, "en", so_far).text == "Ngozi said hi."
     assert phonon.known is so_far
+
+
+def test_an_engine_that_writes_many_languages_is_told_before_every_dictation_which_one_is_set() -> None:
+    class FakeCohere(FakePhonon):
+        def set_language(self, language: str) -> None:
+            self.language = language
+
+    engine = FakeCohere()
+
+    for language in ("de", "ar"):
+        transcribe_with_terms(engine, _clip(3), _TERMS, language)
+        assert engine.language == language
 
 
 def test_dictation_with_an_empty_list_asks_qwen_without_a_hint() -> None:

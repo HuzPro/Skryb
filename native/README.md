@@ -1,7 +1,9 @@
 # Native engines (AMD RX 5000 to 9000; NVIDIA GTX 10 to RTX 50, experimental)
 
 Hand-written HIP kernels behind `qasr.dll`, loaded by
-`skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch.
+`skryb/transcription/native_qwen3_asr_adapter.py` for the `qwen3-asr-1.7b` model. No torch. `engine/cohere.hip` runs
+Cohere Transcribe 2.0 on the same kernels, in either size and in 8 or 16 bits, behind the calls of `cpu/ct_cpu.c`
+(`native_cohere_adapter.py`).
 
 Build (needs AMD's `rocm-sdk-core` 7.2.1 wheel in the Python 3.12 on `PATH`, plus Visual Studio
 2022's C++ build tools; no GPU needed). `rocm-sdk-devel` isn't needed: with or without it the DLLs
@@ -77,9 +79,9 @@ both, and without it the engine decodes through OpenVINO. On a Core 5 320 it dec
 
 For PCs without a graphics card Skryb can use. `npk_cpu.c` runs Parakeet's encoder (Phonon and Ultra) on int8 weights,
 or 4-bit ones where a row holds only five values, as Phonon's do; `tdt_cpu.dll` makes the features and picks the words.
-`qasr_cpu.c` runs both halves of Qwen3-ASR on int8 weights, and `nd_cpu.c` the model that tells people apart in a
-meeting. `cpu.h` holds what they share. Work is cut into small pieces the threads take one after another, so an
-efficiency core simply takes fewer. Plain C: no GPU, ROCm, OpenVINO or PyTorch.
+`qasr_cpu.c` runs both halves of Qwen3-ASR on int8 weights, `ct_cpu.c` all of Cohere Transcribe 2.0 in either size, and
+`nd_cpu.c` the model that tells people apart in a meeting. `cpu.h` holds what they share. Work is cut into small pieces the
+threads take one after another, so an efficiency core simply takes fewer. Plain C: no GPU, ROCm, OpenVINO or PyTorch.
 
 ```bash
 python native/cpu/build.py   # with the ROCm wheel's clang and the Windows SDK; into native/cpu/build
@@ -97,10 +99,15 @@ There is one DLL of each per instruction set, and `cpu_level()` in `tdt_cpu.dll`
 Without AVX2 Skryb keeps to the other engines. At load the engine multiplies one block of the real weights and compares
 it with plain C; if that fails, or memory runs out, the load fails and Skryb takes the next engine.
 
-The app loads `npk_cpu_*.dll`, `qasr_cpu_*.dll` and `nd_cpu_*.dll` from `skryb/transcription` when installed, then the
-build folder; `NPK_CPU_DLL`, `QASR_CPU_DLL` and `ND_CPU_DLL` override both.
+The app loads `npk_cpu_*.dll`, `qasr_cpu_*.dll`, `ct_cpu_*.dll` and `nd_cpu_*.dll` from `skryb/transcription` when installed,
+then the build folder; `NPK_CPU_DLL`, `QASR_CPU_DLL`, `CT_CPU_DLL` and `ND_CPU_DLL` override both.
 The weights are packed at the first load into `.native-cpu/` inside the download, one tensor at a time, and memory-mapped
 read-only from then on.
 
 Qwen3-ASR checks a whole draft in the pass that reads the prompt. For English the draft is Phonon's text, when Phonon is
 downloaded; it only decides how many passes a clip takes, never a word of it.
+
+Cohere's engine takes sound and gives every token's score, and `skryb/transcription/cohere_writer.py` picks the tokens: it
+checks a draft the same way and listens for listed names much as `tdt_cpu.c` does. The graphics card's engine leaves that to it as well,
+and reads the same packed file. On a PC with an Intel NPU, `openvino_cohere_adapter.py` runs the encoder's layers there, from that file too: `ct_begin`
+gives it what goes into the first layer, and `ct_finish` takes what comes out of the last.

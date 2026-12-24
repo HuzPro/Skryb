@@ -2,6 +2,7 @@ import ctypes
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from skryb.core.events import (
     MicrophoneLateEvent,
     MicrophoneStoppedEvent,
     NoLastDictationEvent,
+    OftenUnsureEvent,
     RecordingCancelledEvent,
     RecordingCapWarningEvent,
     RecordingCappedEvent,
@@ -81,6 +83,8 @@ _LATE_SOUND_SECONDS = 1.0
 _NO_SOUND_SECONDS = 10.0
 # What closing Skryb in the middle of a dictation waits for the disk to have the last of it. A slow one took 72 ms.
 _LAST_PIECE_SECONDS = 1.0
+# The model is often unsure when it was of so many of the last so many dictations.
+_OFTEN_UNSURE, _OF_THE_LAST = 2, 10
 
 
 def _default_cap() -> float:
@@ -103,7 +107,7 @@ def _english() -> str:
     return "en"
 
 
-def _as_heard(text: str) -> str:
+def _as_heard(text: str, _language: str | None) -> str:
     return text
 
 
@@ -145,7 +149,7 @@ class RecordAndTranscribeUseCase:
         engine_turns: EngineTurns | None = None,
         terms: Callable[[], Sequence[Term]] = _no_terms,
         language: Callable[[], str] = _english,
-        clean_up: Callable[[str], str] = _as_heard,
+        clean_up: Callable[[str, str | None], str] = _as_heard,
         make_room: Callable[[], None] = _nothing_in_the_way,
         on_transcription_starting: Callable[[], None] = _no_prefetch,
         is_silent: Callable[[AudioSegment], bool] | None = None,
@@ -224,6 +228,7 @@ class RecordAndTranscribeUseCase:
         self._engine_used_at = clock()
         # The model gave its memory back in a quiet spell, and the last try to have it again failed.
         self._model_missing = False
+        self._unsure: deque[bool] = deque(maxlen=_OF_THE_LAST)
         self._quitting = False
         # The people and terms list, read at each decode so an edit applies to the next dictation.
         self._terms = terms
@@ -333,8 +338,14 @@ class RecordAndTranscribeUseCase:
 
     def _read(self, heard: AudioSegment, so_far: TextSoFar | None = None) -> TranscriptionResult:
         self._state_machine.wait_until_loaded()
+        terms, language = self._terms(), self._language()
         with self._engine_in_use():
-            return transcribe_with_terms(self._engine, heard, self._terms(), self._language(), so_far)
+            engine = self._engine
+            result = transcribe_with_terms(engine, heard, terms, language, so_far)
+        if not result.unsure or engine.second_reader is None:
+            return result
+        dropped = lambda: so_far is not None and bool(so_far.drop.value)
+        return engine.second_reader.read(lambda other: transcribe_with_terms(other, heard, terms, result.language), dropped) or result
 
     def meeting_turn(self) -> AbstractContextManager[ctypes.c_int]:
         """A turn on the model for a line of a meeting, and how many dictations wait for its end. Each goes before the next line."""
@@ -412,7 +423,8 @@ class RecordAndTranscribeUseCase:
         self._dispatcher.dispatch(run)
 
     def _cleaned_transcript_of(self, recording: Path) -> str:
-        return self._clean_up(self._transcribe(load_recording(recording)).text)
+        result = self._transcribe(load_recording(recording))
+        return self._clean_up(result.text, result.language)
 
     def _handle_pause_toggle(self) -> None:
         with self._action_lock:
@@ -966,6 +978,7 @@ class RecordAndTranscribeUseCase:
         else:
             self._end_text(written)
             self._say_if_empty(result, audio)
+            self._say_if_often_unsure(result)
             self._event_bus.publish(
                 TranscriptionCompletedEvent(
                     text=result.text,
@@ -1021,7 +1034,7 @@ class RecordAndTranscribeUseCase:
         if result.is_empty:
             return self._untyped()
         _logger.debug("output.output: calling")
-        begin_trace()
+        begin_trace(result.language)
         try:
             self._output.output(result.text)
         except ClipboardWriteError as exc:
@@ -1034,6 +1047,12 @@ class RecordAndTranscribeUseCase:
     def _say_if_empty(self, result: TranscriptionResult, audio: AudioSegment | None) -> None:
         if result.is_empty:
             self._say_no_words_were_heard(audio, result.transcription_seconds)
+
+    def _say_if_often_unsure(self, result: TranscriptionResult) -> None:
+        self._unsure.append(result.unsure)
+        if sum(self._unsure) >= _OFTEN_UNSURE and not ((second := self._engine.second_reader) and second.is_there()):
+            self._unsure.clear()
+            self._event_bus.publish(OftenUnsureEvent())
 
     def _say_no_words_were_heard(
         self, audio: AudioSegment | None, transcription_seconds: float = 0.0,

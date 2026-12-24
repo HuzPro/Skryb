@@ -7,6 +7,6 @@ source ./amd_archs.sh
 HIPCC="${HIPCC:-$(python -c 'import _rocm_sdk_core, os; print(os.path.join(os.path.dirname(_rocm_sdk_core.__file__), "bin", "hipcc.exe"))')}"
 mkdir -p build
 FLAGS=(--offload-arch="$AMD_ARCHS" -parallel-jobs=4 -O3 -std=c++20 -Wno-unused-result)
-"$HIPCC" "${FLAGS[@]}" -shared kernels.hip engine.hip -o build/qasr.dll
+"$HIPCC" "${FLAGS[@]}" -shared kernels.hip engine.hip cohere.hip -o build/qasr.dll
 "$HIPCC" -O2 -std=c++20 -x c++ bench.cpp -x none build/qasr.lib -o build/qasr-bench.exe
 echo "built build/qasr.dll build/qasr-bench.exe"

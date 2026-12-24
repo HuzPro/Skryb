@@ -193,7 +193,7 @@ jobs:
       # So that calls into them are checked too.
       - run: pip install -q numpy requests pillow pytest huggingface_hub
       # Pyright exits with 1 whatever it finds; the next step decides what counts.
-      - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release > pyright.json || true
+      - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release scripts > pyright.json || true
       - run: python scripts/check_calls.py pyright.json
 
   # The settings window (Tauri), rebuilt only when its sources or the Rust compiler
@@ -385,11 +385,13 @@ jobs:
       - name: Install dependencies
         run: |
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
-          uv pip install --system -e ".[dev]"
+          uv pip install --system -e ".[dev,npu]"
       - name: Run tests
+        env:
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16  # for OpenVINO, as above
         run: |
           (Get-CimInstance Win32_Processor).Name
-          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
+          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_openvino_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
 
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
@@ -452,7 +454,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: |
-          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 14
+          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 22, and not every runner has them
+          df -h /
           pip install numpy==2.4.6 huggingface_hub==1.33.0 tokenizers==0.23.3 sentencepiece==0.2.3 soundfile==0.14.0 pyarrow==23.0.1 zstandard==0.26.0
       - name: Says that there is no card
         run: |
@@ -549,6 +552,11 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # People keep other things beside Skryb, and nothing but Skryb may ever go.
+      - name: Install, update and uninstall it among other things
+        timeout-minutes: 10
+        run: python scripts/check_setup.py dist
+
   # That installer, walked through as a person would on a new PC, with nothing replaced: the
   # real setup, window and models, real key presses, and a sound cable for a microphone.
   # tests/walk/ is the list of what is walked. Any error that Skryb logs, answers or shows on
@@ -565,7 +573,7 @@ jobs:
       matrix:
         include:
           - about: dictating
-            parts: 2_dictating 7_damaged_settings 8_quit_and_uninstall
+            parts: 2_dictating 9_another_model 7_damaged_settings 8_quit_and_uninstall
           - about: settings and update
             parts: 3_pages_and_switches 4_history_and_words 6_update
           - about: meetings

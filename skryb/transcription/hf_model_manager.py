@@ -292,6 +292,7 @@ class HuggingFaceModelManager(ModelManager):
         what_it_runs_on = self._comes_along(info)
         if what_it_runs_on is None:
             job.post_install = prepare
+            job.room_after = lambda: info.packed_mb * 1_000_000
             return self._download_manager.enqueue(job)
         job.room_after = what_it_runs_on.room_needed
         return self._download_manager.enqueue(JobsInOrder(name, (job, what_it_runs_on), functools.partial(prepare, job.snapshot_dir)))

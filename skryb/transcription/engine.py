@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
 
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.result import TranscriptionResult
 
+if TYPE_CHECKING:
+    from skryb.transcription.second_reader import SecondReader
 
 _WARMUP_SAMPLE_RATE = 16000
 # 2 s of silence is enough to traverse the full encoder → decoder
@@ -18,6 +21,8 @@ class TranscriptionEngine(ABC):
     fell_back: str | None = None
     # Whether PyTorch, which this PC doesn't have, could use that card where Skryb's own engine couldn't.
     pytorch_could_help: bool = False
+    # Who reads a recording again that this engine is unsure of.
+    second_reader: "SecondReader | None" = None
 
     @abstractmethod
     def transcribe(self, audio: AudioSegment) -> TranscriptionResult:

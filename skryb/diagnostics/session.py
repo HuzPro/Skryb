@@ -318,6 +318,7 @@ class SessionDiagnostics:
                     "audio_peak": levels.peak,
                     "audio_noise_floor": levels.noise_floor,
                     "language_probability": language_probability,
+                    "unsure": not isinstance(outcome, Exception) and outcome.unsure,
                     "audio_path": audio_path.as_posix()
                     if capture_content and audio is not None else "",
                     "text": text if capture_content else "",

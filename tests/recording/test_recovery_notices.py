@@ -7,6 +7,7 @@ from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
     DeliveryFailedEvent,
     DictationBroughtBackEvent,
+    OftenUnsureEvent,
     RecordingCancelledEvent,
     TranscriptionFailedEvent,
 )
@@ -41,6 +42,7 @@ class Setup:
         self.notice = FakeNotice()
         self.calls: list[str] = []
         self.scheduled: list[Callable[[], None]] = []
+        self.other_models = "Qwen3-ASR knows Urdu and Hindi, and Parakeet Ultra 16 other languages."
         RecoveryNotices(
             self.bus,
             self.notice,
@@ -50,6 +52,8 @@ class Setup:
             paste_again=lambda text: self.calls.append(f"paste {text}"),
             always_paste_in=lambda process, text: self.calls.append(f"always paste in {process}, now {text}"),
             open_history=lambda: self.calls.append("history"),
+            other_models=lambda: self.other_models,
+            choose_model=lambda: self.calls.append("model page"),
         )
 
     def publish_on_worker(self, event) -> None:
@@ -58,6 +62,29 @@ class Setup:
         for action in self.scheduled:
             action()
         self.scheduled.clear()
+
+
+def test_after_two_unsure_dictations_the_models_that_know_more_languages_are_named_once_until_the_next_start() -> None:
+    setup = Setup()
+
+    for _ in range(3):
+        setup.publish_on_worker(OftenUnsureEvent())
+    setup.notice.press("Choose a model")
+
+    assert setup.notice.shown == [(
+        "In 2 of your last 10 dictations Skryb wasn't sure what you said. "
+        "Qwen3-ASR knows Urdu and Hindi, and Parakeet Ultra 16 other languages.", setup.notice.shown[0][1],
+    )]
+    assert setup.notice.labels() == ["Choose a model"] and setup.calls == ["model page"]
+
+
+def test_where_no_model_that_runs_here_knows_more_languages_nothing_is_said() -> None:
+    setup = Setup()
+    setup.other_models = ""
+
+    setup.publish_on_worker(OftenUnsureEvent())
+
+    assert setup.notice.shown == []
 
 
 def test_a_failed_transcription_offers_another_try_and_history() -> None:

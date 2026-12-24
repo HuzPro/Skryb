@@ -1,4 +1,4 @@
-"""The file a processor engine (``native/cpu``) works from: named tensors behind a 128 KiB header.
+"""The file a processor engine (``native/cpu``) works from, and Cohere's on a graphics card too: named tensors behind a 128 KiB header.
 
 Header: magic "PKCPU002" (change it with the layout: every PC then packs again), u32 tensor count, then name (40 bytes),
 u64 offset and u64 bytes for each, and in its last 4 bytes the CRC-32 of all before them. Tensors start on 4096-byte
@@ -116,23 +116,25 @@ def packed_once(target: Path, write: Callable[[PackWriter], None]) -> Path:
     return target
 
 
-def fetch(path: Path) -> None:
-    """Have *path* back in memory where Windows dropped it, on a thread of its own."""
-    ThreadedActionDispatcher().dispatch(partial(read_in_one_go, path))
+def fetch(path: Path, since: str | None = None) -> None:
+    """Have *path*, or what is in it from tensor *since* on, back in memory where Windows dropped it, on a thread of its own."""
+    ThreadedActionDispatcher().dispatch(partial(read_in_one_go, path, since))
 
 
-def read_in_one_go(path: Path) -> bool:
+def read_in_one_go(path: Path, since: str | None = None) -> bool:
     """A run would read what is missing 32 KB at a time. False if Windows couldn't be asked, which leaves it to the run."""
     with _mapped(path) as raw:
+        if since is not None:
+            raw = raw[next(at for name, at, _ in _entries(raw) if name.rstrip(b"\0") == since.encode()):]
         if _is_in_memory(raw):
             return True
-        whole_file = (ctypes.c_size_t * 2)(ctypes.addressof(raw), len(raw))  # a WIN32_MEMORY_RANGE_ENTRY
+        whole_file = (ctypes.c_size_t * 2)(raw.ctypes.data, raw.size)  # a WIN32_MEMORY_RANGE_ENTRY
         this_process = ctypes.c_void_p(-1)
         return bool(ctypes.windll.kernel32.PrefetchVirtualMemory(this_process, ctypes.c_size_t(1), whole_file, 0))
 
 
 @contextmanager
-def _mapped(path: Path) -> Iterator[ctypes.Array]:
+def _mapped(path: Path) -> Iterator[np.ndarray]:
     """The bytes of *path*, as np.memmap gives them. That one keeps Python's lock while Windows waits for the disk, a second
     on a busy one, and nothing in Skryb goes on meanwhile. Windows gives the keyboard hook 0.3 s for each key."""
     import msvcrt
@@ -151,16 +153,16 @@ def _mapped(path: Path) -> Iterator[ctypes.Array]:
     if start is None:
         raise ctypes.WinError(error)
     try:
-        yield (ctypes.c_ubyte * size).from_address(start)
+        yield np.frombuffer((ctypes.c_ubyte * size).from_address(start), np.uint8)
     finally:
         kernel32.UnmapViewOfFile(start)
 
 
-def _is_in_memory(raw: ctypes.Array) -> bool:
+def _is_in_memory(raw: np.ndarray) -> bool:
     """Judged by one page in every MB. Asking for all of 2 GB keeps a core busy for 0.1 s even when all of it is there."""
-    for at in range(_HEADER, len(raw), 1 << 20):
+    for at in range(_HEADER, raw.size, 1 << 20):
         started_at = time.perf_counter()
-        raw[at]
+        raw.item(at)
         if time.perf_counter() - started_at > _FROM_DISK_SECONDS:
             return False
     return True

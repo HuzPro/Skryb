@@ -18,7 +18,9 @@ from tests.fakes.installs import without_openvino
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.locked_files import lock
 from tests.ui.rig import GATED, GATED_LICENCE, NEMOTRON, PARAKEET, QWEN, Rig, add_gated_model
-from skryb.core.events import DownloadProgressEvent, EngineLoadCompletedEvent, EngineLoadFailedEvent, EngineLoadStartedEvent
+from skryb.core.events import (
+    DownloadProgressEvent, DownloadStateChangedEvent, EngineLoadCompletedEvent, EngineLoadFailedEvent, EngineLoadStartedEvent,
+)
 from skryb.core.release_update import UpdateStatus
 from skryb.transcription import engine_factory
 from skryb.core.state_machine import AppState
@@ -30,6 +32,7 @@ from skryb.people.terms import suggest
 from skryb.ui.api_server import ApiError
 from skryb.ui.shapes import draft_from_json
 
+NANO = "cohere-transcribe-2.0-nano"
 _SETTINGS_KEYS = {
     "model_size", "language", "device", "engine", "output_mode", "transcription_mode",
     "question_marks", "capture_content", "input_device", "boost_quiet_speech",
@@ -674,7 +677,7 @@ def test_first_run_setup_needs_a_model_and_has_no_history_yet(make_rig) -> None:
 # -- models, engines, hardware ---------------------------------------------------------
 
 
-def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeypatch, tmp_path) -> None:
+def test_models_list_all_that_are_offered_with_what_each_can_do(make_rig, monkeypatch, tmp_path) -> None:
     # The rig's GPU is a gfx1200, so the native engine only needs its DLL.
     monkeypatch.setattr(engine_factory, "native_engine_dll", lambda: tmp_path / "qasr.dll")
     rig = make_rig()
@@ -684,12 +687,13 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
 
     assert status == 200
     by_name = {model["name"]: model for model in models}
-    assert set(by_name) == {PARAKEET, "phonon-2.5-english", NEMOTRON, QWEN, "jais-asr"}
+    assert set(by_name) == {PARAKEET, "phonon-2.5-english", NEMOTRON, QWEN, NANO, "cohere-transcribe-2.0"}
     assert by_name[PARAKEET]["installed"] is True
     assert by_name[PARAKEET]["license_id"] is None
-    assert [by_name[name]["tier"] for name in ("phonon-2.5-english", PARAKEET, QWEN, NEMOTRON)] == [
+    assert [by_name[name]["tier"] for name in ("phonon-2.5-english", NANO, "cohere-transcribe-2.0", PARAKEET)] == [
         "Small", "Medium", "Large", None,
     ]
+    assert by_name[QWEN]["languages"] == ["en", "ar", "hi"] and len(by_name[NANO]["languages"]) == 14
     assert by_name[QWEN]["needs"] and by_name[NEMOTRON]["needs"] is None
     assert (by_name[NEMOTRON]["supports_streaming"], by_name[NEMOTRON]["supports_batch"]) == (True, False)
     assert by_name[NEMOTRON]["download"] == {
@@ -698,8 +702,23 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
     assert by_name[PARAKEET]["download"] is None
     assert set(by_name[PARAKEET]) == {
         "name", "label", "display_size", "description", "installed", "supports_batch",
-        "supports_streaming", "license_id", "tier", "needs", "download",
+        "supports_streaming", "license_id", "tier", "needs", "languages", "download",
     }
+
+
+def test_jais_is_listed_only_for_who_has_it_or_while_an_arabic_meeting_fetches_it(make_rig, tmp_path, monkeypatch) -> None:
+    def listed(rig: Rig) -> bool:
+        return "jais-asr" in {model["name"] for model in rig.call("GET", "/api/models")[1]}
+
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
+    rig = make_rig()
+
+    assert listed(make_rig(installed=(PARAKEET, "jais-asr")))
+    assert not listed(rig)
+    rig.bus.publish(DownloadProgressEvent(job_id="jais-asr", bytes_done=512, bytes_total=2048, eta_seconds=None))
+    assert listed(rig)
+    rig.bus.publish(DownloadStateChangedEvent(job_id="jais-asr", state="cancelled"))
+    assert not listed(rig)
 
 
 def test_first_run_setup_lists_this_computers_default_model_first(make_rig) -> None:
@@ -714,11 +733,11 @@ def test_first_run_setup_lists_this_computers_default_model_first(make_rig) -> N
 
 
 def test_the_settings_window_keeps_the_catalogue_order(rig: Rig) -> None:
-    rig.config.set("transcription.model_size", "phonon-2.5-english")
+    rig.config.set("transcription.model_size", QWEN)
 
     names = [model["name"] for model in rig.call("GET", "/api/models")[1]]
 
-    assert names[:3] == [PARAKEET, "phonon-2.5-english", QWEN]
+    assert names[:3] == ["phonon-2.5-english", PARAKEET, QWEN]
 
 
 def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(make_rig, monkeypatch) -> None:

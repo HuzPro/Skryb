@@ -18,7 +18,7 @@ os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 # Registries built when a test module is imported (before any fixture runs) must not find a native
 # engine this checkout happens to have built; _no_native_engines below keeps it so for each test.
 for _variable in ("QASR_DLL", "NPK_DLL", "CW_DLL", "ND_DLL", "QASR_CUDA_DLL", "NPK_CUDA_DLL", "CW_CUDA_DLL", "ND_CUDA_DLL",
-                  "NPK_CPU_DLL", "QASR_CPU_DLL", "ND_CPU_DLL"):
+                  "NPK_CPU_DLL", "QASR_CPU_DLL", "ND_CPU_DLL", "CT_CPU_DLL"):
     os.environ[_variable] = os.path.join(os.path.dirname(__file__), "native engines are not used in tests", _variable)
 if sys.platform == "win32":
     import ctypes

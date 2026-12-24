@@ -5,11 +5,16 @@ import pytest
 
 from skryb.core.exceptions import ConfigurationError
 from skryb.core.json_config_adapter import JsonConfigAdapter
+from skryb.transcription.cohere_writer import LANGUAGES as WHAT_COHERE_KNOWS
 from skryb.transcription.model_info import (
     ALL_MODELS,
+    COHERE_MODELS,
     DEFAULT_MODEL,
     JAIS_ASR_MODELS,
+    LANGUAGES,
     NEMOTRON_STREAMING_MODELS,
+    OFFERED_LANGUAGES,
+    ONLY_ULTRA_KNOWS,
     PARAKEET_MODELS,
     PHONON2_MODELS,
     QWEN3_ASR_MODELS,
@@ -21,6 +26,7 @@ from skryb.transcription.model_info import (
     migrate_engine_field,
     migrate_removed_models,
     model_label,
+    models_for_other_languages,
 )
 
 _REMOVED_MODEL_EXPECTATIONS = (
@@ -93,6 +99,8 @@ class TestPinnedRevisions:
         "phonon-2.5-english": "da200358d638886bc96c758c672ad5568828b119",
         "qwen3-asr-1.7b": "bcd2b5b7f32b480ab5790554cfa8347f246a14f3",
         "jais-asr": "1323995fa189c479369a3929be0e95039eba5cba",
+        "cohere-transcribe-2.0": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        "cohere-transcribe-2.0-nano": "d99838e261282b5198596c33d7a106ca66230ff0",
     }
 
     @pytest.mark.parametrize(
@@ -119,6 +127,7 @@ class TestModelCatalog:
             | set(NEMOTRON_STREAMING_MODELS)
             | set(QWEN3_ASR_MODELS)
             | set(JAIS_ASR_MODELS)
+            | set(COHERE_MODELS)
         )
 
     def test_default_is_parakeet_ultra(self) -> None:
@@ -140,9 +149,33 @@ class TestModelCatalog:
 
     def test_the_dictation_lineup_is_small_medium_and_large_each_saying_what_it_needs(self) -> None:
         tiers = {info.tier: name for name, info in ALL_MODELS.items() if info.tier}
-        assert tiers == {"Small": "phonon-2.5-english", "Medium": "parakeet-ultra", "Large": "qwen3-asr-1.7b"}
+        assert tiers == {"Small": "phonon-2.5-english", "Medium": "cohere-transcribe-2.0-nano", "Large": "cohere-transcribe-2.0"}
         assert all(ALL_MODELS[name].needs for name in tiers.values())
         assert not NEMOTRON_STREAMING_MODELS["nemotron-speech-streaming-en-0.6b"].tier
+
+
+class TestLanguages:
+    def test_dictation_can_be_set_to_what_cohere_knows_and_every_model_says_what_it_hears_of_that(self) -> None:
+        assert set(OFFERED_LANGUAGES) == set(WHAT_COHERE_KNOWS) and len(OFFERED_LANGUAGES) == 14
+        assert all(info.languages and set(info.languages) <= set(LANGUAGES) for info in ALL_MODELS.values())
+        assert [name for name, info in ALL_MODELS.items() if "ar" in info.languages] == [
+            "qwen3-asr-1.7b", "jais-asr", "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0",
+        ]
+        assert [name for name, info in ALL_MODELS.items() if "hi" in info.languages] == ["qwen3-asr-1.7b"]
+
+    def test_parakeet_ultras_25_languages_are_the_nine_it_shares_with_cohere_and_sixteen_of_its_own(self) -> None:
+        assert len(ONLY_ULTRA_KNOWS) + len(ALL_MODELS["parakeet-ultra"].languages) == 25
+        assert not ONLY_ULTRA_KNOWS & set(LANGUAGES)
+
+    @pytest.mark.parametrize(("runs_here", "said"), [
+        ({"qwen3-asr-1.7b", "parakeet-ultra", "phonon-2.5-english"},
+         "Qwen3-ASR knows Urdu and Hindi, and Parakeet Ultra 16 other languages."),
+        ({"qwen3-asr-1.7b"}, "Qwen3-ASR knows Urdu and Hindi."),
+        ({"parakeet-ultra"}, "Parakeet Ultra knows 16 other languages."),
+        ({"phonon-2.5-english"}, ""),
+    ])
+    def test_only_a_model_this_pc_can_run_is_named_for_a_language_cohere_doesnt_know(self, runs_here: set[str], said: str) -> None:
+        assert models_for_other_languages(runs_here.__contains__) == said
 
 
 def _saved_config(path: Path, key: str, value: str) -> JsonConfigAdapter:
@@ -325,13 +358,29 @@ class TestRemovedEngineMigration:
         assert config.get("transcription.engine") == "nano_parakeet"
 
 
+def _runs(_name: str) -> bool:
+    return True
+
+
 class TestDefaultModelForHardware:
     def test_a_machine_without_a_gpu_starts_on_phonon_2_5_english(self) -> None:
-        assert default_model_for("cpu") == "phonon-2.5-english"
+        assert default_model_for("cpu", {"en"}, _runs) == "phonon-2.5-english"
 
-    @pytest.mark.parametrize("gpu", ["nvidia_cuda", "amd_rocm"])
-    def test_a_machine_with_a_gpu_keeps_parakeet(self, gpu: str) -> None:
-        assert default_model_for(gpu) == DEFAULT_MODEL
+    @pytest.mark.parametrize("speaks", [{"en"}, {"ja"}, {"de", "en"}, {"tr"}, {""}, set()])
+    def test_a_machine_with_an_amd_card_starts_on_the_medium_model(self, speaks: set[str]) -> None:
+        assert ALL_MODELS[default_model_for("amd_rocm", speaks, _runs)].tier == "Medium"
+
+    @pytest.mark.parametrize("speaks", [{"cs"}, {"en", "sv"}, {"uk", "ru"}])
+    def test_a_machine_with_an_amd_card_starts_on_parakeet_ultra_where_only_that_knows_windows_language(self, speaks: set[str]) -> None:
+        assert default_model_for("amd_rocm", speaks, _runs) == "parakeet-ultra"
+
+    @pytest.mark.parametrize("speaks", [{"en"}, {"ja"}, {"cs"}])
+    def test_a_machine_with_an_nvidia_card_starts_on_parakeet_ultra_until_one_has_run_a_cohere_model(self, speaks: set[str]) -> None:
+        assert default_model_for("nvidia_cuda", speaks, _runs) == "parakeet-ultra"
+
+    @pytest.mark.parametrize(("hardware", "then"), [("amd_rocm", "parakeet-ultra"), ("cpu", "phonon-2.5-english")])
+    def test_nothing_starts_on_a_cohere_model_where_none_runs(self, hardware: str, then: str) -> None:
+        assert default_model_for(hardware, {"en"}, lambda name: name not in COHERE_MODELS) == then
 
     def test_phonon_2_5_english_is_ungated_english_only_and_runs_on_the_cpu_the_gpu_or_the_npu(self) -> None:
         info = get_model_info("phonon-2.5-english")
@@ -384,13 +433,15 @@ class TestACrisperWhisperConfigMovesToTheBestModelLeft:
         assert config.get("transcription.model_size") == "qwen3-asr-1.7b"
 
     @pytest.mark.parametrize(("kind", "native", "installed", "expected"), [
-        ("amd_rocm", True, set(), "qwen3-asr-1.7b"),
+        ("amd_rocm", True, set(), "cohere-transcribe-2.0"),
         ("nvidia_cuda", True, {"parakeet-ultra"}, "parakeet-ultra"),
         ("nvidia_cuda", True, {"phonon-2.5-english", "qwen3-asr-1.7b"}, "qwen3-asr-1.7b"),
+        ("amd_rocm", True, {"qwen3-asr-1.7b", "cohere-transcribe-2.0-nano"}, "cohere-transcribe-2.0-nano"),
         ("amd_rocm", False, set(), "parakeet-ultra"),
         ("amd_rocm", False, {"qwen3-asr-1.7b"}, "parakeet-ultra"),
         ("nvidia_cuda", False, {"phonon-2.5-english"}, "phonon-2.5-english"),
         ("cpu", False, {"parakeet-ultra", "qwen3-asr-1.7b"}, "phonon-2.5-english"),
+        ("cpu", False, {"cohere-transcribe-2.0-nano", "phonon-2.5-english"}, "cohere-transcribe-2.0-nano"),
         (None, False, set(), "phonon-2.5-english"),
     ])
     def test_the_replacement_is_the_largest_model_the_gpu_runs_well_preferring_one_already_downloaded(

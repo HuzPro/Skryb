@@ -602,35 +602,36 @@ struct Apart {
     __device__ bf16* v(int r) const { return at.v[r]; }
 };
 
-// grid (rows, qh + 2 kvh): query heads, then key heads, then value heads; block 128 = head_dim. Each row of
-// qkv is [qh][128] [kvh][128] [kvh][128]; keys and values land in the caches. NORM: a per-head RMSNorm first.
+// grid (rows, qh + 2 kvh): query heads, then key heads, then value heads; block D = head_dim. Each row of
+// qkv is [qh][D] [kvh][D] [kvh][D]; keys and values land in the caches. NORM: a per-head RMSNorm first.
 // The norm is a template switch, not a runtime branch: as a branch it changed the code Qwen3-ASR runs, and 3 of
 // 24 clips transcribed differently.
-template <bool NORM, class AT>
-__global__ __launch_bounds__(128) void qk_norm_rope_kernel(bf16* qkv, const bf16* __restrict__ qn, const bf16* __restrict__ kn,
-                                                           AT at, const float* __restrict__ inv_freq, int qh, int kvh) {
-    __shared__ float red[4], ys[128];
-    const int r = blockIdx.x, slot = blockIdx.y, d = threadIdx.x, pos = at.pos(r), kvw = kvh * 128;
-    bf16* row = qkv + (size_t)r * (qh + 2 * kvh) * 128;
+template <bool NORM, int D, class AT>
+__global__ __launch_bounds__(D) void qk_norm_rope_kernel(bf16* qkv, const bf16* __restrict__ qn, const bf16* __restrict__ kn,
+                                                         AT at, const float* __restrict__ inv_freq, int qh, int kvh) {
+    constexpr int HALF = D / 2;
+    __shared__ float red[D / 32], ys[D];
+    const int r = blockIdx.x, slot = blockIdx.y, d = threadIdx.x, pos = at.pos(r), kvw = kvh * D;
+    bf16* row = qkv + (size_t)r * (qh + 2 * kvh) * D;
     if (slot >= qh + kvh) {
         const int h = slot - qh - kvh;
-        at.v(r)[(size_t)pos * kvw + h * 128 + d] = row[(qh + kvh) * 128 + h * 128 + d];
+        at.v(r)[(size_t)pos * kvw + h * D + d] = row[(qh + kvh) * D + h * D + d];
         return;
     }
-    const float x = f(row[slot * 128 + d]);
+    const float x = f(row[slot * D + d]);
     float y = x;
     if constexpr (NORM) {
-        const float rr = rsqrtf(block_sum(x * x, red) / 128.f + 1e-6f);
+        const float rr = rsqrtf(block_sum(x * x, red) / (float)D + 1e-6f);
         y = f(b(f(slot < qh ? qn[d] : kn[d]) * f(b(x * rr))));
     }
     ys[d] = y;
     __syncthreads();
-    const float partner = d < 64 ? -ys[d + 64] : ys[d - 64];
-    const float fr = (float)pos * inv_freq[d & 63];
+    const float partner = d < HALF ? -ys[d + HALF] : ys[d - HALF];
+    const float fr = (float)pos * inv_freq[d % HALF];
     const float c = f(b(cosf(fr))), s = f(b(sinf(fr)));
     const bf16 out = b(f(b(y * c)) + f(b(partner * s)));
-    if (slot < qh) row[slot * 128 + d] = out;
-    else at.k(r)[(size_t)pos * kvw + (slot - qh) * 128 + d] = out;
+    if (slot < qh) row[slot * D + d] = out;
+    else at.k(r)[(size_t)pos * kvw + (slot - qh) * D + d] = out;
 }
 
 // ---- attention: one wave per (16 query rows, head), online softmax over 16-key tiles ----
@@ -1124,6 +1125,10 @@ void gemm(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, in
     launch_gemm(s, DenseA{A, lda}, DenseW{W}, M, N, K, e);
 }
 
+void gemm_f32(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, float* out) {
+    gemm_kernel<64, 64, 64><<<dim3(cdiv(N, 64)), 256, 0, s>>>(DenseA{A, lda}, DenseW{W}, M, N, K, K, 0, Epi{}, out);
+}
+
 void gemm_q8(hipStream_t s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e) {
     if (M == 1) {
         dim3 g(e.silu_gate ? cdiv(N, 8) : cdiv(N, 16));
@@ -1183,27 +1188,33 @@ void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int
     const int D = d / groups;
     if (D == 2048) rms_norm_kernel<2048><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
     else if (D == 1280) rms_norm_kernel<1280><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
+    else if (D == 1024) rms_norm_kernel<1024><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
+    else if (D == 768) rms_norm_kernel<768><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
     else throw std::runtime_error("rms_norm: no kernel for width " + std::to_string(D));
 }
 
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc, int rows, int pos0,
-                  const float* inv_freq, int q_heads, int kv_heads, const int* pos_ptr) {
+                  const float* inv_freq, int q_heads, int kv_heads, const int* pos_ptr, int head_dim) {
     const dim3 grid(rows, q_heads + 2 * kv_heads);
     const InTurn at{kc, vc, pos0, pos_ptr};
-    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
-    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
+    if (head_dim == 96) qk_norm_rope_kernel<true, 96><<<grid, 96, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
+    else if (head_dim == 160) qk_norm_rope_kernel<true, 160><<<grid, 160, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
+    else if (qn) qk_norm_rope_kernel<true, 128><<<grid, 128, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
+    else qk_norm_rope_kernel<false, 128><<<grid, 128, 0, s>>>(qkv, qn, kn, at, inv_freq, q_heads, kv_heads);
 }
 
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, const Rows& at, int rows,
                   const float* inv_freq, int q_heads, int kv_heads) {
     const dim3 grid(rows, q_heads + 2 * kv_heads);
-    if (qn) qk_norm_rope_kernel<true><<<grid, 128, 0, s>>>(qkv, qn, kn, Apart{at}, inv_freq, q_heads, kv_heads);
-    else qk_norm_rope_kernel<false><<<grid, 128, 0, s>>>(qkv, qn, kn, Apart{at}, inv_freq, q_heads, kv_heads);
+    if (qn) qk_norm_rope_kernel<true, 128><<<grid, 128, 0, s>>>(qkv, qn, kn, Apart{at}, inv_freq, q_heads, kv_heads);
+    else qk_norm_rope_kernel<false, 128><<<grid, 128, 0, s>>>(qkv, qn, kn, Apart{at}, inv_freq, q_heads, kv_heads);
 }
 
 void attention(hipStream_t s, const AttnArgs& a, int head_dim) {
     dim3 g(a.n_tiles, a.n_heads);
     if (head_dim == 64) attn_kernel<64><<<g, 32, 0, s>>>(a);
+    else if (head_dim == 96) attn_kernel<96><<<g, 32, 0, s>>>(a);
+    else if (head_dim == 160) attn_kernel<160><<<g, 32, 0, s>>>(a);
     else attn_kernel<128><<<g, 32, 0, s>>>(a);
 }
 
@@ -1594,7 +1605,7 @@ std::string run_self_checks(hipStream_t s) {
     expect("gemv_q8 1x50x1024", q8_error(dev, 1, 50, 1024), 1e-2f);
     expect("gemv_q8 8x50x1024", q8_error(dev, 8, 50, 1024), 1e-2f);
     expect("attention 128 causal", attention_error(dev, 128, true), 2e-2f);
-    expect("attention 64", attention_error(dev, 64, false), 2e-2f);
+    for (const int D : {64, 96, 160}) expect("attention " + std::to_string(D), attention_error(dev, D, false), 2e-2f);
     expect("decode_attention 1", decode_attention_error(dev, 1, 73), 2e-2f);
     expect("decode_attention 1 short", decode_attention_error(dev, 1, 7), 2e-2f);
     expect("decode_attention 8", decode_attention_error(dev, 8, 73), 2e-2f);

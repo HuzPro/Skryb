@@ -7,8 +7,7 @@ from skryb.core.config import ConfigurationStore
 from skryb.hotkeys.bindings import migrate_legacy_hotkey
 from skryb.output.output_mode import OutputMode
 from skryb.recording.preferences import fold_paper_colourway
-from skryb.transcription.model_info import DEFAULT_MODEL, migrate_engine_field, migrate_removed_models
-from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
+from skryb.transcription.model_info import DEFAULT_MODEL, LANGUAGES, migrate_engine_field, migrate_removed_models
 
 _logger = logging.getLogger(__name__)
 
@@ -43,9 +42,9 @@ def migrate_output_mode(config: ConfigurationStore) -> None:
 
 
 def migrate_language(config: ConfigurationStore) -> None:
-    """Rewrite a language Qwen3-ASR isn't held to (``None``, ``"auto"``, or one the old list offered) to ``"en"``."""
+    """Rewrite a language dictation can't be set to (``None``, ``"auto"``, or one the old list offered) to ``"en"``."""
     current = config.get("transcription.language")
-    if current in LANGUAGE_NAMES:
+    if current in LANGUAGES:
         return
     _logger.info("Migrating transcription language %r -> 'en'.", current)
     config.set("transcription.language", "en")

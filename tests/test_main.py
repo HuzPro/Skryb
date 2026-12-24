@@ -35,6 +35,7 @@ from skryb.__main__ import (
     _apply_torch_env_overrides,
     _configured_model_installed,
     _hardware_without_pytorch,
+    _model_to_start_with,
     _prepare_startup,
     _show_error,
     _start_engine_preload,
@@ -148,7 +149,7 @@ class TestStartingTheEnginePreload:
         assert result is None
         start.assert_not_called()
 
-    @pytest.mark.parametrize("legacy_language", [None, "auto", "fr", "ur"])
+    @pytest.mark.parametrize("legacy_language", [None, "auto", "sv", "ur"])
     def test_a_legacy_language_the_tray_will_migrate_leaves_the_load_to_the_tray(
         self, legacy_language, tmp_path,
     ) -> None:
@@ -234,6 +235,22 @@ class TestReadingTheSettingsAtTheStart:
         assert startup.model_was_configured is True
         assert startup.config.get("transcription.model_size") == "jais-asr"
         assert startup.config.get("transcription.engine") == "native_jais_asr"
+
+
+@pytest.mark.parametrize(("hardware", "windows", "model"), [
+    (HardwareProfile("amd_rocm", "AMD Radeon RX 9060 XT", "gfx1200"), {"en"}, "cohere-transcribe-2.0-nano"),
+    (HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 4070", "sm_89"), {"de"}, "parakeet-ultra"),
+    (HardwareProfile("amd_rocm", "AMD Radeon RX 9060 XT", "gfx1200"), {"cs", "en"}, "parakeet-ultra"),
+    (HardwareProfile("amd_rocm", "AMD Radeon VII", "gfx906"), {"en"}, "parakeet-ultra"),
+    (HardwareProfile("cpu", "Intel Core i5-1240P", None), {"en"}, "phonon-2.5-english"),
+])
+def test_a_new_install_starts_with_the_model_for_its_card_and_windows_language(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hardware: HardwareProfile, windows: set[str], model: str,
+) -> None:
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
+    monkeypatch.setattr("skryb.core.win32_languages.windows_languages", lambda: windows)
+
+    assert _model_to_start_with(hardware, build_engine_registry()) == model
 
 
 class TestConfiguredModelInstalled:

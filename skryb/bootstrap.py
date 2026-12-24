@@ -44,7 +44,7 @@ from skryb.core.exceptions import (
     EngineWarmupError,
     GpuEngineError,
 )
-from skryb.core.installed_versions import packages_of_035, tidy_up
+from skryb.core.installed_versions import have_skryb, packages_of_035, tidy_up
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.core.paths import AppPaths, local_data_dir
 from skryb.core.release_update import (
@@ -221,10 +221,14 @@ from skryb.transcription.hardware_files import HardwareFiles, delete_unneeded_am
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
+    COHERE,
     CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
+    LANGUAGES,
     ModelInfo,
     get_model_info,
+    model_label,
+    models_for_other_languages,
 )
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
@@ -233,7 +237,6 @@ from skryb.transcription.openvino_files import delete_unneeded_openvino, openvin
 from skryb.transcription.pytorch_files import (
     FOR_THE_CARD, PYTORCH, can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed, pytorch_job,
 )
-from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
 )
@@ -307,7 +310,7 @@ def _tidy_up_later(
     def tidy_up_now() -> None:
         try:
             needed = libraries_of_035_in_use(config, models_dir, hardware_detector.peek())
-            if packages_of_035().is_dir():
+            if have_skryb(packages_of_035()):
                 _logger.info("Still needed of an older Skryb's libraries: %s", ", ".join(path.name for path in needed) or "nothing")
             tidy_up(needed)
         except OSError:
@@ -605,7 +608,7 @@ def _build_output(
     )
 
 
-def _clean_up_with_current_rules(paths: AppPaths, text: str) -> str:
+def _clean_up_with_current_rules(paths: AppPaths, text: str, language: str | None = None) -> str:
     """*text* as the cleanup rules switched on now would type it, with no text box to fit it to.
 
     Read from the saved files each time, as each rebuilt output chain reads
@@ -615,7 +618,7 @@ def _clean_up_with_current_rules(paths: AppPaths, text: str) -> str:
         load_dictionary(paths.dictionary_path), PipelineMode.BATCH,
         models_dir=paths.models_dir, terms=load_terms(paths.people_path),
     )
-    return pipeline.process(text)
+    return pipeline.process(text, language)
 
 
 def _ignore_repick(_picked: Repick) -> None:
@@ -841,9 +844,8 @@ def _seconds(config: JsonConfigAdapter, key: str, default: float) -> float:
 
 
 def _dictation_language(config: JsonConfigAdapter) -> str:
-    """The language Qwen3-ASR is held to: English, Hindi (asked for Urdu) or Arabic."""
     language = config.get("transcription.language", "en")
-    return language if language in LANGUAGE_NAMES else "en"
+    return language if language in LANGUAGES else "en"
 
 
 def _prepare_audio(config: JsonConfigAdapter, audio: AudioSegment) -> AudioSegment:
@@ -1022,11 +1024,10 @@ def _fallback_note(failed: Exception, engine: TranscriptionEngine, config: JsonC
 
 
 def _best_on_the_processor(config: JsonConfigAdapter) -> str:
-    """A larger model can take many times as long as the dictation there, so the small one is worth naming."""
-    small = get_model_info(CPU_DEFAULT_MODEL)
-    if config.get("transcription.model_size", DEFAULT_MODEL) == small.name or _dictation_language(config) != "en":
-        return "Dictation is slower there."
-    return f"{small.label} is the fastest model for it."
+    """A big model can take many times as long as the dictation there, so the small one is worth naming."""
+    if config.get("transcription.model_size") in (COHERE, "qwen3-asr-1.7b") and _dictation_language(config) == "en":
+        return f"{model_label(CPU_DEFAULT_MODEL)} is much faster there."
+    return "Dictation is slower there."
 
 
 def _load_engine(
@@ -2117,6 +2118,8 @@ def build_app(
         paste_again=record_and_transcribe_use_case.paste_last,
         always_paste_in=always_paste_in,
         open_history=functools.partial(show_page, "history"),
+        other_models=lambda: models_for_other_languages(lambda name: bool(settings_service.engine_candidates_for(name))),
+        choose_model=functools.partial(show_page, "transcription"),
     )
     MicrophoneNotices(
         event_bus,

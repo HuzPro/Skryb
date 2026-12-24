@@ -4,6 +4,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
@@ -32,6 +33,7 @@ from skryb.transcription.model_info import (
     NEMOTRON_STREAMING_MODELS,
     PARAKEET_MODELS,
     PHONON2_MODELS,
+    COHERE_MODELS,
     JAIS_ASR_MODELS,
     QWEN3_ASR_MODELS,
     ModelInfo,
@@ -45,6 +47,10 @@ from skryb.transcription.native_engine_dll import (
     native_parakeet_dll,
 )
 from skryb.transcription.pytorch_files import FOR_THIS_PYTHON, can_run_pytorch, pytorch_job
+from skryb.transcription.second_reader import SecondReader
+
+if TYPE_CHECKING:
+    from skryb.transcription.native_qwen3_asr_adapter import NativeQwen3AsrAdapter
 
 _NANO_PARAKEET_DESCRIPTOR = EngineDescriptor(
     engine_id="nano_parakeet",
@@ -172,6 +178,34 @@ _OPENVINO_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
 )
 
 
+# Cohere Transcribe 2.0, either size: on a card in Qwen3-ASR's DLL, on a processor in its own.
+_NATIVE_COHERE_DESCRIPTOR = EngineDescriptor(
+    engine_id="native_cohere",
+    display_name="Graphics card",
+    supported_hardware=("amd_rocm", "nvidia_cuda"),
+    base_priority=95,
+    requires_torch=False,
+    supported_gfx=NATIVE_GPU_ARCHS,
+)
+_CPU_COHERE_DESCRIPTOR = EngineDescriptor(
+    engine_id="cpu_cohere",
+    display_name="Processor",
+    supported_hardware=("cpu",),
+    base_priority=95,
+    requires_torch=False,
+)
+# The same with the hearing on an Intel NPU. It has only run on a stand-in for one, so it has to be picked by hand until
+# ``scripts/check_npu.py --cohere`` has passed on a laptop. Then it goes into the models' ``npu_engine_priorities``.
+_OPENVINO_COHERE_DESCRIPTOR = EngineDescriptor(
+    engine_id="openvino_cohere",
+    display_name="NPU (not tried yet)",
+    supported_hardware=("cpu",),
+    base_priority=50,
+    requires_torch=False,
+    needs_npu=True,
+)
+
+
 _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "nano_parakeet": 1,
     "nemotron_streaming": 1,
@@ -185,8 +219,17 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "openvino_jais_asr": 1,
     "cpu_parakeet": 1,
     "cpu_qwen3_asr": 1,
+    "native_cohere": 1,
+    "cpu_cohere": 1,
+    "openvino_cohere": 1,
 }
 _FALLBACK_BEAM_SIZE = 1
+
+# What a dictation Cohere is unsure of waits for Qwen3-ASR's text. A card has it within a second. A processor took 0.4 s to load
+# and 0.8 to 1.8 s to read up to 8 s of sound, on two cores. From a cold disk it takes longer, and then the next one gets it.
+_SECOND_TEXT_ON_A_CARD, _SECOND_TEXT_ON_THE_PROCESSOR = 1.2, 3.0
+# Qwen3-ASR's file for the processor, which stays in memory while it reads, and 0.4 GB to work with.
+_QWEN_IN_MEMORY = 2_500_000_000
 
 
 def descriptors_here() -> list[EngineDescriptor]:
@@ -194,6 +237,7 @@ def descriptors_here() -> list[EngineDescriptor]:
     pytorch = importlib.util.find_spec("torch") is not None
     openvino = importlib.util.find_spec("openvino") is not None
     parakeet_on_processor, qwen_on_processor = native_cpu_dll("npk") is not None, native_cpu_dll("qasr") is not None
+    cohere_on_processor = native_cpu_dll("ct") is not None
     nothing_else = FOR_THIS_PYTHON and not pytorch
     return [
         replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
@@ -208,6 +252,9 @@ def descriptors_here() -> list[EngineDescriptor]:
         replace(_OPENVINO_JAIS_ASR_DESCRIPTOR, available=openvino or FOR_THIS_PYTHON),
         replace(_CPU_PARAKEET_DESCRIPTOR, available=parakeet_on_processor),
         replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=qwen_on_processor),
+        replace(_NATIVE_COHERE_DESCRIPTOR, available=_either_build(native_engine_dll)),
+        replace(_CPU_COHERE_DESCRIPTOR, available=cohere_on_processor),
+        replace(_OPENVINO_COHERE_DESCRIPTOR, available=openvino and cohere_on_processor),
     ]
 
 
@@ -228,6 +275,9 @@ def build_engine_registry() -> EngineRegistry:
             "openvino_jais_asr": _build_openvino_jais_asr_engine,
             "cpu_parakeet": _build_cpu_parakeet_engine,
             "cpu_qwen3_asr": _build_cpu_qwen3_asr_engine,
+            "native_cohere": _build_native_cohere_engine,
+            "cpu_cohere": _build_cpu_cohere_engine,
+            "openvino_cohere": _build_openvino_cohere_engine,
         },
     )
 
@@ -319,7 +369,7 @@ def _build_phonon2_cpu_engine(spec: EngineSpec) -> TranscriptionEngine:
     )
 
 
-def _build_native_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
+def _build_native_qwen3_asr_engine(spec: EngineSpec) -> "NativeQwen3AsrAdapter":
     from skryb.transcription.hf_model_manager import (
         loadable_snapshot_dir,
     )
@@ -333,6 +383,69 @@ def _build_native_qwen3_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
         question_threshold=QUESTION_THRESHOLD if spec.question_marks else None,
         cuda=_on_nvidia(spec),
     )
+
+
+def _build_native_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+    from skryb.transcription.native_cohere_adapter import NativeCohereAdapter
+
+    engine = NativeCohereAdapter(
+        loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language, cuda=_on_nvidia(spec),
+    )
+    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_beside_another, _SECOND_TEXT_ON_A_CARD)
+    return engine
+
+
+def _build_cpu_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.cpu_cohere_adapter import CpuCohereAdapter
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+
+    engine = CpuCohereAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language)
+    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
+    return engine
+
+
+def _build_openvino_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
+    from skryb.transcription.hf_model_manager import loadable_snapshot_dir
+    from skryb.transcription.openvino_cohere_adapter import OpenVinoCohereAdapter
+
+    engine = OpenVinoCohereAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language)
+    # On the processor, too: there it is loaded within half a second, and it is seldom asked.
+    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
+    return engine
+
+
+def _qwen_as_second_reader(
+    spec: EngineSpec, build: Callable[[EngineSpec], TranscriptionEngine | None], patience: float,
+) -> SecondReader:
+    """Qwen3-ASR for what Cohere is unsure of, mostly a language it doesn't know, from the moment it is downloaded."""
+    qwen = get_model_info("qwen3-asr-1.7b")
+    return SecondReader(
+        lambda: build(replace(spec, model_name=qwen.name, repo_id=qwen.repo_id, revision=qwen.revision)),
+        is_there=lambda: bool(engines_with_model_on_disk(qwen, spec.model_dir)),
+        patience=patience,
+    )
+
+
+def _build_qwen_beside_another(spec: EngineSpec) -> TranscriptionEngine | None:
+    """For a card that holds a model already. None when there is no room for both."""
+    engine = _build_native_qwen3_asr_engine(spec)
+    if not engine.has_room():
+        return None
+    engine.warm_after_ready()  # so its tokenizer is read while the model loads
+    return engine
+
+
+def _build_qwen_without_drafts(spec: EngineSpec) -> TranscriptionEngine | None:
+    """Phonon's drafts are English, and what Cohere is unsure of mostly isn't. None where other programs need the memory: to make
+    room Windows would write theirs to the disk, for a text that comes too late."""
+    import psutil
+
+    from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
+
+    if psutil.virtual_memory().available < _QWEN_IN_MEMORY:
+        return None
+    return CpuQwen3AsrAdapter(spec.model_dir, spec.repo_id, spec.revision, language=spec.language)
 
 
 def _build_native_jais_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
@@ -360,6 +473,14 @@ def prepare_jais_asr(hardware: Callable[[], HardwareProfile | None], snapshot: P
         from skryb.transcription.openvino_qwen3_asr_graph import build
 
         build(import_openvino(), snapshot, snapshot / EXPORT_DIRECTORY_NAME)
+
+
+def prepare_cohere(snapshot: Path) -> None:
+    """Pack a Cohere model as its download finishes, for a card and the processor alike: 10 to 35 seconds its first use would wait for."""
+    from skryb.transcription.cohere_pack import pack
+    from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, packed_once
+
+    packed_once(snapshot / PACK_DIRECTORY_NAME / "cohere.bin", functools.partial(pack, snapshot))
 
 
 def _build_openvino_jais_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
@@ -815,6 +936,17 @@ def build_composite_model_manager(
         comes_along=comes_along,
     )
 
+    cohere_manager = HuggingFaceModelManager(
+        models_dir=models_dir,
+        download_manager=download_manager,
+        resolver=resolver,
+        file_downloader=file_downloader,
+        models=dict(COHERE_MODELS),
+        license_policy=license_policy,
+        post_install=dict.fromkeys(COHERE_MODELS, prepare_cohere),
+        comes_along=comes_along,
+    )
+
     return CompositeModelManager(
         by_engine={
             "nano_parakeet": nano_parakeet_manager,
@@ -829,6 +961,9 @@ def build_composite_model_manager(
             "openvino_qwen3_asr": qwen3_asr_manager,
             "native_jais_asr": jais_asr_manager,
             "openvino_jais_asr": jais_asr_manager,
+            "native_cohere": cohere_manager,
+            "cpu_cohere": cohere_manager,
+            "openvino_cohere": cohere_manager,
         },
         active_engine_provider=active_engine_provider,
     )

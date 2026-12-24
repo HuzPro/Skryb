@@ -161,6 +161,16 @@ def test_a_pack_is_fetched_without_pythons_own_mmap_which_keeps_every_other_thre
     assert read_in_one_go(target)
 
 
+def test_a_pack_can_be_had_back_from_one_tensor_on(tmp_path, monkeypatch) -> None:
+    target, looked_at = packed_once(tmp_path / "pack.bin", _two_tensors), []
+    monkeypatch.setattr(cpu_pack_file, "_mapped", lambda path: nullcontext(np.fromfile(path, np.uint8)))
+    monkeypatch.setattr(cpu_pack_file, "_is_in_memory", lambda raw: looked_at.append(raw.tobytes()) or True)
+
+    read_in_one_go(target, since="last")
+
+    assert looked_at == [np.arange(10, dtype=np.float32).tobytes()]
+
+
 @pytest.mark.parametrize(("seconds_for_a_page", "asked_for"), [(0.000_002, []), (0.000_1, ["all of it"])])
 def test_windows_is_asked_for_a_pack_only_when_a_page_of_it_takes_as_long_as_a_disk_does(
     tmp_path, monkeypatch, seconds_for_a_page, asked_for,
@@ -171,8 +181,7 @@ def test_windows_is_asked_for_a_pack_only_when_a_page_of_it_takes_as_long_as_a_d
         asked.append("all of it" if whole_file[1] == target.stat().st_size else whole_file[1])
         return 1
 
-    everything = (ctypes.c_ubyte * target.stat().st_size).from_buffer_copy(target.read_bytes())
-    monkeypatch.setattr(cpu_pack_file, "_mapped", lambda _path: nullcontext(everything))
+    monkeypatch.setattr(cpu_pack_file, "_mapped", lambda path: nullcontext(np.fromfile(path, np.uint8)))
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(PrefetchVirtualMemory=prefetch)), raising=False)
     monkeypatch.setattr(cpu_pack_file.time, "perf_counter", itertools.count(0, seconds_for_a_page).__next__)
 

@@ -17,7 +17,7 @@ import type { CheckStatus, DownloadState, Microphone, Model, SystemCheck, TrialR
 import { cn } from "../lib/utils";
 import { MicrophonePicker, OpenWindowsSettings, useMicrophones } from "./microphone";
 import { setBindingKeys, ShortcutField, useCapture } from "./shortcuts";
-import { byTier } from "./transcription";
+import { bestFor, byTier, fitLanguageToModel } from "./transcription";
 
 export const STEPS = [
   { id: "check", label: "Your PC", note: "Skryb runs entirely on your own PC. Here's what it found. Nothing downloads until you pick a model." },
@@ -278,9 +278,9 @@ function ModelStep({ models, checks, chosenName, onChoose }: { models: Model[]; 
               </Detail>
             ))}
           </dl>
-          <p className="mt-2.5 text-[12.5px] text-muted-foreground">
-            Small is the fastest. Large makes the fewest mistakes.
-          </p>
+          {models.some((model) => model.tier === "Large") ? (
+            <p className="mt-2.5 text-[12.5px] text-muted-foreground">Small takes the least space. Large made the fewest mistakes in our tests.</p>
+          ) : null}
         </Card>
       </Section>
     </div>
@@ -417,17 +417,16 @@ export function SetupPage() {
   const [error, setError] = useState("");
   const page = useRef<HTMLDivElement>(null);
   const draft = settings?.draft;
-  const firstInstalled = models.find((model) => model.installed);
+  const installed = bestFor(draft?.language ?? "en", models) ?? models.find((model) => model.installed);
   const coming = comingModel(models);
   const current = stepOf(search);
   const at = STEPS.findIndex((step) => step.id === current);
   const step = STEPS[at]!;
+  const choose = (name: string) => editSettings((settings) => fitLanguageToModel({ ...settings, model_size: name, transcription_mode: "batch", engine: "auto" }, models));
 
   useEffect(() => {
-    if (draft && !chosen?.installed && firstInstalled) {
-      editSettings((settings) => ({ ...settings, model_size: firstInstalled.name, transcription_mode: "batch", engine: "auto" }));
-    }
-  }, [draft, chosen, firstInstalled, editSettings]);
+    if (draft && !chosen?.installed && installed) choose(installed.name);
+  }, [draft, chosen, installed]);
   useEffect(() => {
     page.current?.closest("main")?.scrollTo({ top: 0 });
   }, [current]);
@@ -460,7 +459,7 @@ export function SetupPage() {
         models={models}
         checks={checks}
         chosenName={draft.model_size}
-        onChoose={(name) => editSettings((settings) => ({ ...settings, model_size: name, transcription_mode: "batch", engine: "auto" }))}
+        onChoose={choose}
       />
     ),
     try: (
