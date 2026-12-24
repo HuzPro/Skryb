@@ -12,10 +12,10 @@ so one that crashes or hangs costs only itself. At the end comes one block of te
 
 - card:         every engine's own comparison with the processor
 - cohere, nano: Cohere Transcribe 2.0 in both sizes on every clip, alone and with a list of names, and on its maker's 28 clips
-- cohere-habits: reading along, a cancelled run, the first clip after a rest, loading ten times
+- cohere-habits: reading along, a cancelled run, several lines at once, the first clip after a rest, loading ten times
 - second-reader: what Cohere is unsure of, read again by Qwen3-ASR beside it, and its memory given back
 - qwen:         Qwen3-ASR on every clip, alone and with a list of names
-- qwen-habits:  reading along, a cancelled run, several lines at once, the first clip after a rest, loading ten times
+- qwen-habits:  the same with Qwen3-ASR
 - qwen-no-copy: every clip without the 4-bit copy that guesses ahead
 - ultra, phonon: Parakeet Ultra and Phonon, alone and with the decoder that listens for names
 - speakers:     who is talking, live and for a finished recording
@@ -432,8 +432,7 @@ def habits(bench: Bench, name: str, free: float | None = None) -> None:
     bench.attempt("reading along", read_along, bench, engine, clips["book-4"], int(1.5 * RATE))
     bench.attempt("reading along", read_along, bench, engine, clips["long-0"], 5 * RATE)
     bench.attempt("a cancelled run", cancel, bench, engine, clips["book-4"])
-    if name == "qwen":
-        bench.attempt("several lines at once", several, bench, engine, [clips[f"book-{at}"] for at in _BOOK])
+    bench.attempt("several lines at once", several, bench, engine, [clips[f"book-{at}"] for at in _BOOK])
     bench.attempt("a rest", rest, bench, engine, clips[TEN_SECONDS])
     bench.attempt("loading ten times", load_again, bench, engine, clips[TEN_SECONDS])
     engine.dispose()
@@ -466,15 +465,15 @@ def cancel(bench: Bench, engine: object, clip: Clip) -> None:
     bench.note(cancelled=round(ended - pressed[0], 3), same=read(engine, clip)[0] == usual)
 
 
-def several(bench: Bench, engine: NativeQwen3AsrAdapter, clips: list[Clip]) -> None:
+def several(bench: Bench, engine: NativeCohereAdapter | NativeQwen3AsrAdapter, clips: list[Clip]) -> None:
     """The clips as the lines of a file, whose next ones the engine knows. Each must read as it does alone."""
     lines = [(AudioSegment(clip.sound, RATE), None, clip.language) for clip in clips]
 
     def written(ahead: int) -> tuple[list[str], float]:
         texts, started = [], time.perf_counter()
-        for at, line in enumerate(lines):
+        for at, clip in enumerate(clips):
             engine.expect(lines[at:at + 1 + ahead])
-            texts.append(engine.transcribe_prompted(*line).text)
+            texts.append(read(engine, clip)[1])
         return texts, round(time.perf_counter() - started, 2)
 
     alone, usual = written(0)
