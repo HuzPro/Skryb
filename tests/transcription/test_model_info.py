@@ -14,6 +14,7 @@ from skryb.transcription.model_info import (
     LANGUAGES,
     NEMOTRON_STREAMING_MODELS,
     OFFERED_LANGUAGES,
+    ONLY_ULTRA_KNOWS,
     PARAKEET_MODELS,
     PHONON2_MODELS,
     QWEN3_ASR_MODELS,
@@ -160,6 +161,10 @@ class TestLanguages:
             "qwen3-asr-1.7b", "jais-asr", "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0",
         ]
         assert [name for name, info in ALL_MODELS.items() if "hi" in info.languages] == ["qwen3-asr-1.7b"]
+
+    def test_parakeet_ultras_25_languages_are_the_nine_it_shares_with_cohere_and_sixteen_of_its_own(self) -> None:
+        assert len(ONLY_ULTRA_KNOWS) + len(ALL_MODELS["parakeet-ultra"].languages) == 25
+        assert not ONLY_ULTRA_KNOWS & set(LANGUAGES)
 
 
 def _saved_config(path: Path, key: str, value: str) -> JsonConfigAdapter:
@@ -342,13 +347,29 @@ class TestRemovedEngineMigration:
         assert config.get("transcription.engine") == "nano_parakeet"
 
 
+def _runs(_name: str) -> bool:
+    return True
+
+
 class TestDefaultModelForHardware:
     def test_a_machine_without_a_gpu_starts_on_phonon_2_5_english(self) -> None:
-        assert default_model_for("cpu") == "phonon-2.5-english"
+        assert default_model_for("cpu", {"en"}, _runs) == "phonon-2.5-english"
 
-    @pytest.mark.parametrize("gpu", ["nvidia_cuda", "amd_rocm"])
-    def test_a_machine_with_a_gpu_keeps_parakeet(self, gpu: str) -> None:
-        assert default_model_for(gpu) == DEFAULT_MODEL
+    @pytest.mark.parametrize("speaks", [{"en"}, {"ja"}, {"de", "en"}, {"tr"}, {""}, set()])
+    def test_a_machine_with_an_amd_card_starts_on_the_medium_model(self, speaks: set[str]) -> None:
+        assert ALL_MODELS[default_model_for("amd_rocm", speaks, _runs)].tier == "Medium"
+
+    @pytest.mark.parametrize("speaks", [{"cs"}, {"en", "sv"}, {"uk", "ru"}])
+    def test_a_machine_with_an_amd_card_starts_on_parakeet_ultra_where_only_that_knows_windows_language(self, speaks: set[str]) -> None:
+        assert default_model_for("amd_rocm", speaks, _runs) == "parakeet-ultra"
+
+    @pytest.mark.parametrize("speaks", [{"en"}, {"ja"}, {"cs"}])
+    def test_a_machine_with_an_nvidia_card_starts_on_parakeet_ultra_until_one_has_run_a_cohere_model(self, speaks: set[str]) -> None:
+        assert default_model_for("nvidia_cuda", speaks, _runs) == "parakeet-ultra"
+
+    @pytest.mark.parametrize(("hardware", "then"), [("amd_rocm", "parakeet-ultra"), ("cpu", "phonon-2.5-english")])
+    def test_nothing_starts_on_a_cohere_model_where_none_runs(self, hardware: str, then: str) -> None:
+        assert default_model_for(hardware, {"en"}, lambda name: name not in COHERE_MODELS) == then
 
     def test_phonon_2_5_english_is_ungated_english_only_and_runs_on_the_cpu_the_gpu_or_the_npu(self) -> None:
         info = get_model_info("phonon-2.5-english")

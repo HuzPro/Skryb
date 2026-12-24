@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import get_args
@@ -91,6 +91,9 @@ _NPU_PARAKEET_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_parakeet": 130},
 )
 
+
+# Of Parakeet Ultra's 25 languages the ones that no other model here knows.
+ONLY_ULTRA_KNOWS = frozenset({"bg", "hr", "cs", "da", "et", "fi", "hu", "lv", "lt", "mt", "ro", "ru", "sk", "sl", "sv", "uk"})
 
 PARAKEET_MODELS: dict[str, ModelInfo] = {
     # Moondream's post-trained v3: the same network saved in transformers'
@@ -188,8 +191,20 @@ COHERE_MODELS: dict[str, ModelInfo] = {
 }
 
 
-def default_model_for(hardware: HardwareKind) -> str:
-    """The model a fresh install starts with, and the one setup recommends."""
+# What a new install starts with. A PC that isn't in here gets Cohere's small model.
+_STARTS_WITH: Mapping[HardwareKind, str] = MappingProxyType({
+    "nvidia_cuda": DEFAULT_MODEL,  # no NVIDIA card has run a Cohere model yet
+    "cpu": CPU_DEFAULT_MODEL,
+})
+
+
+def default_model_for(hardware: HardwareKind, speaks: Iterable[str], runs_here: Callable[[str], bool]) -> str:
+    """The model a fresh install starts with, and the one setup recommends, on a Windows that *speaks* these languages."""
+    wanted = _STARTS_WITH.get(hardware, COHERE_NANO)
+    if wanted == COHERE_NANO and not ONLY_ULTRA_KNOWS.isdisjoint(speaks):
+        return DEFAULT_MODEL
+    if runs_here(wanted):
+        return wanted
     return CPU_DEFAULT_MODEL if hardware == "cpu" else DEFAULT_MODEL
 
 

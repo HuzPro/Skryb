@@ -25,6 +25,7 @@ from skryb.core.events import (
 )
 from skryb.core.release_update import ReleaseUpdater
 from skryb.core.state_machine import AppState
+from skryb.core.win32_languages import windows_languages
 from skryb.diagnostics.dictation_trial import DictationTrial, trial_problem
 from skryb.diagnostics.doctor import free_bytes_at, total_memory_bytes
 from skryb.diagnostics.system_check import (
@@ -65,7 +66,7 @@ from skryb.settings.settings_draft import ChangeSet, SettingsDraft
 from skryb.settings.signal import Signal
 from skryb.settings.transcription_mode import TranscriptionMode
 from skryb.telemetry.events import TelemetryStore
-from skryb.transcription.model_info import ALL_MODELS, model_label
+from skryb.transcription.model_info import ALL_MODELS, default_model_for, model_label
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, ApiServer, Route, download_refusal
 from skryb.ui.coach_handlers import CoachApi
 from skryb.ui.event_hub import EventHub, Json
@@ -730,14 +731,14 @@ class CoreApi:
 
     def _model_fits(self, names: Iterable[str]) -> dict[str, Json]:
         """Setup's model rows: this PC's pick, and for a model it cannot use, why and what to do."""
+        def runs_here(name: str) -> bool:
+            return bool(self._service.engine_candidates_for(name))
+
         hardware = self._service.detected_hardware()
+        pick = None if hardware is None else default_model_for(hardware.kind, windows_languages(), runs_here)
         free = self._free_models_bytes()
         fits = {
-            name: model_fit(
-                ALL_MODELS[name], hardware,
-                runs_here=bool(self._service.engine_candidates_for(name)),
-                models_dir=self._models_dir, free_bytes=free,
-            )
+            name: model_fit(ALL_MODELS[name], pick, runs_here=runs_here(name), models_dir=self._models_dir, free_bytes=free)
             for name in names
         }
         return {

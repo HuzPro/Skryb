@@ -11,7 +11,7 @@ from typing import Literal
 from skryb.diagnostics.doctor import GB, native_engine_supports
 from skryb.recording.microphone_trouble import BLOCKED_BY_WINDOWS, PRIVACY_PAGE
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.model_info import ModelInfo, default_model_for, model_label
+from skryb.transcription.model_info import ModelInfo, model_label
 
 Status = Literal["ok", "warning", "blocker", "absent", "pending"]
 
@@ -122,16 +122,15 @@ def shortcut_check(shown: str, problem: str) -> Check:
 
 def model_fit(
     model: ModelInfo,
-    hardware: HardwareProfile | None,
+    pick: str | None,
     *,
     runs_here: bool,
     models_dir: Path | None,
     free_bytes: int | None,
 ) -> ModelFit:
-    """Whether *model* is this PC's pick, or why it cannot be used here and what to do instead."""
-    if hardware is None:
+    """Whether *model* is this PC's *pick*, or why it cannot be used here and what to do instead; no pick yet, no verdict."""
+    if pick is None:
         return ModelFit()
-    pick = default_model_for(hardware.kind)
     if not runs_here:
         return ModelFit(reason="This model won't run on your PC.", fix=f"Use {model_label(pick)} instead.")
     download = (model.size_mb + model.packed_mb) * 1_000_000

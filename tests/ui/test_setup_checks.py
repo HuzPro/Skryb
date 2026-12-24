@@ -24,6 +24,7 @@ from tests.ui.rig import PARAKEET, QWEN
 
 SMALL, MEDIUM = "phonon-2.5-english", "cohere-transcribe-2.0-nano"
 OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon VII", gfx_arch="gfx906")
+GEFORCE = HardwareProfile(kind="nvidia_cuda", device_name="NVIDIA GeForce RTX 4070", gfx_arch="sm_89")
 NO_GPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None)
 NPU_LAPTOP = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, npu="FD3E")
 LAPTOP_WITH_ANOTHER_NPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, has_npu=True)
@@ -151,23 +152,33 @@ def test_choices_the_core_cannot_read_are_refused(make_rig) -> None:
     assert rig.call("POST", "/api/setup/check", {"bindings": "ctrl+m"})[0] == 400
 
 
-def test_setup_marks_the_model_picked_for_this_pc_and_only_that_one(make_rig, tmp_path) -> None:
-    gpu = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path))
-    no_gpu = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path, hardware=FakeHardwareDetector(NO_GPU)))
+@pytest.mark.parametrize(("hardware", "windows", "pick"), [
+    (FakeHardwareDetector(), {"en"}, MEDIUM),
+    (FakeHardwareDetector(), {"cs", "en"}, PARAKEET),
+    (FakeHardwareDetector(OLDER_RADEON), {"en"}, PARAKEET),
+    (FakeHardwareDetector(GEFORCE), {"en"}, PARAKEET),
+    (FakeHardwareDetector(NO_GPU), {"en"}, SMALL),
+])
+def test_setup_marks_the_model_picked_for_this_pc_and_only_that_one(
+    make_rig, tmp_path, monkeypatch, hardware: FakeHardwareDetector, windows: set[str], pick: str,
+) -> None:
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
+    monkeypatch.setattr("skryb.ui.api_handlers.windows_languages", lambda: windows)
 
-    assert [name for name, model in gpu.items() if model["recommended"]] == [PARAKEET]
-    assert [name for name, model in no_gpu.items() if model["recommended"]] == [SMALL]
+    models = _models(make_rig(first_run=True, installed=(), models_dir=tmp_path, hardware=hardware))
+
+    assert [name for name, model in models.items() if model["recommended"]] == [pick]
 
 
 def test_a_model_no_engine_can_run_here_says_why_and_what_to_use_instead(tmp_path) -> None:
-    fit = model_fit(ALL_MODELS[QWEN], NO_GPU, runs_here=False, models_dir=tmp_path, free_bytes=500 * GB)
+    fit = model_fit(ALL_MODELS[QWEN], SMALL, runs_here=False, models_dir=tmp_path, free_bytes=500 * GB)
 
     assert (fit.reason, fit.fix, fit.recommended) == ("This model won't run on your PC.", "Use Phonon 2.5 English instead.", False)
 
 
 def test_a_model_that_is_packed_once_it_is_here_needs_the_room_for_that_too(tmp_path) -> None:
     def fits(free_bytes: int) -> bool:
-        return not model_fit(ALL_MODELS[MEDIUM], NO_GPU, runs_here=True, models_dir=tmp_path, free_bytes=free_bytes).reason
+        return not model_fit(ALL_MODELS[MEDIUM], MEDIUM, runs_here=True, models_dir=tmp_path, free_bytes=free_bytes).reason
 
     assert (fits(3_380_000_000), fits(3_400_000_000)) == (False, True)
 
