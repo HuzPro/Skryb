@@ -285,6 +285,25 @@ def test_a_file_cant_be_transcribed_while_a_meeting_records(tmp_path: Path) -> N
     rig.recorder.stop()
 
 
+@pytest.mark.parametrize(("is_file", "ends", "cancelled"), [
+    (False, "stop", False), (False, "dispose", True), (True, "stop", True), (True, "dispose", True),
+])
+def test_only_a_meeting_that_is_stopped_has_every_model_hear_its_last_lines(
+    tmp_path: Path, is_file: bool, ends: str, cancelled: bool,
+) -> None:
+    rig = FileRig(tmp_path)
+    rig.gate.clear()
+    if is_file:
+        rig.recorder.transcribe_file(rig.video_ok, "en")
+    else:
+        rig.recorder.start()
+
+    threading.Timer(0.2, rig.gate.set).start()
+    getattr(rig.recorder, ends)()
+
+    assert rig.models[0].cancelled is cancelled
+
+
 def test_cancelling_a_file_saves_it_without_touching_the_tray(tmp_path: Path) -> None:
     rig = FileRig(tmp_path)
     rig.gate.clear()

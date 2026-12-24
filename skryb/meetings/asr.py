@@ -156,6 +156,7 @@ class MeetingModels:
         self._finished = False
         self._own: TranscriptionEngine | None = None
         self._dictation_failed = False  # its engine, at a line of this meeting
+        self._cancelled = False
         self._news: str | None = None
         self._expected: Sequence[np.ndarray] = ()
         self._several_at: LinesTranscriber | None = None  # the engine that has written several lines at once
@@ -225,6 +226,10 @@ class MeetingModels:
         """The lines that follow the next one ``transcribe`` is called for."""
         self._expected = lines
 
+    def cancel(self) -> None:
+        """Nobody waits for the rest of the text: a line that is in doubt stays as it is, and no other model hears it."""
+        self._cancelled = True
+
     def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str:
         audio = np.ascontiguousarray(audio, dtype=np.float32)
         if self._urdu:
@@ -250,7 +255,7 @@ class MeetingModels:
         else:
             doubted = _is_doubted(result, *_TO_LOAD_ONE)
             if doubted:
-                heard = read_again(engine, AudioSegment(audio, RATE), terms, result, patience=_SECOND_TEXT_SECONDS)
+                heard = read_again(engine, AudioSegment(audio, RATE), terms, result, lambda: self._cancelled, _SECOND_TEXT_SECONDS)
             self._doubted.append(doubted and heard is result)
             maybe_urdu = self._doubted[-1] and sum(self._doubted) >= _DOUBTED_LINES
         if maybe_urdu or _looks_like_urdu(heard.text):
@@ -299,7 +304,7 @@ class MeetingModels:
         return None if so_far.drop.value else result
 
     def _retry_as_roman_urdu(self, audio: np.ndarray) -> str | None:
-        apex = self._lazy_roman_urdu_engine()
+        apex = None if self._cancelled else self._lazy_roman_urdu_engine()
         if apex is None:
             return None
         line = apex.transcribe(audio)

@@ -118,6 +118,7 @@ class FakeModels:
         self.told: list[list[str]] = []  # the names and terms handed over with each clip
         self.voice_asked = 0
         self.released = 0
+        self.cancelled = False
         self.speakers: LevelLabeller | None = None
         self.finished: bool | None = None
         self.loaded: list[str] = []
@@ -163,6 +164,9 @@ class FakeModels:
             return None
         news, self._news = self._news, None
         return news
+
+    def cancel(self) -> None:
+        self.cancelled = True
 
     def release(self) -> None:
         self.released += 1

@@ -3,6 +3,7 @@
 import ctypes
 import itertools
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -89,6 +90,23 @@ class _ReadsAgain(FakeQwen):
         self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
     ) -> TranscriptionResult:
         return super().transcribe_prompted(audio, context, language)
+
+
+class _SlowQwen(FakeQwen):
+    """Reads what it hears first until nobody waits for that any more, or for 30 s, and the rest at once."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.reads = threading.Event()
+
+    def transcribe_prompted(
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
+        result, until = super().transcribe_prompted(audio, context, language), time.monotonic() + 30
+        self.reads.set()
+        while len(self.calls) == 1 and not so_far.drop.value and time.monotonic() < until:
+            time.sleep(0.005)
+        return result
 
 
 @pytest.fixture(autouse=True)
@@ -333,6 +351,29 @@ def test_where_qwen_gives_no_text_in_time_the_second_doubted_line_loads_the_urdu
     FakeApex.lines = [_IN_URDU]
 
     assert [meeting.write() for _ in range(2)] == [_MADE_UP[0], _IN_URDU]
+
+
+def test_cancelling_a_file_ends_what_qwen_reads_and_keeps_the_text_there_was(tmp_path: Path) -> None:
+    cohere, qwen = FakeCohere(_MADE_UP), _SlowQwen(_IN_URDU)
+    cohere.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
+    file = Rig(tmp_path, _two_people(2), models=Meeting(cohere).models)
+    file.session.start()
+    file.session.begin()
+    assert qwen.reads.wait(10)
+    cancelled_at = time.monotonic()
+
+    file.session.stop()
+
+    assert time.monotonic() - cancelled_at < 15
+    assert [entry.text for entry in file.session.transcript.entries] == [_MADE_UP[0]]
+
+
+def test_once_cancelled_no_number_of_doubted_lines_loads_the_urdu_model() -> None:
+    meeting = Meeting(FakeCohere(_MADE_UP))
+    meeting.models.cancel()
+
+    assert [meeting.write() for _ in range(3)] == [_MADE_UP[0]] * 3
+    assert FakeApex.built == []
 
 
 def test_doubted_lines_far_apart_load_nothing() -> None:
