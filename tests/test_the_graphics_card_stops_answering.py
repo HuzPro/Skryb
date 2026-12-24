@@ -9,7 +9,7 @@ import pytest
 
 from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.core.events import EngineLoadFailedEvent, TranscriptionFailedEvent
-from skryb.core.exceptions import GpuEngineError
+from skryb.core.exceptions import EngineSwapError, GpuEngineError
 from skryb.core.state_machine import AppState
 from skryb.history.entries import load_history
 from skryb.recording.audio_segment import load_recording
@@ -167,3 +167,21 @@ def test_right_after_such_a_restart_the_processor_takes_over_and_what_was_said_c
 
     assert desk.typed.outputs == [SAID]
     _until(lambda: desk.files() == [])
+
+
+@pytest.mark.parametrize("on_disk", ["the last restart was just now", "a disk that takes no note of a restart"])
+def test_a_dictation_ends_and_can_be_tried_again_whatever_goes_wrong_instead_of_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_disk: str,
+) -> None:
+    desk = LostCardDesk(tmp_path)
+    (tmp_path / "restarted").touch()
+    if "takes no note" in on_disk:
+        monkeypatch.setattr(Path, "touch", MagicMock(side_effect=PermissionError(13, "Access is denied")))
+    desk.app.use_the_processor.side_effect = EngineSwapError("Skryb is still loading a model. Try again in a moment.")
+    desk.model.will_fail(GONE)
+
+    desk.dictate()
+
+    assert desk.state.state is AppState.IDLE and not desk.skryb.is_dictating()
+    assert [event.recoverable for event in desk.events.events_of(TranscriptionFailedEvent)] == [True]
+    assert desk.told() == [] and not desk.app.restart.called

@@ -4,7 +4,9 @@ When a card's driver has to start anew, the programs that were using the card ar
 new process has it again. So Skryb restarts, and the next one offers the recording that this one couldn't turn into text.
 """
 
+import contextlib
 import logging
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,11 +29,32 @@ class LostCard:
     sleep: Callable[[float], None] = time.sleep
 
     def a_restart_helps(self) -> bool:
-        """Not right after the last one, or Skryb would restart over and over. The processor takes over instead."""
-        if self.last_restart.exists() and abs(time.time() - self.last_restart.stat().st_mtime) < _TOO_SOON_SECONDS:
+        """Not right after the last one, nor where none can be noted, or Skryb would restart over and over.
+
+        The processor takes over instead.
+        """
+        try:
+            too_soon = abs(time.time() - self._last_time()) < _TOO_SOON_SECONDS
+        except OSError as exc:
+            _logger.warning("Skryb couldn't note a restart, so it goes on without one: %s", exc)
+            too_soon = True
+        if too_soon:
+            self._hand_over_to_the_processor()
+        return not too_soon
+
+    def _last_time(self) -> float:
+        """When it was, or 0. Noted once more on the way, to see that the next one can be."""
+        last = self.last_restart.stat().st_mtime if self.last_restart.exists() else 0.0
+        self.last_restart.parent.mkdir(parents=True, exist_ok=True)
+        self.last_restart.touch()
+        os.utime(self.last_restart, (last, last))
+        return last
+
+    def _hand_over_to_the_processor(self) -> None:
+        try:
             self.use_the_processor()
-            return False
-        return True
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the dictation that failed has to end
+            _logger.warning("The processor couldn't take over: %s", exc)
 
     def restart_soon(self, recording_is_saved: bool) -> None:
         """Say so and restart, or leave that to the user while anything goes on that it would end."""
@@ -46,5 +69,6 @@ class LostCard:
 
     def _restart_unless_busy(self) -> None:
         if not self.is_busy():  # with a dictation, which fails like the last one and then comes here itself
-            self.last_restart.touch()
+            with contextlib.suppress(OSError):  # it could be noted 4 seconds ago, and the restart is announced
+                self.last_restart.touch()
             self.restart()
