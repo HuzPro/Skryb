@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
-import { COHERE, COHERE_NANO, downloadLine, JAIS, QWEN, timeLeft } from "../components/models";
+import { COHERE, COHERE_NANO, deleteNote, downloadLine, JAIS, QWEN, timeLeft } from "../components/models";
 import { busiestHour, movedOnHeatmap, type WeekHour } from "../components/parts";
 import type { Binding, Download, HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
@@ -418,6 +418,18 @@ describe("the model and the language of dictation", () => {
     );
 
     expect(said).toEqual([["phonon-2.5-english", COHERE_NANO], ["parakeet-ultra", COHERE_NANO], [QWEN, COHERE], [JAIS, COHERE]]);
+  });
+
+  it("deleting Qwen3-ASR beside a Cohere model says what is lost with it, and any other model comes back with a download", () => {
+    const back = "This frees 4.1 GB. You can download it again any time.";
+
+    expect(deleteNote(qwen, [ultra, qwen, nano], "en")).toBe(
+      "This frees 4.1 GB. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense. Meetings need it too.",
+    );
+    expect(deleteNote(qwen, [qwen, jais, cohere], "ar")).not.toContain("Meetings");
+    expect(deleteNote(qwen, [qwen, without(jais), cohere], "ar")).toContain("Meetings need it too.");
+    expect(deleteNote(qwen, [ultra, qwen, without(nano), without(cohere)], "en")).toBe(back);
+    expect(deleteNote(nano, [qwen, nano], "en")).toBe(back);
   });
 });
 

@@ -4,7 +4,7 @@ import { useState, type MouseEvent } from "react";
 import { api, errorText } from "../lib/api";
 import { queries } from "../lib/queries";
 import { useStore } from "../lib/store";
-import type { Download, Model } from "../lib/types";
+import type { Download, MeetingLanguage, Model } from "../lib/types";
 import { cn } from "../lib/utils";
 import { InlineError, ProgressBar } from "./parts";
 import { Badge } from "./ui/badge";
@@ -53,9 +53,19 @@ export function downloadLine(download: Download): string {
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 
+/** What deleting a model frees, and what goes with it. */
+export function deleteNote(model: Model, models: Model[], meetingLanguage: MeetingLanguage): string {
+  const here = models.filter((other) => other.installed).map((other) => other.name);
+  if (model.name !== QWEN || !here.some(isCohere)) return `This frees ${model.display_size}. You can download it again any time.`;
+  // Jais-ASR writes Arabic meetings down in its place.
+  const meetings = meetingLanguage === "ar" && here.includes(JAIS) ? "" : " Meetings need it too.";
+  return `This frees ${model.display_size}. When Cohere isn't sure what you said, Skryb asks Qwen3-ASR, so without it Urdu and Hindi come out as nonsense.${meetings}`;
+}
+
 /** One speech model: select it when installed, or download, pause, resume, cancel or delete it. `note` is a second sentence about it. */
 export function ModelCard({ model, note, selected, onSelect }: { model: Model; note?: string; selected: boolean; onSelect: () => void }) {
-  const { withLicense, confirm } = useStore();
+  const { settings, withLicense, confirm } = useStore();
+  const models = useModels() ?? [];
   const client = useQueryClient();
   const [error, setError] = useState("");
   const path = `/api/models/${encodeURIComponent(model.name)}`;
@@ -72,7 +82,7 @@ export function ModelCard({ model, note, selected, onSelect }: { model: Model; n
       if (verb === "download") {
         await withLicense(() => api.post(`${path}/download`));
       } else if (verb === "delete") {
-        const sure = await confirm(`Delete ${model.label}?`, `This frees ${model.display_size}. You can download it again any time.`, "Delete");
+        const sure = await confirm(`Delete ${model.label}?`, deleteNote(model, models, settings?.saved.meetings.language ?? "en"), "Delete");
         if (!sure) return;
         await api.post(`${path}/delete`);
         await client.invalidateQueries({ queryKey: ["models"] });
