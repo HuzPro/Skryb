@@ -496,6 +496,22 @@ static void record_running_pid(const wchar_t *appdata)
     }
 }
 
+/* One look at the mutex: 1 when no other copy had it and this one now does, 0 when another has it, -1 when Windows gives none. */
+static int take_free_lock(const wchar_t *appdata)
+{
+    HANDLE m = CreateMutexW(NULL, FALSE, MUTEX_NAME);
+    if (!m)
+        return -1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(m);
+        return 0;
+    }
+    g_host_mutex = m;
+    InterlockedExchange(&g_owns_mutex, 1);
+    record_running_pid(appdata);
+    return 1;
+}
+
 /* Acquire the single-instance mutex in pure C. Returns:
  *   1 -> mutex acquired (we are the primary instance)
  *   0 -> another running copy answered our signal (caller should exit 0 immediately!)
@@ -505,16 +521,9 @@ static int try_take_instance_lock(const wchar_t *appdata, int restarting)
 {
     ULONGLONG deadline = GetTickCount64() + (restarting ? REPLACE_WAIT_MS : 0);
     for (;;) {
-        HANDLE m = CreateMutexW(NULL, FALSE, MUTEX_NAME);
-        if (!m)
-            return -1;
-        if (GetLastError() != ERROR_ALREADY_EXISTS) {
-            g_host_mutex = m;
-            InterlockedExchange(&g_owns_mutex, 1);
-            record_running_pid(appdata);
-            return 1;
-        }
-        CloseHandle(m);
+        int taken = take_free_lock(appdata);
+        if (taken != 0)
+            return taken;
         if (!restarting) {
             HANDLE asked = CreateEventW(NULL, FALSE, FALSE, EVENT_ASKED);
             HANDLE answered = CreateEventW(NULL, FALSE, FALSE, EVENT_ANSWERED);
@@ -522,17 +531,20 @@ static int try_take_instance_lock(const wchar_t *appdata, int restarting)
             if (asked && answered) {
                 int waited;
                 ResetEvent(answered);
-                /* Again and again, as one answer frees only one of several launches that ask in the same moment. */
-                for (waited = 0; w != WAIT_OBJECT_0 && waited < ANSWER_WAIT_MS; waited += ASK_AGAIN_MS) {
+                /* Again and again, as one answer frees only one of several launches that ask in the same moment. A copy that is
+                 * closing answers none, and its place is free once it is gone. */
+                for (waited = 0; w != WAIT_OBJECT_0 && taken == 0 && waited < ANSWER_WAIT_MS; waited += ASK_AGAIN_MS) {
                     SetEvent(asked);
                     w = WaitForSingleObject(answered, ASK_AGAIN_MS);
+                    if (w != WAIT_OBJECT_0)
+                        taken = take_free_lock(appdata);
                 }
                 if (w != WAIT_OBJECT_0)
                     ResetEvent(asked);
             }
             if (asked) CloseHandle(asked);
             if (answered) CloseHandle(answered);
-            return (w == WAIT_OBJECT_0) ? 0 : -1;
+            return w == WAIT_OBJECT_0 ? 0 : taken != 0 ? taken : -1;
         }
         if (GetTickCount64() >= deadline)
             return -1;

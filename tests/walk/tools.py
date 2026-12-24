@@ -539,6 +539,11 @@ def start_skryb() -> None:
     put_the_icon_on_the_taskbar()
 
 
+def in_skrybs_python() -> Path:
+    """The file of this name is read by the Skryb that is installed at each of its starts. So the walk can play what only happens on some PCs."""
+    return APP / (APP / "starts.txt").read_text(encoding="utf-8").split()[0] / "Lib/site-packages/sitecustomize.py"
+
+
 def settings() -> dict[str, object]:
     """Everything I can set, by its file and name, and my names and replacements."""
     found: dict[str, object] = {}

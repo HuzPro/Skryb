@@ -1,4 +1,4 @@
-"""11. Starting Skryb again while it is open."""
+"""11. Starting Skryb again while it is open, hangs or closes."""
 
 import ctypes
 import subprocess
@@ -6,13 +6,25 @@ import time
 from ctypes import wintypes
 
 from tools import (
-    DICTATE, START_MENU, assert_same_words, close_the_window, dictate, icon, its_process, log, notepad, press, say, skrybs, start_skryb, step, text_that_lands,
-    until, user32, voice, wait_for_log, window_on_the_screen, windows,
+    DICTATE, START_MENU, assert_same_words, choose_by_the_clock, close_the_window, dictate, icon, icons, in_skrybs_python, its_process, log, notepad, press,
+    processes, quit_skryb, say, skrybs, start_skryb, step, text_that_lands, until, user32, voice, wait_for_log, window_on_the_screen, windows,
 )
 
 FIRST = "The baker opens at seven and sells out of rye bread by ten."
 MEANWHILE = "In the afternoon he paints small wooden boats for the harbour fair, and his neighbour the postman carries them down to the pier in a green wheelbarrow."
 LINK = next(START_MENU.rglob("Skryb.lnk"))
+CLOSES_SLOWLY = """
+import sys, threading, time
+
+def two_seconds_longer():
+    while not hasattr(sys.modules.get("skryb.downloads.download_manager"), "DownloadManager"):
+        time.sleep(0.05)
+    from skryb.downloads.download_manager import DownloadManager as Downloads
+    stop = Downloads.shutdown
+    Downloads.shutdown = lambda self: (time.sleep(2), stop(self))
+
+threading.Thread(target=two_seconds_longer, daemon=True).start()
+"""
 
 
 def start_it_again(times: int) -> None:
@@ -62,3 +74,23 @@ with step("Skryb hangs, and I start it twice in a hurry: one takes the place of 
     box = notepad()
     dictate(FIRST)
     assert_same_words(text_that_lands(box), FIRST)
+
+with step("Skryb takes two seconds to close, and I open it meanwhile: another one is there as soon as it is gone, and the shortcut works"):
+    quit_skryb()
+    in_skrybs_python().write_text(CLOSES_SLOWLY, encoding="utf-8")
+    start_skryb()
+    before, closing = len(log()), its_process()
+    choose_by_the_clock("Quit")
+    start_it_again(times=1)
+    until(lambda: len(processes("Skryb.exe")) == 2, 2, "The next one, while the first closes")
+    until(lambda: closing not in processes("Skryb.exe"), 5, "The first one is gone")
+    gone = time.time()
+    until(lambda: its_process() and icon(), 10, "Another Skryb by the clock")
+    print(f"      another Skryb is there {time.time() - gone:.1f} s after the first one was gone")
+    wait_for_log("Engine ready.", before)
+    box = notepad()
+    dictate(FIRST)
+    assert_same_words(text_that_lands(box), FIRST)
+    assert skrybs() == [its_process()] and icons() == 1, f"{skrybs()}, and the icon is of {its_process()}"
+    assert not window_on_the_screen(), "Its window has opened by itself"
+    in_skrybs_python().unlink()

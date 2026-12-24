@@ -48,6 +48,15 @@ class TestSingleInstanceMutex:
         mutex.release()
         assert api.closed == [42]
 
+    def test_the_copy_that_has_the_lock_still_has_it_at_its_next_look(self) -> None:
+        api = FakeMutexApi()
+        mutex = SingleInstanceMutex(api)
+        mutex.acquire()
+        api.error = 183  # as Windows says of a lock that is there, and it is its own
+
+        assert mutex.acquire() is True
+        assert api.closed == []
+
     def test_should_close_conflicting_handle_and_reject_second_instance(self) -> None:
         api = FakeMutexApi(error=183)
         mutex = SingleInstanceMutex(api)
@@ -197,6 +206,13 @@ class TestLaunchSignal:
         events = FakeEvents()
 
         assert LaunchSignal(events).ask(timeout_seconds=20) is False
+        assert LaunchSignal(events).answer() is False
+
+    def test_a_launch_stops_asking_once_nobody_is_there_any_more_and_takes_its_question_back(self) -> None:
+        events, gone = FakeEvents(), iter([False, False, True])
+
+        assert LaunchSignal(events).ask(timeout_seconds=20, give_up=lambda: next(gone)) is False
+        assert list(gone) == []
         assert LaunchSignal(events).answer() is False
 
     def test_a_stale_answer_does_not_count_for_a_new_request(self) -> None:
@@ -480,6 +496,22 @@ def copies(tmp_path: Path) -> Iterator[_Copies]:
     for copy in copies.started:
         copy.kill()
         copy.communicate(timeout=10)
+
+
+@windows_only
+class TestALaunchWhileTheCopyRunningCloses:
+    def test_it_has_that_place_as_soon_as_it_is_free(self, copies: _Copies) -> None:
+        [closing] = copies.start(1, stuck=True)
+        assert _next_line(closing) == "runs"
+        [launch] = copies.start(1)
+        time.sleep(1)
+
+        closing.kill()
+        closing.wait(10)
+        gone = time.monotonic()
+
+        assert _next_line(launch) == "runs"
+        assert time.monotonic() - gone < 2.5
 
 
 @windows_only
