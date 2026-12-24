@@ -1,5 +1,5 @@
-"""Parakeet's packed file and engine for the processor. The packing is checked by unpacking it again in NumPy; the DLL
-itself needs real weights, so here it only has to refuse what it can't run."""
+"""Parakeet's packed file and engine for the processor. The packing is checked by unpacking it again in NumPy, and the DLL by
+giving random weights to every build this processor runs."""
 
 import ctypes
 import mmap
@@ -22,8 +22,8 @@ from skryb.people.hints import transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import cpu_pack_file, cpu_qwen3_asr_pack, native_engine_dll
-from skryb.transcription.cpu_pack_file import PackWriter, fetch, packed_once, read_in_one_go, read_pack
-from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
+from skryb.transcription.cpu_pack_file import PackWriter, fetch, in_order, packed_once, read_in_one_go, read_pack
+from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter, _Encoder
 from skryb.transcription.cpu_parakeet_pack import linear
 from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter
 from skryb.transcription.parakeet_pack import bf16
@@ -314,6 +314,24 @@ def test_a_pack_is_fetched_when_a_megabyte_takes_as_long_as_from_a_disk_and_not_
     assert fetched == [(start, size)] * is_fetched
 
 
+@pytest.mark.parametrize(("threads", "at_a_time"), [(2, 2), (16, 4)])
+def test_no_more_parts_of_a_model_are_packed_at_a_time_than_the_processor_has_threads(monkeypatch, threads: int, at_a_time: int) -> None:
+    monkeypatch.setattr(cpu_pack_file.os, "cpu_count", lambda: threads)
+    all_at_work, in_memory, most, packed = threading.Barrier(at_a_time), set(), [], []
+
+    def made(part: int) -> int:
+        in_memory.add(part)
+        most.append(len(in_memory))
+        all_at_work.wait(10)
+        return part
+
+    for part in in_order(partial(made, part) for part in range(2 * at_a_time)):
+        packed.append(part)
+        in_memory.remove(part)
+
+    assert packed == list(range(2 * at_a_time)) and max(most) == at_a_time
+
+
 def test_two_packs_are_looked_at_one_after_the_other_as_their_threads_would_take_pythons_lock_from_each_other(tmp_path, monkeypatch) -> None:
     target, whose = packed_once(tmp_path / "pack.bin", _two_tensors), []
 
@@ -345,12 +363,15 @@ def test_a_pack_that_fails_half_way_leaves_nothing_behind(tmp_path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize(("level", "name"), [(1, "npk_cpu_avx2.dll"), (2, "npk_cpu_avxvnni.dll"), (3, "npk_cpu_avx512.dll")])
+@pytest.mark.parametrize(("level", "name"), [
+    (0, "npk_cpu_sse41.dll"), (1, "npk_cpu_avx2.dll"), (2, "npk_cpu_avxvnni.dll"), (3, "npk_cpu_avx512.dll"),
+])
 def test_each_processor_gets_the_build_it_runs_best(tmp_path, monkeypatch, level: int, name: str) -> None:
-    for build in ("avx2", "avxvnni", "avx512"):
+    for build in ("sse41", "avx2", "avxvnni", "avx512"):
         (tmp_path / f"npk_cpu_{build}.dll").touch()
     monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: level)
     monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
+    monkeypatch.setattr(native_engine_dll, "_gets_sums_right", lambda _dll: True)
 
     found = native_engine_dll.native_cpu_dll("npk", environ={})
 
@@ -366,19 +387,106 @@ def test_a_processor_whose_best_build_is_missing_gets_the_one_every_processor_ru
     assert native_engine_dll.native_cpu_dll("npk", environ={}) == tmp_path / "npk_cpu_avx2.dll"
 
 
-@pytest.mark.parametrize("engine", [CpuParakeetAdapter(Path("not read")), CpuQwen3AsrAdapter(Path("not read"), "a/model")])
-def test_an_engine_this_pc_has_no_build_of_says_so_and_skryb_starts_the_next_one(monkeypatch, engine) -> None:
+@pytest.mark.parametrize("answer", ["wrong", "none, for the file is damaged"])
+def test_a_build_no_processor_of_its_kind_has_run_yet_is_left_out_where_it_gets_its_sums_wrong(tmp_path, monkeypatch, answer) -> None:
+    (tmp_path / "npk_cpu_sse41.dll").write_bytes(b"MZ damaged")
     monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 0)
+    monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
+    if answer == "wrong":
+        monkeypatch.setattr(native_engine_dll, "_gets_sums_right", lambda _dll: False)
+
+    assert native_engine_dll.native_cpu_dll("npk", environ={}) is None
+
+
+@pytest.mark.parametrize("engine", [CpuParakeetAdapter(Path("not read")), CpuQwen3AsrAdapter(Path("not read"), "a/model")])
+def test_an_engine_this_pc_has_no_build_of_says_so_and_skryb_starts_the_next_one(tmp_path, monkeypatch, engine) -> None:
+    monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 0)
+    monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
 
     with pytest.raises(OSError, match="part of Skryb is missing"):
         engine.load_model()
 
 
-def test_a_processor_without_avx2_gets_no_processor_engine(tmp_path, monkeypatch) -> None:
-    (tmp_path / "npk_cpu_avx2.dll").touch()
+@pytest.mark.parametrize("engine", ["qasr", "nd"])
+def test_a_processor_without_avx2_gets_none_of_the_engines_that_need_it(tmp_path, monkeypatch, engine: str) -> None:
+    for build in ("avx2", "avxvnni", "avx512"):
+        (tmp_path / f"{engine}_cpu_{build}.dll").touch()
     monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 0)
+    monkeypatch.setattr(native_engine_dll, "_CPU_BUILD_FOLDER", tmp_path)
 
-    assert native_engine_dll.native_cpu_dll("npk", environ={"NPK_CPU_DLL": str(tmp_path / "npk_cpu_avx2.dll")}) is None
+    assert native_engine_dll.native_cpu_dll(engine, environ={}) is None
+
+
+def _random_model(out: PackWriter) -> None:
+    """All of its layers have the same weights, or the file would take half a GB."""
+    rng = np.random.default_rng(12)
+
+    def floats(*shape: int, size: float = 1.0) -> np.ndarray:
+        return rng.normal(0, size, shape).astype(np.float32)
+
+    def five_values(outputs: int, inputs: int) -> np.ndarray:
+        rows = np.empty(outputs, [("code", np.uint8, inputs), ("low", np.float32), ("high", np.float32)])
+        rows["code"] = np.array([0, 1, 2, 8 + 1, 8 + 2])[rng.integers(0, 5, (outputs, inputs))]
+        rows["low"], rows["high"] = rng.uniform(0.3, 0.6, outputs) / inputs**0.5, rng.uniform(1, 1.4, outputs) / inputs**0.5
+        return rows
+
+    for conv in ("conv0", "dw1", "dw2"):
+        out.tensor(f"sub.{conv}.w", floats(9 * 256, size=0.3))
+        out.tensor(f"sub.{conv}.b", floats(256, size=0.1))
+    in_8_bits = {"sub.pw1": (256, 256), "sub.pw2": (256, 256), "sub.out": (1024, 4096)}
+    in_4_bits = {
+        "L0.ff1.w1": (4096, 1024), "L0.ff1.w2": (1024, 4096), "L0.ff2.w1": (4096, 1024), "L0.ff2.w2": (1024, 4096),
+        "L0.qkv": (3072, 1024), "L0.pos": (1024, 1024), "L0.out": (1024, 1024), "L0.pw1": (2048, 1024), "L0.pw2": (1024, 1024),
+    }
+    for name, (outputs, inputs) in (in_8_bits | in_4_bits).items():
+        weights = five_values(outputs, inputs) if name in in_4_bits else floats(outputs, inputs, size=inputs**-0.5)
+        for tensor, array in linear(name, weights, floats(outputs, size=0.1)):
+            out.tensor(tensor, array)
+    for norm in ("ff1.ln", "ln_att", "ln_conv", "ff2.ln", "ln_out"):
+        out.tensor(f"L0.{norm}.w", 1 + floats(1024, size=0.1))
+        out.tensor(f"L0.{norm}.b", floats(1024, size=0.1))
+    for name, size in (("u", 0.1), ("v", 0.1), ("dw.b", 0.1), ("dw.w", 0.3)):
+        out.tensor(f"L0.{name}", floats(9 * 1024 if name == "dw.w" else 1024, size=size))
+    first = [entry for entry in out._entries if entry[0].startswith(b"L0.")]
+    out._entries += [[f"L{i}.".encode() + name[3:], at, size] for i in range(1, 24) for name, at, size in first]
+
+
+@pytest.fixture(scope="module")
+def random_model(tmp_path_factory) -> Path:
+    return packed_once(tmp_path_factory.mktemp("random") / "parakeet.bin", _random_model)
+
+
+def _dll_of(build: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A processor runs every build up to its best, but AVX-VNNI's only if that is it."""
+    monkeypatch.delenv("TDT_CPU_DLL", raising=False)
+    level = native_engine_dll._ask_cpu_level(dll) if (dll := native_engine_dll.native_tdt_dll()) else 0
+    dll = native_engine_dll._CPU_BUILD_FOLDER / f"npk_cpu_{build}.dll"
+    if not dll.is_file() or build not in ("sse41", *native_engine_dll._CPU_BUILDS[level]):
+        pytest.skip(f"native/cpu isn't built, or this processor doesn't run {build}")
+    return dll
+
+
+@pytest.mark.parametrize("build", ["sse41", "avx2", "avxvnni", "avx512"])
+def test_every_build_gets_its_sums_right_when_skryb_asks(monkeypatch, build: str) -> None:
+    assert native_engine_dll._gets_sums_right(_dll_of(build, monkeypatch))
+
+
+def _hears(build: str, model: Path, mel: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    engine = _Encoder(_dll_of(build, monkeypatch), model)
+    heard = engine(mel)
+    engine.close()
+    return heard
+
+
+@pytest.mark.parametrize("frames", [9, 300, 1001])
+@pytest.mark.parametrize("build", ["sse41", "avxvnni", "avx512"])
+def test_every_build_hears_the_same_in_a_sound(random_model: Path, monkeypatch, build: str, frames: int) -> None:
+    mel = np.random.default_rng(frames).normal(size=(128, frames)).astype(np.float32)
+
+    expected, heard = _hears("avx2", random_model, mel, monkeypatch), _hears(build, random_model, mel, monkeypatch)
+
+    assert heard.shape == expected.shape == ((frames + 7) // 8, 1024)
+    assert np.linalg.norm(heard - expected) < 0.05 * np.linalg.norm(expected)
 
 
 class _Decoder:
@@ -447,8 +555,6 @@ def test_while_someone_talks_on_only_the_last_part_is_read_again_and_only_that_o
 
 @pytest.mark.parametrize("content", ["nothing", "another format", "no tensors"])
 def test_the_engine_refuses_a_file_it_cannot_run_instead_of_crashing(tmp_path, monkeypatch, content: str) -> None:
-    from skryb.transcription.cpu_parakeet_adapter import _Encoder
-
     monkeypatch.setattr(native_engine_dll, "cpu_level", lambda: 1)
     dll = native_engine_dll.native_cpu_dll("npk", environ={})
     if dll is None:

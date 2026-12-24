@@ -218,6 +218,7 @@ from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_types import EngineId, HardwareProfile
 from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.hardware_files import HardwareFiles, delete_unneeded_amds_runtime
+from skryb.transcription.hf_model_manager import delete_inside_downloads
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
 from skryb.transcription.lost_card import LostCard
@@ -286,6 +287,7 @@ def delete_libraries_nothing_needs(config: JsonConfigAdapter, models_dir: Path, 
     delete_unneeded_pytorch(models_dir, hardware, pytorch_is_needed(config, models_dir))
     delete_unneeded_openvino(models_dir, openvino_is_needed(config, models_dir, hardware))
     delete_unneeded_amds_runtime(models_dir, hardware)
+    delete_inside_downloads(_UNPACKED_PHONON, models_dir)
 
 
 def libraries_of_035_in_use(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> list[Path]:
@@ -396,6 +398,8 @@ _WAKE_AFTER_IDLE_SECONDS = 60.0
 _REST_AFTER_IDLE_SECONDS = 600.0
 # Everything a start has to do is over by then, so the disk is free for thousands of files to go.
 _TIDY_UP_AFTER_SECONDS = 120.0
+# Phonon's weights as a Skryb up to 0.38 unpacked them beside the download, 177 MB. Nothing reads them any more.
+_UNPACKED_PHONON = ".phonon2"
 
 
 # Folders that a sync client uploads. Edit capture records what the user
@@ -976,8 +980,8 @@ def _load_next_engine_down(
 def _pytorch_runs_the_model_on(hardware: HardwareProfile | None, config: JsonConfigAdapter, registry: EngineRegistry) -> bool:
     model = get_model_info(config.get("transcription.model_size", DEFAULT_MODEL))
     return hardware is not None and any(
-        engine.requires_torch and not engine.processor_only and engine.engine_id in model.compatible_engines
-        and hardware.kind in engine.supported_hardware for engine in registry.all_descriptors()
+        engine.requires_torch and engine.engine_id in model.compatible_engines and hardware.kind in engine.supported_hardware
+        for engine in registry.all_descriptors()
     )
 
 

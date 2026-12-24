@@ -18,7 +18,8 @@ from skryb.core.exceptions import LicenseNotAcceptedError
 from skryb.downloads.archives import Archive, ArchivesJob
 from skryb.downloads.hf_repo_resolver import ResolvedFile, ResolvedRepo
 from skryb.downloads.model_download_job import ModelDownloadError
-from skryb.transcription.hf_model_manager import HuggingFaceModelManager
+from skryb.transcription import hf_model_manager
+from skryb.transcription.hf_model_manager import HuggingFaceModelManager, delete_inside_downloads
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription import license_policy as license_policy_module
 from skryb.transcription.model_info import (
@@ -224,6 +225,25 @@ class TestPackedArchiveInstallation:
 
         assert _example_model_is_installed(tmp_path) is False
 
+
+
+def test_a_folder_that_cannot_be_deleted_yet_leaves_the_same_one_of_other_models_to_be_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for model in ("a", "b", "c"):
+        (tmp_path / f"models--{model}" / "snapshots" / "abc" / ".made").mkdir(parents=True)
+    delete_whole = hf_model_manager.delete_whole
+
+    def one_is_open(folder: Path, models_dir: Path) -> None:
+        if "models--b" in folder.parts:
+            raise PermissionError(folder)
+        delete_whole(folder, models_dir)
+
+    monkeypatch.setattr(hf_model_manager, "delete_whole", one_is_open)
+
+    delete_inside_downloads(".made", tmp_path)
+
+    assert [path.parts[-4] for path in tmp_path.glob("models--*/snapshots/*/.made")] == ["models--b"]
 
 
 class TestALeftoverBarkDownload:

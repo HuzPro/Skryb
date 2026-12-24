@@ -7,9 +7,10 @@ import, so it is cheap enough for every engine ranking.
 import sys
 from functools import cache
 
-# PCI device IDs of the NPUs the OpenVINO engine has been measured on, where it beats Fermion's
-# CPU engine. Core Series 3 (Wildcat Lake), NPU 5, after a pause as between dictations: Phonon
-# types 3 s in 63 ms against 421 and 10 s in 190 against 878, with a thirtieth of the CPU time.
+# PCI device IDs of the NPUs the OpenVINO engine has been measured on, where it beats the processor.
+# Core Series 3 (Wildcat Lake), NPU 5, after a pause as between dictations: Phonon types 3 s in 63 ms
+# and 10 s in 190. Fermion's engine for the processor, which Skryb had then, took 421 and 878, and
+# thirty times the processor time.
 TUNED_NPU_DEVICE_IDS = frozenset({"FD3E"})
 # Meteor, Arrow, Lunar, Panther, Wildcat and Nova Lake: every one Intel's Linux driver knows (ivpu_drv.h, December 2026).
 NPU_DEVICE_IDS = frozenset({"7D1D", "AD1D", "643E", "B03E", "FD3E", "D71D"})

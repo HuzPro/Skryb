@@ -31,7 +31,7 @@ _NO_CARD = HardwareProfile("cpu", "CPU", None)
 _CORE_ULTRA = HardwareProfile("cpu", "CPU", None, has_npu=True)
 _RX_9070 = HardwareProfile("amd_rocm", "AMD Radeon RX 9070", "gfx1201")
 _RX_6600 = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032")
-_ON_A_PROCESSOR = ("npk_cpu_avx2.dll", "qasr_cpu_avx2.dll")
+_WITHOUT_AVX2 = {"npk": Path("npk_cpu_sse41.dll"), "ct": Path("ct_cpu_sse41.dll")}.get
 
 
 @pytest.fixture(autouse=True)
@@ -74,16 +74,18 @@ def test_only_a_model_that_nothing_else_runs_here_brings_it_along(model: str, ha
     assert runs_only_on_openvino(ALL_MODELS[model], hardware) is only_there
 
 
-@pytest.mark.parametrize("pytorch_is_left_from_an_older_skryb", [False, True])
-def test_on_a_processor_too_old_for_skrybs_own_engines_every_model_brings_it_along_unless_pytorch_is_here_to_run_it(
-    monkeypatch: pytest.MonkeyPatch, pytorch_is_left_from_an_older_skryb: bool,
+@pytest.mark.parametrize(("left_from_an_older_skryb", "needed_for_qwen"), [(None, False), ("torch", False), ("openvino", True)])
+def test_on_a_processor_without_avx2_no_dictation_model_brings_it_along_and_it_stays_for_whoever_has_qwen_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left_from_an_older_skryb: str | None, needed_for_qwen: bool,
 ) -> None:
-    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda _engine: None)
-    if pytorch_is_left_from_an_older_skryb:
-        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "torch" else None)
+    left = {left_from_an_older_skryb: MagicMock()}
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", _WITHOUT_AVX2)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: left.get(name))
+    _here(tmp_path, "qwen3-asr-1.7b")
 
-    for name in ("phonon-2.5-english", "parakeet-ultra", "qwen3-asr-1.7b"):
-        assert runs_only_on_openvino(ALL_MODELS[name], _NO_CARD) is not pytorch_is_left_from_an_older_skryb
+    assert openvino_is_needed(FakeConfig({}), tmp_path, _NO_CARD) is needed_for_qwen
+    for name in ("phonon-2.5-english", "parakeet-ultra", "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"):
+        assert not runs_only_on_openvino(ALL_MODELS[name], _NO_CARD)
 
 
 @pytest.mark.parametrize(("hardware", "made"), [
@@ -195,6 +197,22 @@ def test_once_nothing_needs_it_the_download_is_deleted_unless_this_run_has_loade
     delete_unneeded_openvino(tmp_path, needed=False)
     delete_unneeded_openvino(tmp_path, needed=False)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_what_it_made_of_the_models_goes_with_it_and_their_downloads_stay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(sys.modules, "openvino", raising=False)
+    ultra, phonon = (tmp_path / f"models--{name}" / "snapshots" / "abc" for name in ("ultra", "phonon"))
+    for snapshot in (ultra, phonon):
+        (snapshot / ".openvino" / "compiled-lengths").mkdir(parents=True)
+        (snapshot / ".openvino" / "compiled-lengths" / "1.blob").write_bytes(b"compiled")
+        (snapshot / "config.json").write_text("{}", encoding="utf-8")
+
+    delete_unneeded_openvino(tmp_path, needed=True)
+    assert (ultra / ".openvino").exists() and (phonon / ".openvino").exists()
+
+    delete_unneeded_openvino(tmp_path, needed=False)
+    assert [path.name for snapshot in (ultra, phonon) for path in snapshot.iterdir()] == ["config.json", "config.json"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["models--phonon", "models--ultra"]
 
 
 def test_every_file_of_it_is_for_setups_python_and_can_be_checked() -> None:

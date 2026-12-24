@@ -94,16 +94,16 @@ class TestWhatRunsHere:
     """Setup brings Skryb's own engines. PyTorch and OpenVINO come later, with a model or not at all."""
 
     @staticmethod
-    def _available(monkeypatch, *missing: str, processor_has_avx2: bool = True) -> dict[str, bool]:
+    def _available(monkeypatch, *missing: str, on_the_processor: tuple[str, ...] = ("npk", "ct", "qasr", "nd")) -> dict[str, bool]:
         monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
-        monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if processor_has_avx2 else None)
+        monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if name in on_the_processor else None)
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: None if name in missing else MagicMock())
         return {descriptor.engine_id: descriptor.available for descriptor in descriptors_here()}
 
     def test_after_setup_a_model_that_needs_openvino_can_be_picked_and_nothing_that_needs_pytorch(self, monkeypatch):
         available = self._available(monkeypatch, "torch", "openvino")
 
-        assert not any(available[engine] for engine in ("nano_parakeet", "phonon2_cpu", "qwen3_asr"))
+        assert not any(available[engine] for engine in ("nano_parakeet", "qwen3_asr"))
         assert available["openvino_jais_asr"]  # which its download brings along
         assert available["nemotron_streaming"]  # so does this one's, with PyTorch
         assert not available["openvino_parakeet"] and not available["openvino_qwen3_asr"]
@@ -114,11 +114,18 @@ class TestWhatRunsHere:
         assert with_pytorch["nano_parakeet"] and with_pytorch["qwen3_asr"] and not with_pytorch["openvino_parakeet"]
         assert with_openvino["openvino_parakeet"] and with_openvino["openvino_qwen3_asr"] and not with_openvino["nano_parakeet"]
 
-    def test_a_processor_too_old_for_skrybs_own_engines_has_openvinos_to_pick_from(self, monkeypatch):
-        available = self._available(monkeypatch, "torch", "openvino", processor_has_avx2=False)
+    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_only_where_openvino_is(self, monkeypatch):
+        without = self._available(monkeypatch, "torch", "openvino", on_the_processor=("npk", "ct"))
+        with_openvino = self._available(monkeypatch, "torch", on_the_processor=("npk", "ct"))
+
+        assert without["cpu_parakeet"] and without["cpu_cohere"] and not without["openvino_parakeet"]
+        assert not any(without[engine] for engine in ("cpu_qwen3_asr", "openvino_qwen3_asr"))
+        assert with_openvino["openvino_qwen3_asr"]  # for whoever has had Qwen there
+
+    def test_where_none_of_skrybs_own_engines_runs_openvino_comes_along_with_parakeet_and_qwen(self, monkeypatch):
+        available = self._available(monkeypatch, "torch", "openvino", on_the_processor=())
 
         assert available["openvino_parakeet"] and available["openvino_qwen3_asr"]
-        assert not available["cpu_parakeet"] and not available["cpu_qwen3_asr"]
 
 
 class TestTheNpuEngine:
@@ -215,10 +222,8 @@ class TestTheNativeParakeetEngine:
     def _ranked(gfx_arch: str | None, dll_installed: bool, model: str) -> list[str]:
         from skryb.transcription.engine_selector import rank_engines
 
-        descriptors = [
-            replace(d, available=dll_installed) if d.engine_id == "native_parakeet" else d
-            for d in build_engine_registry().all_descriptors()
-        ]
+        here = {"native_parakeet": dll_installed, "cpu_parakeet": True}
+        descriptors = [replace(d, available=here.get(d.engine_id, d.available)) for d in build_engine_registry().all_descriptors()]
         hardware = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon", gfx_arch=gfx_arch)
         return [c.engine_id for c in rank_engines(get_model_info(model), hardware, descriptors)]
 
@@ -234,14 +239,12 @@ class TestTheNativeParakeetEngine:
     def test_without_the_dll_it_stays_on_pytorch(self) -> None:
         assert self._ranked("gfx1200", dll_installed=False, model="parakeet-ultra") == ["nano_parakeet"]
 
-    def test_an_rx_9060_xt_runs_phonon_on_it_ahead_of_fermions_cpu_engine(self) -> None:
-        assert self._ranked("gfx1200", dll_installed=True, model="phonon-2.5-english")[:2] == [
-            "native_parakeet", "phonon2_cpu",
-        ]
+    def test_an_rx_9060_xt_runs_phonon_on_it(self) -> None:
+        assert self._ranked("gfx1200", dll_installed=True, model="phonon-2.5-english")[0] == "native_parakeet"
 
     @pytest.mark.parametrize(("gfx_arch", "dll_installed"), [("gfx1036", True), ("gfx1200", False)])
-    def test_phonon_stays_on_fermions_cpu_engine_anywhere_else(self, gfx_arch: str, dll_installed: bool) -> None:
-        assert self._ranked(gfx_arch, dll_installed=dll_installed, model="phonon-2.5-english")[0] == "phonon2_cpu"
+    def test_phonon_runs_on_the_processor_beside_any_other_card(self, gfx_arch: str, dll_installed: bool) -> None:
+        assert self._ranked(gfx_arch, dll_installed=dll_installed, model="phonon-2.5-english")[0] == "cpu_parakeet"
 
     def test_it_shares_the_parakeet_downloads(self, tmp_path: Path) -> None:
         from skryb.transcription.engine_registry import EngineSpec
@@ -430,7 +433,7 @@ class TestBuildEngineRegistry:
         registry = build_engine_registry()
 
         assert {d.engine_id for d in registry.all_descriptors()} == {
-            "nano_parakeet", "nemotron_streaming", "phonon2_cpu", "native_qwen3_asr", "openvino_parakeet",
+            "nano_parakeet", "nemotron_streaming", "native_qwen3_asr", "openvino_parakeet",
             "native_parakeet", "qwen3_asr", "openvino_qwen3_asr", "native_jais_asr", "openvino_jais_asr",
             "cpu_parakeet", "cpu_qwen3_asr", "native_cohere", "cpu_cohere", "openvino_cohere",
         }
@@ -551,7 +554,7 @@ class TestAnInstallWithoutPytorch:
             return build_engine_registry()
 
     def test_the_engines_that_run_on_it_are_left_out(self, registry: EngineRegistry) -> None:
-        for engine_id in ("nano_parakeet", "qwen3_asr", "phonon2_cpu"):
+        for engine_id in ("nano_parakeet", "qwen3_asr"):
             assert registry.descriptor(engine_id).available is False
 
     def test_only_the_model_that_brings_it_along_can_write_while_you_talk(self, registry: EngineRegistry) -> None:
@@ -763,7 +766,7 @@ class TestTheProcessorEngine:
         assert self._picked("parakeet-ultra", HardwareProfile(kind=kind, device_name="GPU", gfx_arch=None)) == "nano_parakeet"
 
     @pytest.mark.parametrize(("model", "next_best"), [
-        ("phonon-2.5-english", "phonon2_cpu"), ("parakeet-ultra", "openvino_parakeet"),
+        ("phonon-2.5-english", "openvino_parakeet"), ("parakeet-ultra", "openvino_parakeet"),
         ("qwen3-asr-1.7b", "openvino_qwen3_asr"),
     ])
     def test_when_it_does_not_load_the_next_best_engine_is_tried_instead_of_the_same_one(
@@ -772,7 +775,7 @@ class TestTheProcessorEngine:
         assert self._picked(model, self._CPU_ONLY, override="cpu") == next_best
 
     @pytest.mark.parametrize(("model", "chosen", "next_best"), [
-        ("phonon-2.5-english", "cpu_parakeet", "phonon2_cpu"), ("parakeet-ultra", "cpu_parakeet", "openvino_parakeet"),
+        ("phonon-2.5-english", "cpu_parakeet", "openvino_parakeet"), ("parakeet-ultra", "cpu_parakeet", "openvino_parakeet"),
         ("qwen3-asr-1.7b", "cpu_qwen3_asr", "openvino_qwen3_asr"),
     ])
     def test_so_it_is_when_it_was_chosen_on_a_computer_with_a_gpu(
@@ -816,8 +819,12 @@ class TestTheProcessorEngine:
         assert startup_requires_torch(config, build_engine_registry(), tmp_path, self._CPU_ONLY) is False
 
 
-class TestPhonon2OnTheCpuEngine:
-    """Phonon-2.5 English runs on Fermion's CPU engine whatever GPU the machine has."""
+class TestPhononOnTheProcessor:
+    """Phonon-2.5 English runs on the processor of any PC, whatever card it has."""
+
+    @pytest.fixture(autouse=True)
+    def _processor_dll_present(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
 
     def _installed(self, models_dir: Path) -> Path:
         model_info = get_model_info("phonon-2.5-english")
@@ -831,13 +838,13 @@ class TestPhonon2OnTheCpuEngine:
         return snapshot
 
     @pytest.mark.parametrize("hardware", [_CPU, _GPU])
-    def test_auto_keeps_it_on_fermions_engine_without_a_tuned_npu(self, hardware) -> None:
+    def test_auto_runs_it_there_without_a_tuned_npu(self, hardware: FakeHardwareDetector) -> None:
         engine_id = resolve_engine_id(
             _config(model_size="phonon-2.5-english"), get_model_info("phonon-2.5-english"),
             hardware, build_engine_registry(),
         )
 
-        assert engine_id == "phonon2_cpu"
+        assert engine_id == "cpu_parakeet"
 
     def _ranked_with_openvino(self, hardware: HardwareProfile) -> tuple:
         from skryb.transcription.engine_selector import rank_engines
@@ -851,17 +858,17 @@ class TestPhonon2OnTheCpuEngine:
     def test_a_computer_without_a_gpu_or_a_tuned_npu_can_still_choose_the_npu_engine(self) -> None:
         hardware = HardwareProfile(kind="cpu", device_name="Intel Core Ultra 7 268V", gfx_arch=None)
 
-        assert [c.engine_id for c in self._ranked_with_openvino(hardware)] == ["phonon2_cpu", "openvino_parakeet"]
+        assert [c.engine_id for c in self._ranked_with_openvino(hardware)] == ["cpu_parakeet", "openvino_parakeet"]
 
     def test_a_core_series_3_npu_puts_the_npu_engine_first(self) -> None:
         hardware = HardwareProfile(kind="cpu", device_name="CPU", gfx_arch=None, npu="FD3E")
 
         ranked = self._ranked_with_openvino(hardware)
 
-        assert [c.engine_id for c in ranked] == ["openvino_parakeet", "phonon2_cpu"]
+        assert [c.engine_id for c in ranked] == ["openvino_parakeet", "cpu_parakeet"]
         assert ranked[0].reason == "Best for your Intel NPU."
 
-    def test_a_tuned_npu_without_openvino_installed_stays_on_fermions_engine(self) -> None:
+    def test_a_tuned_npu_without_openvino_installed_stays_on_the_processor(self) -> None:
         from skryb.transcription.engine_selector import rank_engines
 
         descriptors = [
@@ -872,14 +879,14 @@ class TestPhonon2OnTheCpuEngine:
 
         ranked = rank_engines(get_model_info("phonon-2.5-english"), hardware, descriptors)
 
-        assert [c.engine_id for c in ranked] == ["phonon2_cpu"]
+        assert [c.engine_id for c in ranked] == ["cpu_parakeet"]
         assert ranked[0].reason == "Best for your processor."
 
     @pytest.mark.parametrize("hardware", [_CPU, _GPU])
     def test_the_engine_opens_the_pinned_snapshot_on_any_hardware(
         self, tmp_path: Path, hardware: FakeHardwareDetector,
     ) -> None:
-        from skryb.transcription.phonon2_cpu_adapter import Phonon2CpuAdapter
+        from skryb.transcription.cpu_parakeet_adapter import CpuParakeetAdapter
 
         snapshot = self._installed(tmp_path)
 
@@ -889,7 +896,7 @@ class TestPhonon2OnTheCpuEngine:
             license_policy=AllowAllLicensePolicy(),
         )
 
-        assert isinstance(engine, Phonon2CpuAdapter)
+        assert isinstance(engine, CpuParakeetAdapter)
         assert engine._snapshot == snapshot
 
     def test_a_snapshot_at_another_commit_is_not_opened(self, tmp_path: Path) -> None:
@@ -898,7 +905,7 @@ class TestPhonon2OnTheCpuEngine:
 
         assert engines_with_model_on_disk(get_model_info("phonon-2.5-english"), tmp_path) == frozenset()
 
-    def test_the_composite_manager_downloads_it_through_its_own_child(
+    def test_the_composite_manager_finds_it_among_the_parakeet_downloads(
         self, tmp_path: Path,
     ) -> None:
         manager = build_composite_model_manager(
@@ -953,7 +960,8 @@ class TestQwen3StartupStaysTorchFreeOnTheRx9060Xt:
         assert startup_requires_torch(self._config(), build_engine_registry(), tmp_path) is True
 
 
-def test_a_named_model_is_built_instead_of_the_configured_one(tmp_path: Path) -> None:
+def test_a_named_model_is_built_instead_of_the_configured_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
     no_gpu = FakeHardwareDetector(HardwareProfile(kind="cpu", device_name="", gfx_arch=None))
 
     with pytest.raises(ConfigurationError, match="Phonon-2.5-English isn't downloaded"):

@@ -65,21 +65,24 @@ engines. When one isn't sure what you said, `qwen3-asr-1.7b` reads it again, if 
 have it.
 
 `qwen3-asr-1.7b` knows Urdu and Hindi. It runs on graphics cards, Intel NPUs and
-processors. On a processor, keep Phonon downloaded too: for English it guesses the
-text first and Qwen only checks it, which is up to twice as fast.
+processors with AVX2. On a processor, keep Phonon downloaded too: for English it
+guesses the text first and Qwen only checks it, which is up to twice as fast.
 
 On a 6-core desktop limited to AVX2, Skryb's own engines turned 10 seconds of
 speech into text in about 0.2 s with Phonon and Parakeet, and in about 1 s with
 Qwen. Cohere Transcribe 2.0 Nano is as fast as Phonon, and the big one takes about
 four times as long. That takes AVX2, which Intel Core processors have since 2013
-and AMD's since 2015.
+and AMD's since 2015. All of them but Qwen also run without it, on Celerons and
+Pentiums from before late 2020 for example. Nobody has tried that on a real one yet.
+Two cores of that desktop took 0.7 s for 10 seconds of speech that way with Phonon or
+Nano, and a Celeron will take several times as long.
 
 Meetings use the model you dictate with, if it's a Cohere model or Qwen. With any
 other they use one of those you have, Qwen first. In Arabic a Cohere model comes
 first, because those make fewer mistakes there, then `jais-asr`, then Qwen. If you
-have none of them, Skryb offers `cohere-transcribe-2.0-nano`. On a processor without
-AVX2, or without Skryb's own engines, it offers `qwen3-asr-1.7b`. On an NVIDIA card it
-offers `qwen3-asr-1.7b`, and `jais-asr` for Arabic, until a Cohere model has run on one.
+have none of them, Skryb offers `cohere-transcribe-2.0-nano`, or `qwen3-asr-1.7b`
+without Skryb's own engines. On an NVIDIA card it offers `qwen3-asr-1.7b`, and
+`jais-asr` for Arabic, until a Cohere model has run on one.
 
 Meetings tell people apart on all of these PCs. On the processor that takes AVX2
 too, and about 30 s for an hour of recording on that desktop. Without AVX2, everyone

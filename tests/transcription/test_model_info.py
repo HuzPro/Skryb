@@ -295,11 +295,12 @@ class TestABarkConfigMovesToPhonon:
 
         assert _loaded_config(path).get_all() == expected.get_all()
 
-    def test_the_migrated_config_resolves_to_phonons_cpu_engine(self, tmp_path: Path) -> None:
+    def test_the_migrated_config_resolves_to_the_processors_engine(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from skryb.transcription.engine_factory import build_engine_registry, resolve_engine_id
         from skryb.transcription.engine_types import HardwareProfile
         from tests.fakes.hardware import FakeHardwareDetector
 
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
         config = self._bark_config(tmp_path / "config.json", "underdog-bark-3.0-plus")
 
         migrate_removed_models(config)
@@ -307,18 +308,18 @@ class TestABarkConfigMovesToPhonon:
 
         laptop = FakeHardwareDetector(HardwareProfile(kind="cpu", device_name="Intel Core 5 320", gfx_arch=None))
         model = get_model_info(config.get("transcription.model_size"))
-        assert resolve_engine_id(config, model, laptop, build_engine_registry()) == "phonon2_cpu"
+        assert resolve_engine_id(config, model, laptop, build_engine_registry()) == "cpu_parakeet"
 
     def test_a_second_launch_leaves_the_migrated_config_alone(self, tmp_path: Path) -> None:
         path = tmp_path / "config.json"
         migrate_removed_models(self._bark_config(path, "underdog-bark-3.0-pro"))
         config = _loaded_config(path)
-        config.set("transcription.engine", "phonon2_cpu")
+        config.set("transcription.engine", "openvino_parakeet")
         config.save()
 
         migrate_removed_models(_loaded_config(path))
 
-        assert _loaded_config(path).get("transcription.engine") == "phonon2_cpu"
+        assert _loaded_config(path).get("transcription.engine") == "openvino_parakeet"
 
     def test_names_that_only_look_like_bark_are_left_alone(self, tmp_path: Path) -> None:
         for name in ("UNDERDOG-BARK-3.0", "underdog-bark-3.0 ", "underdog-bark-4.0", "bark"):
@@ -407,7 +408,7 @@ class TestDefaultModelForHardware:
 
         assert info.license_id == ""
         assert "English only" in info.description
-        assert info.compatible_engines == ("phonon2_cpu", "native_parakeet", "openvino_parakeet", "cpu_parakeet")
+        assert info.compatible_engines == ("native_parakeet", "openvino_parakeet", "cpu_parakeet")
         assert info.display_size == "164 MB"
 
 

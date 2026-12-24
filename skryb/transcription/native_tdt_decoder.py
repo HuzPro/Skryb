@@ -20,8 +20,10 @@ import numpy as np
 from skryb.transcription.openvino_int8_weights import int8_rows
 from skryb.transcription.parakeet_numpy import _filterbank, _window, log_mel_features
 
-KERNEL_AUTO, KERNEL_SCALAR, KERNEL_AVX2, KERNEL_VNNI, KERNEL_VNNI_INT8 = 0, 1, 2, 3, 4
-KERNEL_NAMES = {KERNEL_SCALAR: "C", KERNEL_AVX2: "AVX2", KERNEL_VNNI: "VNNI", KERNEL_VNNI_INT8: "AVX-VNNI-INT8"}
+KERNEL_AUTO, KERNEL_SCALAR, KERNEL_SSE41, KERNEL_AVX2, KERNEL_VNNI, KERNEL_VNNI_INT8 = range(6)
+KERNEL_NAMES = {
+    KERNEL_SCALAR: "C", KERNEL_SSE41: "SSE4.1", KERNEL_AVX2: "AVX2", KERNEL_VNNI: "VNNI", KERNEL_VNNI_INT8: "AVX-VNNI-INT8",
+}
 _MAX_SYMBOLS_PER_FRAME = 10
 _BLANK = 8192
 _WORD_MARK = "\u2581"

@@ -66,6 +66,15 @@ def clear_deleted(models_dir: Path) -> None:
             _logger.warning("Could not delete all of %s yet", folder, exc_info=True)
 
 
+def delete_inside_downloads(name: str, models_dir: Path) -> None:
+    """Delete the folder *name* that Skryb made of a model's files beside them, from every model here."""
+    for folder in models_dir.glob(f"models--*/snapshots/*/{name}"):
+        try:
+            delete_whole(folder, models_dir)
+        except OSError:
+            _logger.warning("Could not delete %s yet", folder, exc_info=True)
+
+
 def _nothing_else(_info: ModelInfo) -> ArchivesJob | None:
     return None
 

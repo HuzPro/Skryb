@@ -5,7 +5,7 @@
    each prediction. Weights are int8 with one fp32 scale per output row, as openvino_int8_weights makes
    them; each product's input is rounded to int8 with one scale per vector just before it, and the products
    run as int8 dot products: AVX-VNNI-INT8 where the CPU has it, then VNNI (AVX-VNNI on Intel since the 12th
-   generation, AVX-512 VNNI on AMD since Zen 4), AVX2 otherwise, plain C as the last resort.
+   generation, AVX-512 VNNI on AMD since Zen 4), then AVX2, then SSE4.1, plain C as the last resort.
 
    Decoding reads the weights again for every token: 7 MB for the LSTM and 5.2 MB for each joint window,
    about 800 MB for 10 s of speech. One core can't pull that faster than about 16 GB/s, so the rows of each
@@ -24,6 +24,7 @@
 #include <windows.h>
 #pragma comment(lib, "Synchronization.lib")
 #define EXPORT __declspec(dllexport)
+#define TARGET_SSE41
 #define TARGET_AVX2
 #define TARGET_VNNI_INT8
 #define TARGET_VNNI_VEX
@@ -35,6 +36,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #define EXPORT __attribute__((visibility("default")))
+#define TARGET_SSE41 __attribute__((target("sse4.1")))
 #define TARGET_AVX2 __attribute__((target("avx2")))
 #define TARGET_VNNI_INT8 __attribute__((target("avx2,avxvnniint8")))
 #define TARGET_VNNI_VEX __attribute__((target("avx2,avxvnni")))
@@ -75,7 +77,7 @@
 /* About 50 us of spinning before a worker sleeps: products within a clip follow each other far sooner. */
 #define SPINS 2000
 
-enum { KERNEL_AUTO = 0, KERNEL_SCALAR = 1, KERNEL_AVX2 = 2, KERNEL_VNNI = 3, KERNEL_VNNI_INT8 = 4 };
+enum { KERNEL_AUTO = 0, KERNEL_SCALAR = 1, KERNEL_SSE41 = 2, KERNEL_AVX2 = 3, KERNEL_VNNI = 4, KERNEL_VNNI_INT8 = 5 };
 static const int kDurations[DURATIONS] = {0, 1, 2, 3, 4};
 
 /* Eight rows' dot products at once: rows 0-3 against x, rows 4-7 against y (the same vector for a plain
@@ -262,6 +264,25 @@ static void dot8_scalar(const int8_t* const r[8], const int8_t* x, const int8_t*
     }
 }
 
+/* PMADDUBSW takes one unsigned side: |x| times the row with x's signs moved onto it is the same product. Two of them, of
+   127 times 127 at most, fit in 16 bits. */
+#define ROW_SSE41(k, v, magnitude)                                                                                       \
+    a##k = _mm_add_epi32(a##k, _mm_madd_epi16(_mm_maddubs_epi16(magnitude, _mm_sign_epi8(LOAD_16(r[k] + i), v)), ones))
+#define LOAD_16(p) _mm_loadu_si128((const __m128i*)(p))
+#define SUM4(a, b, c, d) _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d))
+
+TARGET_SSE41 static void dot8_sse41(const int8_t* const r[8], const int8_t* x, const int8_t* y, int n, int32_t out[8]) {
+    const __m128i ones = _mm_set1_epi16(1);
+    __m128i a0 = _mm_setzero_si128(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;
+    for (int i = 0; i < n; i += 16) {
+        const __m128i vx = LOAD_16(x + i), vy = LOAD_16(y + i), mx = _mm_abs_epi8(vx), my = _mm_abs_epi8(vy);
+        ROW_SSE41(0, vx, mx), ROW_SSE41(1, vx, mx), ROW_SSE41(2, vx, mx), ROW_SSE41(3, vx, mx);
+        ROW_SSE41(4, vy, my), ROW_SSE41(5, vy, my), ROW_SSE41(6, vy, my), ROW_SSE41(7, vy, my);
+    }
+    _mm_storeu_si128((__m128i*)out, SUM4(a0, a1, a2, a3));
+    _mm_storeu_si128((__m128i*)(out + 4), SUM4(a4, a5, a6, a7));
+}
+
 /* Eight accumulators' lanes summed into one vector of eight totals, in row order. */
 TARGET_AVX2 static inline __m256i sum8(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5,
                                        __m256i a6, __m256i a7) {
@@ -297,7 +318,7 @@ TARGET_VNNI_INT8 static void dot8_vnni_int8(const int8_t* const r[8], const int8
     _mm256_storeu_si256((__m256i*)out, sum8(a0, a1, a2, a3, a4, a5, a6, a7));
 }
 
-/* VPDPBUSD takes one unsigned side: |x| times the row with x's signs moved onto it is the same product. */
+/* VPDPBUSD takes one unsigned side too. */
 #define ROW_BUSD(DPBUSD, k, v, magnitude) a##k = DPBUSD(a##k, magnitude, _mm256_sign_epi8(LOAD32(r[k] + i), v))
 #define DOT8_BUSD(NAME, TARGET, DPBUSD)                                                                                  \
     TARGET static void NAME(const int8_t* const r[8], const int8_t* x, const int8_t* y, int n, int32_t out[8]) {         \
@@ -347,12 +368,14 @@ static int best_kernel(Dot8* dot8) {
     int r[4], more[4];
     const unsigned saved = saved_registers();
     *dot8 = dot8_scalar;
-    cpuid(0, 0, r);
-    if (r[0] < 7 || (saved & 6) != 6) return KERNEL_SCALAR;
     cpuid(1, 0, r);
-    if (!((r[2] >> 12) & 1) || !((r[2] >> 29) & 1)) return KERNEL_SCALAR; /* FMA, F16C */
+    if (!((r[2] >> 9) & 1) || !((r[2] >> 19) & 1)) return KERNEL_SCALAR; /* SSSE3, SSE4.1 */
+    *dot8 = dot8_sse41;
+    if (!((r[2] >> 12) & 1) || !((r[2] >> 29) & 1) || (saved & 6) != 6) return KERNEL_SSE41; /* FMA, F16C */
+    cpuid(0, 0, r);
+    if (r[0] < 7) return KERNEL_SSE41;
     cpuid(7, 0, r);
-    if (!((r[1] >> 5) & 1)) return KERNEL_SCALAR;
+    if (!((r[1] >> 5) & 1)) return KERNEL_SSE41;
     cpuid_7_1(more);
     if ((more[3] >> 4) & 1) return *dot8 = dot8_vnni_int8, KERNEL_VNNI_INT8;
     if ((more[0] >> 4) & 1) return *dot8 = dot8_vnni_vex, KERNEL_VNNI;
@@ -362,7 +385,7 @@ static int best_kernel(Dot8* dot8) {
     return *dot8 = dot8_avx2, KERNEL_AVX2;
 }
 
-/* The build of native/cpu's engines this CPU can run: 0 none, 1 "avx2", 2 "avxvnni", 3 "avx512". That one is compiled
+/* The build of native/cpu's engines this CPU can run: 0 "sse41", 1 "avx2", 2 "avxvnni", 3 "avx512". That one is compiled
    for AVX512F, DQ, BW and VL (EBX bits 16, 17, 30 and 31) and VNNI (ECX bit 11). VBMI (ECX bit 1) tells Ice Lake and
    Zen 4 from older chips, which slow down for it. A virtual machine can hide any of them. */
 EXPORT int cpu_level(void) {
@@ -429,7 +452,28 @@ static float quantize(const float* x, int n, int8_t* q) {
     return largest / 127.f;
 }
 
-/* The same rounding, 32 values at a time; n is a multiple of 32. */
+/* The same rounding, 16 values at a time; n is a multiple of 16. */
+TARGET_SSE41 static float quantize_sse41(const float* x, int n, int8_t* q) {
+    const __m128 sign = _mm_set1_ps(-0.f);
+    __m128 most = _mm_setzero_ps();
+    for (int i = 0; i < n; i += 4) most = _mm_max_ps(most, _mm_andnot_ps(sign, _mm_loadu_ps(x + i)));
+    float lanes[4], largest = 0.f;
+    _mm_storeu_ps(lanes, most);
+    for (int k = 0; k < 4; k++) largest = lanes[k] > largest ? lanes[k] : largest;
+    if (largest == 0.f) {
+        memset(q, 0, (size_t)n);
+        return 0.f;
+    }
+    const __m128 inverse = _mm_set1_ps(127.f / largest);
+#define ROUNDED4(k) _mm_cvtps_epi32(_mm_mul_ps(_mm_loadu_ps(x + i + 4 * (k)), inverse))
+    for (int i = 0; i < n; i += 16) {
+        const __m128i lo = _mm_packs_epi32(ROUNDED4(0), ROUNDED4(1)), hi = _mm_packs_epi32(ROUNDED4(2), ROUNDED4(3));
+        _mm_storeu_si128((__m128i*)(q + i), _mm_packs_epi16(lo, hi));
+    }
+    return largest / 127.f;
+}
+
+/* The same, 32 values at a time; n is a multiple of 32. */
 TARGET_AVX2 static float quantize_avx2(const float* x, int n, int8_t* q) {
     const __m256 sign = _mm256_set1_ps(-0.f);
     __m256 most = _mm256_setzero_ps();
@@ -541,7 +585,7 @@ TARGET_AVX2 static void lstm_eights(const Tdt* m, int thread, int begin, int end
 }
 
 static float round_to_int8(const Tdt* m, const float* x, int n, int8_t* q) {
-    return m->kernel >= KERNEL_AVX2 ? quantize_avx2(x, n, q) : quantize(x, n, q);
+    return m->kernel >= KERNEL_AVX2 ? quantize_avx2(x, n, q) : m->kernel == KERNEL_SSE41 ? quantize_sse41(x, n, q) : quantize(x, n, q);
 }
 
 static void lstm_layer(Tdt* m, const Linear* l, const float* x, const float* h, const float* c,
@@ -953,7 +997,7 @@ EXPORT void* tdt_create(int kernel, int threads, const float* embed,
     Tdt* m = (Tdt*)calloc(1, sizeof(Tdt));
     if (!m) return NULL;
     m->kernel = kernel, m->threads = threads;
-    m->dot8 = kernel == best ? fastest : kernel == KERNEL_AVX2 ? dot8_avx2 : dot8_scalar;
+    m->dot8 = kernel == best ? fastest : kernel == KERNEL_AVX2 ? dot8_avx2 : kernel == KERNEL_SSE41 ? dot8_sse41 : dot8_scalar;
     m->embed = (float*)aligned(sizeof(float) * TOKENS * HIDDEN);
     m->work = (Work*)aligned(sizeof(Work));
     int ok = m->embed != NULL && m->work != NULL;

@@ -67,7 +67,7 @@ def _phonon_download(models: Path, *, packed: bool = False) -> Path:
     snapshot.mkdir(parents=True)
     (repo / "refs").mkdir()
     (repo / "refs" / "main").write_text(revision)
-    artifact = {"filename": "phonon-2.5-en.bps.tar.zst", "profile": "five-value-25-en", "backend": "phonon2-five-value"}
+    artifact = {"filename": "phonon-2.5-en.bps.tar.zst", "profile": "five-value-25-en"}
     (snapshot / "config.json").write_text(json.dumps({"artifact": artifact}), encoding="utf-8")
     if packed:
         (snapshot / ".npk").mkdir()

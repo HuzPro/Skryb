@@ -2,8 +2,8 @@
 
 The engine is a DLL of hand-written kernels for the RX 9060 XT (gfx1200). It reads one packed file laid
 out as it sits in VRAM, built once from the downloaded snapshot inside it (``snapshots/<sha>/.npk``), the
-way the native Qwen3-ASR engine packs ``.qasr``. Phonon is the same network: its ``model.fermion`` is
-expanded to dense weights by Fermion's own reader and packed the same way.
+way the native Qwen3-ASR engine packs ``.qasr``. Phonon is the same network: its weights are expanded
+(``phonon_weights``) and packed the same way.
 """
 
 import ctypes
@@ -26,7 +26,7 @@ from skryb.transcription.native_engine_dll import (
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_loader import transformers_layout_weights
-from skryb.transcription.phonon2_cpu_adapter import read_artifact
+from skryb.transcription.phonon_weights import phonon_archive, phonon_weights
 from skryb.transcription.result import TranscriptionResult
 
 _logger = logging.getLogger(__name__)
@@ -159,7 +159,7 @@ def _phonon_snapshot(model_dir: Path, repo_id: str) -> Path | None:
     """The installed snapshot when *repo_id* is a Phonon download, else None."""
     try:
         snapshot = loadable_snapshot_dir(model_dir, repo_id)
-        read_artifact(snapshot)
+        phonon_archive(snapshot)
     except (ConfigurationError, TranscriptionError):
         return None
     return snapshot
@@ -174,9 +174,8 @@ def _safetensors_state(weights: Path) -> Mapping[str, np.ndarray]:
 
 def _phonon_state(snapshot: Path) -> Mapping[str, np.ndarray]:
     from skryb.transcription.parakeet_pack import Renamed
-    from skryb.transcription.phonon2_cpu_adapter import PhononWeights, phonon_container
 
-    return Renamed(PhononWeights(phonon_container(snapshot)))
+    return Renamed(phonon_weights(snapshot))
 
 
 def _is_packed(packed: Path) -> bool:

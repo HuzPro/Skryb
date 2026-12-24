@@ -34,7 +34,7 @@ _HEADER = 131072
 _ENTRY = struct.Struct("<40sQQ")
 _MOST_TENSORS = (_HEADER - 20) // _ENTRY.size
 _ALIGN = 4096
-_THREADS = 4
+_MOST_THREADS = 4
 _WEIGHTS_AT_ONCE = 250_000  # just under 1 MB in fp32: Windows hands out larger arrays page by page
 # A page that is in memory takes a few microseconds, and one from the quickest disks more than this.
 _FROM_DISK_SECONDS = 40e-6
@@ -87,10 +87,12 @@ class PackWriter:
 
 
 def in_order(tasks: Iterable[Callable[[], _Made]]) -> Iterator[_Made]:
-    """What each of *tasks* makes, one after the other. Four are at work at a time, and what no more than four made is in memory."""
-    with ThreadPoolExecutor(_THREADS) as pool:
+    """What each of *tasks* makes, one after the other. As many are at work as this processor has threads, but no more than four, and
+    what no more than that many made is in memory."""
+    at_a_time = min(os.cpu_count() or 1, _MOST_THREADS)
+    with ThreadPoolExecutor(at_a_time) as pool:
         started = (pool.submit(task) for task in tasks)
-        waiting = deque(islice(started, _THREADS))
+        waiting = deque(islice(started, at_a_time))
         while waiting:
             yield waiting.popleft().result()
             waiting.extend(islice(started, 1))

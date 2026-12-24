@@ -1379,6 +1379,16 @@ class TestThePytorchAModelBroughtAlong:
         assert pytorch.exists() is kept
 
 
+def test_what_an_older_skryb_unpacked_of_phonon_is_deleted_at_a_start(tmp_path: Path) -> None:
+    snapshot = tmp_path / "models--phonon" / "snapshots" / "abc"
+    (snapshot / ".phonon2" / "unpacked").mkdir(parents=True)
+    (snapshot / "phonon.bps.tar.zst").write_bytes(b"packed")
+
+    delete_libraries_nothing_needs(FakeConfig({}), tmp_path, _ROCM_DETECTOR.peek())
+
+    assert [path.name for path in snapshot.iterdir()] == ["phonon.bps.tar.zst"]
+
+
 class TestTheLibrariesASkrybUpTo035WasInstalledWith:
     @pytest.fixture
     def packages(self, monkeypatch, tmp_path):
