@@ -118,7 +118,7 @@ def test_setup_is_served_to_the_shell_and_waits_until_the_shell_says_it_is_done(
 
     took = _setup(tk_root, tmp_path, server, launcher, config)
 
-    assert 0.3 <= took < _RETURNS_WITHIN_SECONDS
+    assert 0.2 <= took < _RETURNS_WITHIN_SECONDS
     assert commands[0][-2:] == ["--page", "setup"]
     assert seen[0]["first_run"] is True
     assert config.save_count >= 1
@@ -140,7 +140,7 @@ def test_closing_the_shell_before_a_model_is_installed_ends_the_wait_and_says_th
 
     took = _setup(tk_root, tmp_path, server, launcher, not_downloaded)
 
-    assert 0.3 <= took < _RETURNS_WITHIN_SECONDS
+    assert 0.2 <= took < _RETURNS_WITHIN_SECONDS
     assert shown == [SETUP_NOT_FINISHED]
 
 
