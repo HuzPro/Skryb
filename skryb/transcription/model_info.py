@@ -6,7 +6,7 @@ from typing import get_args
 
 from skryb.core.config import ConfigurationStore
 from skryb.core.exceptions import ConfigurationError
-from skryb.transcription.engine_types import EngineId, HardwareKind
+from skryb.transcription.engine_types import EngineCandidate, EngineId, HardwareKind
 
 _logger = logging.getLogger(__name__)
 
@@ -200,12 +200,17 @@ _STARTS_WITH: Mapping[HardwareKind, str] = MappingProxyType({
 })
 
 
-def default_model_for(hardware: HardwareKind, speaks: Iterable[str], runs_here: Callable[[str], bool]) -> str:
+def default_model_for(
+    hardware: HardwareKind, speaks: Iterable[str], engines_for: Callable[[str], Iterable[EngineCandidate]],
+) -> str:
     """The model a fresh install starts with, and the one setup recommends, on a Windows that *speaks* these languages."""
     wanted = _STARTS_WITH.get(hardware, COHERE_NANO)
-    if wanted == COHERE_NANO and not ONLY_ULTRA_KNOWS.isdisjoint(speaks):
+    if wanted != COHERE_NANO:
+        return wanted
+    if not ONLY_ULTRA_KNOWS.isdisjoint(speaks):
         return DEFAULT_MODEL
-    if runs_here(wanted):
+    # Beside a card, Nano on the processor doesn't count: Parakeet Ultra can use that card.
+    if any(hardware == "cpu" or engine.engine_id == "native_cohere" for engine in engines_for(wanted)):
         return wanted
     return CPU_DEFAULT_MODEL if hardware == "cpu" else DEFAULT_MODEL
 

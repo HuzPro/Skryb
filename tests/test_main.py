@@ -248,6 +248,7 @@ def test_a_new_install_starts_with_the_model_for_its_card_and_windows_language(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hardware: HardwareProfile, windows: set[str], model: str,
 ) -> None:
     monkeypatch.setattr("skryb.transcription.engine_factory.native_engine_dll", lambda cuda=False: tmp_path / "qasr.dll")
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda engine: tmp_path / f"{engine}_cpu_avx2.dll")
     monkeypatch.setattr("skryb.core.win32_languages.windows_languages", lambda: windows)
 
     assert _model_to_start_with(hardware, build_engine_registry()) == model

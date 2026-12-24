@@ -381,7 +381,7 @@ class TestCohereTranscribe:
     @pytest.mark.parametrize("model", ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"])
     @pytest.mark.parametrize(("hardware", "runs_on"), [
         (_CARD, ["Graphics card"]),
-        (_OLD_CARD, []),
+        (_OLD_CARD, ["Processor"]),
         (_NO_CARD, ["Processor"]),
         (_ANOTHER_NPU, ["Processor"]),
         # Nobody has tried it on a real one, so it is there to be picked and never picks itself.

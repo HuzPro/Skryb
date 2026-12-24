@@ -6,6 +6,7 @@ import pytest
 from skryb.core.exceptions import ConfigurationError
 from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.transcription.cohere_writer import LANGUAGES as WHAT_COHERE_KNOWS
+from skryb.transcription.engine_types import EngineCandidate
 from skryb.transcription.model_info import (
     ALL_MODELS,
     COHERE_MODELS,
@@ -358,8 +359,8 @@ class TestRemovedEngineMigration:
         assert config.get("transcription.engine") == "nano_parakeet"
 
 
-def _runs(_name: str) -> bool:
-    return True
+def _runs(_name: str) -> list[EngineCandidate]:
+    return [EngineCandidate("native_cohere", "Graphics card", 100, True, "")]
 
 
 class TestDefaultModelForHardware:
@@ -378,9 +379,10 @@ class TestDefaultModelForHardware:
     def test_a_machine_with_an_nvidia_card_starts_on_parakeet_ultra_until_one_has_run_a_cohere_model(self, speaks: set[str]) -> None:
         assert default_model_for("nvidia_cuda", speaks, _runs) == "parakeet-ultra"
 
+    @pytest.mark.parametrize("engines", [[], [EngineCandidate("cpu_cohere", "Processor", 95, True, "")]])
     @pytest.mark.parametrize(("hardware", "then"), [("amd_rocm", "parakeet-ultra"), ("cpu", "phonon-2.5-english")])
-    def test_nothing_starts_on_a_cohere_model_where_none_runs(self, hardware: str, then: str) -> None:
-        assert default_model_for(hardware, {"en"}, lambda name: name not in COHERE_MODELS) == then
+    def test_nothing_starts_on_a_cohere_model_where_no_card_runs_it(self, hardware: str, then: str, engines: list[EngineCandidate]) -> None:
+        assert default_model_for(hardware, {"en"}, lambda _name: engines) == then
 
     def test_phonon_2_5_english_is_ungated_english_only_and_runs_on_the_cpu_the_gpu_or_the_npu(self) -> None:
         info = get_model_info("phonon-2.5-english")

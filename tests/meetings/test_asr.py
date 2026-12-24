@@ -581,6 +581,26 @@ def test_the_native_diarizer_runs_on_a_card_it_has_code_for_when_its_dll_is_inst
     assert asr.native_diarizer_for(detector) == (None if chosen is None else tmp_path / chosen)
 
 
+def test_an_arabic_meeting_is_written_on_the_processor_beside_a_card_that_skrybs_own_engine_doesnt_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from skryb.core.paths import AppPaths
+    from skryb.transcription import engine_factory
+    from skryb.transcription.engine_types import HardwareProfile
+    from skryb.transcription.openvino_jais_asr_adapter import OpenVinoJaisAsrAdapter
+    from tests.fakes.hardware import FakeHardwareDetector
+    from tests.fakes.licensing import AllowAllLicensePolicy
+
+    monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
+    card = FakeHardwareDetector(HardwareProfile("nvidia_cuda", "NVIDIA GeForce GTX 970", "sm_52"))
+
+    engine = asr.build_meeting_asr(
+        AppPaths(base=tmp_path), engine_factory.build_engine_registry(), card, AllowAllLicensePolicy(), model=asr.JAIS_ASR,
+    )
+
+    assert isinstance(engine, OpenVinoJaisAsrAdapter)
+
+
 class _FakeNpuApex(FakeApex):
     def __init__(self, snapshot: Path) -> None:
         super().__init__(snapshot)
