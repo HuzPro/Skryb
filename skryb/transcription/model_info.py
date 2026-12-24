@@ -65,7 +65,7 @@ class ModelInfo:
     needs_pytorch: bool = False
     # The one file with weights to fetch, from a repo that has them in more than one form.
     weights: str = ""
-    # What is made of it once and kept beside it, which takes room on the disk too.
+    # What is made of it once and kept beside it, which takes room on the disk too: in millions of bytes, as ``size_mb``.
     packed_mb: int = 0
 
     def __post_init__(self) -> None:
@@ -166,7 +166,7 @@ COHERE_MODELS: dict[str, ModelInfo] = {
         name=COHERE,
         label="Cohere Transcribe 2.0",
         size_mb=4299,
-        packed_mb=2138,
+        packed_mb=2243,
         description="The fewest mistakes in our English tests. Knows 14 languages.",
         repo_id="CohereLabs/cohere-transcribe-2.0",
         revision="e7a14c47621a0b2f905fe22e42f601ac0e218201",
@@ -180,7 +180,7 @@ COHERE_MODELS: dict[str, ModelInfo] = {
         name=COHERE_NANO,
         label="Cohere Transcribe 2.0 Nano",
         size_mb=916,
-        packed_mb=473,
+        packed_mb=497,
         description="Fast on any PC, in 14 languages.",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
         revision="d99838e261282b5198596c33d7a106ca66230ff0",

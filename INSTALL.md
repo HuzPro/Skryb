@@ -59,7 +59,7 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 | Intel Core Series 3 with an NPU | `phonon-2.5-english`, on the NPU |
 
 `cohere-transcribe-2.0` made the fewest mistakes in our English tests. It's a
-4.3 GB download, and needs 2.1 GB more on the disk for the file it is packed into.
+4.3 GB download, and needs 2.2 GB more on the disk for the file it is packed into.
 Both Cohere models run on graphics cards and processors, and only on Skryb's own
 engines. When one isn't sure what you said, `qwen3-asr-1.7b` reads the dictation
 again, if you have it.

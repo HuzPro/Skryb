@@ -180,7 +180,7 @@ def test_a_model_that_is_packed_once_it_is_here_needs_the_room_for_that_too(tmp_
     def fits(free_bytes: int) -> bool:
         return not model_fit(ALL_MODELS[MEDIUM], MEDIUM, runs_here=True, models_dir=tmp_path, free_bytes=free_bytes).reason
 
-    assert (fits(3_380_000_000), fits(3_400_000_000)) == (False, True)
+    assert (fits(3_400_000_000), fits(3_420_000_000)) == (False, True)
 
 
 def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tmp_path) -> None:
