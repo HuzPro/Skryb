@@ -225,9 +225,10 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
 }
 _FALLBACK_BEAM_SIZE = 1
 
-# What a dictation Cohere is unsure of waits for Qwen3-ASR's text. A card has it within a second. A processor took 0.4 s to load
-# and 0.8 to 1.8 s to read up to 8 s of sound, on two cores. From a cold disk it takes longer, and then the next one gets it.
-_SECOND_TEXT_ON_A_CARD, _SECOND_TEXT_ON_THE_PROCESSOR = 1.2, 3.0
+# What a dictation Cohere is unsure of waits for Qwen3-ASR's text. A card has it within half a second, or 1.2 s where it has to load
+# Qwen first, and on a busy PC within 1.5 s. A processor took 0.4 s to load and 0.8 to 1.8 s to read up to 8 s of sound, on two cores.
+# From a cold disk it takes longer, and then the next one gets it.
+_SECOND_TEXT_ON_A_CARD, _SECOND_TEXT_ON_THE_PROCESSOR = 2.0, 3.0
 # Qwen3-ASR's file for the processor, which stays in memory while it reads, and 0.4 GB to work with.
 _QWEN_IN_MEMORY = 2_500_000_000
 

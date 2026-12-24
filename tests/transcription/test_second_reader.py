@@ -241,6 +241,13 @@ def test_cohere_has_qwen_as_its_second_model_as_soon_as_that_is_downloaded(tmp_p
     assert second.is_there()
 
 
+@pytest.mark.parametrize(("build", "seconds"), [(_build_native_cohere_engine, 2.0), (_build_cpu_cohere_engine, 3.0)])
+def test_a_text_of_qwen_is_waited_for_2_s_on_a_card_and_3_s_on_the_processor(tmp_path: Path, build: EngineBuilder, seconds: float) -> None:
+    _download(tmp_path, "example/cohere", "1")
+
+    assert build(_spec(tmp_path, "example/cohere", "1")).second_reader._patience == seconds
+
+
 @pytest.mark.parametrize("build", [_build_native_cohere_engine, _build_cpu_cohere_engine])
 def test_it_ends_with_cohere(tmp_path: Path, build: EngineBuilder) -> None:
     _download(tmp_path, "example/cohere", "1")
