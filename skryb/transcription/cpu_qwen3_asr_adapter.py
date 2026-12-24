@@ -42,6 +42,8 @@ _logger = logging.getLogger(__name__)
 
 
 class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
+    _decoder: "_NativeQwen | None"
+
     def load_model(self) -> None:
         started_at = time.monotonic()
         dll = processor_engine("qasr")
