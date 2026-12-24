@@ -223,6 +223,7 @@ from skryb.transcription.load_mark import loading
 from skryb.transcription.model_info import (
     CPU_DEFAULT_MODEL,
     DEFAULT_MODEL,
+    LANGUAGES,
     ModelInfo,
     get_model_info,
 )
@@ -233,7 +234,6 @@ from skryb.transcription.openvino_files import delete_unneeded_openvino, openvin
 from skryb.transcription.pytorch_files import (
     FOR_THE_CARD, PYTORCH, can_run_pytorch, delete_unneeded_pytorch, pytorch_is_needed, pytorch_job,
 )
-from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
 from skryb.transcription.streaming.live_streaming_controller import (
     LiveStreamingController,
 )
@@ -841,9 +841,8 @@ def _seconds(config: JsonConfigAdapter, key: str, default: float) -> float:
 
 
 def _dictation_language(config: JsonConfigAdapter) -> str:
-    """The language Qwen3-ASR is held to: English, Hindi (asked for Urdu) or Arabic."""
     language = config.get("transcription.language", "en")
-    return language if language in LANGUAGE_NAMES else "en"
+    return language if language in LANGUAGES else "en"
 
 
 def _prepare_audio(config: JsonConfigAdapter, audio: AudioSegment) -> AudioSegment:

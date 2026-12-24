@@ -523,10 +523,7 @@ def _run(paths: AppPaths, startup: _Startup, *, restarted: bool = False) -> None
     from skryb.transcription.model_info import default_model_for
 
     if not startup.model_was_configured:
-        config.set(
-            "transcription.model_size",
-            default_model_for(hardware_detector.detect().kind),
-        )
+        config.set("transcription.model_size", default_model_for(hardware_detector.detect().kind))
 
     needs_setup = paths.is_first_run() or not _configured_model_installed(
         config, model_manager,
@@ -614,11 +611,11 @@ def _start_engine_preload(
         create_engine_for_active_model,
         startup_requires_torch,
     )
-    from skryb.transcription.qwen3_asr_prompt import LANGUAGE_NAMES
+    from skryb.transcription.model_info import LANGUAGES
 
     if config.get("transcription.mode", "batch") == "streaming":
         return None
-    if config.get("transcription.language") not in LANGUAGE_NAMES:
+    if config.get("transcription.language") not in LANGUAGES:
         return None
     if startup_requires_torch(config, registry, paths.models_dir, hardware_detector.peek()):
         return None

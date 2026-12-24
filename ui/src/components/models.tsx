@@ -10,6 +10,13 @@ import { InlineError, ProgressBar } from "./parts";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
+// Models a text on the page is about, by the names the core uses.
+export const COHERE = "cohere-transcribe-2.0";
+export const COHERE_NANO = "cohere-transcribe-2.0-nano";
+export const QWEN = "qwen3-asr-1.7b";
+export const JAIS = "jais-asr";
+export const isCohere = (name: string) => name === COHERE || name === COHERE_NANO;
+
 const MB = 1_000_000;
 const GB = 1_000_000_000;
 

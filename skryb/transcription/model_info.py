@@ -13,6 +13,14 @@ _logger = logging.getLogger(__name__)
 
 _EMPTY_PRIORITIES: Mapping[EngineId, int] = MappingProxyType({})
 DEFAULT_MODEL = "parakeet-ultra"
+COHERE, COHERE_NANO = "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"
+
+# What dictation can be set to, by the names people read. Hindi isn't offered: Qwen3-ASR takes it from a settings file that names it.
+LANGUAGES = {
+    "en": "English", "ar": "Arabic", "zh": "Chinese", "nl": "Dutch", "fr": "French", "de": "German", "el": "Greek", "it": "Italian",
+    "ja": "Japanese", "ko": "Korean", "pl": "Polish", "pt": "Portuguese", "es": "Spanish", "vi": "Vietnamese", "hi": "Hindi",
+}
+OFFERED_LANGUAGES = tuple(language for language in LANGUAGES if language != "hi")
 
 
 @dataclass(frozen=True)
@@ -47,12 +55,16 @@ class ModelInfo:
     # Where it sits in the dictation lineup (Small, Medium, Large) and roughly what it needs to run well.
     tier: str = ""
     needs: str = ""
+    # What dictation can be set to with it, first what it is set to when it takes over from one with other languages.
+    languages: tuple[str, ...] = ("en",)
     # The name people read; ``name`` is the one config.json and the API use.
     label: str = ""
     # On a graphics card it runs on PyTorch, which its download brings along where it isn't installed.
     needs_pytorch: bool = False
     # The one file with weights to fetch, from a repo that has them in more than one form.
     weights: str = ""
+    # What is made of it once and kept beside it, which takes room on the disk too.
+    packed_mb: int = 0
 
     def __post_init__(self) -> None:
         if not self.label:
@@ -88,15 +100,16 @@ PARAKEET_MODELS: dict[str, ModelInfo] = {
         name="parakeet-ultra",
         label="Parakeet Ultra",
         size_mb=1260,
-        description="Fast and accurate, in 25 languages.",
+        description="Fast, in 25 languages.",
         repo_id="moondream/parakeet-ultra",
         revision="73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
         compatible_engines=_NPU_PARAKEET_ENGINES,
         engine_priorities=_NPU_PARAKEET_ENGINE_PRIORITIES,
         npu_engine_priorities=_NPU_PARAKEET_NPU_ENGINE_PRIORITIES,
         other_npu_engine_priorities=MappingProxyType({"cpu_parakeet": 105}),
-        tier="Medium",
         needs="a graphics card with 2 GB free, an Intel NPU, or only the processor and 1 GB of free memory",
+        # It finds out by itself which of its languages is spoken. These are the ones another model can be set to.
+        languages=("en", "nl", "fr", "de", "el", "it", "pl", "pt", "es"),
     ),
 }
 
@@ -137,8 +150,46 @@ PHONON2_MODELS: dict[str, ModelInfo] = {
 CPU_DEFAULT_MODEL = "phonon-2.5-english"
 
 
+_COHERE_ENGINES: tuple[EngineId, ...] = ("native_cohere", "cpu_cohere")
+_COHERE_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType({"native_cohere": 100, "cpu_cohere": 95})
+
+# Cohere Transcribe 2.0 in its two sizes, on this repo's own engines for graphics cards (native/engine/cohere.hip) and processors
+# (native/cpu/ct_cpu.c). Pinned because the packer's tensor layout is written against these checkpoints, and Skryb.exe opens the packed
+# files by these names before Python is up (native/host/skryb_host.c).
+COHERE_MODELS: dict[str, ModelInfo] = {
+    COHERE: ModelInfo(
+        name=COHERE,
+        label="Cohere Transcribe 2.0",
+        size_mb=4299,
+        packed_mb=2138,
+        description="The fewest mistakes in our English tests. Knows 14 languages.",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        revision="e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        compatible_engines=_COHERE_ENGINES,
+        engine_priorities=_COHERE_ENGINE_PRIORITIES,
+        tier="Large",
+        needs="a graphics card with 3 GB free. Only the processor and 3 GB of free memory works too but is slower",
+        languages=OFFERED_LANGUAGES,
+    ),
+    COHERE_NANO: ModelInfo(
+        name=COHERE_NANO,
+        label="Cohere Transcribe 2.0 Nano",
+        size_mb=916,
+        packed_mb=473,
+        description="Fast on any PC, in 14 languages.",
+        repo_id="CohereLabs/cohere-transcribe-2.0-nano",
+        revision="d99838e261282b5198596c33d7a106ca66230ff0",
+        compatible_engines=_COHERE_ENGINES,
+        engine_priorities=_COHERE_ENGINE_PRIORITIES,
+        tier="Medium",
+        needs="a graphics card with 1 GB free, or only the processor and 1 GB of free memory",
+        languages=OFFERED_LANGUAGES,
+    ),
+}
+
+
 def default_model_for(hardware: HardwareKind) -> str:
-    """The model a fresh install starts on: Phonon-2.5 English when there is no GPU."""
+    """The model a fresh install starts with, and the one setup recommends."""
     return CPU_DEFAULT_MODEL if hardware == "cpu" else DEFAULT_MODEL
 
 
@@ -149,8 +200,8 @@ _QWEN3_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_qwen3_asr": 110},
 )
 
-# The most accurate open model on the Open ASR Leaderboard as of Oct 2026,
-# run by this repo's own HIP engine (native/engine) on the RX 9060 XT, by its
+# What writes meetings down, and reads a dictation again that a Cohere model is
+# unsure of. Run by this repo's own HIP engine (native/engine) on the RX 9060 XT, by its
 # own processor engine (native/cpu) on machines without a GPU, by OpenVINO on an
 # Intel NPU and by transformers everywhere else. Pinned because the packer's tensor
 # layout is written against this exact checkpoint.
@@ -159,15 +210,15 @@ QWEN3_ASR_MODELS: dict[str, ModelInfo] = {
         name="qwen3-asr-1.7b",
         label="Qwen3-ASR 1.7B",
         size_mb=4080,
-        description="Makes the fewest mistakes, in English and Arabic.",
+        description="English and Arabic, and Urdu and Hindi in Latin letters.",
         repo_id="Qwen/Qwen3-ASR-1.7B-hf",
         revision="bcd2b5b7f32b480ab5790554cfa8347f246a14f3",
         compatible_engines=("native_qwen3_asr", "cpu_qwen3_asr", "openvino_qwen3_asr", "qwen3_asr"),
         engine_priorities=_QWEN3_ASR_ENGINE_PRIORITIES,
         npu_engine_priorities=_QWEN3_ASR_NPU_ENGINE_PRIORITIES,
         other_npu_engine_priorities=MappingProxyType({"cpu_qwen3_asr": 85}),
-        tier="Large",
         needs="a graphics card with 4 GB free. An Intel NPU, or only the processor and 3 GB of free memory, works too but is slower",
+        languages=("en", "ar", "hi"),
     ),
 }
 
@@ -179,25 +230,22 @@ _JAIS_ASR_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
     {"openvino_jais_asr": 110},
 )
 
-# Jais-ASR (IFM / MBZUAI, Oct 2026): the most accurate open model on Gulf Arabic, and on Arabic overall, on
-# the Open Universal Arabic ASR and QCRI AURA leaderboards. English words inside Arabic stay in English. The
-# native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against this checkpoint.
+# Jais-ASR (IFM / MBZUAI, Oct 2026), for Arabic. English words inside Arabic stay in English. The native engine runs it packed in 4 bits, OpenVINO in 8. Pinned: the packer is written against this checkpoint.
 JAIS_ASR_MODELS: dict[str, ModelInfo] = {
     "jais-asr": ModelInfo(
         name="jais-asr",
         label="Jais-ASR",
         size_mb=11460,
-        description="Arabic in every dialect, and best at Gulf Arabic. English words stay in English.",
+        description="Arabic in every dialect. English words stay in English.",
         repo_id="IFM/Jais-ASR",
         revision="1323995fa189c479369a3929be0e95039eba5cba",
         compatible_engines=("native_jais_asr", "openvino_jais_asr"),
         engine_priorities=_JAIS_ASR_ENGINE_PRIORITIES,
         npu_engine_priorities=_JAIS_ASR_NPU_ENGINE_PRIORITIES,
         needs="a graphics card with 6 GB free, or an Intel NPU",
+        languages=("ar",),
     ),
 }
-# The models that hear Arabic, best first.
-ARABIC_MODELS = ("jais-asr", "qwen3-asr-1.7b")
 
 
 _NEMOTRON_STREAMING_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType(
@@ -220,8 +268,10 @@ NEMOTRON_STREAMING_MODELS: dict[str, ModelInfo] = {
 }
 
 
+# By how many mistakes they make in a language they share, the best one last: that is the one Skryb takes for a language.
 ALL_MODELS: dict[str, ModelInfo] = {
-    **PARAKEET_MODELS, **PHONON2_MODELS, **NEMOTRON_STREAMING_MODELS, **QWEN3_ASR_MODELS, **JAIS_ASR_MODELS,
+    **NEMOTRON_STREAMING_MODELS, **PHONON2_MODELS, **PARAKEET_MODELS, **QWEN3_ASR_MODELS, **JAIS_ASR_MODELS,
+    COHERE_NANO: COHERE_MODELS[COHERE_NANO], COHERE: COHERE_MODELS[COHERE],
 }
 
 
@@ -282,13 +332,13 @@ _CRISPERWHISPER = ("crisperwhisper-2.0-turbo", "crisperwhisper-2.0-large")
 def best_model_left(hardware_kind: object, native_gpu: bool, installed: Callable[[str], bool]) -> str:
     """The largest model this computer runs well, preferring one already downloaded.
 
-    Qwen3-ASR on a GPU the native engine knows, Parakeet Ultra on any other
-    GPU, Phonon-2.5 English without one.
+    Cohere Transcribe on a GPU the native engines know, Parakeet Ultra on any
+    other GPU, Phonon-2.5 English without one, unless Cohere's small one is here.
     """
     if hardware_kind in (None, "cpu"):
-        ladder = [CPU_DEFAULT_MODEL]
-    elif native_gpu:
-        ladder = ["qwen3-asr-1.7b", DEFAULT_MODEL, CPU_DEFAULT_MODEL]
+        return COHERE_NANO if installed(COHERE_NANO) else CPU_DEFAULT_MODEL
+    if native_gpu:
+        ladder = [COHERE, COHERE_NANO, "qwen3-asr-1.7b", DEFAULT_MODEL, CPU_DEFAULT_MODEL]
     else:
         ladder = [DEFAULT_MODEL, CPU_DEFAULT_MODEL]
     return next((name for name in ladder if installed(name)), ladder[0])

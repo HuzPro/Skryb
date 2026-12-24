@@ -10,6 +10,7 @@ const model = (name: string, installed = false): Model => ({
   installed,
   supports_batch: true,
   supports_streaming: false,
+  languages: ["en"],
   license_id: null,
   download: null,
 });

@@ -33,6 +33,7 @@ from skryb.transcription.model_info import (
     NEMOTRON_STREAMING_MODELS,
     PARAKEET_MODELS,
     PHONON2_MODELS,
+    COHERE_MODELS,
     JAIS_ASR_MODELS,
     QWEN3_ASR_MODELS,
     ModelInfo,
@@ -177,6 +178,24 @@ _OPENVINO_JAIS_ASR_DESCRIPTOR = EngineDescriptor(
 )
 
 
+# Cohere Transcribe 2.0, either size: on a card in Qwen3-ASR's DLL, on a processor in its own.
+_NATIVE_COHERE_DESCRIPTOR = EngineDescriptor(
+    engine_id="native_cohere",
+    display_name="Graphics card",
+    supported_hardware=("amd_rocm", "nvidia_cuda"),
+    base_priority=95,
+    requires_torch=False,
+    supported_gfx=NATIVE_GPU_ARCHS,
+)
+_CPU_COHERE_DESCRIPTOR = EngineDescriptor(
+    engine_id="cpu_cohere",
+    display_name="Processor",
+    supported_hardware=("cpu",),
+    base_priority=95,
+    requires_torch=False,
+)
+
+
 _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "nano_parakeet": 1,
     "nemotron_streaming": 1,
@@ -190,6 +209,8 @@ _DEFAULT_BEAM_SIZE_BY_ENGINE: dict[EngineId, int] = {
     "openvino_jais_asr": 1,
     "cpu_parakeet": 1,
     "cpu_qwen3_asr": 1,
+    "native_cohere": 1,
+    "cpu_cohere": 1,
 }
 _FALLBACK_BEAM_SIZE = 1
 
@@ -219,6 +240,8 @@ def descriptors_here() -> list[EngineDescriptor]:
         replace(_OPENVINO_JAIS_ASR_DESCRIPTOR, available=openvino or FOR_THIS_PYTHON),
         replace(_CPU_PARAKEET_DESCRIPTOR, available=parakeet_on_processor),
         replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=qwen_on_processor),
+        replace(_NATIVE_COHERE_DESCRIPTOR, available=_either_build(native_engine_dll)),
+        replace(_CPU_COHERE_DESCRIPTOR, available=native_cpu_dll("ct") is not None),
     ]
 
 
@@ -239,6 +262,8 @@ def build_engine_registry() -> EngineRegistry:
             "openvino_jais_asr": _build_openvino_jais_asr_engine,
             "cpu_parakeet": _build_cpu_parakeet_engine,
             "cpu_qwen3_asr": _build_cpu_qwen3_asr_engine,
+            "native_cohere": _build_native_cohere_engine,
+            "cpu_cohere": _build_cpu_cohere_engine,
         },
     )
 
@@ -434,6 +459,14 @@ def prepare_jais_asr(hardware: Callable[[], HardwareProfile | None], snapshot: P
         from skryb.transcription.openvino_qwen3_asr_graph import build
 
         build(import_openvino(), snapshot, snapshot / EXPORT_DIRECTORY_NAME)
+
+
+def prepare_cohere(snapshot: Path) -> None:
+    """Pack a Cohere model as its download finishes, for a card and the processor alike: 10 to 35 seconds its first use would wait for."""
+    from skryb.transcription.cohere_pack import pack
+    from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, packed_once
+
+    packed_once(snapshot / PACK_DIRECTORY_NAME / "cohere.bin", functools.partial(pack, snapshot))
 
 
 def _build_openvino_jais_asr_engine(spec: EngineSpec) -> TranscriptionEngine:
@@ -889,6 +922,17 @@ def build_composite_model_manager(
         comes_along=comes_along,
     )
 
+    cohere_manager = HuggingFaceModelManager(
+        models_dir=models_dir,
+        download_manager=download_manager,
+        resolver=resolver,
+        file_downloader=file_downloader,
+        models=dict(COHERE_MODELS),
+        license_policy=license_policy,
+        post_install=dict.fromkeys(COHERE_MODELS, prepare_cohere),
+        comes_along=comes_along,
+    )
+
     return CompositeModelManager(
         by_engine={
             "nano_parakeet": nano_parakeet_manager,
@@ -903,6 +947,8 @@ def build_composite_model_manager(
             "openvino_qwen3_asr": qwen3_asr_manager,
             "native_jais_asr": jais_asr_manager,
             "openvino_jais_asr": jais_asr_manager,
+            "native_cohere": cohere_manager,
+            "cpu_cohere": cohere_manager,
         },
         active_engine_provider=active_engine_provider,
     )

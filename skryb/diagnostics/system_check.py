@@ -11,7 +11,7 @@ from typing import Literal
 from skryb.diagnostics.doctor import GB, native_engine_supports
 from skryb.recording.microphone_trouble import BLOCKED_BY_WINDOWS, PRIVACY_PAGE
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.model_info import ModelInfo, default_model_for
+from skryb.transcription.model_info import ModelInfo, default_model_for, model_label
 
 Status = Literal["ok", "warning", "blocker", "absent", "pending"]
 
@@ -133,8 +133,8 @@ def model_fit(
         return ModelFit()
     pick = default_model_for(hardware.kind)
     if not runs_here:
-        return ModelFit(reason="This model won't run on your PC.", fix=f"Use {pick} instead.")
-    download = model.size_mb * 1_000_000
+        return ModelFit(reason="This model won't run on your PC.", fix=f"Use {model_label(pick)} instead.")
+    download = (model.size_mb + model.packed_mb) * 1_000_000
     if models_dir is not None and free_bytes is not None and free_bytes < download + RESERVE_BYTES:
         return ModelFit(
             reason=(

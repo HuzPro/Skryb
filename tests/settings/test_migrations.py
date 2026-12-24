@@ -121,8 +121,8 @@ class TestMigrateLanguage:
         config.set.assert_not_called()
         config.save.assert_not_called()
 
-    @pytest.mark.parametrize("language", ["ar", "hi"])
-    def test_arabic_and_the_urdu_route_are_left_as_they_are(self, language: str) -> None:
+    @pytest.mark.parametrize("language", ["ar", "hi", "fr", "zh", "vi"])
+    def test_a_language_dictation_can_be_set_to_and_the_urdu_route_are_left_as_they_are(self, language: str) -> None:
         config = MagicMock()
         config.get.return_value = language
 
@@ -131,7 +131,7 @@ class TestMigrateLanguage:
         config.set.assert_not_called()
         config.save.assert_not_called()
 
-    @pytest.mark.parametrize("language", ["fr", "zh", "", "AR"])
+    @pytest.mark.parametrize("language", ["sv", "yue", "", "AR"])
     def test_a_language_that_always_dictated_english_is_saved_as_english(self, language: str) -> None:
         config = MagicMock()
         config.get.return_value = language

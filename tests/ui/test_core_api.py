@@ -30,6 +30,7 @@ from skryb.people.terms import suggest
 from skryb.ui.api_server import ApiError
 from skryb.ui.shapes import draft_from_json
 
+NANO = "cohere-transcribe-2.0-nano"
 _SETTINGS_KEYS = {
     "model_size", "language", "device", "engine", "output_mode", "transcription_mode",
     "question_marks", "capture_content", "input_device", "boost_quiet_speech",
@@ -684,12 +685,13 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
 
     assert status == 200
     by_name = {model["name"]: model for model in models}
-    assert set(by_name) == {PARAKEET, "phonon-2.5-english", NEMOTRON, QWEN, "jais-asr"}
+    assert set(by_name) == {PARAKEET, "phonon-2.5-english", NEMOTRON, QWEN, "jais-asr", NANO, "cohere-transcribe-2.0"}
     assert by_name[PARAKEET]["installed"] is True
     assert by_name[PARAKEET]["license_id"] is None
-    assert [by_name[name]["tier"] for name in ("phonon-2.5-english", PARAKEET, QWEN, NEMOTRON)] == [
+    assert [by_name[name]["tier"] for name in ("phonon-2.5-english", NANO, "cohere-transcribe-2.0", PARAKEET)] == [
         "Small", "Medium", "Large", None,
     ]
+    assert by_name[QWEN]["languages"] == ["en", "ar", "hi"] and len(by_name[NANO]["languages"]) == 14
     assert by_name[QWEN]["needs"] and by_name[NEMOTRON]["needs"] is None
     assert (by_name[NEMOTRON]["supports_streaming"], by_name[NEMOTRON]["supports_batch"]) == (True, False)
     assert by_name[NEMOTRON]["download"] == {
@@ -698,7 +700,7 @@ def test_models_list_the_whole_catalogue_with_what_each_can_do(make_rig, monkeyp
     assert by_name[PARAKEET]["download"] is None
     assert set(by_name[PARAKEET]) == {
         "name", "label", "display_size", "description", "installed", "supports_batch",
-        "supports_streaming", "license_id", "tier", "needs", "download",
+        "supports_streaming", "license_id", "tier", "needs", "languages", "download",
     }
 
 
@@ -714,11 +716,11 @@ def test_first_run_setup_lists_this_computers_default_model_first(make_rig) -> N
 
 
 def test_the_settings_window_keeps_the_catalogue_order(rig: Rig) -> None:
-    rig.config.set("transcription.model_size", "phonon-2.5-english")
+    rig.config.set("transcription.model_size", QWEN)
 
     names = [model["name"] for model in rig.call("GET", "/api/models")[1]]
 
-    assert names[:3] == [PARAKEET, "phonon-2.5-english", QWEN]
+    assert names[:3] == ["phonon-2.5-english", PARAKEET, QWEN]
 
 
 def test_model_downloads_and_deletes_answer_at_once_and_report_over_the_stream(make_rig, monkeypatch) -> None:

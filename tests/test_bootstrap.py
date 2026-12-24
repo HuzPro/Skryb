@@ -1528,6 +1528,11 @@ class TestMicrophoneWiring:
 
 
 class TestLanguageAndModelInTheTray:
+    _QWENS_AND_ULTRAS = [
+        ("en", "English"), ("ar", "Arabic"), ("nl", "Dutch"), ("fr", "French"), ("de", "German"), ("el", "Greek"),
+        ("it", "Italian"), ("pl", "Polish"), ("pt", "Portuguese"), ("es", "Spanish"),
+    ]
+
     def _service(self, **settings: object):
         service, config, *_ = _build_service(
             installed={"qwen3-asr-1.7b": True, "parakeet-ultra": True},
@@ -1538,21 +1543,21 @@ class TestLanguageAndModelInTheTray:
     def test_the_tray_offers_what_is_downloaded_and_ticks_what_is_in_use(self):
         service, config = self._service(**{"transcription.language": "ar", "transcription.model_size": "qwen3-asr-1.7b"})
 
-        assert bootstrap._language_menu(config, service) == ([("en", "English"), ("ar", "Arabic")], "ar")
+        assert bootstrap._language_menu(config, service) == (self._QWENS_AND_ULTRAS, "ar")
         assert bootstrap._model_menu(service) == (
             [("parakeet-ultra", "Parakeet Ultra"), ("qwen3-asr-1.7b", "Qwen3-ASR 1.7B")], "qwen3-asr-1.7b",
         )
 
-    @pytest.mark.parametrize("saved", [None, "", "auto", "fr", 7])
+    @pytest.mark.parametrize("saved", [None, "", "auto", "sv", 7])
     def test_a_saved_language_skryb_does_not_know_is_shown_as_english(self, saved):
         service, config = self._service(**{"transcription.language": saved})
 
-        assert bootstrap._language_menu(config, service) == ([("en", "English"), ("ar", "Arabic")], "en")
+        assert bootstrap._language_menu(config, service) == (self._QWENS_AND_ULTRAS, "en")
 
-    def test_while_text_appears_as_you_talk_there_is_no_language_to_pick(self):
+    def test_while_text_appears_as_you_talk_only_what_can_do_that_is_on_offer(self):
         service, config = self._service(**{"transcription.mode": "streaming"})
 
-        assert bootstrap._language_menu(config, service) == ([("en", "English")], "en")
+        assert ("ar", "Arabic") not in bootstrap._language_menu(config, service)[0]
         assert bootstrap._model_menu(service) == ([("parakeet-ultra", "Parakeet Ultra")], "parakeet-ultra")
 
     def test_a_pick_that_cannot_be_saved_now_says_why(self):

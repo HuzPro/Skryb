@@ -20,9 +20,9 @@ from skryb.transcription.result import TranscriptionResult
 from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.recording import FakeAudioRecorder
 from tests.fakes.transcription import FakeTranscriptionEngine
-from tests.ui.rig import PARAKEET
+from tests.ui.rig import PARAKEET, QWEN
 
-SMALL, LARGE = "phonon-2.5-english", "qwen3-asr-1.7b"
+SMALL, MEDIUM = "phonon-2.5-english", "cohere-transcribe-2.0-nano"
 OLDER_RADEON = HardwareProfile(kind="amd_rocm", device_name="AMD Radeon VII", gfx_arch="gfx906")
 NO_GPU = HardwareProfile(kind="cpu", device_name="", gfx_arch=None)
 NPU_LAPTOP = HardwareProfile(kind="cpu", device_name="", gfx_arch=None, npu="FD3E")
@@ -160,9 +160,16 @@ def test_setup_marks_the_model_picked_for_this_pc_and_only_that_one(make_rig, tm
 
 
 def test_a_model_no_engine_can_run_here_says_why_and_what_to_use_instead(tmp_path) -> None:
-    fit = model_fit(ALL_MODELS[LARGE], NO_GPU, runs_here=False, models_dir=tmp_path, free_bytes=500 * GB)
+    fit = model_fit(ALL_MODELS[QWEN], NO_GPU, runs_here=False, models_dir=tmp_path, free_bytes=500 * GB)
 
-    assert (fit.reason, fit.fix, fit.recommended) == ("This model won't run on your PC.", f"Use {SMALL} instead.", False)
+    assert (fit.reason, fit.fix, fit.recommended) == ("This model won't run on your PC.", "Use Phonon 2.5 English instead.", False)
+
+
+def test_a_model_that_is_packed_once_it_is_here_needs_the_room_for_that_too(tmp_path) -> None:
+    def fits(free_bytes: int) -> bool:
+        return not model_fit(ALL_MODELS[MEDIUM], NO_GPU, runs_here=True, models_dir=tmp_path, free_bytes=free_bytes).reason
+
+    assert (fits(3_380_000_000), fits(3_400_000_000)) == (False, True)
 
 
 def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tmp_path) -> None:
@@ -170,7 +177,7 @@ def test_a_model_too_big_for_the_free_disk_says_so_with_the_numbers(make_rig, tm
 
     assert models[SMALL]["blocked"] is None
     assert models[PARAKEET]["recommended"] is False
-    assert models[LARGE]["blocked"] == {
+    assert models[QWEN]["blocked"] == {
         "reason": f"You need 6.1 GB free for this, and there's 3.2 GB at {tmp_path}.",
         "fix": "Free up some space, or pick a smaller model.",
     }

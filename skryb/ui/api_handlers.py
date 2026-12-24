@@ -722,6 +722,7 @@ class CoreApi:
                 "license_id": ALL_MODELS[view.name].license_id or None,
                 "tier": ALL_MODELS[view.name].tier or None,
                 "needs": ALL_MODELS[view.name].needs or None,
+                "languages": ALL_MODELS[view.name].languages,
                 "download": self._hub.download_of(view.name),
             }
             for view in views.values()

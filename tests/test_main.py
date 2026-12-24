@@ -148,7 +148,7 @@ class TestStartingTheEnginePreload:
         assert result is None
         start.assert_not_called()
 
-    @pytest.mark.parametrize("legacy_language", [None, "auto", "fr", "ur"])
+    @pytest.mark.parametrize("legacy_language", [None, "auto", "sv", "ur"])
     def test_a_legacy_language_the_tray_will_migrate_leaves_the_load_to_the_tray(
         self, legacy_language, tmp_path,
     ) -> None:

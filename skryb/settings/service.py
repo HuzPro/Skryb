@@ -76,7 +76,6 @@ from skryb.transcription.model_info import (
     DEFAULT_MODEL,
     ModelInfo,
     get_model_info,
-    is_catalog_model as _is_catalog_model,
 )
 
 from skryb.transcription.model_manager import ModelManager
@@ -192,11 +191,8 @@ class SettingsService:
         persisted ``transcription.mode`` is used.
         """
         effective_mode = mode if mode is not None else self.transcription_mode()
-        all_infos = self._model_manager.list_models()
-        infos = [
-            info for info in all_infos
-            if _is_catalog_model(info.name)
-        ]
+        known = {info.name: info for info in self._model_manager.list_models()}
+        infos = [known[name] for name in ALL_MODELS if name in known]
         if effective_mode is TranscriptionMode.STREAMING:
             infos = [info for info in infos if self._is_streaming_model(info)]
         else:

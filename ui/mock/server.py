@@ -44,32 +44,47 @@ LICENSE = {
     "text": "\n".join(f"{n}. Placeholder clause {n}: the mock repeats this so the dialog scrolls." for n in range(1, 40)),
 }
 
+COHERE_LANGUAGES = ["en", "ar", "zh", "nl", "fr", "de", "el", "it", "ja", "ko", "pl", "pt", "es", "vi"]
+# By how many mistakes they make, the best one last, as the core sends them.
 MODELS = [
+    {"name": "nemotron-speech-streaming-en-0.6b", "label": "Nemotron Streaming", "display_size": "2.5 GB", "size": 2_470_000_000,
+     "description": "Writes while you talk. English only.", "installed": False,
+     "supports_batch": False, "supports_streaming": True, "license_id": None, "tier": None, "needs": None, "languages": ["en"]},
     {"name": "phonon-2.5-english", "label": "Phonon 2.5 English", "display_size": "164 MB", "size": 164_000_000,
      "description": "Fast on any PC. English only.", "installed": True,
      "supports_batch": True, "supports_streaming": False, "license_id": None,
-     "tier": "Small", "needs": "under 1 GB of memory, and no graphics card"},
+     "tier": "Small", "needs": "under 1 GB of memory, and no graphics card", "languages": ["en"]},
     {"name": "parakeet-ultra", "label": "Parakeet Ultra", "display_size": "1.3 GB", "size": 1_260_000_000,
-     "description": "Fast and accurate, in 25 languages.", "installed": True,
-     "supports_batch": True, "supports_streaming": True, "license_id": None,
-     "tier": "Medium", "needs": "a graphics card with 2 GB free, or an Intel NPU"},
+     "description": "Fast, in 25 languages.", "installed": True,
+     "supports_batch": True, "supports_streaming": True, "license_id": None, "tier": None,
+     "needs": "a graphics card with 2 GB free, an Intel NPU, or only the processor and 1 GB of free memory",
+     "languages": ["en", "nl", "fr", "de", "el", "it", "pl", "pt", "es"]},
     {"name": "qwen3-asr-1.7b", "label": "Qwen3-ASR 1.7B", "display_size": "4.1 GB", "size": 4_080_000_000,
-     "description": "Makes the fewest mistakes, in English and Arabic.",
-     "installed": False, "supports_batch": True, "supports_streaming": False, "license_id": None,
-     "tier": "Large", "needs": "a graphics card with 4 GB free, or an Intel NPU, which is slower"},
-    {"name": "nemotron-speech-streaming-en-0.6b", "label": "Nemotron Streaming", "display_size": "2.5 GB", "size": 2_470_000_000,
-     "description": "Writes while you talk. English only.", "installed": False,
-     "supports_batch": False, "supports_streaming": True, "license_id": None, "tier": None, "needs": None},
+     "description": "English and Arabic, and Urdu and Hindi in Latin letters.",
+     "installed": False, "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
+     "needs": "a graphics card with 4 GB free. An Intel NPU, or only the processor and 3 GB of free memory, works too but is slower",
+     "languages": ["en", "ar", "hi"]},
     {"name": "jais-asr", "label": "Jais-ASR", "display_size": "11.5 GB", "size": 11_460_000_000,
-     "description": "Arabic in every dialect, and best at Gulf Arabic. English words stay in English.", "installed": False,
+     "description": "Arabic in every dialect. English words stay in English.", "installed": False,
      "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": None,
-     "needs": "a graphics card with 6 GB free, or an Intel NPU"},
+     "needs": "a graphics card with 6 GB free, or an Intel NPU", "languages": ["ar"]},
+    {"name": "cohere-transcribe-2.0-nano", "label": "Cohere Transcribe 2.0 Nano", "display_size": "916 MB", "size": 916_000_000,
+     "packed": 473_000_000, "description": "Fast on any PC, in 14 languages.", "installed": False,
+     "supports_batch": True, "supports_streaming": False, "license_id": None,
+     "tier": "Medium", "needs": "a graphics card with 1 GB free, or only the processor and 1 GB of free memory",
+     "languages": COHERE_LANGUAGES},
+    {"name": "cohere-transcribe-2.0", "label": "Cohere Transcribe 2.0", "display_size": "4.3 GB", "size": 4_299_000_000,
+     "packed": 2_138_000_000, "description": "The fewest mistakes in our English tests. Knows 14 languages.", "installed": False,
+     "supports_batch": True, "supports_streaming": False, "license_id": None, "tier": "Large",
+     "needs": "a graphics card with 3 GB free. Only the processor and 3 GB of free memory works too but is slower",
+     "languages": COHERE_LANGUAGES},
 ]
 
 # What the Model page offers where the card can't run Skryb's own engine (--card-failed).
 PYTORCH = {"name": "pytorch", "label": "PyTorch (slower)", "display_size": "2.0 GB", "size": 1_985_000_000,
            "description": "This is a slower way to use your graphics card. Skryb's own way didn't work on it.", "installed": False,
-           "supports_batch": False, "supports_streaming": False, "license_id": None, "tier": None, "needs": None, "download": None}
+           "supports_batch": False, "supports_streaming": False, "license_id": None, "tier": None, "needs": None, "languages": [],
+           "download": None}
 
 BROKEN_MICROPHONE = "Microphone Array (Realtek(R) A"
 GB = 1_000_000_000
@@ -98,11 +113,11 @@ MEETING_MODELS = [
     {"name": "nemotron-3-diarization", "label": "Speaker labels", "display_size": "397 MB", "size": 397_000_000,
      "description": "Tells up to 8 people apart as they talk."},
     {"name": "qwen3-asr-1.7b", "label": "Qwen3-ASR speech-to-text", "display_size": "4.1 GB", "size": 4_080_000_000,
-     "description": "Makes the fewest mistakes, in English and Arabic."},
+     "description": "English and Arabic, and Urdu and Hindi in Latin letters."},
     {"name": "whisper-hindi2hinglish-apex", "label": "Roman Urdu speech-to-text", "display_size": "1.6 GB",
      "size": 1_624_000_000, "description": "Writes spoken Urdu in Roman letters, and keeps English words in English.", "urdu_only": True},
     {"name": "jais-asr", "label": "Jais-ASR Arabic speech-to-text", "display_size": "11.5 GB", "size": 11_460_000_000,
-     "description": "Arabic in every dialect, and best at Gulf Arabic. English words stay in English.", "arabic_only": True},
+     "description": "Arabic in every dialect. English words stay in English.", "arabic_only": True},
 ]
 MEETING_LINES = [
     ("them:0", "All right, let's jump in. Bake Board first, then the seed swap."),
@@ -188,6 +203,8 @@ ENGINES = {
         ("qwen3_asr", "PyTorch (slower)", ""),
     ],
     "nemotron-speech-streaming-en-0.6b": [("nemotron_streaming", "Graphics card", "Best for your NVIDIA graphics card.")],
+    "cohere-transcribe-2.0-nano": [("native_cohere", "Graphics card", "Best for your NVIDIA graphics card.")],
+    "cohere-transcribe-2.0": [("native_cohere", "Graphics card", "Best for your NVIDIA graphics card.")],
 }
 
 SAMPLE_TEXTS = [
@@ -741,14 +758,18 @@ class Core:
         return next((model for model in [*self.models, self.pytorch] if model["name"] == name), None)
 
     def public_models(self):
-        return [{**{key: value for key, value in model.items() if key != "size"}, **self.fit(model)} for model in self.models]
+        return [
+            {**{key: value for key, value in model.items() if key not in ("size", "packed")}, **self.fit(model)}
+            for model in self.models
+        ]
 
     def fit(self, model: dict) -> dict:
         """Setup's extras on a model row: this PC's pick, or why its disk cannot take the download."""
         if not self.first_run or self.hardware["probe_pending"]:
             return {}
-        if self.free_bytes < model["size"] + RESERVE_BYTES:
-            reason = (f"You need {(model['size'] + RESERVE_BYTES) / GB:.1f} GB free for this, "
+        needed = model["size"] + model.get("packed", 0) + RESERVE_BYTES
+        if self.free_bytes < needed:
+            reason = (f"You need {needed / GB:.1f} GB free for this, "
                       f"and there's {self.free_bytes / GB:.1f} GB at {MODELS_FOLDER}.")
             return {"recommended": False, "blocked": {"reason": reason, "fix": "Free up some space, or pick a smaller model."}}
         return {"recommended": model["name"] == ("parakeet-ultra" if self.gpu else "phonon-2.5-english"), "blocked": None}

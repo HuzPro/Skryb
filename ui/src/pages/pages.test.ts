@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { launchPath, restoredPath } from "../app";
-import { downloadLine, timeLeft } from "../components/models";
+import { COHERE, COHERE_NANO, downloadLine, JAIS, QWEN, timeLeft } from "../components/models";
 import { busiestHour, movedOnHeatmap, type WeekHour } from "../components/parts";
 import type { Binding, Download, HistoryEntry, Model, Settings, SystemCheck, TrialResult, UpdateStatus } from "../lib/types";
 import { applyAcceptedSuggestion, duplicateAlias, joinAliases, newestFirst, pastedTerms, splitAliases, termFrom, termProblem, withLeaving } from "./dictionary";
@@ -11,7 +11,7 @@ import { microphoneNote, microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys, shortcutProblem } from "./shortcuts";
-import { byTier, fitLanguageToModel, withLanguage, withMode } from "./transcription";
+import { byTier, fitLanguageToModel, languageNote, LANGUAGES, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
 
 const entry = (at: string, text: string, extra: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -209,8 +209,8 @@ describe("people and terms", () => {
 describe("the model lineup", () => {
   it("lists Small, Medium and Large first, then models outside the lineup in the order sent", () => {
     const model = (name: string, tier?: string) => ({ name, tier } as Model);
-    const sorted = byTier([model("live"), model("qwen", "Large"), model("phonon", "Small"), model("other"), model("parakeet", "Medium")]);
-    expect(sorted.map((m) => m.name)).toEqual(["phonon", "parakeet", "qwen", "live", "other"]);
+    const sorted = byTier([model("live"), model("phonon", "Small"), model("ultra"), model("qwen"), model("nano", "Medium"), model("cohere", "Large")]);
+    expect(sorted.map((m) => m.name)).toEqual(["phonon", "nano", "cohere", "live", "ultra", "qwen"]);
     expect(byTier([])).toEqual([]);
   });
 });
@@ -339,48 +339,69 @@ describe("settings helpers", () => {
       ["restore_raw", "press", "ctrl+alt+r"],
     ]);
   });
+});
 
-  it("switching to Live picks an installed streaming model and back to Batch keeps a batch one", () => {
-    const models = [
-      { name: "parakeet", supports_batch: true, supports_streaming: false, installed: true },
-      { name: "nemotron-a", supports_batch: false, supports_streaming: true, installed: false },
-      { name: "nemotron-b", supports_batch: false, supports_streaming: true, installed: true },
-    ] as Model[];
-    const settings = { model_size: "parakeet", transcription_mode: "batch", engine: "nano_parakeet" } as Settings;
-    const live = withMode(settings, "streaming", models);
-    expect(live).toMatchObject({ transcription_mode: "streaming", model_size: "nemotron-b", engine: "auto" });
-    expect(withMode(live, "batch", models)).toMatchObject({ transcription_mode: "batch", model_size: "parakeet" });
-    expect(withMode(settings, "batch", models)).toMatchObject({ model_size: "parakeet", engine: "nano_parakeet" });
+describe("the model and the language of dictation", () => {
+  // As the core lists them: the one that makes the fewest mistakes last.
+  const model = (name: string, languages: string[], extra: Partial<Model> = {}) =>
+    ({ name, label: name, display_size: "4.1 GB", languages, installed: true, supports_batch: true, supports_streaming: false, ...extra }) as Model;
+  const live = model("nemotron-speech-streaming-en-0.6b", ["en"], { supports_batch: false, supports_streaming: true });
+  const phonon = model("phonon-2.5-english", ["en"]);
+  const ultra = model("parakeet-ultra", ["en", "nl", "fr", "de", "el", "it", "pl", "pt", "es"], { label: "Parakeet Ultra" });
+  const qwen = model(QWEN, ["en", "ar", "hi"], { label: "Qwen3-ASR 1.7B" });
+  const jais = model(JAIS, ["ar"]);
+  const nano = model(COHERE_NANO, LANGUAGES.map((language) => language.value));
+  const cohere = model(COHERE, LANGUAGES.map((language) => language.value));
+  const without = (missing: Model) => ({ ...missing, installed: false });
+  const using = (model_size: string, language = "en", extra: Partial<Settings> = {}) =>
+    ({ model_size, language, transcription_mode: "batch", engine: "cpu_parakeet", ...extra }) as Settings;
+
+  it("switching to Live picks a downloaded model that can, and back the best downloaded one that hears the language", () => {
+    const models = [without(live), { ...live, name: "nemotron-b" }, phonon, ultra, without(cohere)];
+
+    const talking = withMode(using("phonon-2.5-english"), "streaming", models);
+
+    expect(talking).toMatchObject({ transcription_mode: "streaming", model_size: "nemotron-b", engine: "auto" });
+    expect(withMode(talking, "batch", models)).toMatchObject({ transcription_mode: "batch", model_size: "parakeet-ultra", engine: "auto" });
+    expect(withMode({ ...talking, language: "ar" }, "batch", [...models, qwen, nano])).toMatchObject({ model_size: COHERE_NANO, language: "ar" });
+    expect(withMode({ ...talking, language: "ar" }, "batch", models)).toMatchObject({ model_size: "parakeet-ultra" });
+    expect(withMode(using("phonon-2.5-english"), "batch", models)).toEqual(using("phonon-2.5-english"));
   });
 
-  it("picking Arabic picks the best downloaded model that hears it, in batch mode, and English leaves the model alone", () => {
-    const live = { language: "en", model_size: "nemotron-b", transcription_mode: "streaming", engine: "nemotron_streaming" } as Settings;
-    const only = (...names: string[]) => names.map((name) => ({ name, installed: true, supports_batch: true }) as Model);
-    expect(withLanguage(live, "ar", only("qwen3-asr-1.7b"))).toMatchObject({ language: "ar", model_size: "qwen3-asr-1.7b", transcription_mode: "batch", engine: "auto" });
-    expect(withLanguage(live, "ar", only("qwen3-asr-1.7b", "jais-asr"))).toMatchObject({ model_size: "jais-asr" });
-    const onQwen = { ...live, model_size: "qwen3-asr-1.7b", transcription_mode: "batch", engine: "native_qwen3_asr" } as Settings;
-    expect(withLanguage(onQwen, "ar", only("qwen3-asr-1.7b", "jais-asr"))).toMatchObject({ model_size: "qwen3-asr-1.7b", engine: "native_qwen3_asr" });
-    expect(withLanguage(onQwen, "en", only("jais-asr"))).toMatchObject({ language: "en", model_size: "qwen3-asr-1.7b" });
+  it("picking a language keeps the model in use when that hears it, and takes the best downloaded one when it doesn't", () => {
+    const all = [live, phonon, ultra, qwen, jais, nano, cohere];
+
+    expect(withLanguage(using(QWEN), "ar", all)).toEqual(using(QWEN, "ar"));
+    expect(withLanguage(using("parakeet-ultra"), "ar", all)).toMatchObject({ language: "ar", model_size: COHERE, engine: "auto" });
+    expect(withLanguage(using("parakeet-ultra"), "ar", [ultra, qwen, jais, without(nano), without(cohere)])).toMatchObject({ model_size: JAIS });
+    expect(withLanguage(using(JAIS, "ar"), "en", [live, phonon, ultra, without(qwen), jais])).toMatchObject({ language: "en", model_size: "parakeet-ultra" });
+    expect(withLanguage(using(live.name, "en", { transcription_mode: "streaming" }), "ja", [live, nano])).toMatchObject({
+      language: "ja", model_size: COHERE_NANO, transcription_mode: "batch",
+    });
   });
 
-  it("picking English on Jais-ASR, which hears only Arabic, picks the biggest downloaded model that hears it, and changes nothing without one", () => {
-    const onJais = { language: "ar", model_size: "jais-asr", transcription_mode: "batch", engine: "native_jais_asr" } as Settings;
-    const model = (name: string, tier: string | null, extra: Partial<Model> = {}) => ({ name, tier, installed: true, supports_batch: true, ...extra }) as Model;
-    const jais = model("jais-asr", null);
-    const live = model("nemotron-speech-streaming-en-0.6b", null, { supports_batch: false });
-    const qwen = model("qwen3-asr-1.7b", "Large", { installed: false });
-    const downloaded = [model("phonon-2.5-english", "Small"), live, qwen, jais, model("parakeet-ultra", "Medium")];
-
-    expect(withLanguage(onJais, "en", downloaded)).toMatchObject({ language: "en", model_size: "parakeet-ultra", transcription_mode: "batch", engine: "auto" });
-    expect(withLanguage(onJais, "en", [jais, live, qwen])).toEqual(onJais);
+  it("changes nothing when no downloaded model hears the language that is picked", () => {
+    expect(withLanguage(using(JAIS, "ar"), "en", [live, without(qwen), jais])).toEqual(using(JAIS, "ar"));
+    expect(withLanguage(using("phonon-2.5-english"), "vi", [phonon, ultra, qwen, without(nano)])).toEqual(using("phonon-2.5-english"));
   });
 
-  it("Jais-ASR means Arabic, and Arabic goes back to English only on a model that can't hear it", () => {
-    const arabic = { language: "ar", model_size: "qwen3-asr-1.7b", transcription_mode: "batch", engine: "auto" } as Settings;
-    expect(fitLanguageToModel(arabic)).toBe(arabic);
-    expect(fitLanguageToModel({ ...arabic, model_size: "parakeet-ultra" })).toMatchObject({ language: "en", model_size: "parakeet-ultra" });
-    expect(fitLanguageToModel({ ...arabic, language: "fr", model_size: "parakeet-ultra" }).language).toBe("fr");
-    expect(fitLanguageToModel({ ...arabic, language: "en", model_size: "jais-asr" }).language).toBe("ar");
+  it("a picked model keeps the language when it hears it, and else is set to the first one it does", () => {
+    const all = [live, phonon, ultra, qwen, jais, nano, cohere];
+    const arabic = using(QWEN, "ar");
+
+    expect(fitLanguageToModel(arabic, all)).toBe(arabic);
+    expect(fitLanguageToModel(using("parakeet-ultra", "ar"), all)).toEqual(using("parakeet-ultra", "en"));
+    expect(fitLanguageToModel(using("parakeet-ultra", "fr"), all).language).toBe("fr");
+    expect(fitLanguageToModel(using(JAIS, "en"), all).language).toBe("ar");
+    expect(fitLanguageToModel(using(COHERE_NANO, "hi"), all).language).toBe("en");
+    expect(fitLanguageToModel(using("a-model-from-later", "sv"), all).language).toBe("sv");
+  });
+
+  it("says under Language what it does for Cohere, and else what to download for the ones that are grey", () => {
+    expect(languageNote(COHERE_NANO, [], [nano])).toBe("The one you speak most. Skryb notices when you speak another one.");
+    expect(languageNote(QWEN, ["zh", "vi"], [ultra, qwen, without(nano), without(cohere)])).toBe("For a language you can't pick, download a Cohere model first.");
+    expect(languageNote("parakeet-ultra", ["ar"], [phonon, ultra, without(qwen)])).toBe("For a language you can't pick, download Qwen3-ASR 1.7B first.");
+    expect(languageNote("parakeet-ultra", [], [phonon, ultra])).toBeUndefined();
   });
 });
 

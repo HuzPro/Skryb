@@ -47,11 +47,12 @@ export function Select({
         <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
+        {/* As high as the 14 languages. A longer list ends in the middle of a row, which shows that it goes on. */}
         <SelectPrimitive.Content
           position="popper"
           align={align}
           sideOffset={4}
-          className="surface-float z-50 data-[state=closed]:exit-pop data-[state=open]:enter-pop max-h-72 min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-lg border border-edge bg-popover p-1 shadow-lg"
+          className="surface-float z-50 data-[state=closed]:exit-pop data-[state=open]:enter-pop max-h-[min(414px,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-lg border border-edge bg-popover p-1 shadow-lg"
         >
           <SelectPrimitive.Viewport>
             {options.map((option) => (
