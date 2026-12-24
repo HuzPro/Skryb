@@ -82,6 +82,14 @@ def test_a_dictation_that_came_out_in_arabic_is_read_again_too_unless_the_model_
     assert qwen.told == [("Names and terms that may come up: Zubair.", None)]
 
 
+def test_who_has_arabic_set_gets_the_second_model_where_the_first_is_unsure_and_did_not_surely_hear_arabic() -> None:
+    qwen = _Qwen()
+    desk = _Desk(_second(lambda: qwen), language="ar")
+
+    assert [desk.dictate(True, "ar", language_chance=0.6), desk.dictate(True, "en")] == ["Kal subah milte hain."] * 2
+    assert [language for _names, language in qwen.told] == [None, "en"]
+
+
 def test_the_first_text_is_typed_where_the_second_model_fails() -> None:
     qwen = _Qwen()
     qwen.transcribe_prompted = MagicMock(side_effect=RuntimeError("the graphics driver was reset"))
@@ -132,6 +140,18 @@ def test_without_a_second_model_two_unsure_dictations_in_ten_give_one_signal(
 
     for unsure in (True, *[False] * sure_between, True, False):
         desk.dictate(unsure)
+
+    assert desk.signals() == signals
+
+
+@pytest.mark.parametrize(("language", "language_chance", "signals"), [("ar", 0.6, 0), ("ar", 0.05, 1), ("en", 0.6, 1)])
+def test_unsure_texts_give_no_signal_where_arabic_was_heard_because_no_other_model_does_better_in_that(
+    language: str, language_chance: float, signals: int,
+) -> None:
+    desk = _Desk(language="ar")
+
+    for _ in range(2):
+        desk.dictate(True, language, language_chance)
 
     assert desk.signals() == signals
 

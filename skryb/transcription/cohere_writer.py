@@ -68,7 +68,7 @@ class Written(NamedTuple):
     draft: Sequence[int] = ()  # what the model would write again for the same sound, with the commas that were left out
     log_chance: float = 0.0  # how likely it found the text, as the average of the logs
     steps: int = 0  # of so many steps
-    language_chance: float = 1.0  # how sure it was of the language, if that isn't the one it was told
+    language_chance: float = 1.0  # how likely it finds that this language is spoken
 
 
 class Listed(NamedTuple):
@@ -181,7 +181,8 @@ class CohereWriter:
 
         def so_far() -> Written:
             language, log_chance = self._languages.get(prompt[-1]), sum(steps) / max(len(steps), 1)
-            unsure = len(steps) >= _FEWEST_STEPS and log_chance < _DOUBTED
+            surely_arabic = language == "ar" and language_chance > _SURE_OF_A_LANGUAGE  # no other model here does better in that
+            unsure = len(steps) >= _FEWEST_STEPS and log_chance < _DOUBTED and not surely_arabic
             tokens = self._without_spare_commas(written, halts) if language == "en" else written  # "um" is a word in German
             return Written(
                 tokens, language if language in LANGUAGES else None, unsure, written, log_chance, len(steps), language_chance,
@@ -191,11 +192,11 @@ class CohereWriter:
             guesses, began, opening = ahead.propose(_IN_ONE_PASS), len(written), not held
             rows = yield from read_behind(guesses, opening + 1 + len(guesses))
             if opening:
-                named, chance = self._surely_named(rows[0])
+                named, likely = self._surely_named(rows[0])
                 if named is not None and named != prompt[-1] and self._counts(named, (voice() > _SURELY_A_VOICE).sum()):
-                    prompt, held, language_chance = [*prompt[:-1], named], len(prompt) - 1, chance
+                    prompt, held, language_chance = [*prompt[:-1], named], len(prompt) - 1, likely[named]
                     continue
-                rows = rows[1:]
+                rows, language_chance = rows[1:], likely.get(prompt[-1], 1.0)
             held += len(guesses)
             as_guessed = True
             while as_guessed:
@@ -243,12 +244,13 @@ class CohereWriter:
                 spare |= {place for place in range(at - 1, next_word) if written[place] == self._comma}
         return [token for place, token in enumerate(written) if place not in spare]
 
-    def _surely_named(self, scores: np.ndarray) -> tuple[int | None, float]:
-        """The token of the language the model would name here, if it is one it writes and there is hardly a doubt, and how sure it is."""
+    def _surely_named(self, scores: np.ndarray) -> tuple[int | None, dict[int, float]]:
+        """The language the model would name here, if it is one it writes and there is hardly a doubt, and how likely it finds each."""
         known = list(self._languages)
         chances = np.exp(scores[known] - scores[known].max())
-        likeliest, chance = known[int(chances.argmax())], float(1 / chances.sum())
-        return likeliest if self._languages[likeliest] in LANGUAGES and chance > _SURE_OF_A_LANGUAGE else None, chance
+        likely = dict(zip(known, (chances / chances.sum()).tolist(), strict=True))
+        likeliest = max(likely, key=likely.__getitem__)
+        return likeliest if self._languages[likeliest] in LANGUAGES and likely[likeliest] > _SURE_OF_A_LANGUAGE else None, likely
 
     def _counts(self, language: int, windows: int) -> bool:
         """Whether there is so much of a voice that this language isn't just a name or a greeting."""

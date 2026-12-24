@@ -13,7 +13,7 @@ from skryb.transcription.cohere_writer import MOST_WRITTEN, CohereWriter
 from skryb.transcription.qwen3_asr_adapter import new_token_budget
 
 _CONTROL = ["<unk>", "<pad>", "<|endoftext|>", "<|startoftranscript|>", "<|pnc|>", "<|startofcontext|>", "<|unklang|>", "<|en|>", "<|de|>",
-            "<|ja|>", "<|verbatim|>", "<|clean|>"]
+            "<|ar|>", "<|verbatim|>", "<|clean|>"]
 _RAW = [f"<0x{byte:02X}>" for byte in range(256)]
 _WORDS = ["▁", "▁N", "▁Ng", "gozi", "go", "zi", "z", "i", "o", "s", "es", "ed", "g", "▁the", "▁a", "nd", "▁Zo", "ë", "▁Ada", "▁Adaeze",
           "eze", "e", "▁Obi", ",", ".", "▁met", "▁is", "ing", "er", "日本", "▁O", "b", "a", "d", "▁A", "da", "▁Z", "ze",
@@ -391,8 +391,12 @@ def test_it_writes_in_the_language_it_is_sure_to_hear_for_long_enough_and_else_i
     assert len(engine.reads) == (2 if language == told else 3)
 
 
-@pytest.mark.parametrize(("told", "named", "chance"), [("en", 0.995, 0.995), ("en", 0.99995, 0.99995), ("en", 0.985, 1), ("de", 0.995, 1)])
-def test_it_says_how_sure_it_was_of_a_language_it_was_not_told(told: str, named: float, chance: float) -> None:
+@pytest.mark.parametrize(("told", "named", "chance"), [
+    ("en", 0.995, 0.995), ("en", 0.99995, 0.99995), ("en", 0.985, 0.015), ("de", 0.995, 0.995), ("de", 0.2, 0.2),
+])
+def test_it_says_how_likely_it_finds_the_language_it_writes_in_whether_it_was_told_that_or_not(
+    told: str, named: float, chance: float,
+) -> None:
     writer, engine = _polyglot({"<|de|>": named, "<|en|>": 1 - named})
 
     written = writer.write(engine.read, writer.prompt(told, False), 40, voice=_heard(0.9, 47))
@@ -449,6 +453,18 @@ def test_a_text_is_unsure_when_the_model_found_its_steps_too_unlikely_on_average
 
     assert written.tokens == draft and written.unsure is unsure
     assert (written.log_chance, written.steps) == (pytest.approx(np.log(chance), abs=1e-3), words + 1)
+
+
+@pytest.mark.parametrize(("told", "of_arabic", "unsure"), [("ar", 0.995, False), ("en", 0.995, False), ("ar", 0.985, True)])
+def test_a_text_in_the_arabic_it_surely_hears_is_never_unsure_because_no_other_model_does_better_in_that(
+    writer, told: str, of_arabic: float, unsure: bool,
+) -> None:
+    words = _doubted(0.6, 4)
+    model = lambda tokens: words(tokens) if len(tokens) > 1 else _chances({"<|ar|>": of_arabic, "<|en|>": 1 - of_arabic})
+
+    written = writer.write(_Engine(model).read, [1, _PIECES.index(f"<|{told}|>")], 40, voice=_heard(0.9, 47))
+
+    assert (written.language, written.steps, written.unsure) == ("ar", 5, unsure)
 
 
 def test_a_name_from_the_list_does_not_make_a_text_unsure(writer) -> None:
