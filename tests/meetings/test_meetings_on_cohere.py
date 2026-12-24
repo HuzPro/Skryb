@@ -9,16 +9,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from skryb.core.exceptions import ConfigurationError
+from skryb.core.exceptions import ConfigurationError, GpuEngineError
 from skryb.core.paths import AppPaths
 from skryb.meetings import asr
-from skryb.meetings.asr import MeetingModels, build_meeting_asr
+from skryb.meetings.asr import ONE_SPEAKER_WARNING, MeetingModels, build_meeting_asr
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
-from skryb.transcription.engine_registry import EngineRegistry
+from skryb.transcription.engine_registry import EngineRegistry, EngineSpec
 from skryb.transcription.engine_turns import EngineTurns
-from skryb.transcription.engine_types import HardwareProfile
+from skryb.transcription.engine_types import EngineDescriptor, HardwareProfile
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.second_reader import SecondReader
 from skryb.transcription.work_ahead import TextSoFar
@@ -28,8 +28,13 @@ from tests.meetings.fakes import LevelLabeller
 from tests.meetings.test_asr import FakeApex, FakeParakeet, FakeQwen, _FakeNativeDiarizer
 from tests.transcription.test_native_cohere_adapter import _loaded, _speech, card, packed  # noqa: F401
 
-BIG, NANO, QWEN = "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "qwen3-asr-1.7b"
+BIG, NANO, QWEN, JAIS = "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "qwen3-asr-1.7b", "jais-asr"
 _CLIP = np.full(16000 * 3, 0.2, np.float32)
+_FULL = GpuEngineError("Qwen3-ASR didn't start on your graphics card. hipMalloc: out of memory")
+_TOOK_OVER = (
+    "Your graphics card couldn't run the model, so your processor took over. "
+    "There isn't enough graphics memory. Close a game or another program that uses it, then try again."
+)
 _FINE = ("Let's look at the quarterly numbers.", -0.03, 20)  # a line, how likely Cohere finds it, and its pieces
 _MADE_UP = ("Cull suba no budget take bridge day now.", -0.4, 20)  # what it makes of a sentence in Urdu
 _IN_URDU = "Main kal tak woh sheet bhej dunga."
@@ -113,8 +118,8 @@ class Meeting:
             native_diarizer=lambda: Path("nd.dll"),
         )
 
-    def _build(self, model: str) -> TranscriptionEngine:
-        self.built.append(model)
+    def _build(self, model: str, on_the_processor: bool) -> TranscriptionEngine:
+        self.built.append((model, "processor" if on_the_processor else "card"))
         return self._own.pop(0)
 
     def write(self, *names: str) -> str:
@@ -160,7 +165,7 @@ def test_picking_another_model_for_dictation_in_the_middle_of_a_meeting_loads_a_
         texts.append(meeting.write())
 
     assert texts == ["From Nano.", "From Qwen.", "From the big one.", "From the meeting's own.", "From Nano."]
-    assert meeting.built == [QWEN]
+    assert meeting.built == [(QWEN, "card")]
 
 
 def test_a_line_that_a_dictation_cut_short_is_begun_anew_when_another_model_is_there_afterwards() -> None:
@@ -361,6 +366,89 @@ def test_an_arabic_meeting_tells_cohere_so_and_no_other_model_hears_its_lines() 
     assert [meeting.write("Northwind") for _ in range(3)] == [line[0]] * 3
     assert cohere.told == [(["Northwind"], "ar")] * 3
     assert qwen.calls == [] and FakeApex.built == []
+
+
+# -- a card that doesn't run the meeting's own model -------------------------------------
+
+
+class _Refused(FakeQwen):
+    def __init__(self, at: str) -> None:
+        super().__init__("From the card.")
+        setattr(self, at, self._refuse)
+
+    def _refuse(self, *_: object, **__: object) -> None:
+        raise _FULL
+
+
+def test_where_the_card_has_no_room_the_processor_writes_the_meeting_and_the_window_is_told() -> None:
+    meeting = Meeting(FakeParakeet(), _Refused("load_model"), FakeQwen("From the processor."))
+
+    _labeller, warning = meeting.models.speaker_labeller()
+
+    assert warning == _TOOK_OVER
+    assert [meeting.write() for _ in range(3)] == ["From the processor."] * 3
+    assert meeting.built == [(QWEN, "card"), (QWEN, "processor")]
+    assert meeting.models.take_news() is None
+
+
+def test_where_the_card_fails_at_a_line_the_processor_writes_that_one_and_the_rest() -> None:
+    refused, on_the_processor = _Refused("transcribe_prompted"), FakeQwen("From the processor.")
+    meeting = Meeting(FakeParakeet(), refused, on_the_processor)
+    assert meeting.models.speaker_labeller()[1] is None
+
+    assert [meeting.write() for _ in range(3)] == ["From the processor."] * 3
+    assert (meeting.models.take_news(), meeting.models.take_news()) == (_TOOK_OVER, None)
+    assert refused.disposed and len(on_the_processor.calls) == 3
+    meeting.models.release()
+    assert on_the_processor.disposed
+
+
+def test_both_things_to_say_when_a_meeting_starts_are_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    meeting = Meeting(FakeParakeet(), _Refused("load_model"), FakeQwen())
+    monkeypatch.setattr(meeting.models, "_labeller_for_this_pc", lambda _finished: (LevelLabeller(0.032), ONE_SPEAKER_WARNING))
+
+    assert meeting.models.speaker_labeller()[1] == f"{_TOOK_OVER} {ONE_SPEAKER_WARNING}"
+
+
+@pytest.mark.parametrize("at", ["load_model", "transcribe_prompted"])
+def test_jais_asr_never_moves_to_the_processor_where_a_meeting_would_take_hours(at: str) -> None:
+    refused = _Refused(at)
+    refused.model_name = JAIS
+    meeting = Meeting(FakeParakeet(), refused, language="ar", asr_model=lambda _dictation: JAIS)
+
+    with pytest.raises(GpuEngineError):
+        meeting.models.speaker_labeller()
+        meeting.write()
+
+    assert meeting.built == [(JAIS, "card")]
+
+
+# -- which engine runs it ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("hardware", "on_the_processor", "engine"), [
+    (HardwareProfile("amd_rocm", "AMD Radeon RX 9060 XT", "gfx1200"), False, ("native_cohere", "cuda", "amd_rocm")),
+    (HardwareProfile("amd_rocm", "AMD Radeon RX 9060 XT", "gfx1200"), True, ("cpu_cohere", "cpu", "cpu")),
+    (HardwareProfile("nvidia_cuda", "NVIDIA GeForce RTX 3060", "sm_86"), True, ("cpu_cohere", "cpu", "cpu")),
+    (HardwareProfile("cpu", "Intel(R) Core(TM) i5-10210U", None), False, ("cpu_cohere", "cpu", "cpu")),
+])
+def test_the_meetings_own_model_runs_on_the_card_unless_the_processor_has_to(
+    tmp_path: Path, hardware: HardwareProfile, on_the_processor: bool, engine: tuple[str, str, str],
+) -> None:
+    built = []
+
+    def builder(name: str) -> Callable[[EngineSpec], FakeCohere]:
+        return lambda spec: built.append((name, spec.device, spec.hardware_kind)) or FakeCohere(model="not named yet")
+
+    registry = EngineRegistry(
+        [EngineDescriptor("native_cohere", "Graphics card", ("amd_rocm", "nvidia_cuda"), 1),
+         EngineDescriptor("cpu_cohere", "Processor", ("cpu",), 1)],
+        {name: builder(name) for name in ("native_cohere", "cpu_cohere")},
+    )
+
+    made = build_meeting_asr(AppPaths(base=tmp_path), registry, FakeHardwareDetector(hardware), AllowAllLicensePolicy(), NANO, on_the_processor)
+
+    assert built == [engine] and made.model_name == NANO
 
 
 def test_a_model_that_nothing_here_can_run_is_named(tmp_path: Path) -> None:

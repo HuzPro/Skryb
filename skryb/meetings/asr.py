@@ -23,8 +23,9 @@ from pathlib import Path
 
 import numpy as np
 
-from skryb.core.exceptions import ConfigurationError, TranscriptionError
+from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
 from skryb.core.paths import AppPaths
+from skryb.downloads.failure import in_words
 from skryb.meetings.capture import RATE
 from skryb.meetings.cpu_diarizer import CpuDiarizer
 from skryb.meetings.diarization import NativeDiarizer
@@ -74,12 +75,14 @@ _logger = logging.getLogger(__name__)
 
 def build_meeting_asr(
     paths: AppPaths, registry: EngineRegistry, hardware_detector: HardwareDetector, license_policy: LicensePolicy,
-    model: str,
+    model: str, on_the_processor: bool = False,
 ) -> TranscriptionEngine:
-    """*model* on the best engine for this computer: the native one on most graphics cards."""
+    """*model* on the best engine for this computer: the native one on most graphics cards, or the best one *on_the_processor*."""
     info = get_model_info(model)
     license_policy.assert_accepted(info)
     hardware = hardware_detector.detect()
+    if on_the_processor:
+        hardware = replace(hardware, kind="cpu", gfx_arch=None)
     engines = rank_engines(info, hardware, registry.all_descriptors())
     if not engines:
         raise ConfigurationError(f"{info.label} can't run on this PC. Pick another model on the Model page.")
@@ -152,6 +155,7 @@ class MeetingModels:
         self._kept_urdu = kept_urdu
         self._finished = False
         self._own: TranscriptionEngine | None = None
+        self._news: str | None = None
         self._expected: Sequence[np.ndarray] = ()
         self._several_at: LinesTranscriber | None = None  # the engine that has written several lines at once
         self._diarizer: Labeller | None = None
@@ -161,8 +165,8 @@ class MeetingModels:
         return Vad()
 
     def speaker_labeller(self, finished: bool = False) -> tuple[Labeller, str | None]:
-        """Who is talking on the speakers, and a warning when that cannot be told. All but PyTorch go through a *finished*
-        recording in bigger steps, about 8 times faster on a card; PyTorch labels it as if live."""
+        """Who is talking on the speakers, and what to warn of: that this can't be told, or what ``take_news`` has. All but
+        PyTorch go through a *finished* recording in bigger steps, about 8 times faster on a card; PyTorch labels it as if live."""
         self._finished = finished
         if self._kept_urdu is not None and not self._urdu and not (finished and self._lazy_urdu):
             self._kept_urdu.let_go()
@@ -171,6 +175,15 @@ class MeetingModels:
             self._own_engine(dictation.model_name)
         if self._urdu:
             self._roman_urdu_engine()
+        labeller, warning = self._labeller_for_this_pc(finished)
+        return labeller, " ".join(filter(None, (self.take_news(), warning))) or None
+
+    def take_news(self) -> str | None:
+        """What there is to say about the model that writes the lines, told once."""
+        news, self._news = self._news, None
+        return news
+
+    def _labeller_for_this_pc(self, finished: bool) -> tuple[Labeller, str | None]:
         native_dll = self._native_diarizer()
         if native_dll is not None:
             try:
@@ -258,7 +271,11 @@ class MeetingModels:
                 return engine, _without_ums(engine, result)
         # Once the meeting has a copy of its own it keeps that until it ends, also if dictation gets the same model.
         engine = self._own_engine(engine.model_name)
-        result = self._write_first(engine, lines, terms, TextSoFar())
+        try:
+            result = self._write_first(engine, lines, terms, TextSoFar())
+        except GpuEngineError as refused:
+            engine = self._own = self._on_the_processor(engine.model_name, refused)
+            result = self._write_first(engine, lines, terms, TextSoFar())
         assert result is not None  # nobody dictates with this one
         return engine, _without_ums(engine, result)
 
@@ -312,15 +329,32 @@ class MeetingModels:
     def _own_engine(self, dictation_model: str) -> TranscriptionEngine:
         if self._own is None:
             model = self._asr_model(dictation_model)
-            engine = self._build_asr(model=model)
-            # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
-            # before it loads, or it would load an engine of its own for the drafts.
-            if hasattr(engine, "drafter"):
-                engine.drafter = self._dictation_draft
-            engine.load_model()
-            self._own = engine
+            try:
+                self._own = self._loaded(model)
+            except GpuEngineError as refused:
+                self._own = self._on_the_processor(model, refused)
             _logger.info("Loaded %s for the meeting: dictation uses another model.", model_label(model))
         return self._own
+
+    def _loaded(self, model: str, on_the_processor: bool = False) -> TranscriptionEngine:
+        engine = self._build_asr(model=model, on_the_processor=on_the_processor)
+        # The NPU engine checks a draft a pass at a time; dictation's engine writes one in a fraction of that. Set
+        # before it loads, or it would load an engine of its own for the drafts.
+        if hasattr(engine, "drafter"):
+            engine.drafter = self._dictation_draft
+        engine.load_model()
+        return engine
+
+    def _on_the_processor(self, model: str, refused: GpuEngineError) -> TranscriptionEngine:
+        """The meeting's own engine once the graphics card has no room for it or can't run it. Jais-ASR would take hours there."""
+        if model == JAIS_ASR:
+            raise refused
+        _logger.warning("The graphics card doesn't run %s for the meeting, so the processor does: %s", model_label(model), refused)
+        if self._own is not None:
+            self._own.dispose()
+        engine = self._loaded(model, on_the_processor=True)
+        self._news = f"Your graphics card couldn't run the model, so your processor took over. {in_words(refused)}"
+        return engine
 
     def _dictation_draft(self, clip: AudioSegment) -> str:
         with self._turn():

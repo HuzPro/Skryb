@@ -234,6 +234,17 @@ def test_a_warning_from_the_models_reaches_the_window(tmp_path: Path) -> None:
     assert session.warning == "No GPU found, so speakers are not told apart."
 
 
+@pytest.mark.parametrize("tries", [0, 3])  # with three every line waits until the recording has ended
+def test_when_the_processor_takes_over_during_a_meeting_the_window_is_told_even_if_that_was_for_its_last_lines(tmp_path: Path, tries: int) -> None:
+    took_over = "Your graphics card couldn't run the model, so your processor took over. There isn't enough graphics memory."
+
+    session, events = _run(tmp_path, _call(), FakeModels(missing=tries, news=took_over))
+
+    told = [e for e in events if e["type"] == "status" and e["warning"]]
+    assert told[0]["warning"] == session.warning == took_over
+    assert len(session.transcript.entries) == 3
+
+
 def test_when_nothing_can_be_recorded_no_meeting_folder_is_left_behind(tmp_path: Path) -> None:
     session = Session(
         tmp_path / "2026-10-29 14-05", STARTED,

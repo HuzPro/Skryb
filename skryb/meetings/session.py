@@ -48,6 +48,7 @@ class Models(Protocol):
     def lines_ahead(self) -> int: ...
     def expect(self, lines: Sequence[np.ndarray]) -> None: ...
     def transcribe(self, audio: np.ndarray, terms: Sequence[Term]) -> str: ...
+    def take_news(self) -> str | None: ...
     def release(self) -> None: ...
 
 
@@ -318,8 +319,14 @@ class Session:
                     jobs += self._jobs("them", theirs.flush(), theirs)
             if jobs:
                 self._lines.write(*jobs.pop(0))
+                self._tell_news()
                 journal.flush(self.folder)
         self._lines.finish()
+        self._tell_news()
+
+    def _tell_news(self) -> None:
+        if news := self._models.take_news():
+            self._set_status(warning=news)
 
     def _drain(self, block: bool) -> list[tuple[str, object]]:
         items = [self._inbox.get()] if block else []

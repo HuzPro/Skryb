@@ -101,8 +101,8 @@ def _models(
 ) -> tuple[MeetingModels, list[FakeQwen]]:
     built: list[FakeQwen] = []
 
-    def build(model: str) -> FakeQwen:
-        assert model == asr.QWEN3_ASR
+    def build(model: str, on_the_processor: bool) -> FakeQwen:
+        assert (model, on_the_processor) == (asr.QWEN3_ASR, False)
         built.append(own or FakeQwen("own copy"))
         return built[-1]
 

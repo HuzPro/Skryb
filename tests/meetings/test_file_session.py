@@ -322,6 +322,16 @@ def test_a_file_whose_model_never_comes_back_ends_with_the_reason(tmp_path: Path
     assert rig.session.warning == "Skryb stopped partway through the file. Not enough graphics memory."
 
 
+def test_when_the_processor_takes_over_during_a_file_the_window_is_told_and_all_of_it_is_written(tmp_path: Path) -> None:
+    took_over = "Your graphics card couldn't run the model, so your processor took over. There isn't enough graphics memory."
+    rig = Rig(tmp_path, _two_people(4), models=FakeModels(news=took_over))
+
+    rig.run()
+
+    assert [entry.text for entry in rig.session.transcript.entries] == [PHRASES[0], PHRASES[1]] * 2
+    assert rig.session.status == "Saved" and rig.session.warning == took_over
+
+
 def test_the_state_names_the_file_and_its_progress(tmp_path: Path) -> None:
     rig = Rig(tmp_path, _two_people(2))
     rig.run()

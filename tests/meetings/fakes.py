@@ -108,11 +108,11 @@ def _voice_of(level: float) -> int:
 
 class FakeModels:
     """Writes what each clip's voice says, or what ``texts`` says, in order. Its model is ``missing`` for so many tries and
-    wants to know as many lines of a file ``ahead``."""
+    wants to know as many lines of a file ``ahead``. There is ``news`` once it has written a line."""
 
     def __init__(
         self, texts: list[str] | None = None, *, fails: Exception | None = None, warning: str | None = None,
-        missing: float = 0, ahead: int = 0,
+        missing: float = 0, ahead: int = 0, news: str | None = None,
     ) -> None:
         self.texts = list(texts or [])
         self.told: list[list[str]] = []  # the names and terms handed over with each clip
@@ -127,6 +127,7 @@ class FakeModels:
         self._expected: list[np.ndarray] = []
         self._fails = fails
         self._warning = warning
+        self._news = news
 
     def voice_detector(self) -> LevelLabeller:
         self.voice_asked += 1
@@ -156,6 +157,12 @@ class FakeModels:
         if self.texts:
             return self.texts.pop(0)
         return PHRASES[_voice_of(float(np.abs(audio).mean()))]
+
+    def take_news(self) -> str | None:
+        if not self.told:
+            return None
+        news, self._news = self._news, None
+        return news
 
     def release(self) -> None:
         self.released += 1
