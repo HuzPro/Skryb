@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.cpu_pack_file import PACK_DIRECTORY_NAME, fetch, load_packed
 from skryb.transcription.cpu_parakeet_adapter import engine_threads, processor_engine
 from skryb.transcription.cpu_qwen3_asr_pack import pack
@@ -28,8 +29,10 @@ from skryb.transcription.openvino_qwen3_asr_adapter import (
 )
 from skryb.transcription.qwen3_asr_adapter import is_looping, new_token_budget
 from skryb.transcription.qwen3_asr_prompt import NOBODY, SURE_OF_NOBODY
+from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.speculative_draft import Draft
 from skryb.transcription.whisper_features import log_mel_features
+from skryb.transcription.work_ahead import TextSoFar
 
 _FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
 _INTS = np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")
@@ -60,14 +63,23 @@ class CpuQwen3AsrAdapter(OpenVinoQwen3AsrAdapter):
     def _drafts_save_time(self) -> bool:
         return True  # a whole draft is checked in the pass that reads the prompt
 
+    def transcribe_prompted(
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
+        """It is too slow to work ahead, so *so_far* only ends it early, once nobody waits for the text any more."""
+        self._drop = (so_far or TextSoFar()).drop
+        return super().transcribe_prompted(audio, context, language)
+
     def _transcribe_piece(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
+        if self._drop.value:
+            return ""
         # One after the other: each of them uses every core.
         draft = self._draft(samples, language)
         prefix, suffix = (self._ids(text) for text in self._prompt(context, language))
         prompt = np.concatenate([self._embeds(prefix), self._audio(samples), self._embeds(suffix)])
         budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
         told = len(self._told(suffix))
-        tokens = self._decoder.decode(prompt, draft, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0])
+        tokens = self._decoder.decode(prompt, draft, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0], self._drop)
         return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
 
     def _audio(self, samples: np.ndarray) -> np.ndarray:
@@ -107,9 +119,10 @@ class _NativeQwen:
 
     def decode(
         self, prompt: np.ndarray, drafted: list[int], embeds: Callable[[list[int]], np.ndarray], budget: int,
-        eos: tuple[int, ...], told: int = 0, nobody: int = -1,
+        eos: tuple[int, ...], told: int = 0, nobody: int = -1, drop: ctypes.c_int | None = None,
     ) -> list[int]:
-        """The last *told* rows of *prompt* tell the model the language. Nothing is written where it would have named *nobody*."""
+        """The last *told* rows of *prompt* tell the model the language. Nothing is written where it would have named *nobody*, and
+        no more once *drop* is 1."""
         draft = Draft([*drafted, eos[-1]] if drafted else [])
         proposal = draft.propose(len(drafted) + 1)
         choices = self._read_prompt(prompt, embeds(proposal) if proposal else prompt[:0], told)
@@ -117,7 +130,7 @@ class _NativeQwen:
             return []
         choices = choices[told:]
         kept, tokens = len(prompt), []
-        while True:
+        while drop is None or not drop.value:
             accepted = 0
             while accepted < len(proposal) and choices[accepted] == proposal[accepted]:
                 accepted += 1
@@ -133,6 +146,7 @@ class _NativeQwen:
             proposal = draft.propose(PASS_WIDTH - 1)
             choices = self._run(embeds([new[-1], *proposal]), kept, 1 + len(proposal))
             kept += 1
+        return tokens
 
     def _read_prompt(self, prompt: np.ndarray, drafted: np.ndarray, told: int) -> np.ndarray:
         """The next token before each of the last *told* rows of the prompt, after it and after each drafted one. Rows the last

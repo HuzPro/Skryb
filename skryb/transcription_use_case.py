@@ -347,12 +347,11 @@ class RecordAndTranscribeUseCase:
         if not result.unsure or engine.second_reader is None:
             return result
         dropped, again = lambda: so_far is not None and bool(so_far.drop.value), TextSoFar()
-        reading = lambda other: transcribe_with_terms(
-            other, heard, terms, result.language, again if getattr(other, "works_ahead", False) is True else None)
+        reading = lambda other: transcribe_with_terms(other, heard, terms, result.language, again)
         try:
             return engine.second_reader.read(reading, dropped) or result
         finally:
-            again.drop.value = 1  # if it still reads, nobody waits for that any more, and the next dictation needs the card
+            again.drop.value = 1  # if it still reads, nobody waits for that any more, and it slows the next dictation down
 
     def meeting_turn(self) -> AbstractContextManager[ctypes.c_int]:
         """A turn on the model for a line of a meeting, and how many dictations wait for its end. Each goes before the next line."""

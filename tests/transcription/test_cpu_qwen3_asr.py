@@ -4,6 +4,7 @@ The loop runs over a made-up language model; the engine, where native/cpu is bui
 transformers runs too.
 """
 
+import ctypes
 import threading
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ from skryb.transcription.cpu_qwen3_asr_adapter import CpuQwen3AsrAdapter, _Nativ
 from skryb.transcription.cpu_qwen3_asr_pack import linear, pack
 from skryb.transcription.openvino_graph import Safetensors, widen_bf16
 from skryb.transcription.qwen3_asr_adapter import is_looping, new_token_budget
+from skryb.transcription.work_ahead import TextSoFar
 
 _EOS = (48, 49)
 
@@ -124,7 +126,7 @@ def test_the_model_is_asked_whether_anybody_speaks_wherever_it_is_told_the_langu
     pieces = {"<asr_text>": [9], " None": [7]}
     engine._ids = lambda text: pieces.get(text) or [1] * 5 + ([8, 9] if text.endswith("<asr_text>") else [])
     engine._embeds, engine._audio, engine._eos = _rows, lambda samples: _rows([0]), _EOS
-    engine._decoder = SimpleNamespace(decode=lambda *given: asked.append(given[-2:]) or [])
+    engine._decoder = SimpleNamespace(decode=lambda *given: asked.append(given[5:7]) or [])
     engine._tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
 
     text = engine.transcribe_prompted(AudioSegment(np.zeros(16_000, np.float32), 16_000), None, language).text
@@ -177,6 +179,35 @@ def test_the_same_clip_twice_gives_the_same_text_twice() -> None:
     model, prompt = _MadeUpModel(), _rows([3, 1, 4, 1, 5])
 
     assert model.decode(prompt, [9, 9], _rows, 20, _EOS) == model.decode(prompt, [], _rows, 20, _EOS)
+
+
+def test_once_nobody_waits_for_a_text_any_more_the_model_writes_no_other_word_of_it() -> None:
+    model, prompt, drop, passes = _MadeUpModel(), [3, 1, 4, 1, 5, 9, 2, 6], ctypes.c_int(0), []
+
+    def run(rows: np.ndarray, start: int, wanted: int) -> np.ndarray:
+        passes.append(len(rows))
+        drop.value = len(passes) == 3  # nobody waits any more while it is at its third
+        return _MadeUpModel._run(model, rows, start, wanted)
+
+    model._run = run
+
+    assert model.decode(_rows(prompt), [], _rows, 20, _EOS, drop=drop) == _one_by_one(prompt, 20)[:2]
+    assert len(passes) == 3
+
+
+def test_a_long_recording_nobody_waits_for_any_more_is_not_listened_to_the_end_and_the_next_one_is() -> None:
+    engine, heard, so_far = CpuQwen3AsrAdapter(Path("not read"), "qwen"), [], TextSoFar()
+    engine._ids, engine._embeds, engine._eos = lambda text: list(map(ord, text)), _rows, _EOS
+    engine._audio = lambda samples: heard.append(samples.size) or _rows([0])
+    engine._decoder = SimpleNamespace(decode=lambda *_: setattr(so_far.drop, "value", 1) or [])
+    engine._tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
+    three_minutes = AudioSegment(np.zeros(180 * 16_000, np.float32), 16_000)
+
+    engine.transcribe_prompted(three_minutes, None, "en", so_far)
+    before_it_was_given_up = len(heard)
+    engine.transcribe_prompted(three_minutes, None, "en")
+
+    assert before_it_was_given_up == 1 and sum(heard[1:]) == three_minutes.data.size
 
 
 def test_after_running_out_of_memory_the_next_clip_starts_from_nothing() -> None:

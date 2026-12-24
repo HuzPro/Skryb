@@ -30,7 +30,9 @@ class _Qwen(FakeTranscriptionEngine):
         super().__init__()
         self.told: list[tuple[str | None, str | None]] = []
 
-    def transcribe_prompted(self, audio: AudioSegment, context: str | None, language: str | None) -> TranscriptionResult:
+    def transcribe_prompted(
+        self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
+    ) -> TranscriptionResult:
         self.told.append((context, language))
         return TranscriptionResult("Kal subah milte hain.", "hi", 0.0, 0.1)
 
@@ -78,12 +80,10 @@ def test_the_first_text_is_typed_where_the_second_model_fails() -> None:
     assert desk.dictate(unsure=True) == _MISHEARD
 
 
-def test_a_second_reading_nobody_waits_for_any_more_stops_so_that_the_next_dictation_has_the_card_to_itself() -> None:
+def test_a_second_reading_nobody_waits_for_any_more_stops_so_that_it_does_not_slow_the_next_dictation_down() -> None:
     stopped = threading.Event()
 
-    class _OnACard(_Qwen):
-        works_ahead = True
-
+    class _Slow(_Qwen):
         def transcribe_prompted(
             self, audio: AudioSegment, context: str | None, language: str | None, so_far: TextSoFar | None = None,
         ) -> TranscriptionResult:
@@ -92,7 +92,7 @@ def test_a_second_reading_nobody_waits_for_any_more_stops_so_that_the_next_dicta
             stopped.set()
             return super().transcribe_prompted(audio, context, language)
 
-    desk = _Desk(SecondReader(_OnACard, lambda: True, patience=1))
+    desk = _Desk(SecondReader(_Slow, lambda: True, patience=1))
 
     assert desk.dictate(unsure=True) == _MISHEARD
     assert stopped.wait(10)
