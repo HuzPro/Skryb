@@ -200,14 +200,14 @@ def test_an_engine_that_writes_several_lines_at_once_gets_the_names_and_the_lang
 def test_what_is_in_doubt_is_read_again_with_the_same_names_in_the_same_language_and_stays_where_nobody_can() -> None:
     engine, qwen, doubted = FakePhonon(), QwenReadingAhead("Skryb pasted it."), _result("Scribe basted it.")
 
-    assert read_again(engine, _clip(3), _TERMS, doubted, "de") is doubted
+    assert read_again(engine, _clip(3), _TERMS, doubted) is doubted
 
     engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=0, kept=0.1)
-    assert read_again(engine, _clip(3), _TERMS, doubted, "de", patience=10).text == "Skryb pasted it."
+    assert read_again(engine, _clip(3), _TERMS, doubted, patience=10).text == "Skryb pasted it."
     assert qwen.calls == [(3.0, _HINT, "en")]
 
     engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: False, patience=10)
-    assert read_again(engine, _clip(3), _TERMS, doubted, "de") is doubted
+    assert read_again(engine, _clip(3), _TERMS, doubted) is doubted
 
 
 @pytest.mark.parametrize(("language", "chance", "is_set", "maybe"), [
@@ -219,22 +219,23 @@ def test_arabic_the_model_is_not_quite_sure_of_may_be_urdu_unless_it_is_the_lang
     assert may_be_urdu(_result("كال صباح ملته هين.", language, chance), is_set) is maybe
 
 
-@pytest.mark.parametrize(("heard", "is_set", "told", "text"), [
-    ("hi", "en", None, "Kal subah milte hain."),
-    ("", "en", None, "كال صباح ملته هين."),  # it was Arabic after all, or anything but Urdu
-    ("ar", "ar", "ar", "Kal subah milte hain."),
+@pytest.mark.parametrize(("heard", "of_arabic", "text"), [
+    ("hi", 0.995, "Kal subah milte hain."),
+    ("", 0.995, "كال صباح ملته هين."),  # it was Arabic after all, or anything but Urdu
+    ("", 0.11, "كال صباح ملته هين."),
+    ("", 0.09, "Kal subah milte hain."),  # only in Arabic because that is set
 ])
-def test_what_may_be_urdu_in_arabic_letters_stays_unless_qwen_finds_out_by_itself_that_it_is(
-    heard: str, is_set: str, told: str | None, text: str,
+def test_a_text_in_arabic_letters_stays_where_arabic_was_heard_unless_qwen_finds_out_by_itself_that_it_was_urdu(
+    heard: str, of_arabic: float, text: str,
 ) -> None:
     qwen, engine = QwenReadingAhead("Kal subah milte hain."), FakePhonon()
     qwen.heard = heard
     engine.second_reader = SecondReader(lambda: qwen, is_there=lambda: True, patience=10, kept=0.1)
 
-    read = read_again(engine, _clip(3), (), _result("كال صباح ملته هين.", "ar", 0.995, unsure=True), is_set)
+    read = read_again(engine, _clip(3), (), _result("كال صباح ملته هين.", "ar", of_arabic, unsure=True))
 
     assert (read.text, read.unsure) == (text, False)
-    assert qwen.calls == [(3.0, None, told)]
+    assert qwen.calls == [(3.0, None, None)]
 
 
 def test_dictation_with_an_empty_list_asks_qwen_without_a_hint() -> None:

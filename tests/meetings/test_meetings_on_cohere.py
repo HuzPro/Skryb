@@ -81,7 +81,7 @@ class FakeCohere(TranscriptionEngine):
             return TranscriptionResult("", self._writes_in, 0.0, 0.0)
         self.told.append((self.names, self.language))
         text, log_chance, pieces = self._lines.pop(0) if len(self._lines) > 1 else self._lines[0]
-        return TranscriptionResult(text, self._writes_in, 0.0, 0.0, log_chance=log_chance, pieces=pieces)
+        return TranscriptionResult(text, self._writes_in, 0.995, 0.0, log_chance=log_chance, pieces=pieces)
 
     def dispose(self) -> None:
         self.disposed = True
@@ -382,7 +382,7 @@ def test_a_dictation_that_needs_qwen_goes_before_the_line_it_is_reading_and_that
     with ThreadPoolExecutor(1) as pool:
         line = pool.submit(Meeting(cohere).write)
         assert qwen.reads.wait(10)
-        dictated = read_again(cohere, dictation, (), doubted, "en")
+        dictated = read_again(cohere, dictation, (), doubted)
         assert (dictated.text, line.result(30)) == (qwen.text, qwen.text)
 
     assert [seconds for seconds, _context, _language in qwen.calls] == [3.0, 1.0, 3.0]

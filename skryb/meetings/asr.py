@@ -270,9 +270,7 @@ class MeetingModels:
         reader, until = engine.second_reader, time.monotonic() + _SECOND_TEXT_SECONDS
         while reader is not None and not self._cancelled and (left := until - time.monotonic()) > 0:
             before = reader.dictations
-            heard = read_again(
-                engine, audio, terms, result, self._asr_language, lambda: self._cancelled or reader.dictations > before, left,
-            )
+            heard = read_again(engine, audio, terms, result, lambda: self._cancelled or reader.dictations > before, left)
             if heard is not result or reader.dictations == before:
                 return heard
         return result
