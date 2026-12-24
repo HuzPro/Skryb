@@ -95,6 +95,18 @@ def test_whoever_saves_no_dictations_is_not_promised_a_recording(tmp_path: Path)
     assert desk.files() == []
 
 
+def test_one_short_word_goes_into_history_at_once_as_the_next_start_takes_it_for_a_brush_of_the_shortcut(tmp_path: Path) -> None:
+    next_start = NextStart(tmp_path)
+    desk = LostCardDesk(next_start.paths.diagnostics_dir)
+    desk.model.will_fail(GONE)
+
+    desk.dictate(0.4)
+
+    assert desk.told() == [RESTARTING + SAVED]
+    desk.history.transcription_finished.assert_called_once()
+    assert next_start.bring_back() is None
+
+
 def test_a_recording_that_is_tried_again_is_saved_in_history(tmp_path: Path) -> None:
     desk = LostCardDesk(tmp_path)
     desk.model.will_fail(GONE)

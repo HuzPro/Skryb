@@ -327,6 +327,16 @@ def test_closing_skryb_waits_until_the_last_words_are_on_disk_but_not_for_a_disk
     spinning_up.set()
 
 
+@pytest.mark.parametrize("seconds", [0.3, 0.4999375, 0.5, 6.0])
+def test_a_recording_counts_as_left_for_the_next_start_only_when_that_brings_it_back(tmp_path: Path, seconds: float) -> None:
+    recording, _path = _begin(tmp_path)
+    _say(recording, _sound(seconds))
+
+    kept = recording.leave(10)
+
+    assert kept is (bring_back(tmp_path, "20261224T080000Z-the-next", History(tmp_path).save) is not None) is (seconds >= 0.5)
+
+
 def test_everything_left_behind_goes_into_history_in_the_order_it_was_said_and_does_so_once(tmp_path: Path) -> None:
     history, evening = History(tmp_path), datetime(2026, 12, 22, 21, 40, tzinfo=UTC)
     for number, start in enumerate(["20261222T091500Z-9f8e7d6c", "20261222T214500Z-00ff00ff", "20261223T080000Z-12345678"]):

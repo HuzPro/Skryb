@@ -53,6 +53,7 @@ class UnfinishedRecording:
         self._writing = path is not None and wanted()
         self._new: deque[np.ndarray] = deque()
         self._file: BinaryIO | None = None
+        self._samples_written = 0
         self._ended, self._settled, self._looked = threading.Event(), threading.Event(), threading.Event()
         self._needed, self._was_secret = True, False
         self._thread = threading.Thread(target=self._run, daemon=True, name="unfinished-recording")
@@ -83,12 +84,15 @@ class UnfinishedRecording:
         self._settled.set()
 
     def leave(self, seconds: float) -> bool:
-        """Skryb closes, so the next start finds the file. Waits up to *seconds* until the rest is in it, and says if it is."""
+        """Skryb closes, so the next start finds the file. Waits up to *seconds* until the rest is in it.
+
+        Says whether it is, and long enough for the next start not to take it for somebody brushing the shortcut.
+        """
         self._ended.set()
         self._settled.set()
         if self._thread.is_alive():
             self._thread.join(seconds)
-        return self._needed and self._file is not None and not self._thread.is_alive()
+        return not self._thread.is_alive() and self._needed and self._samples_written >= _LEAST_SECONDS * _SAMPLE_RATE
 
     def _run(self) -> None:
         try:
@@ -131,8 +135,10 @@ class UnfinishedRecording:
         if self._file is None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._file = self._path.open("xb")
-        self._file.write(as_pcm(np.concatenate(new)).tobytes())
+        samples = np.concatenate(new)
+        self._file.write(as_pcm(samples).tobytes())
         put_on_disk(self._file)
+        self._samples_written += samples.size
 
     def _close(self, file: BinaryIO) -> None:
         with contextlib.suppress(OSError):  # a full disk refuses the last bytes once more
