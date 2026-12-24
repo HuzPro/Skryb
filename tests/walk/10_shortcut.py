@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from tools import (
     ALT, CTRL, DICTATE, ESC, MIDDLE_BUTTON, InFront, assert_same_words, close_the_window, go_to, held, held_up, log, notepad, open_skryb, press, save_settings, say,
-    step, text_in, type_fast, until, voice, wait_for_log,
+    step, text_in, type_fast, unasked, until, voice, wait_for_log,
 )
 
 HOLD, NEW = (CTRL, ALT, ord("J")), (CTRL, ALT, ord("U"))
@@ -49,10 +49,24 @@ def tapped(*keys: int) -> Callable[[], None]:
     return lambda: press(*keys)
 
 
+def twice() -> None:
+    press(*HOLD)
+    time.sleep(0.08)
+    press(*HOLD)
+
+
 def while_held_up(seconds: float, do: Callable[[], None]) -> Callable[[], None]:
     def do_it() -> None:
         with held_up(seconds):
             do()
+    return do_it
+
+
+def when_unasked(do: Callable[[], None]) -> Callable[[], None]:
+    def do_it() -> None:
+        with unasked():
+            do()
+            time.sleep(0.5)
     return do_it
 
 
@@ -87,11 +101,6 @@ with step("A new one to hold, Ctrl, Alt and J: it records once, from the first m
     assert ord("J") not in dictated(finger.__enter__, lambda: finger.__exit__(None, None, None))
 
 with step("Tapped twice, it goes on by itself, and one more press ends it"):
-    def twice() -> None:
-        press(*HOLD)
-        time.sleep(0.08)
-        press(*HOLD)
-
     assert ord("J") not in dictated(twice, tapped(*HOLD))
 
 with step("Esc calls a recording off, once and for Skryb alone; the next Esc is for the program in front"):
@@ -118,6 +127,15 @@ for seconds in (0.5, 2):
         dictated(while_held_up(seconds, finger.__enter__), lambda: finger.__exit__(None, None, None))
         finger = held(*HOLD)
         dictated(finger.__enter__, while_held_up(seconds, lambda: finger.__exit__(None, None, None)))
+
+with step("Windows doesn't ask Skryb about keys any more, and right then I tap to begin, and to end: each tap is heard once"):
+    since = len(log())
+    dictated(when_unasked(tapped(*DICTATE)), when_unasked(tapped(*DICTATE)))
+    came_back = [line for line in log()[since:] if "Put the keyboard hook back after missed input" in line]
+    assert len(came_back) == 2, came_back
+
+with step("The same while Skryb is held up for 2 s, and I tap the one to hold twice: it goes on by itself, and one more press ends it"):
+    dictated(when_unasked(while_held_up(2, twice)), tapped(*HOLD))
 
 with step("I type fast in Notepad while Skryb is held up again and again: no letter is missing, doubled or stuck"):
     front.step_aside()
@@ -168,7 +186,8 @@ with step("On the middle mouse button: tapped it begins and ends, held it record
     finger = held(MIDDLE_BUTTON)
     assert MIDDLE_BUTTON not in dictated(finger.__enter__, lambda: finger.__exit__(None, None, None))
 
-with step("The first shortcut is back, and works as before"):
+with step("The first shortcut is back, and works as before, also while Skryb is held up"):
     change_the_shortcut(0, *DICTATE)
     assert ord("M") not in dictated(tapped(*DICTATE), tapped(*DICTATE))
+    dictated(while_held_up(0.5, tapped(*DICTATE)), while_held_up(0.5, tapped(*DICTATE)))
 front.close()

@@ -17,6 +17,7 @@ def note(**what: object) -> None:
 
 
 def look_at_the_text(before: str = "") -> None:
+    box.mark_set("insert", "end")  # wherever a click has put it
     if (text := box.get("1.0", "end-1c")) != before:
         note(text=text)
     window.after(50, look_at_the_text, text)

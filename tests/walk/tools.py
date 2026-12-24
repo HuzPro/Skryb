@@ -176,7 +176,8 @@ user32.SendMessageW.restype = ctypes.c_ssize_t
 user32.GetMenuItemCount.argtypes = [wintypes.HMENU]
 user32.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
 user32.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.c_void_p]
-kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.OpenProcess.restype = kernel32.GetModuleHandleW.restype = wintypes.HANDLE
+user32.SetWindowsHookExW.restype = ctypes.c_void_p
 ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
@@ -589,6 +590,31 @@ def held_up(seconds: float) -> Iterator[None]:
         goes_on.join()
         for process in all_of_it:
             kernel32.CloseHandle(process)
+
+
+@contextmanager
+def unasked() -> Iterator[None]:
+    """From now on no other program's keyboard hook is asked about a key, as after Windows has taken it out: this one is newer and passes nothing on."""
+    hook_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+    thread, is_in, keep_nothing = [], threading.Event(), hook_type(lambda *_: 0)
+
+    def listen() -> None:
+        thread.append(kernel32.GetCurrentThreadId())
+        hook = user32.SetWindowsHookExW(13, keep_nothing, wintypes.HMODULE(kernel32.GetModuleHandleW(None)), 0)  # WH_KEYBOARD_LL
+        assert hook, ctypes.get_last_error()
+        is_in.set()
+        while user32.GetMessageW(ctypes.byref(wintypes.MSG()), None, 0, 0) > 0:
+            pass
+        user32.UnhookWindowsHookEx(ctypes.c_void_p(hook))
+
+    listener = threading.Thread(target=listen)
+    listener.start()
+    assert is_in.wait(5)
+    try:
+        yield
+    finally:
+        user32.PostThreadMessageW(thread[0], 0x0012, 0, 0)  # WM_QUIT
+        listener.join()
 
 
 def settings() -> dict[str, object]:
