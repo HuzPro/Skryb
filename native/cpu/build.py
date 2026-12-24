@@ -26,8 +26,8 @@ VARIANTS = {
     "ymmvnni": [*_AVX2, "-mavx512f", "-mavx512vl", "-mavx512vnni", "-DYMM"],
 }
 _SHIPPED = ("avx2", "avxvnni", "avx512")
-# Processors without AVX2 only get the engine of the model they start with.
-_SHIPPED_TOO = {"npk_cpu": ("sse41",)}
+# Processors without AVX2 only get the engines of the model they start with and of Cohere's, which also writes meetings.
+_SHIPPED_TOO = {"npk_cpu": ("sse41",), "ct_cpu": ("sse41",)}
 
 
 def main(out: Path, sources: list[str], variants: list[str]) -> None:

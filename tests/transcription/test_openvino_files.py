@@ -32,6 +32,7 @@ _CORE_ULTRA = HardwareProfile("cpu", "CPU", None, has_npu=True)
 _RX_9070 = HardwareProfile("amd_rocm", "AMD Radeon RX 9070", "gfx1201")
 _RX_6600 = HardwareProfile("amd_rocm", "AMD Radeon RX 6600", "gfx1032")
 _ON_A_PROCESSOR = ("npk_cpu_avx2.dll", "qasr_cpu_avx2.dll")
+_WITHOUT_AVX2 = {"npk": Path("npk_cpu_sse41.dll"), "ct": Path("ct_cpu_sse41.dll")}.get
 
 
 @pytest.fixture(autouse=True)
@@ -78,7 +79,7 @@ def test_only_a_model_that_nothing_else_runs_here_brings_it_along(model: str, ha
 def test_on_a_processor_without_avx2_qwen_brings_it_along_unless_pytorch_is_here_to_run_it_and_the_small_models_never_do(
     monkeypatch: pytest.MonkeyPatch, pytorch_is_left_from_an_older_skryb: bool,
 ) -> None:
-    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda engine: Path("npk_cpu_sse41.dll") if engine == "npk" else None)
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", _WITHOUT_AVX2)
     if pytorch_is_left_from_an_older_skryb:
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "torch" else None)
 

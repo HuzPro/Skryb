@@ -543,6 +543,17 @@ static int groups_add_up(const GLin* l) {
     return 1;
 }
 
+/* The same with weights made up here, for Skryb to ask before there is a model. */
+static int groups_work_here(void) {
+    int8_t q[256 * STEPS];
+    int16_t z[64];
+    float s[64];
+    for (int i = 0; i < 256 * STEPS; i++) q[i] = (int8_t)(i * 37 % 129 - 64); /* two neighbours are never more than 128 together */
+    for (int k = 0; k < 64; k++) z[k] = (int16_t)(100 - 9 * k), s[k] = 0.001f * (float)(k + 1);
+    const GLin l = {.q = q, .z = z, .s = s, .blocks = 1, .groups = 1};
+    return groups_add_up(&l);
+}
+
 /* ---- attention: R rows of queries (scaled) against panels of 16 keys, each row seeing keys 0 .. upto[r] - 1 ---- */
 
 /* Vectors of a panel that one call of fkernel takes, from column k on: the whole panel, or half of it where 16 columns

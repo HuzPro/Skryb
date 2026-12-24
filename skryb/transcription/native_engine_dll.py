@@ -85,8 +85,8 @@ _NOT_TRIED_YET = "sse41"
 
 def native_cpu_dll(engine: str, environ: Mapping[str, str] = os.environ) -> Path | None:
     """The same for a processor engine, "npk" (Parakeet), "qasr" (Qwen3-ASR), "ct" (Cohere) or "nd" (who is talking), in the best build
-    there is for this processor. Only "npk" has one for those without AVX2: Intel Core before 2013, Celeron and Pentium before late 2020,
-    AMD before 2015. ``NPK_CPU_DLL`` wins and never falls back."""
+    there is for this processor. "npk" and "ct" have one for those without AVX2: Intel Core before 2013, Celeron and Pentium before late
+    2020, AMD before 2015. ``NPK_CPU_DLL`` wins and never falls back."""
     for build in _CPU_BUILDS.get(cpu_level(), ()):
         name = f"{engine}_cpu_{build}.dll"
         found = _find_dll(

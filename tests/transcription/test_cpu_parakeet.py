@@ -326,7 +326,7 @@ def test_an_engine_this_pc_has_no_build_of_says_so_and_skryb_starts_the_next_one
         engine.load_model()
 
 
-@pytest.mark.parametrize("engine", ["qasr", "ct", "nd"])
+@pytest.mark.parametrize("engine", ["qasr", "nd"])
 def test_a_processor_without_avx2_gets_none_of_the_engines_that_need_it(tmp_path, monkeypatch, engine: str) -> None:
     for build in ("avx2", "avxvnni", "avx512"):
         (tmp_path / f"{engine}_cpu_{build}.dll").touch()

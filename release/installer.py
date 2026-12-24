@@ -57,10 +57,10 @@ _NATIVE_DIARIZER_IN_WHEEL = "skryb/transcription/nd.dll"
 # The NPU engine's CPU decoder, from native/tdt/build.py. Plain C, so there is no NVIDIA build of it.
 _NATIVE_TDT_BUILD = Path("native") / "tdt" / "build" / "tdt_cpu.dll"
 _NATIVE_TDT_IN_WHEEL = "skryb/transcription/tdt_cpu.dll"
-# The engines for PCs without a GPU, from native/cpu/build.py: one build per instruction set, for Parakeet one more.
+# The engines for PCs without a GPU, from native/cpu/build.py: one build per instruction set, for Parakeet and Cohere one more.
 _NATIVE_CPU_BUILDS = tuple(
     Path("native") / "cpu" / "build" / f"{name}.dll" for name in (
-        "npk_cpu_sse41",
+        "npk_cpu_sse41", "ct_cpu_sse41",
         *(f"{engine}_cpu_{instructions}" for engine in ("npk", "qasr", "nd", "ct") for instructions in ("avx2", "avxvnni", "avx512")),
     )
 )

@@ -95,10 +95,11 @@ There is one DLL of each per instruction set, and `cpu_level()` in `tdt_cpu.dll`
 | `avx512` | AVX-512 with VNNI and VBMI | Intel Ice, Tiger and Rocket Lake; AMD Zen 4 and 5 |
 | `avxvnni` | AVX-VNNI | Intel 12th generation to Panther Lake |
 | `avx2` | AVX2, FMA and F16C | Intel Core from Haswell (2013), Celeron and Pentium from late 2020; AMD from Excavator (2015) to Zen 3 |
-| `sse41`, of `npk_cpu.c` only | SSE4.1 | Older ones, down to what NumPy needs (SSE4.2) |
+| `sse41`, of `npk_cpu.c` and `ct_cpu.c` | SSE4.1 | Older ones, down to what NumPy needs (SSE4.2) |
 
-Without AVX2 the other three don't run, and Skryb keeps to OpenVINO for Qwen3-ASR. No processor without AVX2 has run `sse41`
-yet: it was timed on two cores of a Ryzen 5 7600, and Intel's SDE found no instruction in it that a Celeron N4020 lacks.
+Without AVX2 the other two don't run: Skryb keeps to OpenVINO for Qwen3-ASR, and can't tell people apart in a meeting. No processor
+without AVX2 has run `sse41` yet: it was timed on two cores of a Ryzen 5 7600, and Intel's SDE found no instruction in it that a
+Celeron N4020 lacks.
 
 At load the engine multiplies one block of the real weights and compares it with plain C; if that fails, or memory runs
 out, the load fails and Skryb takes the next engine. `sse41` has to do the same with weights it makes up before Skryb counts

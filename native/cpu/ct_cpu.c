@@ -334,6 +334,7 @@ EXPORT int ct_read(Ct* q, const int* tokens, int n, int start, int rows, float* 
     return rows;
 }
 
+EXPORT int works_here(void) { return groups_work_here(); }
 EXPORT int ct_vocabulary(Ct* q) { return q->vocab; }
 EXPORT const double* ct_times(Ct* q) { return q->p.us; }
 /* The features of the last piece, [frames][BANDS]. */

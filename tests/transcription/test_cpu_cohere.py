@@ -73,18 +73,22 @@ def tiny(request, tmp_path_factory):
     return snapshot, reference
 
 
-@pytest.fixture(params=["avx2", "avxvnni", "avx512"])
+@pytest.fixture(params=["sse41", "avx2", "avxvnni", "avx512"])
 def engine(request, tiny, monkeypatch):
     """The tiny model on one of the builds this processor runs; the best one runs every lesser one but AVX-VNNI's."""
     monkeypatch.delenv("TDT_CPU_DLL", raising=False)
     level = native_engine_dll._ask_cpu_level(dll) if (dll := native_engine_dll.native_tdt_dll()) else 0
     build = native_engine_dll._CPU_BUILD_FOLDER / f"ct_cpu_{request.param}.dll"
-    if not build.is_file() or request.param not in native_engine_dll._CPU_BUILDS.get(level, ()):
+    if not build.is_file() or request.param not in ("sse41", *native_engine_dll._CPU_BUILDS[level]):
         pytest.skip(f"native/cpu isn't built, or this processor doesn't run {request.param}")
     snapshot, _ = tiny
     running = open_engine(build, packed_once(snapshot / "pack.bin", lambda out: pack(snapshot, out)))
     yield running
     running.close()
+
+
+def test_every_build_gets_its_sums_right_when_skryb_asks(engine) -> None:
+    assert engine._lib.works_here()
 
 
 def _features(engine: CohereEngine, sound: np.ndarray) -> np.ndarray:
