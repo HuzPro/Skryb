@@ -1,10 +1,12 @@
 """A second model reads what the first is unsure of. It is loaded only for that, gone soon after, and nobody waits long for it."""
 
+import sys
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -12,7 +14,12 @@ import pytest
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import native_engine_dll
 from skryb.transcription.engine import TranscriptionEngine
-from skryb.transcription.engine_factory import _build_cpu_cohere_engine, _build_native_cohere_engine, _build_qwen_beside_another
+from skryb.transcription.engine_factory import (
+    _build_cpu_cohere_engine,
+    _build_native_cohere_engine,
+    _build_qwen_beside_another,
+    _build_qwen_without_drafts,
+)
 from skryb.transcription.engine_registry import EngineBuilder, EngineSpec
 from skryb.transcription.model_info import get_model_info
 from skryb.transcription.native_qwen3_asr_adapter import packed_model_path
@@ -115,6 +122,22 @@ def test_where_it_fails_there_is_no_second_text_and_the_next_recording_gets_a_ne
     assert reader.read(_read).text == "Kal subah milte hain."
 
 
+def test_when_it_does_not_even_end_well_the_next_recording_still_gets_a_new_one() -> None:
+    broken = _Model()
+    broken.transcribe = broken.dispose = MagicMock(side_effect=OSError("access violation"))
+    reader = SecondReader(_Shelf(broken), lambda: True, patience=10)
+
+    assert reader.read(_read) is None
+    assert reader.read(_read).text == "Kal subah milte hain."
+
+
+def test_a_disk_that_does_not_answer_has_no_second_model() -> None:
+    reader = SecondReader(_Shelf(), MagicMock(side_effect=PermissionError("the drive was taken out")), patience=10)
+
+    assert not reader.is_there()
+    assert reader.read(_read) is None
+
+
 def test_where_it_is_not_installed_or_has_no_room_the_first_text_stays() -> None:
     asked = []
 
@@ -165,3 +188,12 @@ def test_qwen_only_comes_beside_another_model_where_the_card_has_room(
     monkeypatch.setattr(native_engine_dll, "open_native_engine", lambda _dll: engine)
 
     assert (_build_qwen_beside_another(_spec(tmp_path, _QWEN.repo_id, _QWEN.revision)) is not None) is comes
+
+
+@pytest.mark.parametrize(("free", "comes"), [(2_400_000_000, False), (2_600_000_000, True)])
+def test_on_a_processor_qwen_only_comes_where_other_programs_leave_the_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: int, comes: bool,
+) -> None:
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(virtual_memory=lambda: SimpleNamespace(available=free)))
+
+    assert (_build_qwen_without_drafts(_spec(tmp_path, _QWEN.repo_id, _QWEN.revision)) is not None) is comes
