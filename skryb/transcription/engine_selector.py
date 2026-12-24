@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import replace
 
 from skryb.transcription.engine_types import (
     EngineCandidate,
@@ -26,6 +27,9 @@ def rank_engines(
     with a human-readable reason templated from the hardware kind.
     """
     surviving = _filter_compatible(model, hardware, descriptors)
+    if not surviving and hardware.kind != "cpu":
+        # Nothing here runs it on this card, which leaves the processor.
+        return rank_engines(model, replace(hardware, kind="cpu", gfx_arch=None), descriptors)
     if not surviving:
         return ()
     scored = _score(model, hardware, surviving)

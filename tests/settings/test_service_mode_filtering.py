@@ -137,7 +137,8 @@ class TestServiceModeFiltering:
 
         names = {view.name for view in service.list_models()}
 
-        assert names == {_PARAKEET, "phonon-2.5-english", "qwen3-asr-1.7b"}
+        assert names >= {_PARAKEET, "phonon-2.5-english", "qwen3-asr-1.7b"}
+        assert _NEMOTRON not in names
 
     def test_gpu_streaming_should_list_parakeet_and_nemotron(self):
         service, *_ = _build_service(

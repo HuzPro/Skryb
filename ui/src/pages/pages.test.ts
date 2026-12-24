@@ -401,6 +401,9 @@ describe("the model and the language of dictation", () => {
     expect(languageNote(COHERE_NANO, [], [nano])).toBe("The one you speak most. Skryb notices when you speak another one.");
     expect(languageNote(QWEN, ["zh", "vi"], [ultra, qwen, without(nano), without(cohere)])).toBe("For a language you can't pick, download a Cohere model first.");
     expect(languageNote("parakeet-ultra", ["ar"], [phonon, ultra, without(qwen)])).toBe("For a language you can't pick, download Qwen3-ASR 1.7B first.");
+    expect(languageNote("phonon-2.5-english", ["ar", "nl", "fr", "de", "el", "it", "pl", "pt", "es"], [phonon, without(ultra), without(qwen)])).toBe(
+      "For a language you can't pick, download Parakeet Ultra first. Arabic needs Qwen3-ASR 1.7B.",
+    );
     expect(languageNote("parakeet-ultra", [], [phonon, ultra])).toBeUndefined();
   });
 
