@@ -391,6 +391,15 @@ def test_it_writes_in_the_language_it_is_sure_to_hear_for_long_enough_and_else_i
     assert len(engine.reads) == (2 if language == told else 3)
 
 
+@pytest.mark.parametrize(("told", "named", "chance"), [("en", 0.995, 0.995), ("en", 0.99995, 0.99995), ("en", 0.985, 1), ("de", 0.995, 1)])
+def test_it_says_how_sure_it_was_of_a_language_it_was_not_told(told: str, named: float, chance: float) -> None:
+    writer, engine = _polyglot({"<|de|>": named, "<|en|>": 1 - named})
+
+    written = writer.write(engine.read, writer.prompt(told, False), 40, voice=_heard(0.9, 47))
+
+    assert written.language_chance == pytest.approx(chance, abs=1e-6)
+
+
 @pytest.mark.parametrize(("before", "answer", "language"), [(94, 12, "de"), (94, 11, "en"), (93, 46, "en")])
 def test_a_short_answer_comes_in_another_language_once_that_was_spoken_for_longer(before: int, answer: int, language: str) -> None:
     writer, engine = _polyglot({"<|de|>": 1})

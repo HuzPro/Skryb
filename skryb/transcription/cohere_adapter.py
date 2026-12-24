@@ -129,7 +129,7 @@ class CohereAdapter(TranscriptionEngine):
         between = "" if language in _WITHOUT_SPACES else " "
         whole = written[0] if len(written) == 1 else Written([])  # a doubt is about one part, and another model does no better with all
         return TranscriptionResult(
-            text=fold_loops(between.join(filter(None, texts))), language=language, language_probability=0.0,
+            text=fold_loops(between.join(filter(None, texts))), language=language, language_probability=whole.language_chance,
             transcription_seconds=time.monotonic() - started_at,
             unsure=whole.unsure, log_chance=whole.log_chance, pieces=whole.steps,
         )

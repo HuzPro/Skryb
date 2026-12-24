@@ -26,8 +26,13 @@ _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 _WORD = re.compile(r"[ऀ-ॣ॰-ॿ]+")
 
 
+def heard_language(text: str) -> str:
+    """What a model heard that wasn't told a language, as far as its letters show it: "hi" or nothing."""
+    return "hi" if _DEVANAGARI.search(text) else ""
+
+
 def romanize(text: str) -> str:
-    if not _DEVANAGARI.search(text):
+    if not heard_language(text):
         return text
     normalized = unicodedata.normalize("NFC", text).translate(_PUNCT_AND_DIGITS)
     return _WORD.sub(_roman_word, normalized)

@@ -49,7 +49,7 @@ from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import DictationTrace, begin_trace, end_trace
 from skryb.output.handler import TextOutputHandler
 from skryb.output.last_dictation import LastDictation, UndoOutcome
-from skryb.people.hints import read_again, transcribe_with_terms
+from skryb.people.hints import may_be_urdu, read_again, transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment, load_recording
 from skryb.recording.recorder import AudioRecorder
@@ -346,9 +346,9 @@ class RecordAndTranscribeUseCase:
         with self._engine_in_use():
             engine = self._engine
             result = transcribe_with_terms(engine, heard, terms, language, so_far)
-        if not result.unsure:
+        if not (result.unsure or may_be_urdu(result, language)):
             return result
-        return read_again(engine, heard, terms, result, lambda: so_far is not None and bool(so_far.drop.value))
+        return read_again(engine, heard, terms, result, language, lambda: so_far is not None and bool(so_far.drop.value))
 
     def meeting_turn(self) -> AbstractContextManager[ctypes.c_int]:
         """A turn on the model for a line of a meeting, and how many dictations wait for its end. Each goes before the next line."""

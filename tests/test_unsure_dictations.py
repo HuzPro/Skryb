@@ -38,7 +38,7 @@ class _Qwen(FakeTranscriptionEngine):
 
 
 class _Desk:
-    def __init__(self, second: SecondReader | None = None) -> None:
+    def __init__(self, second: SecondReader | None = None, language: str = "en") -> None:
         self.recorder, self.output, self.events = FakeAudioRecorder(), FakeTextOutputHandler(), RecordingEventBus()
         self.recorder.will_return(AudioSegment(np.full(48_000, 0.1, np.float32), 16_000))
         self.model = FakeTranscriptionEngine()
@@ -47,11 +47,11 @@ class _Desk:
             recorder=self.recorder, engine=self.model, output=self.output,
             state_machine=AppStateMachine(self.events, initial_state=AppState.IDLE), event_bus=self.events,
             action_dispatcher=InlineActionDispatcher(), diagnostics=MagicMock(spec=SessionDiagnostics),
-            terms=lambda: (Term("Zubair"),), language=lambda: "en",
+            terms=lambda: (Term("Zubair"),), language=lambda: language,
         )
 
-    def dictate(self, unsure: bool, language: str = "en") -> str:
-        self.model.will_return(TranscriptionResult(_MISHEARD if unsure else _HEARD, language, 0.0, 0.1, unsure=unsure))
+    def dictate(self, unsure: bool, language: str = "en", language_chance: float = 1.0) -> str:
+        self.model.will_return(TranscriptionResult(_MISHEARD if unsure else _HEARD, language, language_chance, 0.1, unsure=unsure))
         self.skryb.on_hotkey_activated()
         self.skryb.on_hotkey_deactivated()
         return self.output.outputs[-1]
@@ -66,10 +66,20 @@ def _second(build: Callable[[], object], installed: bool = True) -> SecondReader
 
 def test_only_an_unsure_dictation_is_read_again_with_the_names_and_in_the_language_the_first_model_heard() -> None:
     qwen = _Qwen()
-    desk = _Desk(_second(lambda: qwen))
+    desk = _Desk(_second(lambda: qwen), language="de")
 
-    assert [desk.dictate(unsure, "ar") for unsure in (False, True, False)] == [_HEARD, "Kal subah milte hain.", _HEARD]
-    assert qwen.told == [("Names and terms that may come up: Zubair.", "ar")]
+    assert [desk.dictate(unsure, "en") for unsure in (False, True, False)] == [_HEARD, "Kal subah milte hain.", _HEARD]
+    assert qwen.told == [("Names and terms that may come up: Zubair.", "en")]
+
+
+def test_a_dictation_that_came_out_in_arabic_is_read_again_too_unless_the_model_is_very_sure_or_arabic_is_set() -> None:
+    """It may have been Urdu, which the first model doesn't know."""
+    qwen = _Qwen()
+    english, arabic = _Desk(_second(lambda: qwen)), _Desk(_second(lambda: qwen), language="ar")
+
+    assert english.dictate(False, "ar", language_chance=0.998) == "Kal subah milte hain."
+    assert [english.dictate(False, "ar", 0.99999), arabic.dictate(False, "ar", 0.998)] == [_HEARD] * 2
+    assert qwen.told == [("Names and terms that may come up: Zubair.", None)]
 
 
 def test_the_first_text_is_typed_where_the_second_model_fails() -> None:

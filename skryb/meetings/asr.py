@@ -36,7 +36,7 @@ from skryb.meetings.models import (
     Diarizer, KeptUrduModel, Labeller, NpuRomanUrduAsr, RomanUrduAsr, Vad, gpu_available, release_gpu,
 )
 from skryb.output.text_pipeline import remove_fillers
-from skryb.people.hints import expect_with_terms, read_again, transcribe_with_terms
+from skryb.people.hints import expect_with_terms, may_be_urdu, read_again, transcribe_with_terms
 from skryb.people.terms import Term
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.engine import TranscriptionEngine
@@ -247,15 +247,15 @@ class MeetingModels:
     ) -> str:
         """The text of a line in an English meeting, which may be Urdu all the same.
 
-        Qwen3-ASR's text shows that. A Cohere model only finds its own unlikely. Then the Urdu model hears the line, too, if it is loaded,
-        and until then Qwen3-ASR does.
+        Qwen3-ASR's text shows that. A Cohere model only finds its own unlikely, or takes it for Arabic. Then the Urdu model hears the
+        line, too, if it is loaded, and until then Qwen3-ASR does.
         """
-        heard = result
+        heard, in_arabic = result, may_be_urdu(result, self._asr_language)
         if self._roman_urdu is not None:
-            maybe_urdu = _is_doubted(result, *_TO_ASK)
+            maybe_urdu = in_arabic or _is_doubted(result, *_TO_ASK)
         else:
             doubted = _is_doubted(result, *_TO_LOAD_ONE)
-            if doubted:
+            if doubted or in_arabic:
                 heard = self._read_between_dictations(engine, AudioSegment(audio, RATE), terms, result)
             self._doubted.append(doubted and heard is result)
             maybe_urdu = self._doubted[-1] and sum(self._doubted) >= _DOUBTED_LINES
@@ -270,7 +270,9 @@ class MeetingModels:
         reader, until = engine.second_reader, time.monotonic() + _SECOND_TEXT_SECONDS
         while reader is not None and not self._cancelled and (left := until - time.monotonic()) > 0:
             before = reader.dictations
-            heard = read_again(engine, audio, terms, result, lambda: self._cancelled or reader.dictations > before, left)
+            heard = read_again(
+                engine, audio, terms, result, self._asr_language, lambda: self._cancelled or reader.dictations > before, left,
+            )
             if heard is not result or reader.dictations == before:
                 return heard
         return result
