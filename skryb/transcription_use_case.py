@@ -44,7 +44,7 @@ from skryb.core.events import (
 from skryb.core.exceptions import EngineSwapError, MicrophoneError, ModelReloadError
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.diagnostics.session import SessionDiagnostics
-from skryb.downloads.failure import in_words
+from skryb.downloads.failure import graphics_driver_refused, in_words
 from skryb.output.clipboard_write_error import ClipboardWriteError
 from skryb.output.dictation_trace import DictationTrace, begin_trace, end_trace
 from skryb.output.handler import TextOutputHandler
@@ -57,6 +57,7 @@ from skryb.recording.speech_level import has_no_sound
 from skryb.recording.unfinished import UnfinishedRecording
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.engine_turns import EngineTurns
+from skryb.transcription.lost_card import LostCard
 from skryb.transcription.placeholder_engine import PlaceholderEngine
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.streaming.live_streaming_controller import (
@@ -158,6 +159,7 @@ class RecordAndTranscribeUseCase:
         into_password_box: Callable[[], bool] = lambda: False,
         once_typed: Callable[[Callable[[], None]], None] = lambda action: action(),
         unfinished_recording: Callable[[], UnfinishedRecording] = UnfinishedRecording,
+        lost_card: LostCard | None = None,
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -230,6 +232,7 @@ class RecordAndTranscribeUseCase:
         self._engine_used_at = clock()
         # The model gave its memory back in a quiet spell, and the last try to have it again failed.
         self._model_missing = False
+        self._lost_card = lost_card
         self._unsure: deque[bool] = deque(maxlen=_OF_THE_LAST)
         self._quitting = False
         # The people and terms list, read at each decode so an edit applies to the next dictation.
@@ -335,7 +338,7 @@ class RecordAndTranscribeUseCase:
         self._on_transcription_starting()
         with self._action_lock:
             before, written = self._line_up()
-        self._do_transcription(audio, requested_at, None, before, written)
+        self._do_transcription(audio, requested_at, None, before, written, UnfinishedRecording())
 
     def _transcribe(self, audio: AudioSegment) -> TranscriptionResult:
         return self._read(self._prepare_audio(audio))
@@ -361,7 +364,7 @@ class RecordAndTranscribeUseCase:
             with self._noted_as_use(turn or self.engine_turns.dictation()) as waiting:
                 yield waiting
         except ModelReloadError as exc:
-            if not self._model_missing:
+            if not self._model_missing and (turn is not None or not graphics_driver_refused(exc)):
                 self._model_missing = True
                 self._event_bus.publish(EngineLoadFailedEvent(error=str(exc)))
             raise
@@ -934,7 +937,7 @@ class RecordAndTranscribeUseCase:
         )
 
         def write_down() -> None:
-            self._do_transcription(audio, requested_at, ahead, before, written)
+            self._do_transcription(audio, requested_at, ahead, before, written, on_disk)
             on_disk.discard()
 
         self._dispatcher.dispatch(write_down)
@@ -972,15 +975,20 @@ class RecordAndTranscribeUseCase:
 
     def _do_transcription(
         self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None,
-        before: threading.Event | None, written: threading.Event,
+        before: threading.Event | None, written: threading.Event, on_disk: UnfinishedRecording,
     ) -> None:
         try:
             result = self._transcribe_and_type(audio, requested_at, ahead, before)
         except Exception as exc:
             _logger.error("Transcription failed: %s", exc)
-            self._diagnostics.transcription_finished(
+            restart = self._card_is_lost(exc) and self._lost_card.a_restart_helps()
+            saved = (restart and on_disk.leave(_LAST_PIECE_SECONDS)) or self._diagnostics.transcription_finished(
                 audio, exc, requested_at, trace=self._untyped(),
-            )
+            ) is not None
+            if restart:
+                self._end_text(written)
+                self._dispatcher.dispatch(lambda: self._lost_card.restart_soon(saved))
+                return
             self._end_text(written, lambda: TranscriptionFailedEvent(
                 error=in_words(exc), recoverable=self._keep_unfinished(audio),
             ))
@@ -996,6 +1004,17 @@ class RecordAndTranscribeUseCase:
             )
         finally:
             written.set()
+
+    def _card_is_lost(self, error: Exception) -> bool:
+        """Whether the graphics card has stopped answering for good, as another try shows. Whatever else goes wrong on it passes."""
+        if self._lost_card is None or not graphics_driver_refused(error):
+            return False
+        try:
+            with self._engine_in_use():
+                self._engine.warmup()
+        except Exception as again:  # noqa: BLE001 - it says why
+            return graphics_driver_refused(again)
+        return False
 
     def _transcribe_and_type(
         self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None, before: threading.Event | None,

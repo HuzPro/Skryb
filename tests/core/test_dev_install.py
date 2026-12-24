@@ -1,9 +1,13 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+from skryb.core import dev_install
 from skryb.core.dev_install import (
     _command_target,
     create_shortcut,
@@ -131,3 +135,19 @@ class TestAutostartOwnership:
         target = tmp_path / "Scripts" / "skryb-gui.exe"
 
         assert _command_target(f'"{target}" --ignored') == target.resolve()
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_another_copy_is_started_by_the_program_this_one_was_started_by(
+    installed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **_options: started.append(command))
+    monkeypatch.setattr(dev_install, "is_installed_copy", lambda: installed)
+    monkeypatch.setattr(dev_install, "program", lambda name: tmp_path / "python" / name)
+    monkeypatch.setattr(dev_install, "launcher_path", lambda: tmp_path / "Scripts" / "skryb-gui.exe")
+
+    dev_install.start_another_copy("--restart")
+
+    program = tmp_path / ("python/Skryb.exe" if installed else "Scripts/skryb-gui.exe")
+    assert started == [[str(program), "--restart"]]

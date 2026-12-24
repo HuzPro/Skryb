@@ -979,7 +979,7 @@ class TestRestart:
         exit_now.assert_not_called()
         assert call_order == []
 
-    def test_restart_leaves_open_windows_alone_for_the_copy_that_takes_over(self):
+    def test_restart_leaves_open_windows_alone_for_the_copy_that_takes_over_unless_it_is_asked_to_close_them(self):
         closed: list[str] = []
         app = SystemTrayApp(
             use_case=MagicMock(),
@@ -997,7 +997,11 @@ class TestRestart:
         ):
             app.restart()
 
-        assert closed == []
+            assert closed == []
+
+            app.restart(close_windows=True)
+
+        assert closed == ["windows"]
 
 
 class TestMeetingRecordingOnTheIcon:

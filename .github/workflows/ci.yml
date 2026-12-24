@@ -559,6 +559,7 @@ jobs:
 
   # That installer, walked through as a person would on a new PC, with nothing replaced: the
   # real setup, window and models, real key presses, and a sound cable for a microphone.
+  # Only 10_lost_card.py has the model fail, as these machines have no graphics card to lose.
   # tests/walk/ is the list of what is walked. Any error that Skryb logs, answers or shows on
   # the way is a red step, and leaves a picture, the log and the settings as an artifact.
   # It doesn't hold up a release yet: once ten runs in a row were right, take
@@ -577,7 +578,7 @@ jobs:
           - about: settings and update
             parts: 3_pages_and_switches 4_history_and_words 6_update
           - about: meetings
-            parts: 5_meetings
+            parts: 5_meetings 10_lost_card
     env:
       PYTHONUTF8: "1"
     steps:

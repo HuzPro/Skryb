@@ -17,10 +17,10 @@ from huggingface_hub import HfApi
 from huggingface_hub.utils import get_session
 from urllib3.exceptions import ReadTimeoutError
 
-from skryb.core.exceptions import ConfigurationError, EngineDependencyMissingError, GpuEngineError
+from skryb.core.exceptions import ConfigurationError, EngineDependencyMissingError, GpuEngineError, ModelReloadError
 from skryb.downloads import hf_repo_resolver
 from skryb.downloads.chunked_file_downloader import FileDownloadError
-from skryb.downloads.failure import IN_THE_LOGS, could_not_connect, disk_is_full, in_words
+from skryb.downloads.failure import IN_THE_LOGS, could_not_connect, disk_is_full, graphics_driver_refused, in_words
 from skryb.downloads.hf_repo_resolver import HfRepoResolver
 from skryb.downloads.model_download_job import ModelDownloadError
 
@@ -196,6 +196,37 @@ def test_a_failure_with_a_remedy_is_told_in_a_sentence_and_its_own_text_goes_to_
     assert in_words(error) == said
     assert str(error) in app_caplog.text and type(error).__name__ in app_caplog.text
     assert disk_is_full(error) is (said == FULL)
+
+
+def _after_a_rest(why: str) -> Exception:
+    return caused_by(ModelReloadError(IN_THE_LOGS), GpuEngineError(f"Qwen3-ASR didn't start on your graphics card. {why}"))
+
+
+# After the call come the words of hipGetErrorString on an AMD card, and of cudaGetErrorString on an NVIDIA one.
+@pytest.mark.parametrize(("error", "refused"), [
+    pytest.param(GpuEngineError(f"Cohere Transcribe stopped with an error. {said}"), refused, id=f"{maker}, {said}")
+    for maker, said, refused in (
+        ("AMD", "hipMemcpyAsync(to, from, count * sizeof(T), hipMemcpyHostToDevice, s): unspecified launch failure", True),
+        ("AMD", "hipMalloc(&p, count * sizeof(T)): out of memory", False),
+        ("NVIDIA", "hipStreamSynchronize(s): unspecified launch failure", True),
+        ("NVIDIA", "hipStreamSynchronize(s): the launch timed out and was terminated", True),
+        ("NVIDIA", "hipStreamSynchronize(s): an illegal memory access was encountered", True),
+        ("NVIDIA", "hipMalloc(&p, count * sizeof(T)): out of memory", False),
+    )
+] + [
+    (_after_a_rest("hipStreamCreateWithFlags(&s, hipStreamNonBlocking): unspecified launch failure"), True),
+    (_after_a_rest("weights.allocate(spans): out of memory"), False),
+    (_after_a_rest("cannot open D:\\Skryb\\models\\qasr.bin"), False),
+    (GpuEngineError("Qwen3-ASR stopped with an error. bad allocation"), False),
+    (GpuEngineError("Parakeet didn't start on your graphics card. GPU self-check failed: gemm 600x64x64 off by 0.31"), False),
+    (RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB."), False),
+    (OSError(22, "Invalid argument"), False),
+    (None, False),
+])
+def test_a_card_that_stopped_answering_is_told_from_one_that_is_only_full_and_from_all_else(
+    error: Exception | None, refused: bool,
+) -> None:
+    assert graphics_driver_refused(error) is refused
 
 
 @pytest.mark.parametrize("error", [

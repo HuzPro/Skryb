@@ -145,7 +145,7 @@ def test_what_goes_into_a_password_box_never_touches_the_disk(tmp_path: Path) ->
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
 
     assert not path.parent.exists()
-    recording.discard()
+    assert not recording.leave(10)
 
 
 @pytest.mark.parametrize("piece_seconds", [A_MOMENT, 60.0])
@@ -170,6 +170,7 @@ def test_a_recording_that_ends_in_a_password_box_goes_at_the_stop_key_without_a_
 
     _until(lambda: asked == [False, True])
     _until(lambda: not path.exists())
+    assert not recording.leave(10)
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
     assert not path.exists()
     assert app_caplog.records == []
@@ -201,6 +202,7 @@ def test_nothing_is_kept_for_somebody_who_does_not_save_their_dictations_and_nob
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
 
     assert not path.parent.exists()
+    assert not recording.leave(10)
     looks_at_the_text_box.assert_not_called()
 
 
@@ -226,8 +228,7 @@ def test_a_full_disk_costs_the_file_and_one_line_in_the_log_and_the_dictation_go
     _until(lambda: app_caplog.records != [])
     _until(lambda: not path.exists())
     _say(recording, _sound(5.0))
-    recording.end()
-    recording.discard()
+    assert not recording.leave(10)
 
     time.sleep(LONG_ENOUGH_TO_SEE_NOTHING_HAPPEN)
     assert not path.exists()
@@ -275,12 +276,12 @@ def test_the_text_never_waits_for_a_disk_that_hangs(tmp_path: Path, monkeypatch:
     _until(lambda: not path.exists())
 
 
-def test_closing_skryb_waits_until_the_last_words_are_on_disk_but_not_for_a_disk_that_hangs(
+def test_closing_skryb_waits_until_the_last_words_are_on_disk_but_not_for_a_disk_that_hangs_and_says_which_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording, path = _begin(tmp_path, piece_seconds=60.0)
     _say(recording, _sound(3.2))
-    recording.leave(10)
+    assert recording.leave(10)
     assert np.array_equal(_on_disk(path), _sound(3.2))
 
     spinning_up = threading.Event()
@@ -289,7 +290,7 @@ def test_closing_skryb_waits_until_the_last_words_are_on_disk_but_not_for_a_disk
     _say(stuck, _sound(1.0))
     _until(its_file.exists)
     began = time.monotonic()
-    stuck.leave(0.1)
+    assert not stuck.leave(0.1)
     assert time.monotonic() - began < 5
     spinning_up.set()
 

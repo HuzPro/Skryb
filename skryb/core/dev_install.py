@@ -6,6 +6,8 @@ import sysconfig
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from skryb.core.installed_versions import SKRYB, program
+from skryb.core.release_update import is_installed_copy
 
 if TYPE_CHECKING:
     import winreg
@@ -40,7 +42,8 @@ def shortcut_path() -> Path:
 
 def start_another_copy(*arguments: str) -> None:
     """Start the app again through its launcher, the way the Start Menu shortcut does."""
-    subprocess.Popen([str(launcher_path()), *arguments], close_fds=True)
+    launcher = program(SKRYB) if is_installed_copy() else launcher_path()
+    subprocess.Popen([str(launcher), *arguments], close_fds=True)
 
 
 def create_shortcut(

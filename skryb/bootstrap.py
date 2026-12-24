@@ -220,6 +220,7 @@ from skryb.transcription.hardware_detector import HardwareDetector
 from skryb.transcription.hardware_files import HardwareFiles, delete_unneeded_amds_runtime
 from skryb.transcription.license_policy import LicensePolicy
 from skryb.transcription.load_mark import loading
+from skryb.transcription.lost_card import LostCard
 from skryb.transcription.model_info import (
     COHERE,
     CPU_DEFAULT_MODEL,
@@ -1832,6 +1833,17 @@ def build_app(
             unfinished_file(paths.diagnostics_dir, paths.session_dir.name),
             secret=_caret_is_in_password_box,
             wanted=functools.partial(content_recording_enabled, config),
+        ),
+        # Bound late as well: nearly all it uses is built further down.
+        lost_card=LostCard(
+            local_data_dir() / "restarted-for-the-card.txt",
+            is_busy=lambda: (
+                record_and_transcribe_use_case.is_dictating() or _something_is_going_on(meetings, api_server.hub, updater)
+            ),
+            restart=lambda: app.restart(close_windows=True),
+            use_the_processor=lambda: settings_service.trigger_engine_swap(),
+            tell=lambda message: gui_dispatcher.dispatch(lambda: notice.show(message, warning=True)),
+            on_gui_thread=gui_dispatcher.dispatch,
         ),
     )
 

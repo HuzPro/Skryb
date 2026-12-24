@@ -482,6 +482,34 @@ def icon() -> tuple[float, float] | None:
     return (box.left + box.right) / 2, (box.top + box.bottom) / 2
 
 
+def its_process() -> int:
+    """The number of the Skryb whose icon that is, or 0."""
+    process = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(wintypes.HWND(user32.FindWindowW("SkrybTray", None)), ctypes.byref(process))
+    return process.value
+
+
+def skrybs() -> list[int]:
+    """Every Skryb that runs or waits for its turn, by its number. Its window is a process of its own, and not meant."""
+    listed = _powershell("Get-CimInstance Win32_Process -Filter \"Name='Skryb.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }")
+    return [int(line.split()[0]) for line in listed.splitlines() if line and "--settings-window" not in line]
+
+
+_NAMES_BY_THE_CLOCK = """
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$every = [System.Windows.Automation.Condition]::TrueCondition
+foreach ($bar in [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $every)) {
+    if ($bar.Current.ClassName -notin 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland') { continue }
+    foreach ($one in $bar.FindAll('Descendants', $every)) { "$($one.Current.ClassName) $($one.Current.AutomationId) | $($one.Current.Name)" }
+}
+"""
+
+
+def icons() -> int:
+    """How many icons of Skryb's there are by the clock, as a screen reader finds them. One that was left behind is there, too."""
+    return sum("NotifyItemIcon | Skryb" in name for name in _powershell(_NAMES_BY_THE_CLOCK).splitlines())
+
+
 def icon_picture() -> bytes:
     x, y = icon()
     return ImageGrab.grab((int(x) - 10, int(y) - 10, int(x) + 10, int(y) + 10)).tobytes()
