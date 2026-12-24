@@ -20,6 +20,8 @@ _logger = logging.getLogger(__name__)
 # The next pause of the same recording comes sooner, and often the next sentence in the same language does.
 _KEPT_SECONDS = 20.0
 _A_MOMENT = 0.02
+# Whoever waits for its end holds something up: dictation, while a model is put away, and Skryb has 3 s to close.
+_LAST_READING_SECONDS = 1.0
 
 Reading = Callable[[TranscriptionEngine], TranscriptionResult]
 
@@ -31,10 +33,11 @@ class SecondReader:
         self, build: Callable[[], TranscriptionEngine | None], is_there: Callable[[], bool], patience: float, kept: float = _KEPT_SECONDS,
     ) -> None:
         self._build, self._is_installed, self._patience, self._kept = build, is_there, patience, kept
-        self._asked: queue.SimpleQueue[tuple[Future[TranscriptionResult | None], Reading]] = queue.SimpleQueue()
+        # Who wants something read, or wants the model gone and waits for that.
+        self._asked: queue.SimpleQueue[tuple[Future[TranscriptionResult | None], Reading] | threading.Event] = queue.SimpleQueue()
         self._engine: TranscriptionEngine | None = None
         self._changing = threading.Lock()
-        self._at_work = False
+        self._at_work = self._is_over = False
 
     def is_there(self) -> bool:
         """A disk that doesn't answer has none."""
@@ -53,9 +56,28 @@ class SecondReader:
         reading.cancel()
         return None
 
+    def rest(self) -> None:
+        """Give its memory back until the next recording it is asked for. What it is reading is read to the end first, also if
+        that takes longer than anybody waits here."""
+        gone = threading.Event()
+        with self._changing:
+            if not self._at_work:
+                return
+            self._asked.put(gone)
+        gone.wait(_LAST_READING_SECONDS)
+
+    def dispose(self) -> None:
+        """The same for good: nothing it hasn't begun yet is read any more."""
+        with self._changing:
+            self._is_over = True
+        self.rest()
+
     def _ask(self, transcribe: Reading) -> "Future[TranscriptionResult | None]":
         reading: Future[TranscriptionResult | None] = Future()
         with self._changing:
+            if self._is_over:
+                reading.set_result(None)
+                return reading
             if not self._at_work:
                 threading.Thread(target=self._work, daemon=True, name="second-reader").start()
                 self._at_work = True
@@ -74,25 +96,29 @@ class SecondReader:
                 reading.set_result(None)
 
     def _next(self) -> "tuple[Future[TranscriptionResult | None], Reading] | None":
-        """Who asks next. None once nobody has for a while, and then the model is gone."""
-        with suppress(queue.Empty):
-            return self._asked.get(timeout=self._kept)
-        with self._changing:
-            if self._asked.empty():
+        """Who asks next. None once nobody has for a while or the model has to go, and then it is gone."""
+        while True:
+            with suppress(queue.Empty):
+                asked = self._asked.get(timeout=self._kept)
+                if isinstance(asked, tuple):
+                    return asked
                 self._let_go()
-                self._at_work = False
-                return None
-        return self._asked.get()
+                asked.set()
+            with self._changing:
+                if self._asked.empty():
+                    self._let_go()
+                    self._at_work = False
+                    return None
 
     def _answer(self, reading: "Future[TranscriptionResult | None]", transcribe: Reading) -> None:
         started_at = time.monotonic()
-        if self._engine is None:
+        if self._engine is None and not self._is_over:
             self._engine = self._build()
             if self._engine is None:
                 return
             self._engine.load_model()
             self._engine.recording_begins()
-        if reading.set_running_or_notify_cancel():
+        if not self._is_over and reading.set_running_or_notify_cancel():
             reading.set_result(transcribe(self._engine))
             _logger.info("The model was unsure of a recording, and a second one read it in %.2fs.", time.monotonic() - started_at)
 

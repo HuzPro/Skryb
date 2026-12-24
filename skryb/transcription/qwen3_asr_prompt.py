@@ -40,7 +40,7 @@ def prompt_text(context: str | None, language: str | None) -> tuple[str, str]:
 class PromptedTranscriber(Protocol):
     """A Qwen3-ASR engine that takes names to spell and a language (a key of LANGUAGE_NAMES) with each clip.
 
-    *so_far* goes only to one that ``works_ahead``.
+    *so_far* goes only to one that ``works_ahead``, or that reads what another model is unsure of.
     """
 
     def transcribe_prompted(
