@@ -75,10 +75,11 @@ four times as long. That takes AVX2, which Intel Core processors have since 2013
 and AMD's since 2015.
 
 Meetings use the model you dictate with, if it's a Cohere model or Qwen. With any
-other they use one of those you have, Qwen first. In Arabic they use a Cohere model
-if you have one, because those make fewer mistakes there. If you have none, Skryb
-offers `cohere-transcribe-2.0-nano`. On an NVIDIA card it offers `qwen3-asr-1.7b`, and
-`jais-asr` for Arabic, until a Cohere model has run on one.
+other they use one of those you have, Qwen first. In Arabic a Cohere model comes
+first, because those make fewer mistakes there, then `jais-asr`, then Qwen. If you
+have none of them, Skryb offers `cohere-transcribe-2.0-nano`. On a processor without
+AVX2, or without Skryb's own engines, it offers `qwen3-asr-1.7b`. On an NVIDIA card it
+offers `qwen3-asr-1.7b`, and `jais-asr` for Arabic, until a Cohere model has run on one.
 
 Meetings tell people apart on all of these PCs. On the processor that takes AVX2
 too, and about 30 s for an hour of recording on that desktop. Without AVX2, everyone
