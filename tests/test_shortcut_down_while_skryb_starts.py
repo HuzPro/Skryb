@@ -149,7 +149,7 @@ class Desk:
 
     def key(self, is_down: bool, vk: int) -> None:
         """The newest hook hears a key first, and the window only gets what no hook keeps."""
-        event = win32_keyboard_hook._KBDLLHOOKSTRUCT(vkCode=vk)
+        event = win32_keyboard_hook._KBDLLHOOKSTRUCT(vkCode=vk, time=win32_keyboard_hook._kernel32.GetTickCount())
         if self.listens and self.listener._hook._handle_then_observe(is_down, event):
             return
         if self.exe.listens and self.exe.swallows(is_down, vk):
