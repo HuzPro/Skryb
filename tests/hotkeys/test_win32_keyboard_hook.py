@@ -428,7 +428,7 @@ class Settings:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, listener: Listener) -> None:
         monkeypatch.setattr(wkh.Win32LowLevelHook, "start", lambda hook: hook._install_hook())
         monkeypatch.setattr(wkh.Win32LowLevelHook, "stop", lambda hook: hook._uninstall_hook())
-        monkeypatch.setattr(win32_hook_adapter, "_pressed_while_paused", set())
+        monkeypatch.setattr(win32_hook_adapter, "_pressed_while_paused", {})
         self.app = SystemTrayApp(MagicMock(), MagicMock(), MagicMock(), listener.adapter, MagicMock())
         self.shown: list[str] = []
         self._soon: list[Callable[[], None]] = []
@@ -1113,6 +1113,35 @@ class TestAShortcutThatSettingsHasRecorded:
 
         listener.windows.key(_F9, down=True)
         assert listener.dictation == ["starts"]
+
+    @pytest.fixture
+    def recorded(self, monkeypatch) -> Listener:
+        """Ctrl+Alt+M, and it is still down."""
+        listener = Listener(monkeypatch, _toggle())
+        monkeypatch.setattr(win32_hook_adapter, "time", MagicMock(monotonic=lambda: listener.windows.seconds_passed))
+        settings = Settings(monkeypatch, listener)
+        settings.records()
+        for vk in _SHORTCUT:
+            listener.windows.key(vk, down=True)
+        settings.is_done()
+        return listener
+
+    def test_its_next_press_counts_though_nobody_heard_it_come_up(self, recorded):
+        """As over an administrator window, or in the moment in which a new listener takes over."""
+        recorded.windows.seconds_passed += 3
+
+        recorded.tap(*_SHORTCUT)
+
+        assert recorded.dictation == ["starts"]
+        assert (_M, True) not in recorded.windows.typed
+
+    def test_held_on_it_begins_nothing_however_slowly_windows_repeats_it(self, recorded):
+        for _repeat in range(5):
+            recorded.windows.seconds_passed += 2
+            recorded.windows.key(_M, down=True)
+
+        assert recorded.dictation == []
+        assert recorded.windows.typed == []
 
 
 class TestWhileSettingsRecordsAShortcut:
