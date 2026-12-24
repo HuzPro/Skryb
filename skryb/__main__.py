@@ -689,15 +689,18 @@ def _run_first_time_setup(
     A shell that cannot be opened has already told the user why, so this
     returns at once and the caller finds no model installed.
     """
+    import contextlib
     import functools
     import threading
 
+    from skryb.core.exceptions import HotkeyError
     from skryb.core.host_bridge import handoff_early_hotkey
     from skryb.bootstrap import build_first_run_settings_service
 
     handoff_early_hotkey()
     from skryb.recording.input_devices import Microphones
     from skryb.hotkeys.win32_copilot_key import copilot_key_acts_as_right_ctrl
+    from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
     from skryb.settings.win32_capture_bridge import Win32CaptureBridge
     from skryb.ui.api_handlers import CoreApi, ShortcutCapture
     from skryb.ui.launcher import wait_for_setup
@@ -713,12 +716,23 @@ def _run_first_time_setup(
     )
     setup_done = threading.Event()
     trial = _dictation_trial(config, paths, registry, hardware_detector, license_policy) if paths else None
+    # There is no shortcut to listen for yet. This keeps the keys of a recorded one from Windows until they come up.
+    listener = Win32HookAdapter([])
+
+    def pause_listener() -> None:
+        listener.pause()
+        with contextlib.suppress(HotkeyError):  # a shortcut can be recorded without it
+            listener.start()
+
     CoreApi(
         service,
         api_server.hub,
         microphones=Microphones(),
         capture=ShortcutCapture(
-            Win32CaptureBridge(), functools.partial(api_server.hub.publish, "capture"),
+            Win32CaptureBridge(lambda is_key_down, vk: listener.heard_elsewhere(is_key_down, (vk,))),
+            functools.partial(api_server.hub.publish, "capture"),
+            pause=pause_listener,
+            resume=listener.resume,
             copilot_acts_as_right_ctrl=copilot_key_acts_as_right_ctrl,
         ),
         diagnostics_dir=diagnostics_dir,
@@ -729,6 +743,8 @@ def _run_first_time_setup(
     ).serve_on(api_server)
     if launcher.open("setup"):
         wait_for_setup(root, lambda: setup_done.is_set() or not launcher.is_running())
+        with contextlib.suppress(HotkeyError):  # its thread is held up, and ends by itself later
+            listener.stop()
         if trial is not None:
             # The model a try-it take loaded must be gone before the app loads its own.
             trial.dispose()

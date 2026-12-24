@@ -1,10 +1,12 @@
 """1. A new PC: install Skryb, go through its setup, dictate the first sentence."""
 
 import re
+import time
 
 from tools import (
-    APP, DATA, OUT, a_silent_server_for, assert_same_words, dictate, icon, log, look_for_errors_in_the_window, microphone_for_apps, notepad, open_as_a_person,
-    prepare_the_machine, put_the_icon_on_the_taskbar, say, shortcut_to, step, text_that_lands, until, voice, wait_for_log, window, window_is_gone,
+    APP, CTRL, DATA, DICTATE, OUT, WIN, a_silent_server_for, assert_same_words, dictate, held, icon, key, log, look_for_errors_in_the_window, microphone_for_apps,
+    notepad, open_as_a_person, prepare_the_machine, press, put_the_icon_on_the_taskbar, say, shortcut_to, step, text_that_lands, until, user32, voice, wait_for_log,
+    window, window_is_gone,
 )
 
 SETUP = next(OUT.glob("setup/Skryb-Setup/*.exe"))
@@ -58,6 +60,26 @@ with step("A sentence said into the microphone comes back as text"):
     page.get_by_role("button", name="Stop", exact=True).click()
     page.get_by_text("It works.").wait_for(timeout=60_000)
     assert_same_words(page.get_by_role("group", name="What Skryb heard").inner_text(), FIRST)
+
+with step("I record Ctrl and Windows as the shortcut and let go of Windows last: the Start menu stays closed. Then I record the usual one again"):
+    prompt, in_front = page.get_by_text("Press the keys or a mouse button"), user32.GetForegroundWindow()
+    page.get_by_role("button", name="Record", exact=True).click()
+    prompt.wait_for()
+    time.sleep(0.5)  # until it hears the keys
+    key(CTRL)
+    with held(WIN):
+        time.sleep(0.5)
+        key(CTRL, up=True)
+        prompt.wait_for(state="hidden")
+        time.sleep(0.5)
+        assert not user32.GetAsyncKeyState(WIN) & 0x8000, "Windows heard its key go down"
+    time.sleep(1.5)
+    assert user32.GetForegroundWindow() == in_front, "Something else has come in front"
+    page.get_by_role("button", name="Record", exact=True).click()
+    prompt.wait_for()
+    time.sleep(0.5)
+    press(*DICTATE)
+    prompt.wait_for(state="hidden")
 
 with step("Setup finishes: the window closes, and Skryb is ready by the clock"):
     before = len(log())
