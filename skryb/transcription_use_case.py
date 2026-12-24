@@ -1,4 +1,5 @@
 import ctypes
+import functools
 import logging
 import threading
 import time
@@ -181,6 +182,8 @@ class RecordAndTranscribeUseCase:
         self._stream_is_secret = False
         # Re-entrant, because a dispatcher may work a text out on the thread that ended its recording.
         self._action_lock = threading.RLock()
+        # What was asked for and isn't done yet, such as a begin and its end, oldest first.
+        self._steps: deque[Callable[[], Callable[[], None] | None]] = deque()
         # One for each text that is still to come, oldest first, and set once it is typed. Each waits for
         # the one before it, so they land in the order they were spoken.
         self._unwritten: list[threading.Event] = []
@@ -246,16 +249,27 @@ class RecordAndTranscribeUseCase:
         event_bus.subscribe(EngineLoadStartedEvent, self._on_engine_load_started)
 
     def on_hotkey_activated(self) -> None:
-        self._dispatcher.dispatch(self._handle_activate)
+        self._do_in_order(self._handle_activate)
 
     def on_hotkey_deactivated(self) -> None:
-        self._dispatcher.dispatch(self._handle_deactivate)
+        self._do_in_order(self._handle_deactivate)
 
     def on_pause_toggled(self) -> None:
-        self._dispatcher.dispatch(self._handle_pause_toggle)
+        self._do_in_order(self._handle_pause_toggle)
 
     def on_cancel(self) -> None:
-        self._dispatcher.dispatch(self._handle_cancel)
+        self._do_in_order(self._handle_cancel)
+
+    def _do_in_order(self, step: Callable[[], Callable[[], None] | None]) -> None:
+        self._steps.append(step)
+        self._dispatcher.dispatch(self._do_the_next_step)
+
+    def _do_the_next_step(self) -> None:
+        """The thread that comes first does the first one, or an end could overtake its begin and leave the microphone on."""
+        with self._action_lock:
+            rest = self._steps.popleft()()
+        if rest is not None:
+            rest()
 
     def is_recording(self) -> bool:
         return self._opening is not None or self._state_machine.state == AppState.RECORDING
@@ -489,13 +503,14 @@ class RecordAndTranscribeUseCase:
 
             self._dispatcher.dispatch(keep_in_history)
 
-    def _handle_activate(self) -> None:
+    def _handle_activate(self) -> Callable[[], None] | None:
+        """What this gives back takes longer, and an end must not have to wait for it."""
         with self._action_lock:
             state = self._state_machine.state
             if state == AppState.LOADING and self._is_streaming_mode():
                 self._queued_activation = True
                 _logger.info("Hotkey queued - the live text model is still loading.")
-                return
+                return None
             if self._opening is not None:
                 self._give_up_on_sound()
             elif state == AppState.RECORDING:
@@ -503,12 +518,13 @@ class RecordAndTranscribeUseCase:
             elif state in (AppState.IDLE, AppState.LOADING) or self._unwritten:
                 self._begin_capture()
             # Ignored while live text works out its last words.
-            opening = self._opening
-        if opening is not None:
-            live = self._streaming_active
-            self._announce_at_first_sound(opening)
-            if live:
-                self._stream_is_secret = self._into_password_box()
+            return functools.partial(self._follow, self._opening) if self._opening is not None else None
+
+    def _follow(self, opening: _Opening) -> None:
+        live = self._streaming_active
+        self._announce_at_first_sound(opening)
+        if live:
+            self._stream_is_secret = self._into_password_box()
 
     def _announce_at_first_sound(self, opening: _Opening) -> None:
         """Say "recording" once the microphone sends sound, however long after Windows opened it.
@@ -574,7 +590,7 @@ class RecordAndTranscribeUseCase:
                 return
             self._queued_activation = False
         _logger.info("Engine ready - firing queued hotkey.")
-        self._dispatcher.dispatch(self._handle_activate)
+        self._do_in_order(self._handle_activate)
 
     def _on_engine_load_started(self, _event: EngineLoadStartedEvent) -> None:
         """The model in use stays until the next one is loaded, but the one that reads after it gives its room to that one."""
@@ -583,7 +599,7 @@ class RecordAndTranscribeUseCase:
 
     def _on_session_changed(self, event: SessionChangedEvent) -> None:
         if event.change in (SessionChange.LOCKED, SessionChange.ASLEEP):
-            self._dispatcher.dispatch(self._handle_deactivate)
+            self._do_in_order(self._handle_deactivate)
 
     def _handle_deactivate(self) -> None:
         with self._action_lock:

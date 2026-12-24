@@ -1,3 +1,4 @@
+import itertools
 import threading
 import time
 from datetime import UTC
@@ -322,6 +323,28 @@ class TestDeactivateForPushToTalk:
 
         recorder.stop_recording.assert_not_called()
         assert state_machine.state == AppState.IDLE
+
+    @pytest.mark.parametrize(("presses", "goes_on"), [
+        (["down", "up"], False), (["down", "up", "down"], True), (["down", "up", "down", "up"], False), (["down", "up", "down", "Esc"], False),
+        (["down", "down", "down"], True), (["down", "pause", "up", "down"], True),
+    ])
+    def test_what_was_pressed_counts_in_order_whichever_thread_gets_its_turn_first(self, presses, goes_on):
+        """All of it is heard in one go after something has held Skryb up. An end that came before its begin would leave the microphone on."""
+        for turns in itertools.permutations(range(len(presses))):
+            dispatcher = DeferredActionDispatcher()
+            use_case, recorder, engine, _, _, _ = _build_use_case(dispatcher=dispatcher)
+            recorder.stop_recording.return_value = _make_audio()
+            engine.transcribe.return_value = _make_result("hello")
+
+            for press in presses:
+                {"down": use_case.on_hotkey_activated, "up": use_case.on_hotkey_deactivated,
+                 "Esc": use_case.on_cancel, "pause": use_case.on_pause_toggled}[press]()
+            threads, dispatcher.pending = dispatcher.pending, []
+            for turn in turns:
+                threads[turn]()
+
+            assert use_case.is_recording() == goes_on, turns
+            assert recorder.start_recording.call_count == recorder.stop_recording.call_count + goes_on, turns
 
 
 class TestTranscriptionError:
@@ -1429,7 +1452,8 @@ class TestRetranscribe:
 
         for _ in range(4):
             use_case.retranscribe(wav, lambda _result: finished.release())
-        use_case._handle_activate()
+        wait_for_the_first_sound = use_case._handle_activate()
+        wait_for_the_first_sound()
         use_case._handle_activate()
         for _ in range(4):
             assert finished.acquire(timeout=5)
