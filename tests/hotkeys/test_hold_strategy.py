@@ -1,10 +1,12 @@
 import itertools
 import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
 
 from tests.fakes.hotkeys import FakeClock, FakeTimers
+from skryb.core.action_dispatcher import ThreadedActionDispatcher
 from skryb.hotkeys import keys
 from skryb.hotkeys.hold_strategy import HoldStrategy
 
@@ -355,15 +357,64 @@ class TestDoubleTapLocksAHoldOn:
         on_activate.assert_called_once()
         on_deactivate.assert_not_called()
 
-    def test_a_tap_that_is_heard_late_stops_when_its_window_has_closed_already(self):
-        strategy, _clock, timers, _, on_deactivate = _lockable(F12)
+    def test_with_the_timer_and_the_threads_of_the_app_a_double_tap_that_is_heard_late_locks_every_time(self):
+        """Windows hands over the four strokes of a hang one after the other, some milliseconds apart."""
+        dispatcher, taps = ThreadedActionDispatcher(), []
+        for _ in range(40):
+            strategy, happened = HoldStrategy((CTRL, M), double_tap_locks=True), []
+            strategy.set_callbacks(
+                lambda said=happened: dispatcher.dispatch(lambda: said.append("starts")),
+                lambda said=happened: dispatcher.dispatch(lambda: said.append("ends")),
+            )
+            taps.append(happened)
+            strategy.on_key_press(keys.from_vk(CTRL.vk, 0.65))
+            for hear, late_by in zip((strategy.on_key_press, strategy.on_key_release) * 2, (0.60, 0.52, 0.44, 0.36), strict=True):
+                hear(keys.from_vk(M.vk, late_by))
+                time.sleep(0.003)
+        time.sleep(0.6)
 
-        strategy.on_key_press(keys.from_vk(F12.vk, 0.9))
-        strategy.on_key_release(keys.from_vk(F12.vk, 0.8))
+        assert {happened[-1] for happened in taps} == {"starts"}
+        assert taps.count(["starts"]) > 35  # this machine may stand still once itself
 
-        assert timers.pending[0][0] <= 0
+    @pytest.mark.parametrize("late_by", [0.0, 0.9])
+    def test_a_single_quick_tap_ends_with_the_timer_of_the_app_however_late_it_is_heard(self, late_by):
+        strategy, stopped = HoldStrategy((F12,), double_tap_locks=True), threading.Event()
+        strategy.set_callbacks(MagicMock(), stopped.set)
+
+        strategy.on_key_press(keys.from_vk(F12.vk, late_by))
+        strategy.on_key_release(keys.from_vk(F12.vk, max(0.0, late_by - 0.08)))
+
+        assert stopped.wait(timeout=10)
+
+    def test_a_second_tap_that_is_heard_after_the_wait_for_it_is_over_still_locks(self):
+        strategy, clock, timers, on_activate, on_deactivate = _lockable(CTRL, M)
+        _press_and_release(strategy, clock, 0.1, CTRL, M)
+        clock.now += 1.4
         timers.fire_all()
-        on_deactivate.assert_called_once()
+
+        strategy.on_key_press(keys.from_vk(CTRL.vk, 1.3))
+        strategy.on_key_press(keys.from_vk(M.vk, 1.28))
+        strategy.on_key_release(keys.from_vk(M.vk, 1.2))
+        strategy.on_key_release(keys.from_vk(CTRL.vk, 1.18))
+        clock.now += 20.0
+        timers.fire_all()
+
+        assert (on_activate.call_count, on_deactivate.call_count) == (2, 1)
+
+        _press_and_release(strategy, clock, 0.1, CTRL, M)
+        clock.now += 1.0
+        timers.fire_all()
+
+        assert (on_activate.call_count, on_deactivate.call_count) == (3, 1)
+
+    def test_without_the_setting_quick_taps_never_lock_however_late_they_are_heard(self):
+        strategy, on_activate, on_deactivate = _make_strategy(F12)
+
+        for late_by in (0.6, 0.5, 0.4, 0.3):
+            strategy.on_key_press(keys.from_vk(F12.vk, late_by))
+            strategy.on_key_release(keys.from_vk(F12.vk, late_by - 0.05))
+
+        assert (on_activate.call_count, on_deactivate.call_count) == (4, 4)
 
     def test_a_quick_tap_is_answered_before_any_new_thread_has_begun(self, monkeypatch):
         """On a busy PC a thread can take longer to begin than Windows waits for the keyboard hook."""

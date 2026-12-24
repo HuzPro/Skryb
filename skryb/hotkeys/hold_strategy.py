@@ -62,7 +62,7 @@ class HoldStrategy(HotkeyStrategy):
         self._guard = threading.Lock()
         self._active = False
         self._locked = False
-        self._pressed_at = 0.0
+        self._pressed_at = float("-inf")
         self._pending_stop: Timer | None = None
         self._taps = 0
         self._on_activate: Callable[[], None] = _nothing
@@ -86,6 +86,8 @@ class HoldStrategy(HotkeyStrategy):
                 self._active = False
                 self._on_activate()
             elif self._pending_stop is None:
+                # The second tap of two, if something held Skryb up until the wait for it was over.
+                self._locked = self._double_tap_locks and pressed_at - self._pressed_at <= DOUBLE_TAP_SECONDS
                 self._start(pressed_at)
             else:
                 self._pending_stop.cancel()
@@ -103,7 +105,8 @@ class HoldStrategy(HotkeyStrategy):
                 return
             held_for = self._clock() - key.late_by - self._pressed_at
             if self._double_tap_locks and held_for <= DOUBLE_TAP_SECONDS:
-                self._wait_for_second_tap(DOUBLE_TAP_SECONDS - held_for - key.late_by)
+                # From now on, however late it is: the second tap may still wait behind this one.
+                self._wait_for_second_tap(DOUBLE_TAP_SECONDS - held_for)
             else:
                 self._stop()
 
