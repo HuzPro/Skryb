@@ -74,18 +74,48 @@ def test_only_a_model_that_nothing_else_runs_here_brings_it_along(model: str, ha
     assert runs_only_on_openvino(ALL_MODELS[model], hardware) is only_there
 
 
-@pytest.mark.parametrize(("left_from_an_older_skryb", "needed_for_qwen"), [(None, False), ("torch", False), ("openvino", True)])
-def test_on_a_processor_without_avx2_no_dictation_model_brings_it_along_and_it_stays_for_whoever_has_qwen_there(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left_from_an_older_skryb: str | None, needed_for_qwen: bool,
+@pytest.mark.parametrize(("left_from_an_older_skryb", "runs_qwen"), [
+    ((), True), (("openvino",), True), (("torch", "openvino"), True), (("torch",), False),
+])
+def test_on_a_processor_without_avx2_it_stays_for_whoever_has_qwen_there_and_comes_along_with_no_model_that_is_offered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left_from_an_older_skryb: tuple[str, ...], runs_qwen: bool,
 ) -> None:
-    left = {left_from_an_older_skryb: MagicMock()}
     monkeypatch.setattr(engine_factory, "native_cpu_dll", _WITHOUT_AVX2)
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: left.get(name))
-    _here(tmp_path, "qwen3-asr-1.7b")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name in left_from_an_older_skryb else None)
 
-    assert openvino_is_needed(FakeConfig({}), tmp_path, _NO_CARD) is needed_for_qwen
+    assert not openvino_is_needed(FakeConfig({}), tmp_path, _NO_CARD)
+    _here(tmp_path, "qwen3-asr-1.7b")
+    assert openvino_is_needed(FakeConfig({}), tmp_path, _NO_CARD) is runs_qwen
     for name in ("phonon-2.5-english", "parakeet-ultra", "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"):
         assert not runs_only_on_openvino(ALL_MODELS[name], _NO_CARD)
+
+
+@pytest.mark.parametrize("hardware", [_NO_CARD, HardwareProfile("nvidia_cuda", "NVIDIA GeForce GTX 970", "sm_52")])
+def test_phonon_brings_it_along_where_skrybs_own_engine_fails_and_pytorch_is_here_for_another_model(
+    monkeypatch: pytest.MonkeyPatch, hardware: HardwareProfile,
+) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda _engine: None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "torch" else None)
+
+    assert runs_only_on_openvino(ALL_MODELS["phonon-2.5-english"], hardware)
+    assert not runs_only_on_openvino(ALL_MODELS["parakeet-ultra"], hardware)
+
+
+def test_whoever_lost_it_with_an_older_skryb_gets_it_back_with_the_download_of_qwen_that_they_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dictation: Callable,
+) -> None:
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", _WITHOUT_AVX2)
+    qwen = ALL_MODELS["qwen3-asr-1.7b"]
+    _here(tmp_path, qwen.name)
+    snapshot = next(tmp_path.iterdir()) / "snapshots" / qwen.revision
+    files = {snapshot / "config.json": "{}", snapshot / "model.safetensors": "", snapshot.parents[1] / "refs" / "main": qwen.revision}
+    for file, text in files.items():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+
+    assert not dictation(_NO_CARD).is_installed(qwen.name) and _size_of(dictation(_NO_CARD), qwen.name) == qwen.size_mb + 87
+    _downloaded(tmp_path)
+    assert dictation(_NO_CARD).is_installed(qwen.name)
 
 
 @pytest.mark.parametrize(("hardware", "made"), [

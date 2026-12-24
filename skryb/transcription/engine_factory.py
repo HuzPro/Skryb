@@ -225,24 +225,24 @@ _QWEN_IN_MEMORY = 2_500_000_000
 
 
 def descriptors_here() -> list[EngineDescriptor]:
-    """Every engine, and whether this PC has what it runs on or gets it along with a model that runs on nothing else."""
+    """Every engine, and whether this PC has what it runs on or gets it along with a model that nothing else here runs."""
     pytorch = importlib.util.find_spec("torch") is not None
     openvino = importlib.util.find_spec("openvino") is not None
     parakeet_on_processor, qwen_on_processor = native_cpu_dll("npk") is not None, native_cpu_dll("qasr") is not None
     cohere_on_processor = native_cpu_dll("ct") is not None
-    nothing_else = FOR_THIS_PYTHON and not pytorch
+    on_openvino = functools.partial(replace, available=openvino, comes_along=FOR_THIS_PYTHON)
     # Without AVX2 OpenVINO keeps 8 bytes in memory for every weight, about 16 GB for Qwen's. Cohere's small model writes there instead.
-    qwen_brings_openvino = nothing_else and not qwen_on_processor and not cohere_on_processor
+    without_avx2 = cohere_on_processor and not qwen_on_processor
     return [
         replace(_NANO_PARAKEET_DESCRIPTOR, available=pytorch),
         _NEMOTRON_STREAMING_DESCRIPTOR,  # its download brings PyTorch along
         replace(_NATIVE_QWEN3_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
         replace(_NATIVE_PARAKEET_DESCRIPTOR, available=_either_build(native_parakeet_dll)),
         replace(_QWEN3_ASR_DESCRIPTOR, available=pytorch),
-        replace(_OPENVINO_PARAKEET_DESCRIPTOR, available=openvino or (nothing_else and not parakeet_on_processor)),
-        replace(_OPENVINO_QWEN3_ASR_DESCRIPTOR, available=openvino or qwen_brings_openvino),
+        on_openvino(_OPENVINO_PARAKEET_DESCRIPTOR),
+        on_openvino(_OPENVINO_QWEN3_ASR_DESCRIPTOR, last_resort=without_avx2),
         replace(_NATIVE_JAIS_ASR_DESCRIPTOR, available=_either_build(native_engine_dll)),
-        replace(_OPENVINO_JAIS_ASR_DESCRIPTOR, available=openvino or FOR_THIS_PYTHON),
+        on_openvino(_OPENVINO_JAIS_ASR_DESCRIPTOR),
         replace(_CPU_PARAKEET_DESCRIPTOR, available=parakeet_on_processor),
         replace(_CPU_QWEN3_ASR_DESCRIPTOR, available=qwen_on_processor),
         replace(_NATIVE_COHERE_DESCRIPTOR, available=_either_build(native_engine_dll)),
@@ -382,7 +382,8 @@ def _build_cpu_cohere_engine(spec: EngineSpec) -> TranscriptionEngine:
     from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 
     engine = CpuCohereAdapter(loadable_snapshot_dir(spec.model_dir, spec.repo_id, spec.revision), spec.language)
-    engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
+    if native_cpu_dll("qasr") is not None:  # which takes AVX2
+        engine.second_reader = _qwen_as_second_reader(spec, _build_qwen_without_drafts, _SECOND_TEXT_ON_THE_PROCESSOR)
     return engine
 
 

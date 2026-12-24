@@ -121,6 +121,17 @@ def rows_in_8_bits(weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return q, scales[:, 0]
 
 
+@contextmanager
+def reading_a_download() -> Iterator[None]:
+    """For whatever takes a model out of its download: what goes wrong there comes from damaged bytes, unless it is about the PC."""
+    try:
+        yield
+    except _NOT_THE_FILE:
+        raise
+    except Exception as exc:
+        raise TranscriptionError("The model is damaged. Download it again on the Model page.") from exc
+
+
 def load_packed(target: Path, write: Callable[[PackWriter], None], load: Callable[[Path], _Loaded]) -> _Loaded:
     """What *load* makes of *target*. A damaged one is made again; when that doesn't help, the download is damaged."""
     is_new = not target.exists()

@@ -21,7 +21,7 @@ from skryb.transcription.engine_factory import descriptors_here
 from skryb.transcription.engine_registry import EngineRegistry
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.hardware_detector import HardwareDetector
-from skryb.transcription.hf_model_manager import delete_whole
+from skryb.transcription.hf_model_manager import delete_unless_in_use
 from skryb.transcription.openvino_files import openvino_job, runs_best_on_openvino
 
 _logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ class HardwareFiles:
 def delete_unneeded_amds_runtime(models_dir: Path, hardware: HardwareProfile | None) -> None:
     """Delete it once this PC's card runs without: another card, or a driver that has brought a newer one."""
     if hardware is not None and hardware.kind != "cpu" and hardware.hip_runtime != "installed":
-        delete_whole(models_dir / "amd-runtime", models_dir)
+        delete_unless_in_use(models_dir / "amd-runtime", models_dir)
 
 
 def _fetched(job: ArchivesJob, http: HttpClient) -> bool:

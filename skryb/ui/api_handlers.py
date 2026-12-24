@@ -68,6 +68,7 @@ from skryb.settings.signal import Signal
 from skryb.settings.transcription_mode import TranscriptionMode
 from skryb.telemetry.events import TelemetryStore
 from skryb.transcription.model_info import ALL_MODELS, default_model_for, model_label
+from skryb.transcription.pytorch_files import is_downloaded
 from skryb.ui.api_server import ApiError, ApiRequest, ApiResponse, ApiServer, Route, download_refusal
 from skryb.ui.coach_handlers import CoachApi
 from skryb.ui.event_hub import EventHub, Json
@@ -724,8 +725,9 @@ class CoreApi:
                 "supports_streaming": self._service.model_supports_streaming(view.name),
                 "license_id": ALL_MODELS[view.name].license_id or None,
                 "tier": ALL_MODELS[view.name].tier or None,
-                "needs": ALL_MODELS[view.name].needs or None,
+                "needs": (ALL_MODELS[view.name].needs or None) if self._service.runs_well(view.name) else None,
                 "languages": ALL_MODELS[view.name].languages,
+                "only_if_here": self._service.only_if_here(view.name),
                 "needed_for_meetings": self._meetings is not None and self._meetings.needs(view.name),
                 "download": self._hub.download_of(view.name),
             }
@@ -733,8 +735,12 @@ class CoreApi:
         ])
 
     def _is_offered(self, view: ModelView) -> bool:
-        """A model that only who has it still sees comes back while it downloads: Arabic meetings can ask for it."""
-        return view.installed or not ALL_MODELS[view.name].only_if_here or self._hub.download_of(view.name) is not None
+        """A model that only who has it still sees is listed while it downloads, too, as Arabic meetings can ask for it, and where a
+        part of it is here or what it runs on is gone."""
+        return (
+            view.installed or not self._service.only_if_here(view.name) or self._hub.download_of(view.name) is not None
+            or (self._models_dir is not None and is_downloaded(ALL_MODELS[view.name], self._models_dir))
+        )
 
     def _model_fits(self, names: Iterable[str]) -> dict[str, Json]:
         """Setup's model rows: this PC's pick, and for a model it cannot use, why and what to do."""

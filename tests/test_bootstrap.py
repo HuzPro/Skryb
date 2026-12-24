@@ -1374,7 +1374,7 @@ class TestThePytorchAModelBroughtAlong:
         pytorch.mkdir(parents=True)
         (tmp_path / f"models--{model}").mkdir()
 
-        delete_libraries_nothing_needs(FakeConfig({"transcription.mode": mode}), tmp_path, _ROCM_DETECTOR.peek())
+        delete_libraries_nothing_needs(FakeConfig({"transcription.mode": mode}), tmp_path, _ROCM_DETECTOR.peek(), MagicMock())
 
         assert pytorch.exists() is kept
 
@@ -1384,9 +1384,47 @@ def test_what_an_older_skryb_unpacked_of_phonon_is_deleted_at_a_start(tmp_path: 
     (snapshot / ".phonon2" / "unpacked").mkdir(parents=True)
     (snapshot / "phonon.bps.tar.zst").write_bytes(b"packed")
 
-    delete_libraries_nothing_needs(FakeConfig({}), tmp_path, _ROCM_DETECTOR.peek())
+    delete_libraries_nothing_needs(FakeConfig({}), tmp_path, _ROCM_DETECTOR.peek(), MagicMock())
 
     assert [path.name for path in snapshot.iterdir()] == ["phonon.bps.tar.zst"]
+
+
+def test_a_library_with_a_file_open_waits_for_the_next_start_and_what_was_made_of_the_models_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    libraries, snapshot = [tmp_path / name for name in ("pytorch", "openvino")], tmp_path / "models--phonon" / "snapshots" / "abc"
+    made = [snapshot / name for name in (".openvino", ".phonon2")]
+    for folder in (*libraries, *made):
+        folder.mkdir(parents=True)
+    monkeypatch.delitem(sys.modules, "openvino", raising=False)
+    rename = Path.rename
+
+    def as_windows_does(folder: Path, target: Path) -> Path:
+        if folder in libraries:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(folder))
+        return rename(folder, target)
+
+    monkeypatch.setattr(Path, "rename", as_windows_does)
+
+    delete_libraries_nothing_needs(FakeConfig({}), tmp_path, _ROCM_DETECTOR.peek(), MagicMock())
+
+    assert all(folder.exists() for folder in libraries) and not any(folder.exists() for folder in made)
+
+
+def test_an_engine_that_ran_on_an_openvino_just_deleted_cannot_be_picked_any_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    openvino = tmp_path / "openvino"
+    openvino.mkdir()
+    monkeypatch.delitem(sys.modules, "openvino", raising=False)
+    monkeypatch.setattr(
+        bootstrap.importlib.util, "find_spec", lambda name, *_rest: SimpleNamespace() if name == "openvino" and openvino.exists() else None,
+    )
+    monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", lambda name: tmp_path / f"{name}_cpu_avx2.dll")
+    registry = build_engine_registry()
+    assert registry.descriptor("openvino_parakeet").available
+
+    delete_libraries_nothing_needs(FakeConfig({}), tmp_path, _ROCM_DETECTOR.peek(), registry)
+
+    assert not openvino.exists() and not registry.descriptor("openvino_parakeet").available
 
 
 class TestTheLibrariesASkrybUpTo035WasInstalledWith:
@@ -1440,6 +1478,17 @@ class TestTheLibrariesASkrybUpTo035WasInstalledWith:
 
     def test_amds_runtime_stays_for_a_card_whose_driver_has_none_that_works(self, packages):
         assert self._in_use(packages, {}, self._ON_ITS_RUNTIME) == ["_rocm_sdk_core/bin/amd_comgr0702.dll", "_rocm_sdk_core/bin/amdhip64_7.dll"]
+
+    def test_openvino_stays_for_whoever_has_qwen_on_a_processor_without_avx2_with_what_it_made_of_it(self, packages, monkeypatch):
+        models = packages.parents[3] / "models"
+        made_of_it = models / "models--Qwen--Qwen3-ASR-1.7B-hf" / "snapshots" / "abc" / ".openvino"
+        made_of_it.mkdir(parents=True)
+        monkeypatch.setattr("skryb.transcription.engine_factory.native_cpu_dll", {name: Path(f"{name}.dll") for name in ("npk", "ct")}.get)
+
+        delete_libraries_nothing_needs(FakeConfig({}), models, self._NO_CARD, MagicMock())
+
+        assert made_of_it.exists()
+        assert self._in_use(packages, {}, self._NO_CARD) == ["openvino", "openvino-2026.4.1.dist-info", "openvino_telemetry"]
 
     def test_openvino_stays_on_a_pc_with_an_npu(self, packages):
         assert self._in_use(packages, {}, replace(self._NO_CARD, has_npu=True)) == ["openvino", "openvino-2026.4.1.dist-info", "openvino_telemetry"]

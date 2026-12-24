@@ -282,12 +282,15 @@ def catch_up_show_english(config: JsonConfigAdapter, translation: TranslationSer
         translation.catch_up()
 
 
-def delete_libraries_nothing_needs(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> None:
+def delete_libraries_nothing_needs(
+    config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None, registry: EngineRegistry,
+) -> None:
     """The last model on them can be deleted while it is loaded, so this waits for the next start."""
     delete_unneeded_pytorch(models_dir, hardware, pytorch_is_needed(config, models_dir))
     delete_unneeded_openvino(models_dir, openvino_is_needed(config, models_dir, hardware))
     delete_unneeded_amds_runtime(models_dir, hardware)
     delete_inside_downloads(_UNPACKED_PHONON, models_dir)
+    registry.update(descriptors_here())
 
 
 def libraries_of_035_in_use(config: JsonConfigAdapter, models_dir: Path, hardware: HardwareProfile | None) -> list[Path]:
@@ -2136,7 +2139,7 @@ def build_app(
         paste_again=record_and_transcribe_use_case.paste_last,
         always_paste_in=always_paste_in,
         open_history=functools.partial(show_page, "history"),
-        other_models=lambda: models_for_other_languages(lambda name: bool(settings_service.engine_candidates_for(name))),
+        other_models=lambda: models_for_other_languages(settings_service.can_be_used),
         choose_model=functools.partial(show_page, "transcription"),
     )
     MicrophoneNotices(
@@ -2273,7 +2276,7 @@ def build_app(
         ),
         lambda: action_dispatcher.dispatch(functools.partial(catch_up_show_english, config, translation)),
         lambda: action_dispatcher.dispatch(
-            functools.partial(delete_libraries_nothing_needs, config, paths.models_dir, hardware_detector.peek()),
+            functools.partial(delete_libraries_nothing_needs, config, paths.models_dir, hardware_detector.peek(), registry),
         ),
         functools.partial(_tidy_up_later, config, paths.models_dir, hardware_detector, registry),
         hardware_files.model_has_loaded,

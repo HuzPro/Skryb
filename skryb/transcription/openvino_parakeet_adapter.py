@@ -38,6 +38,7 @@ from skryb.core.exceptions import TranscriptionError
 from skryb.downloads.failure import in_words
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.backend_imports import make_engine_dependency_error
+from skryb.transcription.cpu_pack_file import reading_a_download
 from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.hf_model_manager import delete_folder, loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import native_cpu_dll, native_tdt_dll
@@ -226,11 +227,12 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         ir_path, decoder_path = export_dir / _IR_FILENAME, export_dir / _DECODER_FILENAME
         if not (decoder_path.is_file() and ir_path.is_file()):
             started_at = time.monotonic()
-            weights = self._weights()
-            if not decoder_path.is_file():
-                write_decoder(weights, decoder_path)
-            if not ir_path.is_file():
-                write_encoder(openvino, weights, ir_path)
+            with reading_a_download():
+                weights = self._weights()
+                if not decoder_path.is_file():
+                    write_decoder(weights, decoder_path)
+                if not ir_path.is_file():
+                    write_encoder(openvino, weights, ir_path)
             _logger.info("Wrote the encoder's graph in %.1fs", time.monotonic() - started_at)
         return ir_path, decoder_path
 

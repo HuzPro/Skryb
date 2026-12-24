@@ -26,7 +26,7 @@ from skryb.transcription.engine_factory import (
     startup_requires_torch,
 )
 from skryb.transcription.engine_registry import EngineRegistry
-from skryb.transcription.engine_selector import model_supports_streaming
+from skryb.transcription.engine_selector import model_supports_streaming, rank_engines
 from skryb.transcription.engine_types import HardwareProfile
 from skryb.transcription.model_info import (
     ALL_MODELS,
@@ -94,38 +94,58 @@ class TestWhatRunsHere:
     """Setup brings Skryb's own engines. PyTorch and OpenVINO come later, with a model or not at all."""
 
     @staticmethod
-    def _available(monkeypatch, *missing: str, on_the_processor: tuple[str, ...] = ("npk", "ct", "qasr", "nd")) -> dict[str, bool]:
+    def _engines(
+        monkeypatch, *missing: str, on_the_processor: tuple[str, ...] = ("npk", "ct", "qasr", "nd"),
+    ) -> dict[str, list[str]]:
+        """What can run each model on a PC without a graphics card, the best first."""
         monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
         monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if name in on_the_processor else None)
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: None if name in missing else MagicMock())
-        return {descriptor.engine_id: descriptor.available for descriptor in descriptors_here()}
+        ranked = {name: rank_engines(info, _CPU.detect(), descriptors_here()) for name, info in ALL_MODELS.items()}
+        return {name: [candidate.engine_id for candidate in candidates] for name, candidates in ranked.items()}
 
     def test_after_setup_a_model_that_needs_openvino_can_be_picked_and_nothing_that_needs_pytorch(self, monkeypatch):
-        available = self._available(monkeypatch, "torch", "openvino")
-
-        assert not any(available[engine] for engine in ("nano_parakeet", "qwen3_asr"))
-        assert available["openvino_jais_asr"]  # which its download brings along
-        assert available["nemotron_streaming"]  # so does this one's, with PyTorch
-        assert not available["openvino_parakeet"] and not available["openvino_qwen3_asr"]
+        assert self._engines(monkeypatch, "torch", "openvino") == {
+            "phonon-2.5-english": ["cpu_parakeet"], "parakeet-ultra": ["cpu_parakeet"], "qwen3-asr-1.7b": ["cpu_qwen3_asr"],
+            "cohere-transcribe-2.0-nano": ["cpu_cohere"], "cohere-transcribe-2.0": ["cpu_cohere"],
+            "jais-asr": ["openvino_jais_asr"],  # which its download brings along
+            "nemotron-speech-streaming-en-0.6b": [],
+        }
+        streaming = next(descriptor for descriptor in descriptors_here() if descriptor.engine_id == "nemotron_streaming")
+        assert streaming.available  # on a card, where its download brings PyTorch along
 
     def test_each_of_them_makes_its_engines_available_once_it_is_here(self, monkeypatch):
-        with_pytorch, with_openvino = self._available(monkeypatch, "openvino"), self._available(monkeypatch, "torch")
+        with_pytorch, with_openvino = self._engines(monkeypatch, "openvino"), self._engines(monkeypatch, "torch")
 
-        assert with_pytorch["nano_parakeet"] and with_pytorch["qwen3_asr"] and not with_pytorch["openvino_parakeet"]
-        assert with_openvino["openvino_parakeet"] and with_openvino["openvino_qwen3_asr"] and not with_openvino["nano_parakeet"]
+        assert with_pytorch["parakeet-ultra"] == ["cpu_parakeet", "nano_parakeet"]
+        assert with_pytorch["qwen3-asr-1.7b"] == ["cpu_qwen3_asr", "qwen3_asr"]
+        assert with_openvino["parakeet-ultra"] == with_openvino["phonon-2.5-english"] == ["cpu_parakeet", "openvino_parakeet"]
+        assert with_openvino["qwen3-asr-1.7b"] == ["cpu_qwen3_asr", "openvino_qwen3_asr"]
 
-    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_only_where_openvino_is(self, monkeypatch):
-        without = self._available(monkeypatch, "torch", "openvino", on_the_processor=("npk", "ct"))
-        with_openvino = self._available(monkeypatch, "torch", on_the_processor=("npk", "ct"))
+    def test_a_processor_without_avx2_runs_parakeet_and_cohere_on_skrybs_own_engines_and_qwen_on_openvino(self, monkeypatch):
+        engines = self._engines(monkeypatch, "torch", "openvino", on_the_processor=("npk", "ct"))
 
-        assert without["cpu_parakeet"] and without["cpu_cohere"] and not without["openvino_parakeet"]
-        assert not any(without[engine] for engine in ("cpu_qwen3_asr", "openvino_qwen3_asr"))
-        assert with_openvino["openvino_qwen3_asr"]  # for whoever has had Qwen there
+        assert engines["phonon-2.5-english"] == engines["parakeet-ultra"] == ["cpu_parakeet"]
+        assert engines["cohere-transcribe-2.0-nano"] == engines["cohere-transcribe-2.0"] == ["cpu_cohere"]
+        assert engines["qwen3-asr-1.7b"] == ["openvino_qwen3_asr"]
 
-    def test_where_none_of_skrybs_own_engines_runs_openvino_comes_along_with_parakeet_and_qwen(self, monkeypatch):
-        available = self._available(monkeypatch, "torch", "openvino", on_the_processor=())
+    @pytest.mark.parametrize(("on_the_processor", "too_much"), [
+        (("npk", "ct"), ["openvino_qwen3_asr"]),
+        (("npk", "ct", "qasr", "nd"), []),
+        ((), []),  # a checkout without Skryb's own engines, where nothing else can take Qwen's place
+    ])
+    def test_only_without_avx2_openvino_takes_too_much_memory_for_qwen_to_be_offered(self, monkeypatch, on_the_processor, too_much):
+        self._engines(monkeypatch, "torch", on_the_processor=on_the_processor)
 
-        assert available["openvino_parakeet"] and available["openvino_qwen3_asr"]
+        assert [descriptor.engine_id for descriptor in descriptors_here() if descriptor.last_resort] == too_much
+
+    def test_where_none_of_skrybs_own_engines_runs_openvino_comes_along_with_a_model_that_a_pytorch_here_cannot_run(self, monkeypatch):
+        bare = self._engines(monkeypatch, "torch", "openvino", on_the_processor=())
+        with_pytorch = self._engines(monkeypatch, "openvino", on_the_processor=())
+
+        assert bare["phonon-2.5-english"] == bare["parakeet-ultra"] == with_pytorch["phonon-2.5-english"] == ["openvino_parakeet"]
+        assert bare["qwen3-asr-1.7b"] == ["openvino_qwen3_asr"]
+        assert (with_pytorch["parakeet-ultra"], with_pytorch["qwen3-asr-1.7b"]) == (["nano_parakeet"], ["qwen3_asr"])
 
 
 class TestTheNpuEngine:

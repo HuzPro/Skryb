@@ -74,14 +74,15 @@ def _filter_compatible(
     hardware: HardwareProfile,
     descriptors: Sequence[EngineDescriptor],
 ) -> list[EngineDescriptor]:
-    return [
+    """Those that are here, or those that come along with *model* when none of them is."""
+    fitting = [
         d for d in descriptors
         if d.engine_id in model.compatible_engines
         and hardware.kind in d.supported_hardware
-        and d.available
         and (not d.supported_gfx or _base_arch(hardware.gfx_arch) in d.supported_gfx)
         and (not d.needs_npu or hardware.npu is not None)
     ]
+    return [d for d in fitting if d.available] or [d for d in fitting if d.comes_along]
 
 
 def _base_arch(gfx_arch: str | None) -> str:
@@ -110,6 +111,7 @@ def _to_candidates(
             score=score,
             is_recommended=(idx == 0),
             reason=_reason_for(hardware, d.engine_id) if idx == 0 else "",
+            last_resort=d.last_resort,
         )
         for idx, (d, score) in enumerate(ordered)
     )

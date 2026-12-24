@@ -440,7 +440,7 @@ describe("the model and the language of dictation", () => {
   });
 
   it("tells who has Jais-ASR beside a Cohere model that they can delete it, and that it doesn't come back", () => {
-    const eleven = { ...jais, display_size: "11.5 GB" };
+    const eleven = { ...jais, display_size: "11.5 GB", only_if_here: true };
     const large = { ...cohere, label: "Cohere Transcribe 2.0" };
 
     expect(noLongerNeeded(eleven, [qwen, eleven, nano, large])).toBe("Cohere Transcribe 2.0 makes fewer mistakes in Arabic. Deleting this one frees 11.5 GB or more.");
@@ -449,6 +449,12 @@ describe("the model and the language of dictation", () => {
     expect(noLongerNeeded(qwen, [qwen, eleven, nano, large])).toBe("");
     expect(deleteNote(eleven, [eleven, nano])).toBe("This frees 11.5 GB or more. You can't download it again on this page.");
     expect(deleteNote({ ...eleven, needed_for_meetings: true }, [eleven])).toBe("This frees 11.5 GB or more. Meetings need it. You can't download it again on this page.");
+  });
+
+  it("says that Qwen3-ASR doesn't come back either where only its owner still sees it, and that nothing else is lost, as no Cohere model asks it there", () => {
+    const kept = { ...qwen, only_if_here: true };
+
+    expect(deleteNote(kept, [kept, nano])).toBe("This frees 4.1 GB or more. You can't download it again on this page.");
   });
 });
 

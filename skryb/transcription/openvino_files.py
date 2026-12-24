@@ -19,7 +19,7 @@ from skryb.core.config import ConfigurationStore
 from skryb.downloads.archives import Archive, ArchivesJob, FileDownloader
 from skryb.transcription.engine_selector import rank_engines
 from skryb.transcription.engine_types import HardwareProfile
-from skryb.transcription.hf_model_manager import delete_inside_downloads, delete_whole
+from skryb.transcription.hf_model_manager import delete_inside_downloads, delete_unless_in_use
 from skryb.transcription.model_info import ALL_MODELS, DEFAULT_MODEL, ModelInfo, get_model_info
 from skryb.transcription.pytorch_files import FOR_THIS_PYTHON, is_downloaded
 
@@ -42,10 +42,20 @@ def runs_only_on_openvino(info: ModelInfo, hardware: HardwareProfile) -> bool:
     """Whether nothing else here can run *info*, a model that PyTorch has no code for on this PC."""
     if not info.compatible_engines:  # one for meetings: the Urdu model runs on any PyTorch as well
         return info.needs_pytorch and importlib.util.find_spec("torch") is None
+    engines = _engines(info, hardware)
+    return bool(engines) and all(engine.startswith("openvino") for engine in engines)
+
+
+def _runs_on_openvino(info: ModelInfo, hardware: HardwareProfile) -> bool:
+    """Whether *info* would miss it. An older Skryb's PyTorch may be able to run it, too, but that one goes once nothing needs it."""
+    return runs_only_on_openvino(info, hardware) or any(engine.startswith("openvino") for engine in _engines(info, hardware)[:1])
+
+
+def _engines(info: ModelInfo, hardware: HardwareProfile) -> list[str]:
+    """What can run *info* here, the best first."""
     from skryb.transcription.engine_factory import descriptors_here
 
-    engines = [candidate.engine_id for candidate in rank_engines(info, hardware, descriptors_here())]
-    return bool(engines) and all(engine.startswith("openvino") for engine in engines)
+    return [candidate.engine_id for candidate in rank_engines(info, hardware, descriptors_here())]
 
 
 def runs_best_on_openvino(config: ConfigurationStore, hardware: HardwareProfile) -> bool:
@@ -60,13 +70,13 @@ def runs_best_on_openvino(config: ConfigurationStore, hardware: HardwareProfile)
 
 
 def openvino_is_needed(config: ConfigurationStore, models_dir: Path, hardware: HardwareProfile | None) -> bool:
-    """Whether this PC has an NPU to run, or something here runs on nothing else."""
+    """Whether this PC has an NPU to run, or something here runs on it."""
     from skryb.meetings.models import ROMAN_URDU
 
     if hardware is None or (hardware.kind == "cpu" and hardware.has_npu):
         return True
     return str(config.get("transcription.engine")).startswith("openvino") or any(
-        is_downloaded(info, models_dir) and runs_only_on_openvino(info, hardware) for info in (*ALL_MODELS.values(), ROMAN_URDU)
+        is_downloaded(info, models_dir) and _runs_on_openvino(info, hardware) for info in (*ALL_MODELS.values(), ROMAN_URDU)
     )
 
 
@@ -84,7 +94,7 @@ def delete_unneeded_openvino(models_dir: Path, needed: bool) -> None:
     One that this process has loaded stays until the next start.
     """
     if not needed and "openvino" not in sys.modules:
-        delete_whole(models_dir / "openvino", models_dir)
+        delete_unless_in_use(models_dir / "openvino", models_dir)
         delete_inside_downloads(".openvino", models_dir)
 
 
