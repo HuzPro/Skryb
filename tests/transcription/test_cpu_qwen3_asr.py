@@ -195,6 +195,46 @@ def test_once_nobody_waits_for_a_text_any_more_the_model_writes_no_other_word_of
     assert len(passes) == 3
 
 
+class _WatchedModel(_MadeUpModel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.longest = 0
+
+    def _run(self, rows: np.ndarray, start: int, wanted: int) -> np.ndarray:
+        self.longest = max(self.longest, len(rows) - wanted)
+        return super()._run(rows, start, wanted)
+
+
+@pytest.mark.parametrize("size", [3, 49, 50, 51, 52, 98, 99, 199, 431])
+def test_a_text_that_may_be_given_up_comes_out_the_same_though_its_prompt_is_read_in_parts(size: int) -> None:
+    prompt = np.random.default_rng(size).integers(0, 48, size).tolist()
+    expected = _one_by_one(prompt, 40)
+
+    for draft in ([], expected, [*expected[:5], 1, *expected[6:]]):
+        model = _WatchedModel()
+
+        assert model.decode(_rows(prompt), draft, _rows, 40, _EOS, told=2, drop=ctypes.c_int(0)) == expected
+        assert model.longest <= 48
+
+
+def test_what_was_read_of_a_prompt_before_it_was_given_up_is_not_read_again_for_the_next_one() -> None:
+    model, names, drop = _MadeUpModel(), [at % 48 for at in range(60)], ctypes.c_int(0)
+
+    def run(rows: np.ndarray, start: int, wanted: int) -> np.ndarray:
+        drop.value = start > 0  # nobody waits any more while it is at the second part
+        return _MadeUpModel._run(model, rows, start, wanted)
+
+    model._run = run
+    given_up = model.decode(_rows([*names, *[7] * 140]), [], _rows, 20, _EOS, told=2, drop=drop)
+    assert given_up == [] and model.rows_read == 2 * 48
+
+    model.rows_read, prompt = 0, [*names, *[9] * 30]
+    del model._run
+
+    assert model.decode(_rows(prompt), [], _rows, 1, _EOS) == _one_by_one(prompt, 1)
+    assert model.rows_read == 30
+
+
 def test_a_long_recording_nobody_waits_for_any_more_is_not_listened_to_the_end_and_the_next_one_is() -> None:
     engine, heard, so_far = CpuQwen3AsrAdapter(Path("not read"), "qwen"), [], TextSoFar()
     engine._ids, engine._embeds, engine._eos = lambda text: list(map(ord, text)), _rows, _EOS
@@ -385,6 +425,17 @@ def test_the_engine_hears_what_transformers_hears(engine, tiny_snapshot) -> None
 
         assert heard.shape == expected.shape
         assert np.linalg.norm(heard - expected) < 0.05 * np.linalg.norm(expected)
+
+
+def test_a_recording_that_may_be_given_up_sounds_the_same_to_the_engine_window_by_window(engine) -> None:
+    for frames in (57, 800, 801, 1130, 2400):
+        mel = np.random.default_rng(frames).normal(size=(128, frames)).astype(np.float32)
+
+        whole, in_windows = engine.audio(mel, 256), engine.audio(mel, 256, ctypes.c_int(0))
+
+        assert whole.shape == in_windows.shape
+        np.testing.assert_allclose(in_windows, whole, atol=1e-5)
+    assert engine.audio(mel, 256, ctypes.c_int(1)).shape == (0, 256)
 
 
 def test_the_engine_writes_what_transformers_writes_whole_or_token_by_token(engine, tiny_snapshot) -> None:
