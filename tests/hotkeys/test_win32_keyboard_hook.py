@@ -32,7 +32,10 @@ def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: i
     return info, ctypes.addressof(info)
 
 
+_CAPS_LOCK = 0x14
 _CTRL = 0xA2
+_F9 = 0x78
+_F10 = 0x79
 _F23 = 0x86
 _M = 0x4D
 _Q = 0x51
@@ -517,11 +520,13 @@ class TestAKeyThatWindowsDidNotWaitFor:
 
         assert listener.dictation == ["starts", "ends", "starts"]
 
-    def test_which_keys_were_typed_is_neither_remembered_nor_logged(self, monkeypatch, app_caplog):
+    def test_which_keys_were_typed_is_forgotten_after_a_minute_and_never_logged(self, monkeypatch, app_caplog):
         def left_behind_by(word: bytes) -> dict[str, object]:
             listener = Listener(monkeypatch, _toggle())
             for number, vk in enumerate(word):
                 listener.tap(vk, held_up=listener.windows.key_no_hook_is_asked_about, at=(vk, True) if number % 3 == 1 else None)
+            listener.windows._pass_time(61_000)
+            listener.hook._look()
             return {name: kept for name, kept in vars(listener.hook).items() if isinstance(kept, (deque, list, set, int))}
 
         assert left_behind_by(b"CORRECT9HORSE") == left_behind_by(b"STAPLER2PLANE")
@@ -701,6 +706,60 @@ class TestAHookThatIsNoLongerAsked:
         listener.its_thread_goes_on()
 
         assert heard == strokes
+
+    @pytest.mark.parametrize(("shortcut", "keys_missed"), [
+        (shortcut, missed)
+        for shortcut in [(_CTRL, VK_LWIN), (VK_LWIN, _CTRL), (_CTRL, VK_RMENU), (VK_LWIN, VK_LSHIFT, _F23), _SHORTCUT, (_F9, _F10)]
+        for missed in range(1, len(shortcut))
+    ])
+    def test_the_one_it_is_back_for_is_not_taken_for_one_that_it_missed_in_the_same_moment(self, monkeypatch, shortcut, keys_missed):
+        """Windows' clock moves in steps of 16 ms, so keys that go down together have the same time."""
+        listener = Listener(monkeypatch, HoldStrategy(tuple(map(from_vk, shortcut))))
+        listener.windows.does_something_with = {_F23}
+        monkeypatch.setattr(listener.windows, "_pass_time", lambda _ms: None)
+
+        listener.windows.hooks.clear()
+        for number, vk in enumerate(shortcut, 1):
+            listener.windows.key(vk, down=True)
+            if number == keys_missed:
+                listener.its_thread_goes_on()
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+        assert [vk for vk, _down in listener.windows.typed] == list(shortcut[:-1])
+
+    @pytest.mark.parametrize(("asked_about", "shortcut"), [
+        pytest.param([(vk, down) for down in (True, False) for vk in (VK_LWIN, VK_LSHIFT, _F23)], VK_RCONTROL, id="the Copilot key as a right Ctrl"),
+        pytest.param([(_CAPS_LOCK, True)], VK_RCONTROL, id="Caps Lock as a right Ctrl"), pytest.param([(_CAPS_LOCK, True)], _F9, id="or as another key"),
+    ])
+    def test_a_key_that_raw_input_is_never_told_of_does_not_pass_for_the_one_that_is_made_of_it(self, monkeypatch, asked_about, shortcut):
+        """Windows or another program keeps the first one to itself and presses the other one in the same moment."""
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(shortcut),)))
+        listener.windows.does_something_with = {_F23, _CAPS_LOCK}
+        monkeypatch.setattr(listener.windows, "_pass_time", lambda _ms: None)
+
+        for vk, down in asked_about:
+            listener.windows.key(vk, down=down)
+        listener.windows.key_no_hook_is_asked_about(shortcut, down=True)
+        listener.its_thread_goes_on()
+        assert listener.dictation == ["starts"]
+
+        listener.windows.key(shortcut, down=False)
+        assert listener.dictation == ["starts", "ends"]
+
+    def test_a_tap_counts_once_though_another_program_passes_it_on_only_after_a_long_text_was_typed(self, monkeypatch):
+        listener = Listener(monkeypatch, ToggleStrategy((from_vk(_F9),)))
+
+        listener.windows.key_no_hook_is_asked_about(_F9, down=True)
+        listener.windows.key_no_hook_is_asked_about(_F9, down=False)
+        passed_on_later = list(listener.windows.raw_input)
+        for number in range(900):
+            listener.windows.key_no_hook_is_asked_about(_X, down=number % 2 == 0, waits_ms=0)
+        listener.its_thread_goes_on()
+        for stroke in passed_on_later:
+            listener.windows._a_hook_keeps(stroke)
+
+        assert listener.dictation == ["starts"]
 
     @pytest.mark.parametrize("held_up_from", range(2 * len(_SHORTCUT)))
     def test_one_that_is_asked_only_after_another_programs_hook_has_stood_still_counts_no_key_again(self, monkeypatch, held_up_from):

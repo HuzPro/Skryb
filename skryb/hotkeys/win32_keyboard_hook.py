@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
+from skryb.hotkeys.keys import VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT
 from skryb.hotkeys.win32_raw_keyboard import WM_INPUT, Stroke, Win32RawKeyboard
 from skryb.output.win32_key_sender import SKRYB_INPUT_TAG, window_in_front_refuses_keys
 
@@ -42,8 +43,12 @@ _NOT_KEYS = frozenset({0, _VK_PACKET, _VK_NONE})
 # The codes below 8 are mouse buttons.
 _KEYBOARD = range(0x08, _VK_NONE)
 _DOWN_NOW = 0x8000
+# Raw input can take a right one for the left one.
+_LEFT_ONE = {VK_RSHIFT: VK_LSHIFT, VK_RCONTROL: VK_LCONTROL, VK_RMENU: VK_LMENU}
+
 # Windows waits at least three times as long before it goes on without the hook.
 _LATE_MS = 100
+_MINUTE_MS = 60_000
 
 _READY_TIMEOUT_SECONDS = 2.0
 _JOIN_TIMEOUT_SECONDS = 2.0
@@ -357,13 +362,19 @@ class Win32KeyboardHook(Win32LowLevelHook):
         self._observer = observer
         self._raw_keyboard = raw_keyboard
         self._asked: list[_Asked] = []
-        # When a key came that only one of the two has told of so far, and whether that was the hook.
-        self._told_once: deque[tuple[int, bool]] = deque(maxlen=100)
+        # When a key came that only one of the two has told of so far, which one it is, and whether that was the hook.
+        self._told_once: deque[tuple[int, int, bool]] = deque(maxlen=1000)
 
     def _pump(self) -> None:
         if self._raw_keyboard is not None:
             self._raw_keyboard.listen()
         super()._pump()
+
+    def _look(self) -> None:
+        super()._look()
+        # Another program's hook may still pass a key on, but what was typed is not to be kept for long.
+        lately = (told for told in self._told_once if _ms_since(told[0]) < _MINUTE_MS)
+        self._told_once = deque(lately, self._told_once.maxlen)
 
     def _dispatch(self, message: int, l_param: int) -> bool:
         if message not in _KEY_MESSAGES:
@@ -416,14 +427,15 @@ class Win32KeyboardHook(Win32LowLevelHook):
             self._put_in_a_new_hook("after missed input")
 
     def _counts(self, vk: int, is_key_down: bool, time: int, *, by_hook: bool) -> bool:
-        """The first of the two to tell of a key does, whatever they call it: a program can press one that has two names."""
-        told_before = (time, not by_hook) in self._told_once
+        """The first of the two to tell of a key does."""
+        key = _LEFT_ONE.get(vk, vk)
+        told_before = (time, key, not by_hook) in self._told_once
         if told_before:
-            self._told_once.remove((time, not by_hook))
+            self._told_once.remove((time, key, not by_hook))
         # What went down by this name has to come up by it, or it would stay down.
         counts = not told_before or (not is_key_down and vk in self._down)
         if counts:
-            self._told_once.append((time, by_hook))
+            self._told_once.append((time, key, by_hook))
         return counts
 
     def _noted_by_windows(self) -> dict[int, int] | None:
