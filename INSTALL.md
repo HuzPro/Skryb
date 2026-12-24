@@ -61,8 +61,8 @@ with Windows. The installer's uninstaller doesn't remove that entry.
 `cohere-transcribe-2.0` made the fewest mistakes in our English tests. It's a
 4.3 GB download, and needs 2.2 GB more on the disk for the file it is packed into.
 Both Cohere models run on graphics cards and processors, and only on Skryb's own
-engines. When one isn't sure what you said, `qwen3-asr-1.7b` reads the dictation
-again, if you have it.
+engines. When one isn't sure what you said, `qwen3-asr-1.7b` reads it again, if you
+have it.
 
 `qwen3-asr-1.7b` knows Urdu and Hindi. It runs on graphics cards, Intel NPUs and
 processors. On a processor, keep Phonon downloaded too: for English it guesses the
@@ -73,6 +73,12 @@ speech into text in about 0.2 s with Phonon and Parakeet, and in about 1 s with
 Qwen. Cohere Transcribe 2.0 Nano is as fast as Phonon, and the big one takes about
 four times as long. That takes AVX2, which Intel Core processors have since 2013
 and AMD's since 2015.
+
+Meetings use the model you dictate with, if it's a Cohere model or Qwen. With any
+other they use one of those you have, Qwen first. In Arabic they use a Cohere model
+if you have one, because those make fewer mistakes there. If you have none, Skryb
+offers `cohere-transcribe-2.0-nano`. On an NVIDIA card it offers `qwen3-asr-1.7b`, and
+`jais-asr` for Arabic, until a Cohere model has run on one.
 
 Meetings tell people apart on all of these PCs. On the processor that takes AVX2
 too, and about 30 s for an hour of recording on that desktop. Without AVX2, everyone
