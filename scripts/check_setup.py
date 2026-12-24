@@ -4,6 +4,7 @@ python scripts/check_setup.py <the folder with a setup and a newer one>
 """
 
 import _winapi
+import contextlib
 import os
 import subprocess
 import sys
@@ -34,7 +35,9 @@ def everything(folder: Path) -> dict[str, bytes]:
     found = {}
     for inside, folders, files in os.walk(folder, followlinks=True):
         found.update({os.path.join(inside, name): b"" for name in folders})
-        found.update({os.path.join(inside, name): Path(inside, name).read_bytes() for name in files})
+        for name in files:
+            with contextlib.suppress(FileNotFoundError, PermissionError):  # the uninstaller is just deleting it
+                found[os.path.join(inside, name)] = Path(inside, name).read_bytes()
     return found
 
 
