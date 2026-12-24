@@ -26,9 +26,10 @@ typedef const wchar_t* LPCWSTR;
 union LARGE_INTEGER { LONGLONG QuadPart; };
 struct OVERLAPPED { DWORD Offset, OffsetHigh; };
 struct FILETIME { DWORD dwLowDateTime, dwHighDateTime; };
+struct FILE_STORAGE_INFO { DWORD Flags; };
 struct WIN32_FILE_ATTRIBUTE_DATA { DWORD nFileSizeHigh, nFileSizeLow; FILETIME ftLastWriteTime; };
 
-enum { MAX_PATH = 260, FILE_BEGIN = 0, GetFileExInfoStandard = 0, CP_UTF8 = 65001 };
+enum { MAX_PATH = 260, FILE_BEGIN = 0, GetFileExInfoStandard = 0, FileStorageInfo = 16, CP_UTF8 = 65001 };
 enum : DWORD {
     GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, FILE_SHARE_READ = 1, CREATE_ALWAYS = 2, OPEN_EXISTING = 3,
     FILE_ATTRIBUTE_NORMAL = 0x80, FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000, FILE_FLAG_NO_BUFFERING = 0x20000000,
@@ -89,6 +90,8 @@ inline BOOL GetFileSizeEx(HANDLE file, LARGE_INTEGER* size) {
     size->QuadPart = about.st_size;
     return 1;
 }
+// What kind of disk a file is on isn't known here, so the engines read it as from an SSD.
+inline BOOL GetFileInformationByHandleEx(HANDLE, int, void*, DWORD) { return 0; }
 inline DWORD GetFileAttributesA(const char* name) {
     return access(windows_h::path(name).c_str(), F_OK) ? INVALID_FILE_ATTRIBUTES : FILE_ATTRIBUTE_NORMAL;
 }

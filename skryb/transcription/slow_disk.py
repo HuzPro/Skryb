@@ -1,7 +1,7 @@
 """A model on a hard disk, which takes 10 to 20 s to read.
 
-Where the engine's four readers want 16 MB each, or Windows is told to fetch all of it, whoever else wants something of that disk waits:
-4 s to save a dictation, 8 s to read another file. Beside a single reader a save takes 0.2 s, and the model is there a quarter later.
+Where Windows is told to fetch all of it, whoever else wants something of that disk waits: 4 s to save a dictation, 8 s to read another
+file. Beside a single reader a save takes 0.2 s, and the model is there a quarter later.
 """
 
 import logging

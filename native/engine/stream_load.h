@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -26,16 +27,42 @@ inline HANDLE open_to_read(const char* utf8, DWORD flags) {
     return CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr);
 }
 
+// Whether the file is on a disk with a head that has to move, or on one Windows knows nothing about. Windows answers
+// from what it noted about the disk, in microseconds.
+inline bool on_a_hard_disk(HANDLE file) {
+    constexpr DWORD kNoSeekPenalty = 4;  // SSINFO_FLAGS_NO_SEEK_PENALTY in ntddk.h
+    FILE_STORAGE_INFO disk{};
+    return GetFileInformationByHandleEx(file, FileStorageInfo, &disk, sizeof(disk)) && !(disk.Flags & kNoSeekPenalty);
+}
+
+// `size` bytes from `at` on, with reads of `at_once`; without the page cache each has to end on a sector.
+inline bool read_from(HANDLE file, uint64_t at, char* to, uint64_t size, uint64_t at_once, bool unbuffered) {
+    for (uint64_t done = 0; done < size; done += at_once) {
+        const uint64_t want = std::min(at_once, size - done);
+        const DWORD ask = (DWORD)(unbuffered ? (want + 4095) / 4096 * 4096 : want);
+        OVERLAPPED ov{};
+        ov.Offset = (DWORD)(at + done);
+        ov.OffsetHigh = (DWORD)((at + done) >> 32);
+        DWORD got = 0;
+        if (!ReadFile(file, to + done, ask, &got, &ov) || got < want) return false;
+    }
+    return true;
+}
+
 // Reader threads fill a ring of ordinary (pageable) buffers starting immediately on construction,
 // overlapping disk / page-cache reads with HIP init and VRAM allocation. The calling thread then
 // streams any ready slot to VRAM asynchronously on `stream`. Pinning host memory costs ~230 ms on
 // first use under ROCm, while pageable copies still run at ~20 GB/s, well above what the disk or
 // the page cache delivers. Unbuffered reads skip the page cache (steady disk speed, never warms
 // the cache; need a 4096-aligned start).
+// From a hard disk they read one after the other, until a piece comes out of memory, and less with each read. That is a
+// few percent sooner than all at once, and whoever else saves a file on that disk waits 0.1 s and not 1 to 2 s.
 class WeightPrefetcher {
    public:
     static constexpr uint64_t kStep = 16ull << 20;
+    static constexpr uint64_t kHardDiskStep = 4ull << 20;
     static constexpr int kSlots = 24;
+    static constexpr std::chrono::milliseconds kInMemory{25};  // a piece that comes sooner; a hard disk needs longer for 16 MB
 
     WeightPrefetcher(const char* path, uint64_t start, bool unbuffered, int readers, uint64_t bytes)
         : bytes_(bytes), chunks_((bytes + kStep - 1) / kStep), state_(kSlots, kFree), chunk_of_(kSlots, -1) {
@@ -53,22 +80,21 @@ class WeightPrefetcher {
                     fail(std::string("cannot open ") + path_str);
                     return;
                 }
+                const bool in_turn = on_a_hard_disk(h);
                 for (uint64_t c = (uint64_t)r; c < chunks_; c += (uint64_t)n_readers) {
                     const int slot = (int)(c % kSlots);
                     {
                         std::unique_lock<std::mutex> lk(mu_);
-                        cv_.wait(lk, [&] { return state_[slot] == kFree || cancelled_ || !error_.empty(); });
+                        cv_.wait(lk, [&] {
+                            const bool my_turn = !in_turn || from_memory_ || read_ >= c;
+                            return (state_[slot] == kFree && my_turn) || cancelled_ || !error_.empty();
+                        });
                         if (cancelled_ || !error_.empty()) break;
                         state_[slot] = kReading;
                     }
-                    const uint64_t at = start + c * kStep;
-                    const uint64_t want = std::min(kStep, bytes_ - c * kStep);
-                    OVERLAPPED ov{};
-                    ov.Offset = (DWORD)at;
-                    ov.OffsetHigh = (DWORD)(at >> 32);
-                    DWORD got = 0;
-                    const DWORD ask = (DWORD)(unbuffered ? (want + 4095) / 4096 * 4096 : want);
-                    if (!ReadFile(h, ring_ + (size_t)slot * kStep, ask, &got, &ov) || got < want) {
+                    const auto asked = std::chrono::steady_clock::now();
+                    if (!read_from(h, start + c * kStep, ring_ + (size_t)slot * kStep, std::min(kStep, bytes_ - c * kStep),
+                                   in_turn ? kHardDiskStep : kStep, unbuffered)) {
                         fail("short read");
                         break;
                     }
@@ -77,6 +103,8 @@ class WeightPrefetcher {
                         chunk_of_[slot] = (int64_t)c;
                         state_[slot] = kReady;
                         ready_slots_.push_back(slot);
+                        read_++;
+                        from_memory_ = std::chrono::steady_clock::now() - asked < kInMemory;
                     }
                     cv_.notify_all();
                 }
@@ -238,6 +266,8 @@ class WeightPrefetcher {
     std::vector<SlotState> state_;
     std::vector<int64_t> chunk_of_;
     std::deque<int> ready_slots_;
+    uint64_t read_ = 0;         // chunks so far
+    bool from_memory_ = false;  // where the last of them came from
     bool cancelled_ = false;
     std::string error_;
     std::vector<std::thread> pool_;
