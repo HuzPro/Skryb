@@ -4,11 +4,13 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
-from skryb.core.exceptions import TranscriptionError
+from skryb.core.exceptions import GpuEngineError, TranscriptionError
+from skryb.meetings import cpu_diarizer, diarization
 from skryb.meetings.diarization import (
     DiarizerStream,
     NativeDiarizer,
@@ -260,16 +262,74 @@ class TestSpeakerCache:
         assert np.array_equal(cache.probs[:len(stored)][:10], stored[:10])
 
 
-def test_without_its_dll_the_native_diarizer_says_it_isnt_installed(tmp_path: Path) -> None:
-    snapshot = _snapshot(tmp_path)
+def _with_weights(snapshot: Path) -> Path:
     header = {name: {"dtype": "F32", "shape": shape, "data_offsets": [start, start + 4 * int(np.prod(shape))]}
               for name, shape, start in (("model.audio_tower.embedder.projection.weight", [512, 1024], 0),
                                          ("silence_embeds", [512], 512 * 1024 * 4))}
     raw = json.dumps(header).encode()
-    (snapshot / "model.safetensors").write_bytes(len(raw).to_bytes(8, "little") + raw + bytes(513 * 1024 * 4))
+    weights = np.random.default_rng(1).standard_normal(513 * 1024).astype("<f4")
+    (snapshot / "model.safetensors").write_bytes(len(raw).to_bytes(8, "little") + raw + weights.tobytes())
+    return snapshot
 
+
+def test_without_its_dll_the_native_diarizer_says_it_isnt_installed(tmp_path: Path) -> None:
     with pytest.raises(TranscriptionError, match="isn't installed"):
-        NativeDiarizer(snapshot, dll_path=tmp_path / "nd.dll")
+        NativeDiarizer(_with_weights(_snapshot(tmp_path)), dll_path=tmp_path / "nd.dll")
+
+
+class _FakeEngine:
+    """Who speaks depends on all it is given, and so on what the speaker cache has kept. Fails at step *fails_at*."""
+
+    def __init__(self, fails_at: int | None = None) -> None:
+        self.steps, self.freed, self._fails_at = 0, 0, fails_at
+        self._weights = np.random.default_rng(5).standard_normal((512, 64)).astype(np.float32)
+
+    def forward(self, step_input: np.ndarray) -> np.ndarray:
+        if self.steps == self._fails_at:
+            raise GpuEngineError("The native diarizer failed: hipStreamSynchronize(s): unspecified launch failure")
+        self.steps += 1
+        heard = step_input + step_input.mean(axis=0)
+        return (heard / np.linalg.norm(heard, axis=1, keepdims=True) @ self._weights).reshape(-1, 8)
+
+    def free(self) -> None:
+        self.freed += 1
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_a_card_that_fails_in_the_middle_of_a_meeting_leaves_the_rest_to_the_processor_and_everybody_keeps_their_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finished: bool,
+) -> None:
+    snapshot, sound = _with_weights(_snapshot(tmp_path)), _speech(90)
+    asked_for: list[Path] = []
+
+    def labels(card: _FakeEngine, processor: _FakeEngine) -> list[int]:
+        monkeypatch.setattr(diarization, "_Engine", lambda *_given: card)
+        monkeypatch.setattr(cpu_diarizer, "open_engine", lambda folder: asked_for.append(folder) or processor)
+        diarizer = NativeDiarizer(snapshot, tmp_path / "nd.dll", finished)
+        found = [label for at in range(0, len(sound), 8000) for label in diarizer.push(sound[at:at + 8000], last=at + 8000 >= len(sound))]
+        diarizer.dispose()
+        return found
+
+    card, processor = _FakeEngine(fails_at=2), _FakeEngine()
+    in_one_go = _FakeEngine()
+
+    assert labels(card, processor) == labels(in_one_go, _FakeEngine())
+    assert asked_for == [snapshot], "once, and not for the card that never failed"
+    assert (card.steps, card.steps + processor.steps) == (2, in_one_go.steps)
+    assert (card.freed, processor.freed, in_one_go.freed) == (1, 1, 1)
+
+
+def test_a_speaker_model_that_was_let_go_does_not_come_back_on_the_processor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    card, on_the_processor = MagicMock(), MagicMock()
+    card.forward.side_effect = TranscriptionError("The native diarizer was freed")
+    monkeypatch.setattr(diarization, "_Engine", lambda *_given: card)
+    monkeypatch.setattr(cpu_diarizer, "open_engine", on_the_processor)
+    diarizer = NativeDiarizer(_with_weights(_snapshot(tmp_path)), tmp_path / "nd.dll")
+
+    with pytest.raises(TranscriptionError, match="was freed"):
+        diarizer.push(_speech(3))
+
+    on_the_processor.assert_not_called()
 
 
 def test_the_diarization_module_never_imports_torch() -> None:

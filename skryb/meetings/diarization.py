@@ -112,6 +112,7 @@ class NativeDiarizer:
     frame_seconds = 0.01
 
     def __init__(self, snapshot: Path, dll_path: Path | None = None, finished: bool = False) -> None:
+        self._snapshot = snapshot
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         weights = snapshot / "model.safetensors"
         header, data_start = _safetensors_header(weights)
@@ -137,10 +138,22 @@ class NativeDiarizer:
             raise TranscriptionError("a diarizer chunk had no frames to score")
         cached = self._cache.get_embeds()
         step_input = np.concatenate([cached, embeds]).astype(np.float32)
-        logits = self._engine.forward(step_input)
+        logits = self._logits_of(step_input)
         self._cache.update(step_input, logits, self._silence, num_chunk_frames)
         start = len(cached) * factor
         return logits[start:start + num_chunk_frames * factor][:len(features)]
+
+    def _logits_of(self, step_input: np.ndarray) -> np.ndarray:
+        """By the graphics card, and once that fails by the processor. Everybody keeps their number, as the speaker cache stays."""
+        try:
+            return self._engine.forward(step_input)
+        except GpuEngineError as refused:
+            from skryb.meetings.cpu_diarizer import open_engine  # not above, as it needs this module
+
+            _logger.warning("The graphics card stopped telling the speakers apart, so the processor does: %s", refused)
+            refusing, self._engine = self._engine, open_engine(self._snapshot)
+            refusing.free()
+            return self._engine.forward(step_input)
 
     def _embed(self, features: np.ndarray, factor: int) -> np.ndarray:
         """Stack every ``subsampling_factor`` mel frames (the last group zero-padded) and project them."""
@@ -360,7 +373,7 @@ class _Engine:
                                       logits.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), self._error,
                                       _ERROR_BUFFER_BYTES)
         if status != 0:
-            raise TranscriptionError(f"The native diarizer failed: {self._error.value.decode(errors='replace')}")
+            raise GpuEngineError(f"The native diarizer failed: {self._error.value.decode(errors='replace')}")
         return logits
 
     def free(self) -> None:
