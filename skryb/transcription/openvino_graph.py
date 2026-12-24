@@ -83,7 +83,7 @@ def open_checkpoint(snapshot: Path) -> "Safetensors | ShardedSafetensors":
 
 def widen_bf16(rows: np.ndarray) -> np.ndarray:
     """bf16 bits (uint16) to float32, exactly."""
-    return (np.asarray(rows, np.uint32) << 16).view(np.float32)
+    return np.left_shift(rows, 16, dtype=np.uint32).view(np.float32)
 
 
 def save(openvino: object, model: object, path: Path, compress_to_fp16: bool) -> None:

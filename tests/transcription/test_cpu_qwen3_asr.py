@@ -29,7 +29,7 @@ _EOS = (48, 49)
 def test_packed_weights_come_back_within_half_a_step_whatever_size_the_pieces_are(tmp_path, outputs: int, inputs: int) -> None:
     w = np.random.default_rng(outputs).normal(0, 0.1, (outputs, inputs)).astype(np.float32)
     w[0] = 0
-    halves = [w[:2048], w[2048:]] if outputs > 2048 else [w]
+    halves = [half.copy() for half in (w[:2048], w[2048:]) if len(half)]
 
     tensors = read_pack(packed_once(tmp_path / "p.bin", lambda out: linear("p", halves, np.ones(outputs, np.float32), out)))
     blocks, groups = -(-outputs // 64), -(-inputs // 64)
