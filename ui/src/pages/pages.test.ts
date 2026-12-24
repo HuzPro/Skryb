@@ -11,7 +11,7 @@ import { microphoneNote, microphoneOptions, nextCue } from "./microphone";
 import { normalizedProcessName, withOverride } from "./output";
 import { checkVerdict, comingModel, microphoneName, missingModelNote, stepOf, stepStates, trialVerdict } from "./setup";
 import { setOptionalKeys, shortcutProblem } from "./shortcuts";
-import { byTier, fitLanguageToModel, languageNote, LANGUAGES, withLanguage, withMode } from "./transcription";
+import { byTier, comparedWithYours, fitLanguageToModel, languageNote, LANGUAGES, withLanguage, withMode } from "./transcription";
 import { describeUpdate } from "./updates";
 
 const entry = (at: string, text: string, extra: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -402,6 +402,22 @@ describe("the model and the language of dictation", () => {
     expect(languageNote(QWEN, ["zh", "vi"], [ultra, qwen, without(nano), without(cohere)])).toBe("For a language you can't pick, download a Cohere model first.");
     expect(languageNote("parakeet-ultra", ["ar"], [phonon, ultra, without(qwen)])).toBe("For a language you can't pick, download Qwen3-ASR 1.7B first.");
     expect(languageNote("parakeet-ultra", [], [phonon, ultra])).toBeUndefined();
+  });
+
+  it("tells someone who uses another model what a Cohere model does better, and what it can't do that theirs can", () => {
+    expect(comparedWithYours(COHERE, using(QWEN))).toContain("Keep Qwen3-ASR for Urdu and Hindi");
+    expect(comparedWithYours(COHERE, using(QWEN, "ar"))).toMatch(/a third fewer mistakes in Arabic.*Urdu and Hindi/);
+    expect(comparedWithYours(COHERE, using(JAIS, "ar"))).toContain("a sixth fewer mistakes in Arabic");
+    expect(comparedWithYours(COHERE_NANO, using("parakeet-ultra"))).toContain("doesn't know 16 of Ultra's languages");
+    expect(comparedWithYours(COHERE_NANO, using("phonon-2.5-english"))).toContain("13 more languages");
+  });
+
+  it("compares only what was measured, and nothing for someone who uses a Cohere model already", () => {
+    const said = [live, phonon, ultra, qwen, jais, nano, cohere].flatMap((yours) =>
+      [live, phonon, ultra, qwen, jais, nano, cohere].filter((card) => comparedWithYours(card.name, using(yours.name))).map((card) => [yours.name, card.name]),
+    );
+
+    expect(said).toEqual([["phonon-2.5-english", COHERE_NANO], ["parakeet-ultra", COHERE_NANO], [QWEN, COHERE], [JAIS, COHERE]]);
   });
 });
 

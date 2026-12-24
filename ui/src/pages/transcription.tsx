@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { isCohere, ModelCard, useModels } from "../components/models";
+import { COHERE, COHERE_NANO, isCohere, JAIS, ModelCard, QWEN, useModels } from "../components/models";
 import { ChoiceCards, Disclosure, PageBody, PageTitle, Row, Rows, Section, TEXT_INSET, TwoColumnGrid } from "../components/parts";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
@@ -51,6 +51,20 @@ export function languageNote(modelInUse: string, missing: string[], models: Mode
 export function fitLanguageToModel(settings: Settings, models: Model[]): Settings {
   const heard = models.find((model) => model.name === settings.model_size)?.languages;
   return !heard?.length || heard.includes(settings.language) ? settings : { ...settings, language: heard[0]! };
+}
+
+/** For whoever uses another model: what the one on this card does better, and what it can't do that theirs can. As measured, and only where it was. */
+export function comparedWithYours(name: string, { model_size: yours, language }: Settings): string {
+  if (name === COHERE && yours === QWEN) {
+    const better = language === "ar" ? "In our test it made a third fewer mistakes in Arabic than Qwen3-ASR." : "It made fewer mistakes than Qwen3-ASR in our tests.";
+    return `${better} Keep Qwen3-ASR for Urdu and Hindi, which this one doesn't know.`;
+  }
+  if (name === COHERE && yours === JAIS) return "In our test it made a sixth fewer mistakes in Arabic than Jais-ASR.";
+  if (name === COHERE_NANO && yours === "parakeet-ultra") {
+    return "It made fewer mistakes than Parakeet Ultra in our English tests. It doesn't know 16 of Ultra's languages, such as Czech, Russian and Swedish.";
+  }
+  if (name === COHERE_NANO && yours === "phonon-2.5-english") return "It made fewer mistakes than Phonon in our tests, and knows 13 more languages.";
+  return "";
 }
 
 const TIERS = ["Small", "Medium", "Large"];
@@ -180,6 +194,7 @@ export function TranscriptionPage() {
             <ModelCard
               key={model.name}
               model={model}
+              note={comparedWithYours(model.name, settings.saved)}
               selected={model.name === draft.model_size}
               onSelect={() => editSettings((current) => fitLanguageToModel({ ...current, model_size: model.name, engine: "auto" }, models))}
             />

@@ -53,8 +53,8 @@ export function downloadLine(download: Download): string {
   return download.state === "paused" ? `Paused at ${got}` : `Downloading, ${got}${timeLeft(download)}`;
 }
 
-/** One speech model: select it when installed, or download, pause, resume, cancel or delete it. */
-export function ModelCard({ model, selected, onSelect }: { model: Model; selected: boolean; onSelect: () => void }) {
+/** One speech model: select it when installed, or download, pause, resume, cancel or delete it. `note` is a second sentence about it. */
+export function ModelCard({ model, note, selected, onSelect }: { model: Model; note?: string; selected: boolean; onSelect: () => void }) {
   const { withLicense, confirm } = useStore();
   const client = useQueryClient();
   const [error, setError] = useState("");
@@ -114,6 +114,7 @@ export function ModelCard({ model, selected, onSelect }: { model: Model; selecte
             ) : null}
           </div>
           <div className="mt-0.5 text-[12.5px] text-muted-foreground">{model.description}</div>
+          {note ? <div className="mt-0.5 text-[12.5px] text-muted-foreground">{note}</div> : null}
           {model.needs ? <div className="mt-0.5 text-[12px] text-muted-foreground">Needs {model.needs}.</div> : null}
           {blocked ? (
             <div className="mt-1.5 flex items-start gap-1.5 text-[12px]">
