@@ -12,19 +12,24 @@ index in JSON, and then every tensor as one of these:
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 
 from skryb.core.exceptions import TranscriptionError
-from skryb.transcription.cpu_pack_file import small_blocks
+from skryb.transcription.cpu_pack_file import reading_a_download, small_blocks
 from skryb.transcription.openvino_graph import widen_bf16
 from skryb.transcription.openvino_int8_weights import int8_rows
 from skryb.transcription.parakeet_pack import bf16
 
+_INCOMPLETE = "The model isn't completely downloaded. Download it again on the Model page."
 _MANIFEST, _CONTAINER = "bps_manifest.json", "model.fermion"
-_LARGEST_CONTAINER = 1 << 30
+# The real container is 177 MB large, the two lists take 69 KB, and the largest tensor has 5.2 million weights. Whatever asks for far
+# more than that isn't this model, and gets no memory.
+_MOST_UNPACKED, _LONGEST_LIST, _MOST_WEIGHTS = 1 << 28, 1 << 20, 1 << 24
 _READ_AT_ONCE = 1 << 20
 _POINTWISE_CONV = re.compile(r"\.conv\.pointwise_conv[12]\.weight$")
 # The five weights that share a byte of a packed matrix: 0 for one below 0, 1 for 0, 2 for one above 0.
@@ -32,24 +37,21 @@ _FIVE_SIGNS = (np.arange(256)[:, None] // 3 ** np.arange(5) % 3).astype(np.uint8
 
 
 def phonon_archive(snapshot: Path) -> Path:
-    """The archive that the ``config.json`` in *snapshot* names, or TranscriptionError if this isn't a whole Phonon download."""
+    """The archive that the ``config.json`` in *snapshot* names, or TranscriptionError if this isn't a Phonon download. It can be gone:
+    what an engine once made of it does without."""
     try:
-        return snapshot / str(json.loads((snapshot / "config.json").read_text(encoding="utf-8"))["artifact"]["filename"])
+        return snapshot / Path(json.loads((snapshot / "config.json").read_text(encoding="utf-8"))["artifact"]["filename"]).name
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise TranscriptionError("The model isn't completely downloaded. Download it again on the Model page.") from error
+        raise TranscriptionError(_INCOMPLETE) from error
 
 
 def phonon_weights(snapshot: Path) -> "PhononWeights":
     """The tensors of the Phonon download in *snapshot*. Its 177 MB are in memory for as long as anybody has them."""
-    from tarfile import TarError
-
-    from zstandard import ZstdError
-
     archive = phonon_archive(snapshot)
-    try:
+    if not archive.is_file():
+        raise TranscriptionError(_INCOMPLETE)
+    with reading_a_download():
         return PhononWeights(_unpacked(archive))
-    except (ValueError, LookupError, TypeError, AttributeError, TarError, ZstdError) as error:
-        raise TranscriptionError("The model is damaged. Download it again on the Model page.") from error
 
 
 def _unpacked(archive: Path) -> np.ndarray:
@@ -59,13 +61,13 @@ def _unpacked(archive: Path) -> np.ndarray:
     import zstandard
 
     files = {}
-    with zstandard.open(archive) as stream, tarfile.open(fileobj=stream, mode="r|") as members:
+    with zstandard.open(archive) as stream, tarfile.open(fileobj=_NoLargerThanThisModel(stream), mode="r|") as members:
         for member in members:
-            if member.name == _MANIFEST:
+            if member.name == _MANIFEST and member.size <= _LONGEST_LIST:
                 files = {file["path"]: file for file in json.load(members.extractfile(member))["files"]}
             elif member.name == _CONTAINER:
                 expected = files[_CONTAINER]
-                if not member.size == expected["original_bytes"] <= _LARGEST_CONTAINER:
+                if not member.size == expected["original_bytes"] <= _MOST_UNPACKED:
                     raise ValueError(f"{_CONTAINER} is {member.size} bytes long")
                 container = np.empty(member.size, np.uint8)
                 content = members.extractfile(member)
@@ -77,12 +79,27 @@ def _unpacked(archive: Path) -> np.ndarray:
     raise ValueError(f"no {_CONTAINER} in {archive.name}")
 
 
+class _NoLargerThanThisModel:
+    """What *stream* unpacks to. A tar's own headers can be of any size, and are read before anything in them can be checked."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream, self._left = stream, _MOST_UNPACKED
+
+    def read(self, size: int) -> bytes:
+        self._left -= size
+        if self._left < 0:
+            raise ValueError("it unpacks to more than this model")
+        return self._stream.read(size)
+
+
 class PhononWeights:
     """The tensors of *container*, the bytes of a ``model.fermion``, under transformers' ``ParakeetForTDT`` names, in fp32 and each
     expanded only when asked for: all of them at once take about 3.6 GB."""
 
     def __init__(self, container: np.ndarray) -> None:
         start = 8 + int.from_bytes(container[:8].tobytes(), "little")
+        if start > _LONGEST_LIST:
+            raise ValueError(f"a list of tensors {start} bytes long")
         self._container = container
         # Each tensor's record and where its bytes start, by transformers' name.
         self.header: dict[str, tuple[dict, int]] = {}
@@ -138,7 +155,10 @@ class PhononWeights:
 
     def _record(self, name: str) -> tuple[str, np.ndarray, tuple[int, ...]]:
         record, start = self.header[name]
-        return record["k"], self._container[start:start + record["b"]], tuple(record["shape"])
+        shape = tuple(record["shape"])
+        if math.prod(shape) > _MOST_WEIGHTS:
+            raise ValueError(f"{name} is {shape}")
+        return record["k"], self._container[start:start + record["b"]], shape
 
 
 def _as_conv(name: str, values: np.ndarray) -> np.ndarray:
@@ -161,7 +181,9 @@ def _read_codes(packed: np.ndarray, codes: np.ndarray) -> tuple[np.ndarray, np.n
         codes[block] = code.reshape(sign.shape) | (sign == 0).view(np.uint8) << 3
     if not 0 <= len(is_second) - read < 8:
         raise ValueError(f"{len(is_second)} bits for {read} weights")
-    first, second = sizes.view(np.float16).reshape(2, outputs).astype(np.float32)
+    first, second = both = sizes.view(np.float16).reshape(2, outputs).astype(np.float32)
+    if not ((0 <= both) & (both < np.inf)).all():
+        raise ValueError("a row's sizes are below 0 or no numbers")
     return first, second
 
 

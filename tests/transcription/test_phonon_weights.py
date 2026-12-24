@@ -116,13 +116,30 @@ def test_a_matrix_read_without_expanding_it_holds_the_same_numbers(weights) -> N
 
 def test_what_a_row_holds_is_told_by_its_weights_and_not_by_the_two_sizes_the_file_gives_for_it() -> None:
     rng = np.random.default_rng(5)
-    low, high = np.array([(1, 2), (0, 0), (1, 1), (0, 2), (1, 0), (2, 1), (1, 2), (1, 2), (1, 2), (-1, 2)], np.float32).T / 10
-    sign, is_high = rng.integers(-1, 2, (10, 60)), rng.random((10, 60)) < 0.3
+    low, high = np.array([(1, 2), (0, 0), (1, 1), (0, 2), (1, 0), (2, 1), (1, 2), (1, 2), (1, 2)], np.float32).T / 10
+    sign, is_high = rng.integers(-1, 2, (9, 60)), rng.random((9, 60)) < 0.3
     is_high[6], is_high[7], sign[8] = False, True, 0  # nothing has the larger size, nothing the smaller, all of it is 0
 
-    weights = _weights([("p", "five_value", [10, 60], _five_values(sign, is_high, low, high))])
+    weights = _weights([("p", "five_value", [9, 60], _five_values(sign, is_high, low, high))])
 
     _assert_rows_hold(weights.five_values("p.weight"), weights["p.weight"])
+
+
+def _refuses(weights: PhononWeights, why: str) -> None:
+    for read in (weights.__getitem__, weights.int8_rows, weights.five_values):
+        with pytest.raises(ValueError, match=why):
+            read("p.weight")
+
+
+@pytest.mark.parametrize("size", [-0.1, np.nan, np.inf])
+def test_a_row_with_a_size_below_0_or_none_at_all_is_refused(size: float) -> None:
+    row = _five_values(np.ones((1, 5), int), np.zeros((1, 5), bool), np.array([size]), np.array([0.2]))
+
+    _refuses(_weights([("p", "five_value", [1, 5], row)]), "sizes are below 0 or no numbers")
+
+
+def test_a_tensor_larger_than_any_of_this_model_is_refused_before_memory_is_taken_for_it() -> None:
+    _refuses(_weights([("p", "five_value", [1_000_000, 1_000_000], b"")]), "p.weight is")
 
 
 def test_a_tensor_that_is_not_packed_is_read_as_it_is(weights) -> None:
@@ -157,12 +174,27 @@ def test_a_download_is_read_without_writing_anything_to_the_disk(tmp_path: Path)
     assert sorted(file.name for file in snapshot.iterdir()) == ["config.json", "phonon.bps.tar.zst"]
 
 
-@pytest.mark.parametrize("config", ["", "{not json", '{"model_id": "x"}', '{"artifact": {"profile": "p"}}', '{"artifact": null}'])
-def test_without_a_whole_config_the_download_is_not_complete(tmp_path: Path, config: str) -> None:
+@pytest.mark.parametrize("config", [
+    "", "{not json", '{"model_id": "x"}', '{"artifact": {"profile": "p"}}', '{"artifact": null}', '{"artifact": {"filename": null}}',
+    '{"artifact": {"filename": ""}}', '{"artifact": {"filename": ".."}}', '{"artifact": {"filename": "gone.bps.tar.zst"}}',
+])
+def test_without_a_config_and_the_archive_that_it_names_the_download_is_not_complete(tmp_path: Path, config: str) -> None:
     (_download(tmp_path) / "config.json").write_text(config, encoding="utf-8")
 
     with pytest.raises(TranscriptionError, match="The model isn't completely downloaded."):
         phonon_weights.phonon_weights(tmp_path)
+
+
+def test_an_archive_outside_the_download_is_not_read(tmp_path: Path) -> None:
+    snapshot, another = tmp_path / "abc", tmp_path / "another"
+    for folder in (snapshot, another):
+        folder.mkdir()
+    archive = _download(another) / "phonon.bps.tar.zst"
+
+    for name in ("../another/phonon.bps.tar.zst", str(archive)):
+        (snapshot / "config.json").write_text(json.dumps({"artifact": {"filename": name}}), encoding="utf-8")
+        with pytest.raises(TranscriptionError, match="The model isn't completely downloaded."):
+            phonon_weights.phonon_weights(snapshot)
 
 
 @pytest.mark.parametrize("manifest", [
@@ -180,12 +212,37 @@ def test_an_archive_whose_manifest_does_not_come_first_is_called_damaged(tmp_pat
         phonon_weights.phonon_weights(_download(tmp_path, manifest_first=False))
 
 
-def test_a_container_too_large_for_this_model_is_refused_before_memory_is_taken_for_it(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(phonon_weights, "_LARGEST_CONTAINER", len(_SMALL) - 1)
+def test_a_container_that_says_it_is_larger_than_this_model_is_refused_before_memory_is_taken_for_it(tmp_path: Path, monkeypatch) -> None:
+    says, unpacked = 1 << 29, b""
+    manifest = json.dumps({"files": [{"path": "model.fermion", "original_bytes": says, "original_sha256": ""}]}).encode()
+    for name, size, content in (("bps_manifest.json", len(manifest), manifest), ("model.fermion", says, _SMALL)):
+        entry = tarfile.TarInfo(name)
+        entry.size = size
+        unpacked += entry.tobuf() + content.ljust(-(-len(content) // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE, b"\0")
+    (_download(tmp_path) / "phonon.bps.tar.zst").write_bytes(zstandard.compress(unpacked))
     monkeypatch.setattr(np, "empty", lambda *_: pytest.fail("memory was taken"))
 
     with pytest.raises(TranscriptionError, match="The model is damaged"):
-        phonon_weights.phonon_weights(_download(tmp_path))
+        phonon_weights.phonon_weights(tmp_path)
+
+
+def test_lists_longer_than_those_of_this_model_are_not_read(tmp_path: Path) -> None:
+    padding = " " * (1 << 20)
+    index = json.dumps({"index": [], "note": padding}).encode()
+
+    for archive in ({"manifest": {"note": padding}}, {"container": len(index).to_bytes(8, "little") + index}):
+        with pytest.raises(TranscriptionError, match="The model is damaged"):
+            phonon_weights.phonon_weights(_download(tmp_path, **archive))
+
+
+def test_a_header_of_the_archive_that_is_larger_than_this_model_is_not_read_to_its_end(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(phonon_weights, "_MOST_UNPACKED", 1 << 20, raising=False)
+    archive, header = _download(tmp_path) / "phonon.bps.tar.zst", io.BytesIO()
+    tarfile.open(fileobj=header, mode="w", pax_headers={"comment": "x" * (1 << 21)})
+    archive.write_bytes(zstandard.compress(header.getvalue() + zstandard.decompress(archive.read_bytes())))
+
+    with pytest.raises(TranscriptionError, match="The model is damaged"):
+        phonon_weights.phonon_weights(tmp_path)
 
 
 def test_an_archive_that_lost_its_end_or_a_byte_is_called_damaged(tmp_path: Path) -> None:

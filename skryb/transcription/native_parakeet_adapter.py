@@ -17,6 +17,7 @@ import numpy as np
 
 from skryb.core.exceptions import ConfigurationError, GpuEngineError, TranscriptionError
 from skryb.recording.audio_segment import AudioSegment
+from skryb.transcription.cpu_pack_file import reading_a_download
 from skryb.transcription.hf_model_manager import loadable_snapshot_dir
 from skryb.transcription.native_engine_dll import (
     native_parakeet_dll,
@@ -191,7 +192,8 @@ def _pack_snapshot(packed: Path, state: Callable[[], Mapping[str, np.ndarray]]) 
 
     _logger.info("Packing Parakeet for the native engine (once per download): %s", packed)
     started_at = time.perf_counter()
-    pack_state(state(), packed)
+    with reading_a_download():
+        pack_state(state(), packed)
     _logger.info("Packed in %.1fs", time.perf_counter() - started_at)
 
 

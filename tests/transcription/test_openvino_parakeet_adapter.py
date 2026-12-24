@@ -914,6 +914,14 @@ def test_a_second_load_during_the_first_conversion_waits_for_it_and_reuses_its_f
     assert written == ["decoder.npz", "parakeet-encoder.xml"]
 
 
+def test_a_download_that_lacks_a_tensor_is_called_damaged(engine_converting, monkeypatch) -> None:
+    engine, *_ = engine_converting
+    monkeypatch.setattr(openvino_parakeet_adapter, "write_decoder", lambda weights, _path: weights["decoder.embedding.weight"])
+
+    with pytest.raises(TranscriptionError, match="The model is damaged. Download it again on the Model page."):
+        engine()._converted_once(object())
+
+
 def test_an_update_from_the_old_encoder_writes_the_new_one_and_keeps_the_decoder(engine_converting, tmp_path) -> None:
     engine, written, _ = engine_converting
     export_dir = tmp_path / ".openvino"

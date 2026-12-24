@@ -115,6 +115,16 @@ class TestPhononOnTheNativeEngine:
 
         assert len(packs) == 1
 
+    def test_an_archive_that_is_gone_and_one_that_lacks_a_tensor_are_to_be_downloaded_again(self, tmp_path: Path, monkeypatch) -> None:
+        _phonon_download(tmp_path)
+        adapter = NativeParakeetAdapter(tmp_path, "FermionResearch/Phonon-2.5-English", dll_path=tmp_path / "npk.dll")
+
+        with pytest.raises(TranscriptionError, match="The model isn't completely downloaded. Download it again on the Model page."):
+            adapter.load_model()
+        monkeypatch.setattr(adapter_module, "_phonon_state", lambda _snapshot: {})
+        with pytest.raises(TranscriptionError, match="The model is damaged. Download it again on the Model page."):
+            adapter.load_model()
+
     def test_a_snapshot_with_no_phonon_config_is_reported_as_not_downloaded(self, tmp_path: Path, packs: list) -> None:
         snapshot = _phonon_download(tmp_path)
         (snapshot / "config.json").write_text("{}", encoding="utf-8")
