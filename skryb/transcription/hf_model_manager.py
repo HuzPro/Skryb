@@ -76,8 +76,9 @@ def delete_unless_in_use(folder: Path, models_dir: Path) -> None:
 
 def delete_inside_downloads(name: str, models_dir: Path) -> None:
     """Delete the folder *name* that Skryb made of a model's files beside them, from every model here."""
-    for folder in models_dir.glob(f"models--*/snapshots/*/{name}"):
-        delete_unless_in_use(folder, models_dir)
+    for snapshot in models_dir.glob("models--*/snapshots/*"):
+        # It goes aside there, too: a model can be a link to another drive, and Windows moves no folder from one drive to another.
+        delete_unless_in_use(snapshot / name, snapshot)
 
 
 def _nothing_else(_info: ModelInfo) -> ArchivesJob | None:

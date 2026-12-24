@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import shutil
@@ -244,6 +245,26 @@ def test_a_folder_that_cannot_be_deleted_yet_leaves_the_same_one_of_other_models
     delete_inside_downloads(".made", tmp_path)
 
     assert [path.parts[-4] for path in tmp_path.glob("models--*/snapshots/*/.made")] == ["models--b"]
+
+
+def test_a_folder_in_a_model_that_is_a_link_to_another_drive_is_deleted_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    models_dir, other_drive = tmp_path / "models", tmp_path / "other drive"
+    snapshot = models_dir / "models--a" / "snapshots" / "abc"
+    (snapshot / ".made").mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    move_behind_a_link(models_dir / "models--a", other_drive)
+    there, rename = other_drive.resolve(), Path.rename
+
+    def rename_on_one_drive(folder: Path, to: Path) -> Path:
+        if folder.resolve().is_relative_to(there) != to.resolve().is_relative_to(there):
+            raise OSError(errno.EXDEV, "The system cannot move the file to a different disk drive")
+        return rename(folder, to)
+
+    monkeypatch.setattr(Path, "rename", rename_on_one_drive)
+
+    delete_inside_downloads(".made", models_dir)
+
+    assert [path.name for path in snapshot.iterdir()] == ["config.json"]
 
 
 class TestALeftoverBarkDownload:
