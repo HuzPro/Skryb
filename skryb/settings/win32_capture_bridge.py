@@ -24,8 +24,8 @@ class Win32CaptureBridge:
     until every ``start`` has been matched by a ``stop``.
 
     The app's own listener hears nothing of a swallowed key, so ``heard`` is
-    told of each one that goes down or comes up. Mouse buttons are left out:
-    they never repeat.
+    told of each one that goes down or comes up. Of a mouse button it is only
+    told that it comes up: one that goes down never repeats.
     """
 
     def __init__(self, heard: Callable[[bool, int], None] = _nobody_else) -> None:
@@ -65,7 +65,7 @@ class Win32CaptureBridge:
             self._mouse_hook.stop()
 
     def _handle_key(self, is_key_down: bool, vk: int, _late_by: float = 0.0) -> bool:
-        if vk not in keys.MOUSE_BUTTON_VKS:
+        if not is_key_down or vk not in keys.MOUSE_BUTTON_VKS:
             self._heard(is_key_down, vk)
         name = keys.name_for_vk(vk)
         if name is not None:

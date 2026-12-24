@@ -17,7 +17,7 @@ from skryb.hotkeys import win32_keyboard_hook as wkh
 from skryb.hotkeys import win32_mouse_hook as wmh
 from skryb.hotkeys import win32_raw_keyboard as wrk
 from skryb.hotkeys.hold_strategy import HoldStrategy
-from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SPACE, from_vk
+from skryb.hotkeys.keys import VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SPACE, VK_XBUTTON1, from_vk
 from skryb.hotkeys.strategy import HotkeyStrategy
 from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
@@ -311,6 +311,11 @@ class FakeWindows:
         self._a_hook_keeps(stroke)
         self.the_thread_looks_for_messages()
 
+    def side_button(self, *, down: bool) -> bool:
+        """Whether a hook keeps it."""
+        info = wmh._MSLLHOOKSTRUCT(mouseData=wmh._XBUTTON1 << 16)
+        return self._newest_first(wmh._WM_XBUTTONDOWN if down else wmh._WM_XBUTTONUP, ctypes.addressof(info))
+
     def the_thread_looks_for_messages(self) -> None:
         """Whichever kind it looks for, a hook that Windows waits for is called first."""
         call, self._waits_for_the_thread = self._waits_for_the_thread, None
@@ -324,7 +329,9 @@ class FakeWindows:
     def _a_hook_keeps(self, stroke: Stroke) -> bool:
         vk, down, time = stroke
         _info, lparam = _lparam(vk, time=time)
-        message = wkh._WM_KEYDOWN if down else wkh._WM_KEYUP
+        return self._newest_first(wkh._WM_KEYDOWN if down else wkh._WM_KEYUP, lparam)
+
+    def _newest_first(self, message: int, lparam: int) -> bool:
         newest_first = reversed(list(self.hooks.values()))
         return any(proc(wkh._HC_ACTION, message, lparam) == wkh._SUPPRESS for proc in newest_first)
 
@@ -1136,6 +1143,21 @@ class TestWhileSettingsRecordsAShortcut:
             listener.windows.key(_F9, down=is_down)
 
         assert listener.dictation == ["starts", "ends"]
+
+    def test_so_does_a_mouse_button_and_its_next_press_begins_one(self, monkeypatch):
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(VK_XBUTTON1),)))
+        listener.adapter = Win32HookAdapter(listener.adapter._strategies, listen_to_mouse=True)
+        settings = Settings(monkeypatch, listener)
+        listener.adapter._mouse_hook.start()
+
+        listener.windows.side_button(down=True)
+        settings.records()
+        listener.windows.side_button(down=False)
+        assert listener.dictation == ["starts", "ends"]
+
+        settings.is_done()
+        assert listener.windows.side_button(down=True) and listener.windows.side_button(down=False)
+        assert listener.dictation == ["starts", "ends"] * 2
 
     @pytest.mark.parametrize("kind", [wkh._WH_KEYBOARD_LL, wmh._WH_MOUSE_LL], ids=["keyboard", "mouse"])
     def test_when_windows_refuses_one_of_its_hooks_all_that_is_typed_arrives_and_the_next_try_records(self, monkeypatch, kind):
