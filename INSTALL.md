@@ -72,7 +72,10 @@ On a 6-core desktop limited to AVX2, Skryb's own engines turned 10 seconds of
 speech into text in about 0.2 s with Phonon and Parakeet, and in about 1 s with
 Qwen. Cohere Transcribe 2.0 Nano is as fast as Phonon, and the big one takes about
 four times as long. That takes AVX2, which Intel Core processors have since 2013
-and AMD's since 2015.
+and AMD's since 2015. Phonon and Parakeet also run without it, on Celerons and
+Pentiums from before late 2020 for example. Nobody has tried that on a real one yet.
+Two cores of that desktop took 0.7 s for 10 seconds of speech that way, and a Celeron
+will take several times as long.
 
 Meetings use the model you dictate with, if it's a Cohere model or Qwen. With any
 other they use one of those you have, Qwen first. In Arabic a Cohere model comes

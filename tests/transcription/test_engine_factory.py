@@ -96,7 +96,9 @@ class TestWhatRunsHere:
     @staticmethod
     def _available(monkeypatch, *missing: str, processor_has_avx2: bool = True) -> dict[str, bool]:
         monkeypatch.setattr(engine_factory, "FOR_THIS_PYTHON", True)
-        monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if processor_has_avx2 else None)
+        monkeypatch.setattr(
+            engine_factory, "native_cpu_dll", lambda name: Path(f"{name}_cpu.dll") if processor_has_avx2 or name == "npk" else None,
+        )
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: None if name in missing else MagicMock())
         return {descriptor.engine_id: descriptor.available for descriptor in descriptors_here()}
 
@@ -114,11 +116,11 @@ class TestWhatRunsHere:
         assert with_pytorch["nano_parakeet"] and with_pytorch["qwen3_asr"] and not with_pytorch["openvino_parakeet"]
         assert with_openvino["openvino_parakeet"] and with_openvino["openvino_qwen3_asr"] and not with_openvino["nano_parakeet"]
 
-    def test_a_processor_too_old_for_skrybs_own_engines_has_openvinos_to_pick_from(self, monkeypatch):
+    def test_a_processor_without_avx2_runs_parakeet_on_skrybs_own_engine_and_qwen_on_openvinos(self, monkeypatch):
         available = self._available(monkeypatch, "torch", "openvino", processor_has_avx2=False)
 
-        assert available["openvino_parakeet"] and available["openvino_qwen3_asr"]
-        assert not available["cpu_parakeet"] and not available["cpu_qwen3_asr"]
+        assert available["cpu_parakeet"] and not available["openvino_parakeet"]
+        assert available["openvino_qwen3_asr"] and not available["cpu_qwen3_asr"]
 
 
 class TestTheNpuEngine:

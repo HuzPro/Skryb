@@ -75,15 +75,16 @@ def test_only_a_model_that_nothing_else_runs_here_brings_it_along(model: str, ha
 
 
 @pytest.mark.parametrize("pytorch_is_left_from_an_older_skryb", [False, True])
-def test_on_a_processor_too_old_for_skrybs_own_engines_every_model_brings_it_along_unless_pytorch_is_here_to_run_it(
+def test_on_a_processor_without_avx2_qwen_brings_it_along_unless_pytorch_is_here_to_run_it_and_the_small_models_never_do(
     monkeypatch: pytest.MonkeyPatch, pytorch_is_left_from_an_older_skryb: bool,
 ) -> None:
-    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda _engine: None)
+    monkeypatch.setattr(engine_factory, "native_cpu_dll", lambda engine: Path("npk_cpu_sse41.dll") if engine == "npk" else None)
     if pytorch_is_left_from_an_older_skryb:
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, *_rest: MagicMock() if name == "torch" else None)
 
-    for name in ("phonon-2.5-english", "parakeet-ultra", "qwen3-asr-1.7b"):
-        assert runs_only_on_openvino(ALL_MODELS[name], _NO_CARD) is not pytorch_is_left_from_an_older_skryb
+    assert runs_only_on_openvino(ALL_MODELS["qwen3-asr-1.7b"], _NO_CARD) is not pytorch_is_left_from_an_older_skryb
+    for name in ("phonon-2.5-english", "parakeet-ultra"):
+        assert not runs_only_on_openvino(ALL_MODELS[name], _NO_CARD)
 
 
 @pytest.mark.parametrize(("hardware", "made"), [

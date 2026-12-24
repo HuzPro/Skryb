@@ -286,7 +286,8 @@ class TestStageWheelSource:
     def test_puts_every_build_of_the_processor_engines_there_too(self, tmp_path):
         source = _stage_wheel_source(_fake_repo(tmp_path), tmp_path / "scratch")
 
-        for name in (f"{engine}_cpu_{build}.dll" for engine in ("npk", "qasr", "nd", "ct") for build in ("avx2", "avxvnni", "avx512")):
+        everywhere = [f"{engine}_cpu_{build}.dll" for engine in ("npk", "qasr", "nd", "ct") for build in ("avx2", "avxvnni", "avx512")]
+        for name in ("npk_cpu_sse41.dll", *everywhere):
             assert (source / "skryb" / "transcription" / name).read_bytes() == b"MZ " + name.encode()
 
     def test_puts_each_engines_nvidia_build_beside_it(self, tmp_path):

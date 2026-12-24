@@ -2,9 +2,9 @@
    encoder.
 
    Each engine is one C file that includes this, compiled once per instruction set (build.py): AVX-512 VNNI, AVX-VNNI,
-   AVX2. Weights are int8, activations u8, everything else fp32, and the weights' file is memory-mapped. Work is cut into
-   small pieces that threads take from a counter, so a fast core simply takes more of them than a slow one and nobody
-   waits for an efficiency core's fixed share. */
+   AVX2, and SSE4.1 for processors without that. Weights are int8, activations u8, everything else fp32, and the weights'
+   file is memory-mapped. Work is cut into small pieces that threads take from a counter, so a fast core simply takes more
+   of them than a slow one and nobody waits for an efficiency core's fixed share. */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -48,29 +48,47 @@ INLINE void store_u8(uint8_t* p, vf v) { _mm_storeu_si128((__m128i*)p, _mm512_cv
 INLINE vf pow2(vf x, vf n) { return _mm512_scalef_ps(x, n); }
 #define roundf_(v) _mm512_roundscale_ps(v, 8)
 #else
-#define W 8
 #define COLS 2
+#if defined(__AVX2__)
+#define W 8
+#define mm(name) _mm256_##name
 typedef __m256 vf;
 typedef __m256i vi;
-#define set1(a) _mm256_set1_ps(a)
-#define loadf(p) _mm256_loadu_ps(p)
-#define storef(p, v) _mm256_storeu_ps(p, v)
 #define loadi(p) _mm256_loadu_si256((const __m256i*)(p))
-#define set1i(a) _mm256_set1_epi32(a)
-#define cvtf(v) _mm256_cvtepi32_ps(v)
-#define vmaxf(a, b) _mm256_max_ps(a, b)
-#define vminf(a, b) _mm256_min_ps(a, b)
-INLINE float hsum(vf v) { float t[8]; storef(t, v); return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7]; }
-INLINE float hmax(vf v) { float t[8], m; storef(t, v); m = t[0]; for (int i = 1; i < 8; i++) m = t[i] > m ? t[i] : m; return m; }
-INLINE float hmin(vf v) { float t[8], m; storef(t, v); m = t[0]; for (int i = 1; i < 8; i++) m = t[i] < m ? t[i] : m; return m; }
+INLINE float hsum(vf v) { float t[8]; _mm256_storeu_ps(t, v); return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7]; }
+#else
+#define W 4
+#define mm(name) _mm_##name
+typedef __m128 vf;
+typedef __m128i vi;
+#define loadi(p) _mm_loadu_si128((const __m128i*)(p))
+INLINE float hsum(vf v) { float t[4]; _mm_storeu_ps(t, v); return t[0] + t[1] + t[2] + t[3]; }
+#endif
+#define set1(a) mm(set1_ps)(a)
+#define loadf(p) mm(loadu_ps)(p)
+#define storef(p, v) mm(storeu_ps)(p, v)
+#define set1i(a) mm(set1_epi32)(a)
+#define cvtf(v) mm(cvtepi32_ps)(v)
+#define vmaxf(a, b) mm(max_ps)(a, b)
+#define vminf(a, b) mm(min_ps)(a, b)
+INLINE float hmax(vf v) { float t[W], m; storef(t, v); m = t[0]; for (int i = 1; i < W; i++) m = t[i] > m ? t[i] : m; return m; }
+INLINE float hmin(vf v) { float t[W], m; storef(t, v); m = t[0]; for (int i = 1; i < W; i++) m = t[i] < m ? t[i] : m; return m; }
 #if defined(__AVXVNNI__)
 #define DOT(acc, u, s) _mm256_dpbusd_avx_epi32(acc, u, s)
 #elif defined(__AVX512VNNI__)
 #define DOT(acc, u, s) _mm256_dpbusd_epi32(acc, u, s)
 #else
 #define NO_VNNI 1 /* VPMADDUBSW adds two products in 16 bits: 255 times two weights, which cpu_pack_file.py keeps to 128 together */
-#define DOT(acc, u, s) _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(u, s), _mm256_set1_epi16(1)))
+#define DOT(acc, u, s) mm(add_epi32)(acc, mm(madd_epi16)(mm(maddubs_epi16)(u, s), mm(set1_epi16)(1)))
 #endif
+#if W == 4
+INLINE void store_u8(uint8_t* p, vf v) {
+    const __m128i s = _mm_packs_epi32(_mm_cvtps_epi32(v), _mm_setzero_si128());
+    const int four = _mm_cvtsi128_si32(_mm_packus_epi16(s, s));
+    memcpy(p, &four, 4);
+}
+INLINE vf pow2(vf x, vf n) { return _mm_castsi128_ps(_mm_add_epi32(_mm_castps_si128(x), _mm_slli_epi32(_mm_cvtps_epi32(n), 23))); }
+#else
 INLINE void store_u8(uint8_t* p, vf v) {
     const __m256i i = _mm256_cvtps_epi32(v);
     const __m128i s = _mm_packs_epi32(_mm256_castsi256_si128(i), _mm256_extracti128_si256(i, 1));
@@ -79,7 +97,8 @@ INLINE void store_u8(uint8_t* p, vf v) {
 INLINE vf pow2(vf x, vf n) {
     return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(x), _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23)));
 }
-#define roundf_(v) _mm256_round_ps(v, 8)
+#endif
+#define roundf_(v) mm(round_ps)(v, 8)
 #endif
 #ifndef NO_VNNI
 #define NO_VNNI 0
@@ -298,6 +317,11 @@ static void lnorm(const Norm* n, int d, const float* x, float* y) {
 #define shl(v, n) _mm512_slli_epi32(v, n)
 #define absf(v) _mm512_abs_ps(v)
 #define any_reaches(y, m) (_mm512_cmp_ps_mask(y, m, _CMP_GE_OQ) != 0)
+#elif W == 4
+#define widen16(p) _mm_cvtepi16_epi32(_mm_loadl_epi64((const __m128i*)(p)))
+#define shl(v, n) _mm_slli_epi32(v, n)
+#define absf(v) _mm_andnot_ps(set1(-0.0f), v)
+#define any_reaches(y, m) (_mm_movemask_ps(_mm_cmpge_ps(y, m)) != 0)
 #else
 #define widen16(p) _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(p)))
 #define shl(v, n) _mm256_slli_epi32(v, n)
@@ -393,7 +417,7 @@ static void gproduct(const GLin* l, int block, const uint8_t* X, size_t xs, cons
     const int8_t* w = block_at(l, block);
     const int16_t* z = l->z + (size_t)block * 64 * l->groups;
     const float *s = l->s + block * 64, *b = l->b ? l->b + block * 64 : NULL;
-    const int few = (r1 - r0 + ROWS - 1) / ROWS * (4 / COLS) * (W == 16 ? 1 : 2) < 4;
+    const int few = (r1 - r0 + ROWS - 1) / ROWS * (64 / (COLS * W)) < 4;
     int call = 0;
     for (int at = 0; at < 64; at += COLS * W)
         for (int r = r0, R; r < r1; r += R) {
@@ -521,13 +545,23 @@ static int groups_add_up(const GLin* l) {
 
 /* ---- attention: R rows of queries (scaled) against panels of 16 keys, each row seeing keys 0 .. upto[r] - 1 ---- */
 
+/* Vectors of a panel that one call of fkernel takes, from column k on: the whole panel, or half of it where 16 columns
+   would need more registers than there are. */
+#if W == 4
+#define PANEL 2
+#define PANEL_AT(p, dim, k) ((p) + (size_t)((k) / 16) * 16 * (dim) + (k) % 16)
+#else
+#define PANEL (16 / W)
+#define PANEL_AT(p, dim, k) ((p) + (size_t)(k) * (dim))
+#endif
+
 INLINE void attend_rows(int R, const float* A, int dim, const float* K, const float* V, const int* upto, float* S, size_t ss, float* out, size_t os) {
-    enum { C = 16 / W };
+    enum { C = PANEL };
     vf acc[8][4];
     int last = 0;
     for (int r = 0; r < R; r++) last = upto[r] > last ? upto[r] : last;
-    for (int j = 0; j < last; j += 16) {
-        fkernel(ROWS, C, dim, A, dim, K + (size_t)j * dim, 16, acc);
+    for (int j = 0; j < last; j += C * W) {
+        fkernel(ROWS, C, dim, A, dim, PANEL_AT(K, dim, j), 16, acc);
         for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < C; c++) storef(S + r * ss + j + c * W, acc[r][c]);
     }
     for (int r = 0; r < R; r++) {

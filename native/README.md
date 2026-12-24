@@ -64,8 +64,8 @@ matrix product done by shuffles, so everything but those cards' own instructions
 ## CPU TDT decoder (`native/tdt`)
 
 `tdt_cpu.dll` decodes for the NPU engine (`openvino_parakeet_adapter`): the greedy TDT walk, the prediction
-LSTM and the joint in one call per clip, as int8 dot products (AVX-VNNI-INT8, else VNNI, else AVX2, else plain C,
-picked at run time), with each product's rows split among three threads. Plain C, so no GPU, ROCm or CUDA:
+LSTM and the joint in one call per clip, as int8 dot products (AVX-VNNI-INT8, else VNNI, else AVX2, else SSE4.1, else
+plain C, picked at run time), with each product's rows split among three threads. No GPU, ROCm or CUDA:
 
 ```bash
 python native/tdt/build.py   # MSVC on Windows (found through vswhere), gcc elsewhere; into native/tdt/build
@@ -88,16 +88,20 @@ python native/cpu/build.py   # with the ROCm wheel's clang and the Windows SDK; 
 ```
 
 There is one DLL of each per instruction set, and `cpu_level()` in `tdt_cpu.dll` says which one this processor gets
-(`avx2` when that file is missing):
+(`avx2` when its best one is missing):
 
 | Build | Needs | Processors |
 |---|---|---|
 | `avx512` | AVX-512 with VNNI and VBMI | Intel Ice, Tiger and Rocket Lake; AMD Zen 4 and 5 |
 | `avxvnni` | AVX-VNNI | Intel 12th generation to Panther Lake |
 | `avx2` | AVX2, FMA and F16C | Intel Core from Haswell (2013), Celeron and Pentium from late 2020; AMD from Excavator (2015) to Zen 3 |
+| `sse41`, of `npk_cpu.c` only | SSE4.1 | Older ones, down to what NumPy needs (SSE4.2) |
 
-Without AVX2 Skryb keeps to the other engines. At load the engine multiplies one block of the real weights and compares
-it with plain C; if that fails, or memory runs out, the load fails and Skryb takes the next engine.
+Without AVX2 the other three don't run, and Skryb keeps to OpenVINO for Qwen3-ASR. No processor without AVX2 has run `sse41`
+yet: it was timed on two cores of a Ryzen 5 7600, and Intel's SDE found no instruction in it that a Celeron N4020 lacks.
+
+At load the engine multiplies one block of the real weights and compares it with plain C; if that fails, or memory runs
+out, the load fails and Skryb takes the next engine.
 
 The app loads `npk_cpu_*.dll`, `qasr_cpu_*.dll`, `ct_cpu_*.dll` and `nd_cpu_*.dll` from `skryb/transcription` when installed,
 then the build folder; `NPK_CPU_DLL`, `QASR_CPU_DLL`, `CT_CPU_DLL` and `ND_CPU_DLL` override both.

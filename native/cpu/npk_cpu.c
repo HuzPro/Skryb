@@ -78,9 +78,44 @@ INLINE void kernel(const int R, const int8_t* w, int groups, const uint8_t* x, s
     UNROLL for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS; c++) out[r][c] = a[r][c];
 }
 
+#if W == 4
+/* kernel15 below for six rows. Their sums, two vectors of weights and two of products need all 16 registers, and the
+   compiler keeps spilling some. A Celeron decodes three instructions per cycle and does two vector operations, so four
+   activations are spread by the instruction that loads them. X and the weights lie on 16-byte boundaries. */
+#define PUT(k, x, a, b) \
+    "pshufd $" #k "*0x55, " x ", %%xmm" #b "\n movdqa %%xmm" #b ", %%xmm" #a "\n" \
+    "pmaddubsw %%xmm12, %%xmm" #a "\n pmaddubsw %%xmm13, %%xmm" #b "\n"
+#define SUM(k, x, a, b) PUT(k, x, 15, 14) "paddw %%xmm15, %%xmm" #a "\n paddw %%xmm14, %%xmm" #b "\n"
+#define SIX(DO, k) \
+    "movdqa " #k "*256(%[w]), %%xmm12\n movdqa " #k "*256+16(%[w]), %%xmm13\n" \
+    DO(k, "(%[x])", 0, 1) DO(k, "(%[x],%[xs])", 2, 3) DO(k, "(%[x],%[xs],2)", 4, 5) \
+    DO(k, "(%[x3])", 6, 7) DO(k, "(%[x3],%[xs])", 8, 9) DO(k, "(%[x3],%[xs],2)", 10, 11)
+#define KEEP(r, a) \
+    "pmaddwd %%xmm12, %%xmm" #a "\n paddd " #r "*16(%[out]), %%xmm" #a "\n movdqa %%xmm" #a ", " #r "*16(%[out])\n"
+static void six_rows15(const int8_t* w, int groups, const uint8_t* x, size_t xs, vi out[ROWS][COLS], const char* soon, size_t step) {
+    const vi ones = _mm_set1_epi16(1);
+    memset(out, 0, ROWS * COLS * sizeof(vi));
+    for (int g = 0; g < groups; g += 4, w += 1024, x += 16, soon += 4 * step) {
+        UNROLL for (int k = 0; k < 4; k++) _mm_prefetch(soon + k * step, _MM_HINT_T1);
+        __asm__(SIX(PUT, 0) SIX(SUM, 1) SIX(SUM, 2) SIX(SUM, 3) "movdqa %[ones], %%xmm12\n"
+                KEEP(0, 0) KEEP(1, 1) KEEP(2, 2) KEEP(3, 3) KEEP(4, 4) KEEP(5, 5)
+                KEEP(6, 6) KEEP(7, 7) KEEP(8, 8) KEEP(9, 9) KEEP(10, 10) KEEP(11, 11)
+                :: [w] "r"(w), [x] "r"(x), [x3] "r"(x + 3 * xs), [xs] "r"(xs), [out] "r"(out), [ones] "m"(ones)
+                : "memory", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+                  "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+    }
+}
+#endif
+
 #if NO_VNNI
 /* Weights up to 15 leave room for four sums of two products in 16 bits, with activations up to 255. */
 INLINE void kernel15(const int R, const int8_t* w, int groups, const uint8_t* x, size_t xs, vi out[ROWS][COLS], const char* soon, size_t step) {
+#if W == 4
+    if (R == ROWS) {
+        six_rows15(w, groups, x, xs, out, soon, step);
+        return;
+    }
+#endif
     vi a[ROWS][COLS];
     UNROLL for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS; c++) a[r][c] = set1i(0);
     for (int g = 0; g < groups; g += 4) {
@@ -92,13 +127,13 @@ INLINE void kernel15(const int R, const int8_t* w, int groups, const uint8_t* x,
                 memcpy(&four, x + r * xs, 4);
                 const vi u = set1i(four);
                 UNROLL for (int c = 0; c < COLS; c++) {
-                    const vi m = _mm256_maddubs_epi16(u, loadi(w + c * sizeof(vi)));
-                    b[r][c] = k ? _mm256_add_epi16(b[r][c], m) : m;
+                    const vi m = mm(maddubs_epi16)(u, loadi(w + c * sizeof(vi)));
+                    b[r][c] = k ? mm(add_epi16)(b[r][c], m) : m;
                 }
             }
         }
         UNROLL for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS; c++)
-            a[r][c] = _mm256_add_epi32(a[r][c], _mm256_madd_epi16(b[r][c], _mm256_set1_epi16(1)));
+            a[r][c] = mm(add_epi32)(a[r][c], mm(madd_epi16)(b[r][c], mm(set1_epi16)(1)));
     }
     UNROLL for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < COLS; c++) out[r][c] = a[r][c];
 }
@@ -120,6 +155,19 @@ static void unpack_block(const Lin* l, int block, int8_t* w) {
             UNROLL for (int k = 0; k < 2; k++) {
                 const __m512i m = _mm512_shuffle_epi8(t[2 * h + k], _mm512_ternarylogic_epi32(n[k], three, at, 0xEA)); /* (n & 3) | at */
                 _mm512_storeu_si512(w + (2 * h + k) * 64, _mm512_mask_sub_epi8(m, _mm512_test_epi8_mask(n[k], eight), zero, m));
+            }
+        }
+#elif W == 4
+    const __m128i at = _mm_setr_epi8(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12);
+    const __m128i three = _mm_set1_epi8(3), eight = _mm_set1_epi8(8), one = _mm_set1_epi8(1);
+    for (int g = 0; g < l->groups; g++, c += 128, w += 256)
+        UNROLL for (int h = 0; h < 8; h++) {
+            const __m128i v = loadi(c + h * 16), n[2] = {v, _mm_srli_epi16(v, 4)};
+            UNROLL for (int k = 0; k < 2; k++) {
+                const int to = (h / 4 * 2 + k) * 64 + h % 4 * 16;
+                const __m128i m = _mm_shuffle_epi8(loadi(lut + to), _mm_or_si128(_mm_and_si128(n[k], three), at));
+                const __m128i sign = _mm_or_si128(_mm_slli_epi16(_mm_and_si128(n[k], eight), 4), one);
+                _mm_storeu_si128((__m128i*)(w + to), _mm_sign_epi8(m, sign));
             }
         }
 #else
@@ -269,7 +317,7 @@ static void split_heads(Pool* pool, int h, int thread) {
 #define MARGIN 32
 static void attend(Pool* pool, int chunk, int thread) {
     Pk* p = PK(pool);
-    enum { C = 16 / W };
+    enum { C = PANEL };
     const int T = p->T, h = chunk % HEADS, i0 = chunk / HEADS * p->step, i1 = i0 + p->step < T ? i0 + p->step : T;
     const size_t ss = T + 2 * MARGIN + 16;
     const float *Q = p->Q + (size_t)h * p->cap * HD, *V = p->V + (size_t)h * p->cap * HD, *K = p->K + (size_t)h * p->cap * HD;
@@ -281,13 +329,13 @@ static void attend(Pool* pool, int chunk, int thread) {
         for (int r = 0; r < R; r++)
             for (int d = 0; d < HD; d++) qu[r * HD + d] = Q[(i + r) * HD + d] + u[d], qv[r * HD + d] = Q[(i + r) * HD + d] + v[d];
         vf acc[8][4];
-        for (int n = (p->R - i - R + 1) / 16; n * 16 < p->R - i + T; n++) {
-            fkernel(ROWS, C, HD, qv, HD, P + (size_t)n * 16 * HD, 16, acc);
+        for (int n = (p->R - i - R + 1) / 16 * (16 / (C * W)); n * (C * W) < p->R - i + T; n++) {
+            fkernel(ROWS, C, HD, qv, HD, PANEL_AT(P, HD, (size_t)n * (C * W)), 16, acc);
             for (int r = 0; r < R; r++)
-                UNROLL for (int c = 0; c < C; c++) storef(S + r * ss + n * 16 - p->R + i + r + c * W, acc[r][c]);
+                UNROLL for (int c = 0; c < C; c++) storef(S + r * ss + n * (C * W) - p->R + i + r + c * W, acc[r][c]);
         }
-        for (int j = 0; j < T; j += 16) {
-            fkernel(ROWS, C, HD, qu, HD, K + (size_t)j * HD, 16, acc);
+        for (int j = 0; j < T; j += C * W) {
+            fkernel(ROWS, C, HD, qu, HD, PANEL_AT(K, HD, j), 16, acc);
             for (int r = 0; r < R; r++) UNROLL for (int c = 0; c < C; c++) {
                 float* s = S + r * ss + j + c * W;
                 storef(s, loadf(s) + acc[r][c]);
@@ -471,8 +519,8 @@ EXPORT const double* pk_times(Pk* p) { return p->us; }
 /* One block of a product against plain C, on the caller's thread: an instruction this processor lacks or gets wrong
    makes the engine refuse to open instead of ending the app or writing nonsense. */
 static int adds_up(const Lin* l) {
-    uint8_t X[ROWS][FF + PAD];
-    int8_t scratch[64 * FF];
+    _Alignas(16) uint8_t X[ROWS][FF + PAD];
+    _Alignas(16) int8_t scratch[64 * FF];
     float rs[ROWS], rz[ROWS], out[ROWS][64];
     unsigned seed = 1;
     for (int r = 0; r < ROWS; r++) {
