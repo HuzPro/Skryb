@@ -1,4 +1,5 @@
 import itertools
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -328,6 +329,52 @@ class TestDoubleTapLocksAHoldOn:
 
         on_activate.assert_called_once()
         on_deactivate.assert_not_called()
+
+    @pytest.mark.parametrize("seconds_ago", [
+        (3.0, 2.7, 1.2, 0.2),
+        (2.0, 1.9, 1.5, 1.4),
+        (1.4, 1.1, 0.0, 0.0),
+    ])
+    def test_two_taps_that_came_too_far_apart_do_not_lock_when_both_are_heard_late_and_at_once(self, seconds_ago):
+        strategy, _clock, timers, on_activate, on_deactivate = _lockable(F12)
+
+        for hear, late_by in zip((strategy.on_key_press, strategy.on_key_release) * 2, seconds_ago, strict=True):
+            hear(keys.from_vk(F12.vk, late_by))
+        timers.fire_all()
+
+        assert (on_activate.call_count, on_deactivate.call_count) == (2, 2)
+
+    def test_a_double_tap_that_is_heard_late_and_at_once_still_locks(self):
+        strategy, _clock, timers, on_activate, on_deactivate = _lockable(CTRL, M)
+
+        strategy.on_key_press(keys.from_vk(CTRL.vk, 3.0))
+        for hear, late_by in zip((strategy.on_key_press, strategy.on_key_release) * 2, (2.95, 2.85, 2.7, 2.6), strict=True):
+            hear(keys.from_vk(M.vk, late_by))
+        timers.fire_all()
+
+        on_activate.assert_called_once()
+        on_deactivate.assert_not_called()
+
+    def test_a_tap_that_is_heard_late_stops_when_its_window_has_closed_already(self):
+        strategy, _clock, timers, _, on_deactivate = _lockable(F12)
+
+        strategy.on_key_press(keys.from_vk(F12.vk, 0.9))
+        strategy.on_key_release(keys.from_vk(F12.vk, 0.8))
+
+        assert timers.pending[0][0] <= 0
+        timers.fire_all()
+        on_deactivate.assert_called_once()
+
+    def test_a_quick_tap_is_answered_before_any_new_thread_has_begun(self, monkeypatch):
+        """On a busy PC a thread can take longer to begin than Windows waits for the keyboard hook."""
+        monkeypatch.setattr(threading.Thread, "start", MagicMock(side_effect=AssertionError("the key waits for it")))
+        strategy, stopped = HoldStrategy((F12,), double_tap_locks=True), threading.Event()
+        strategy.set_callbacks(MagicMock(), stopped.set)
+
+        strategy.on_key_press(F12)
+        strategy.on_key_release(F12)
+
+        assert stopped.wait(timeout=10)
 
     def test_without_the_setting_a_quick_tap_stops_at_once(self):
         strategy, on_activate, on_deactivate = _make_strategy(F12)

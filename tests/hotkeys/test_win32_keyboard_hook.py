@@ -1,23 +1,29 @@
 import ctypes
+import functools
 import itertools
 import sys
+from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.fakes.hotkeys import FakeTimers
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys import win32_keyboard_hook as wkh
 from skryb.hotkeys.hold_strategy import HoldStrategy
-from skryb.hotkeys.keys import VK_RCONTROL, from_vk
+from skryb.hotkeys.keys import VK_LMENU, VK_RCONTROL, from_vk
+from skryb.hotkeys.strategy import HotkeyStrategy
+from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys.win32_keyboard_hook import Win32KeyboardHook
+from skryb.hotkeys.win32_raw_keyboard import Stroke
 
 
-def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0):
+def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: int = 0):
     # Returned struct must stay referenced by the caller so its address
     # remains valid for the duration of the call under test.
     info = wkh._KBDLLHOOKSTRUCT(
-        vkCode=vk, scanCode=scan_code, flags=flags, dwExtraInfo=extra,
+        vkCode=vk, scanCode=scan_code, flags=flags, dwExtraInfo=extra, time=time,
     )
     return info, ctypes.addressof(info)
 
@@ -224,22 +230,62 @@ class TestWin32KeyboardHookLifecycle:
 
 
 class FakeWindows:
-    """The part of user32 a keyboard hook sees: keys go to the hooks first, then into Windows' own notes."""
+    """The part of user32 a keyboard hook sees: keys go to the hooks first, then into Windows' own notes and on."""
 
     def __init__(self) -> None:
         self.hooks: dict[int, object] = {}
         self.notes: dict[int, int] = {}
         self.window_in_front = 700
         self.refuses_hooks = False
+        self.now = (1 << 32) - 300  # its clock begins again at 0 after 49.7 days
+        self.raw_input: list[Stroke] = []
+        self.typed: list[tuple[int, bool]] = []
+        self._goes_on_with: Stroke | None = None
         self._handles = iter(range(100, 10_000))
 
+    def stand_in(self, monkeypatch: pytest.MonkeyPatch) -> "FakeWindows":
+        monkeypatch.setattr(wkh, "_user32", self)
+        monkeypatch.setattr(wkh, "_kernel32", MagicMock(GetTickCount=lambda: self.now))
+        return self
+
     def key(self, vk: int, *, down: bool) -> None:
-        _info, lparam = _lparam(vk)
-        for proc in list(self.hooks.values()):
-            if proc(wkh._HC_ACTION, wkh._WM_KEYDOWN if down else wkh._WM_KEYUP, lparam) == wkh._SUPPRESS:
-                return
+        self._pass_time(20)
+        if not self._a_hook_keeps((vk, down, self.now)):
+            self._hand_on((vk, down, self.now))
+
+    def key_answered_too_late(self, vk: int, *, down: bool) -> None:
+        self._pass_time(20)
+        stroke = (vk, down, self.now)
+        self._hand_on(stroke)
+        self._pass_time(400)
+        self._a_hook_keeps(stroke)
+
+    def key_answered_too_late_by_a_hook_held_up_half_way(self, vk: int, *, down: bool) -> None:
+        self._pass_time(20)
+        self._goes_on_with = (vk, down, self.now)
+        self._a_hook_keeps(self._goes_on_with)
+
+    def key_no_hook_is_asked_about(self, vk: int, *, down: bool) -> None:
+        self._pass_time(20)
+        stroke = (vk, down, self.now)
+        self._pass_time(300)
+        self._hand_on(stroke)
+
+    def _pass_time(self, ms: int) -> None:
+        self.now = (self.now + ms) % (1 << 32)
+
+    def _a_hook_keeps(self, stroke: Stroke) -> bool:
+        vk, down, time = stroke
+        _info, lparam = _lparam(vk, time=time)
+        message = wkh._WM_KEYDOWN if down else wkh._WM_KEYUP
+        return any(proc(wkh._HC_ACTION, message, lparam) == wkh._SUPPRESS for proc in list(self.hooks.values()))
+
+    def _hand_on(self, stroke: Stroke) -> None:
+        vk, down, _time = stroke
         pressed_since = self.notes.get(vk, 0) & 1
         self.notes[vk] = -0x7FFF if down else pressed_since
+        self.raw_input.append(stroke)
+        self.typed.append((vk, down))
 
     def SetWindowsHookExW(self, _kind, proc, _module, _thread):  # noqa: N802 (Win32 name)
         if self.refuses_hooks:
@@ -255,6 +301,10 @@ class FakeWindows:
         return 0
 
     def GetAsyncKeyState(self, vk):  # noqa: N802
+        if self._goes_on_with is not None:
+            self._pass_time(400)
+            self._hand_on(self._goes_on_with)
+            self._goes_on_with = None
         state = self.notes.get(vk, 0)
         self.notes[vk] = state & ~1
         return state
@@ -263,10 +313,153 @@ class FakeWindows:
         return self.window_in_front
 
 
+class RawKeyboard:
+    def __init__(self, windows: FakeWindows) -> None:
+        self._windows = windows
+
+    def has_more(self) -> bool:
+        return bool(self._windows.raw_input)
+
+    def read(self, message: Stroke) -> Stroke:
+        return message
+
+
+class Listener:
+    """The whole way from Windows to a dictation, where something keeps the hook waiting now and then."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, shortcut: HotkeyStrategy) -> None:
+        self.windows, self.dictation = FakeWindows().stand_in(monkeypatch), []
+        shortcut.set_callbacks(lambda: self.dictation.append("starts"), lambda: self.dictation.append("ends"))
+        self.hook = Win32HookAdapter([shortcut])._hook
+        self.hook._raw_keyboard = RawKeyboard(self.windows)
+        self.hook._install_hook()
+
+    def tap(self, *vks: int, held_up: Callable[..., None] | None = None, at: tuple[int, bool] | None = None) -> None:
+        for vk, down in [*((vk, True) for vk in vks), *((vk, False) for vk in reversed(vks))]:
+            (held_up if (vk, down) == at else self.windows.key)(vk, down=down)
+        self.its_thread_goes_on()
+
+    def its_thread_goes_on(self) -> None:
+        while self.windows.raw_input:
+            self.hook._raw_input_came(self.windows.raw_input.pop(0))
+
+
+_SHORTCUT = (_CTRL, VK_LMENU, _M)
+
+
+def _toggle() -> ToggleStrategy:
+    return ToggleStrategy(tuple(map(from_vk, _SHORTCUT)))
+
+
+class TestAKeyThatWindowsDidNotWaitFor:
+    """It waits 0.3 s for a hook, 1 s before Windows 11, and then the key goes to the program in front."""
+
+    @pytest.mark.parametrize("how", [
+        FakeWindows.key_answered_too_late,
+        FakeWindows.key_answered_too_late_by_a_hook_held_up_half_way,
+        FakeWindows.key_no_hook_is_asked_about,
+    ])
+    @pytest.mark.parametrize("key", list(itertools.product(_SHORTCUT, (True, False))))
+    def test_every_tap_counts_and_no_key_stays_down_whichever_key_it_was(self, monkeypatch, how, key):
+        listener = Listener(monkeypatch, _toggle())
+
+        for tap in range(300):
+            listener.tap(*_SHORTCUT, held_up=functools.partial(how, listener.windows), at=key if tap % 3 == 1 else None)
+            assert not any(listener.windows.GetAsyncKeyState(vk) & 0x8000 for vk in _SHORTCUT)
+
+        assert listener.dictation == ["starts"] * 300
+
+    def test_the_program_in_front_hears_a_key_come_up_that_it_heard_go_down_and_none_of_its_repeats(self, monkeypatch):
+        listener = Listener(monkeypatch, _toggle())
+
+        listener.windows.key(_CTRL, down=True)
+        listener.windows.key(VK_LMENU, down=True)
+        listener.windows.key_answered_too_late(_M, down=True)
+        listener.its_thread_goes_on()
+        for _repeat in range(40):
+            listener.windows.key(_M, down=True)
+        listener.windows.key(_M, down=False)
+
+        assert [is_down for vk, is_down in listener.windows.typed if vk == _M] == [True, False]
+        assert not listener.windows.GetAsyncKeyState(_M) & 0x8000
+
+    def test_a_tap_counts_that_the_hook_never_heard_of(self, monkeypatch):
+        listener = Listener(monkeypatch, _toggle())
+
+        for vk in _SHORTCUT:
+            listener.windows.key_no_hook_is_asked_about(vk, down=True)
+        for vk in reversed(_SHORTCUT):
+            listener.windows.key_no_hook_is_asked_about(vk, down=False)
+        listener.windows._pass_time(1500)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+
+    def test_letting_go_ends_the_recording_when_the_hook_never_heard_of_it(self, monkeypatch):
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(VK_RCONTROL),)))
+
+        listener.windows.key(VK_RCONTROL, down=True)
+        listener.windows.key_no_hook_is_asked_about(VK_RCONTROL, down=False)
+        listener.windows._pass_time(1500)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends"]
+
+    def test_two_holds_in_a_long_hang_are_no_double_tap_that_leaves_the_recording_on(self, monkeypatch):
+        timers = FakeTimers()
+        shortcut = HoldStrategy(
+            (from_vk(VK_RCONTROL),), double_tap_locks=True,
+            clock=lambda: 100.0, make_timer=timers.make,
+        )
+        listener = Listener(monkeypatch, shortcut)
+
+        for _hold in range(2):
+            listener.windows.key_no_hook_is_asked_about(VK_RCONTROL, down=True)
+            listener.windows._pass_time(300)
+            listener.windows.key_no_hook_is_asked_about(VK_RCONTROL, down=False)
+            listener.windows._pass_time(900)
+        listener.its_thread_goes_on()
+        timers.fire_all()
+
+        assert listener.dictation == ["starts", "ends"] * 2
+
+    def test_what_it_never_heard_of_counts_before_the_next_key_it_is_asked_about(self, monkeypatch):
+        listener = Listener(monkeypatch, _toggle())
+
+        listener.windows.key_no_hook_is_asked_about(_CTRL, down=True)
+        listener.windows.key_no_hook_is_asked_about(VK_LMENU, down=True)
+        listener.windows._pass_time(250)
+        listener.windows.key(_M, down=True)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts"]
+
+    def test_a_key_the_hook_heard_does_not_count_again_however_late_raw_input_has_it(self, monkeypatch):
+        listener = Listener(monkeypatch, HoldStrategy(tuple(map(from_vk, _SHORTCUT))))
+
+        listener.tap(*_SHORTCUT)
+        listener.windows.key(_CTRL, down=True)
+        listener.windows.key(VK_LMENU, down=True)
+        listener.windows._pass_time(2000)
+        listener.windows.key(_M, down=True)
+        listener.its_thread_goes_on()
+
+        assert listener.dictation == ["starts", "ends", "starts"]
+
+    def test_a_failure_with_one_such_key_does_not_end_the_thread_that_hears_the_next(self, monkeypatch, app_caplog):
+        listener = Listener(monkeypatch, _toggle())
+        monkeypatch.setattr(listener.hook._raw_keyboard, "read", MagicMock(side_effect=OSError("invalid handle")))
+
+        listener.hook._raw_input_came(object())
+        listener.tap(*_SHORTCUT)
+
+        assert listener.dictation == ["starts"]
+        assert "The keyboard hook failed on an event" in app_caplog.text
+
+
 class TestAKeyThatIsDownBeforeTheHookIsIn:
     def test_it_is_no_press_of_the_shortcut_and_windows_hears_it_come_up(self, monkeypatch):
-        windows = FakeWindows()
-        monkeypatch.setattr(wkh, "_user32", windows)
+        windows = FakeWindows().stand_in(monkeypatch)
         dictation: list[str] = []
         strategy = HoldStrategy((from_vk(VK_RCONTROL),))
         strategy.set_callbacks(lambda: dictation.append("starts"), lambda: dictation.append("ends"))
@@ -290,8 +483,7 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
 class TestAHookThatWindowsStoppedCalling:
     @pytest.fixture
     def windows(self, monkeypatch) -> FakeWindows:
-        windows = FakeWindows()
-        monkeypatch.setattr(wkh, "_user32", windows)
+        windows = FakeWindows().stand_in(monkeypatch)
         monkeypatch.setattr(wkh, "_times_put_back", itertools.count(1))
         monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: False)
         return windows

@@ -4,10 +4,12 @@ import itertools
 import logging
 import threading
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable, Iterable
 
 from skryb.core.exceptions import HotkeyError
 from skryb.hotkeys.hook_watch import HookWatch
+from skryb.hotkeys.win32_raw_keyboard import WM_INPUT, Stroke, Win32RawKeyboard
 from skryb.output.win32_key_sender import SKRYB_INPUT_TAG, window_in_front_refuses_keys
 
 
@@ -39,6 +41,8 @@ _NOT_KEYS = frozenset({0, _VK_PACKET, _VK_NONE})
 # The codes below 8 are mouse buttons.
 _KEYBOARD = range(0x08, _VK_NONE)
 _DOWN_NOW = 0x8000
+# Windows waits at least three times as long before it goes on without the hook.
+_LATE_MS = 100
 
 _READY_TIMEOUT_SECONDS = 2.0
 _JOIN_TIMEOUT_SECONDS = 2.0
@@ -91,12 +95,14 @@ _user32.GetForegroundWindow.restype = _wt.HWND
 _kernel32.GetModuleHandleW.argtypes = [_wt.LPCWSTR]
 _kernel32.GetModuleHandleW.restype = _wt.HMODULE
 _kernel32.GetCurrentThreadId.restype = _wt.DWORD
+_kernel32.GetTickCount.restype = _wt.DWORD
 
 
 # Decides what to do with each key or mouse-button event. Receives
 # ``(is_key_down, vk)`` and returns True to SUPPRESS it (stop it reaching
-# other applications).
-KeyEventHandler = Callable[[bool, int], bool]
+# other applications). A key that the hook missed comes from raw input,
+# with how many seconds ago it was pressed or let go.
+KeyEventHandler = Callable[..., bool]
 
 # Watches key events without a say in suppression. Receives
 # ``(is_key_down, vk, flags, extra)``, the last two straight off
@@ -112,6 +118,10 @@ def ignore_key_event(is_key_down: bool, vk: int, flags: int, extra: int) -> None
 
 # Over the whole run of the app: every saved shortcut change builds new hooks.
 _times_put_back = itertools.count(1)
+
+
+def _ms_since(time: int) -> int:
+    return (_kernel32.GetTickCount() - time) % (1 << 32)
 
 
 class Win32LowLevelHook(ABC):
@@ -240,6 +250,8 @@ class Win32LowLevelHook(ABC):
         while _user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             if message.message == _WM_TIMER:
                 self._look()
+            elif message.message == WM_INPUT:
+                self._raw_input_came(message)
             _user32.TranslateMessage(ctypes.byref(message))
             _user32.DispatchMessageW(ctypes.byref(message))
 
@@ -269,12 +281,12 @@ class Win32LowLevelHook(ABC):
             if not _user32.GetAsyncKeyState(vk) & _DOWN_NOW:
                 self._hand_over(False, vk)
 
-    def _hand_over(self, is_key_down: bool, vk: int) -> bool:
+    def _hand_over(self, is_key_down: bool, vk: int, *late_by: float) -> bool:
         if is_key_down:
             self._down.add(vk)
         else:
             self._down.discard(vk)
-        return self._handler(is_key_down, vk)
+        return self._handler(is_key_down, vk, *late_by)
 
     def _hook_proc(self, n_code: int, w_param: int, l_param: int) -> int:
         self._watch.heard = True
@@ -297,6 +309,9 @@ class Win32LowLevelHook(ABC):
             "The %s hook failed on an event; passing events on.", self._device,
         )
 
+    def _raw_input_came(self, message: _wt.MSG) -> None:
+        """Only for a hook that listens to raw input as well."""
+
     @abstractmethod
     def _dispatch(self, message: int, l_param: int) -> bool:
         """Hand one hook message to the handler; True to swallow it."""
@@ -308,7 +323,12 @@ class Win32LowLevelHook(ABC):
 
 class Win32KeyboardHook(Win32LowLevelHook):
     """Every key down and up, for a handler that may swallow it and an
-    observer that watches whatever the handler let through."""
+    observer that watches whatever the handler let through.
+
+    Windows goes on without this hook when something keeps its thread, or
+    Python's lock, for too long. From a ``raw_keyboard`` the handler still
+    gets every key, late but in order.
+    """
 
     _hook_type = _WH_KEYBOARD_LL
     _device = "keyboard"
@@ -317,9 +337,18 @@ class Win32KeyboardHook(Win32LowLevelHook):
         self,
         handler: KeyEventHandler,
         observer: KeyObserver = ignore_key_event,
+        raw_keyboard: Win32RawKeyboard | None = None,
     ) -> None:
         super().__init__(handler)
         self._observer = observer
+        self._raw_keyboard = raw_keyboard
+        self._heard: deque[Stroke] = deque(maxlen=32)
+        self._left_to_raw_input: deque[Stroke] = deque(maxlen=32)
+
+    def _pump(self) -> None:
+        if self._raw_keyboard is not None:
+            self._raw_keyboard.listen()
+        super()._pump()
 
     def _dispatch(self, message: int, l_param: int) -> bool:
         if message not in _KEY_MESSAGES:
@@ -327,7 +356,34 @@ class Win32KeyboardHook(Win32LowLevelHook):
         info = ctypes.cast(
             l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT),
         ).contents
-        return self._handle_then_observe(message in _KEY_DOWN_MESSAGES, info)
+        is_key_down = message in _KEY_DOWN_MESSAGES
+        if self._raw_keyboard is not None and info.dwExtraInfo != SKRYB_INPUT_TAG:
+            stroke = (info.vkCode, is_key_down, info.time)
+            if self._keys_before_it_wait():
+                self._left_to_raw_input.append(stroke)
+                self._observe(is_key_down, info)
+                return False
+            self._heard.append(stroke)
+        return self._handle_then_observe(is_key_down, info)
+
+    def _keys_before_it_wait(self) -> bool:
+        """Whether raw input has keys this hook was never asked about. One that it just heard may still be there too."""
+        just_heard_one = bool(self._heard) and _ms_since(self._heard[-1][2]) < _LATE_MS
+        return not just_heard_one and self._raw_keyboard.has_more()
+
+    def _raw_input_came(self, message: _wt.MSG) -> None:
+        try:
+            self._hear_late(self._raw_keyboard.read(message))
+        except Exception:
+            self._log_first_failure()
+
+    def _hear_late(self, stroke: Stroke | None) -> None:
+        if stroke is None or stroke in self._heard:
+            return
+        vk, is_key_down, time = stroke
+        late_by = _ms_since(time)
+        if vk not in _NOT_KEYS and (stroke in self._left_to_raw_input or late_by >= _LATE_MS):
+            self._hand_over(is_key_down, vk, late_by / 1000)
 
     def _noted_by_windows(self) -> dict[int, int] | None:
         # No window has the focus while the lock screen or a Windows prompt is up. Over an
@@ -341,10 +397,15 @@ class Win32KeyboardHook(Win32LowLevelHook):
     ) -> bool:
         # What Skryb presses itself, to paste, is never the shortcut.
         may_be_shortcut = info.vkCode not in _NOT_KEYS and info.dwExtraInfo != SKRYB_INPUT_TAG
-        # A key Windows has down only repeats. Swallowed from here on, it would stay down for every program.
-        if is_key_down and _user32.GetAsyncKeyState(info.vkCode) & _DOWN_NOW:
+        windows_has_it_down = bool(_user32.GetAsyncKeyState(info.vkCode) & _DOWN_NOW)
+        # One that was down before this hook was in only repeats. Once the answer is late, Windows has this press down.
+        in_time = _ms_since(info.time) < _LATE_MS
+        if is_key_down and windows_has_it_down and in_time and info.vkCode not in self._down:
             may_be_shortcut = False
         suppress = may_be_shortcut and self._hand_over(is_key_down, info.vkCode)
+        # The program in front has the press if the answer came too late. Without the release the key would stay down.
+        if windows_has_it_down and not is_key_down:
+            suppress = False
         # A swallowed key never reached the focused app, so watchers of
         # what the user typed there must not see it either.
         if not suppress:
