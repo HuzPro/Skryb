@@ -46,7 +46,7 @@ with step("Delete takes it away for good"):
     page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True).click()
     page.get_by_role("textbox", name="Search history").fill("")
     listed.filter(has_text="soup").wait_for()
-    assert not listed.filter(has_text="island").count(), f"It is still in the list: {listed.all_inner_texts()}"
+    listed.filter(has_text="island").wait_for(state="detached")  # the list as it was shows for a moment
 
 with step("A name and a replacement I add are used in the next dictation"):
     go_to("Dictionary")
