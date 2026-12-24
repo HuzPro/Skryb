@@ -5,12 +5,13 @@ have to work out at every start are in there too, and so are the word pieces. In
 """
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 
 from skryb.transcription.cpu_pack_file import PackWriter
-from skryb.transcription.cpu_qwen3_asr_pack import _stacked, linear
+from skryb.transcription.cpu_qwen3_asr_pack import Halves, Matrix, linear, matrices
 from skryb.transcription.openvino_graph import open_checkpoint
 from skryb.transcription.parakeet_numpy import _filterbank, _window
 from skryb.transcription.parakeet_pack import bf16
@@ -31,16 +32,17 @@ class _Pack:
     def __init__(self, file: PackWriter, bits: int) -> None:
         self.tensor, self._file, self._bits = file.tensor, file, bits
 
-    def matrix(self, name: str, weight: np.ndarray, bias: np.ndarray | None = None, gated: bool = False) -> None:
-        """*gated*: what comes out of the first half of the rows is multiplied by what comes out of the second. In 8 bits 32 of each share a
-        block, for the processor to do it on the way. In 16 the second half comes first, as the card wants it."""
-        if gated:
-            halves = np.arange(len(weight)).reshape(2, -1)
-            rows = halves[::-1].ravel() if self._bits == 16 else halves.reshape(2, -1, 32).transpose(1, 0, 2).ravel()
-            weight, bias = weight[rows], bias if bias is None else bias[rows]
+    def matrix(self, name: str, parts: Sequence[Matrix | np.ndarray], bias: np.ndarray | None = None, gated: bool = False) -> None:
+        """*parts*: the matrix from top to bottom. *gated*: what comes out of its first half is multiplied by what comes out of its second.
+        In 8 bits 32 rows of each share a block, for the processor to do it on the way. In 16 the second is first, as the card wants it."""
         if self._bits == 8:
-            return linear(name, [weight], bias, self._file)
-        self.tensor(name + ".bf16", bf16(weight))
+            if gated:
+                parts = [Halves(*parts)]
+                bias = bias if bias is None else Halves(*np.split(bias[:, None], 2))[0:len(bias)].ravel()
+            return linear(name, parts, bias, self._file)
+        if gated:
+            parts, bias = parts[::-1], bias if bias is None else np.roll(bias, len(bias) // 2)
+        self.tensor(name + ".bf16", bf16(np.concatenate([part[:] for part in parts])))
         if bias is not None:
             self.tensor(name + ".b", bias)
 
@@ -75,13 +77,13 @@ def pack(snapshot: Path, file: PackWriter, bits: int = 8) -> None:
     for i in range(encoder["num_hidden_layers"]):
         _pack_encoder_layer(weights, f"encoder.layers.{i}.", f"A{i}.", out)
     out.tensor("heard.n", weights["encoder.final_norm.weight"])
-    out.matrix("bridge", weights[_DECODER + "encoder_bridge.weight"])
+    out.matrix("bridge", matrices(weights, [_DECODER + "encoder_bridge"]))
     out.tensor("turn.text", _turns(_TOKENS, _HEAD, thetas[1]))
     for i in range(decoder["num_hidden_layers"]):
         _pack_decoder_layer(weights, f"{_DECODER}layers.{i}.", f"T{i}.", out)
     out.tensor("text.n", weights[_DECODER + "final_norm.weight"] / _LOUDER)
-    words = _LOUDER * weights[_DECODER + "embedding.token_embedding.weight"]
-    out.tensor("words", bf16(words))
+    words = matrices(weights, [_DECODER + "embedding.token_embedding"], _LOUDER)
+    out.tensor("words", bf16(words[0][:]))
     if bits == 8:  # a card takes the scores from the words themselves
         out.matrix("head", words)
 
@@ -118,7 +120,7 @@ def _pack_front(weights: object, out: _Pack) -> None:
         _dense(weights, f"{_FRONT}conv.{i}", name, out)
     last = weights[_FRONT + "out.weight"]  # [out][channel * 16 + bin] -> [out][bin * 256 + channel]
     last = last.reshape(len(last), _CHANNELS, 16).transpose(0, 2, 1).reshape(len(last), -1)
-    out.matrix("sub", _LOUDER * last, _LOUDER * weights[_FRONT + "out.bias"])
+    out.matrix("sub", [_LOUDER * last], _LOUDER * weights[_FRONT + "out.bias"])
 
 
 def _pack_encoder_layer(weights: object, source: str, name: str, out: _Pack) -> None:
@@ -126,13 +128,13 @@ def _pack_encoder_layer(weights: object, source: str, name: str, out: _Pack) -> 
     for i in (1, 2):
         out.tensor(f"{name}ff{i}.n", weights[f"{source}norm_feed_forward{i}.weight"])
         ups = [f"{source}feed_forward{i}.{half}_proj" for half in ("up", "gate")]
-        out.matrix(f"{name}ff{i}.gu", _stacked(weights, ups, ".weight"), _stacked(weights, ups, ".bias"), gated=True)
+        out.matrix(f"{name}ff{i}.gu", matrices(weights, ups), np.concatenate([weights[up + ".bias"] for up in ups]), gated=True)
         _dense(weights, f"{source}feed_forward{i}.down_proj", f"{name}ff{i}.down", out, _LOUDER / 2)  # a layer adds half of each
     _pack_attention(weights, source + "norm_self_att", att, ["linear_q", "linear_k", "linear_v"], name + "att", out)
-    out.matrix(name + "att.out", weights[att + "linear_out.weight"], _LOUDER * weights[att + "linear_out.bias"])
+    out.matrix(name + "att.out", matrices(weights, [att + "linear_out"]), _LOUDER * weights[att + "linear_out.bias"])
     out.tensor(name + "conv.n", weights[source + "norm_conv.weight"])
     first = conv + "pointwise_conv1"
-    out.matrix(name + "pw1", _flat(weights[first + ".weight"]), weights[first + ".bias"], gated=True)
+    out.matrix(name + "pw1", np.split(_flat(weights[first + ".weight"]), 2), weights[first + ".bias"], gated=True)
     norm = {part: weights[f"{conv}batch_norm.{part}"] for part in ("weight", "bias", "running_mean", "running_var")}
     scale = norm["weight"] / np.sqrt(norm["running_var"] + _BATCH_NORM_EPS)
     out.tensor(name + "dw.w", (_flat(weights[conv + "depthwise_conv.weight"]) * scale[:, None]).T)
@@ -143,24 +145,24 @@ def _pack_encoder_layer(weights: object, source: str, name: str, out: _Pack) -> 
 def _pack_decoder_layer(weights: object, source: str, name: str, out: _Pack) -> None:
     itself, sound = source + "self_attention.", source + "cross_attention."
     _pack_attention(weights, source + "self_norm", itself, ["q_proj", "k_proj", "v_proj"], name + "self", out)
-    out.matrix(name + "self.out", weights[itself + "o_proj.weight"])
+    out.matrix(name + "self.out", matrices(weights, [itself + "o_proj"]))
     _pack_attention(weights, source + "cross_norm", sound, ["q_proj"], name + "cross", out)
-    out.matrix(name + "cross.out", weights[sound + "o_proj.weight"])
-    out.matrix(name + "cross.kv", _LOUDER * _stacked(weights, [sound + "k_proj", sound + "v_proj"], ".weight"))
+    out.matrix(name + "cross.out", matrices(weights, [sound + "o_proj"]))
+    out.matrix(name + "cross.kv", matrices(weights, [sound + "k_proj", sound + "v_proj"], _LOUDER))
     out.tensor(name + "ff.n", weights[source + "ffn_norm.weight"])
-    out.matrix(name + "ff.gu", _stacked(weights, [source + "ffn.up_proj", source + "ffn.gate_proj"], ".weight"), gated=True)
-    out.matrix(name + "ff.down", _LOUDER * weights[source + "ffn.down_proj.weight"])
+    out.matrix(name + "ff.gu", matrices(weights, [source + "ffn.up_proj", source + "ffn.gate_proj"]), gated=True)
+    out.matrix(name + "ff.down", matrices(weights, [source + "ffn.down_proj"], _LOUDER))
 
 
 def _pack_attention(weights: object, norm: str, source: str, parts: list[str], name: str, out: _Pack) -> None:
     """The values come out louder with the queries and keys, whose norms want it, so what *name*.out makes of them needs no more."""
     for short, row in ("n", norm), ("qn", source + "q_norm"), ("kn", source + "k_norm"):
         out.tensor(f"{name}.{short}", weights[row + ".weight"])
-    out.matrix(name + ".in", _LOUDER * _stacked(weights, [source + part for part in parts], ".weight"))
+    out.matrix(name + ".in", matrices(weights, [source + part for part in parts], _LOUDER))
 
 
 def _dense(weights: object, source: str, name: str, out: _Pack, share: float = 1) -> None:
-    out.matrix(name, share * _flat(weights[source + ".weight"]), share * weights[source + ".bias"])
+    out.matrix(name, matrices(weights, [source], share), share * weights[source + ".bias"])
 
 
 def _flat(weight: np.ndarray) -> np.ndarray:

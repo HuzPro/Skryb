@@ -14,14 +14,17 @@ then the tensors. Host tensors (the vocabulary) sit after all device ones.
 """
 
 import importlib.util
-import json
 import struct
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from functools import partial
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
+from skryb.transcription.cpu_pack_file import in_order, small_blocks
+from skryb.transcription.openvino_graph import Safetensors
 from skryb.transcription.parakeet_hf_checkpoint import remap_hf_parakeet_state_dict
 from skryb.transcription.whole_file import written_whole
 
@@ -29,40 +32,46 @@ _ALIGN = 256
 _HEADER = 65536
 _LAYERS = 24
 _BN_EPS = 1e-5
-_DTYPES = {"F16": np.float16, "F32": np.float32, "BF16": np.uint16}
 
 
-def read_safetensors(path: Path) -> dict[str, np.ndarray]:
-    """Every floating tensor as fp32 (integer bookkeeping tensors are skipped)."""
-    raw = path.read_bytes()
-    (n,) = struct.unpack("<Q", raw[:8])
-    header = json.loads(raw[8:8 + n])
-    header.pop("__metadata__", None)
-    out = {}
-    for name, info in header.items():
-        if info["dtype"] not in _DTYPES:
-            continue
-        start, end = info["data_offsets"]
-        array = np.frombuffer(raw, _DTYPES[info["dtype"]], (end - start) // np.dtype(_DTYPES[info["dtype"]]).itemsize,
-                              8 + n + start)
-        if info["dtype"] == "BF16":
-            array = (array.astype(np.uint32) << 16).view(np.float32)
-        out[name] = array.astype(np.float32).reshape(info["shape"])
-    return out
+class Weights(Protocol):
+    """A download's tensors under transformers' names, listed in *header* and each expanded when asked for."""
+
+    header: Mapping[str, object]
+
+    def __getitem__(self, name: str) -> np.ndarray: ...
+
+
+class Renamed(dict):
+    """nano-parakeet's names over transformers', nothing kept."""
+
+    def __init__(self, weights: Weights, read: Callable[[str], np.ndarray] | None = None) -> None:
+        self._read = read or weights.__getitem__
+        self._names = remap_hf_parakeet_state_dict({name: name for name in weights.header})
+
+    def __missing__(self, name: str) -> np.ndarray:
+        return self._read(self._names[name])
+
+
+def tensors_of(parts: Iterable[Callable[[], Iterable[tuple[str, np.ndarray]]]]) -> Iterator[tuple[str, np.ndarray]]:
+    """The tensors that *parts* make, some parts at a time."""
+    for tensors in in_order(partial(_made, part) for part in parts):
+        yield from tensors
+
+
+def _made(part: Callable[[], Iterable[tuple[str, np.ndarray]]]) -> list[tuple[str, np.ndarray]]:
+    return [(name, np.ascontiguousarray(array)) for name, array in part()]
 
 
 def bf16(array: np.ndarray) -> np.ndarray:
-    """Round-to-nearest-even bf16 bits, as torch rounds."""
+    """Round-to-nearest-even bf16 bits, as torch rounds. Phonon's rows of five values, which are rounded, stay as they are."""
+    if array.dtype.names:
+        return array
     bits = np.ascontiguousarray(array, dtype=np.float32).view(np.uint32)
-    return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
-
-
-def _device_tensors(w: Mapping[str, np.ndarray]) -> Iterator[tuple[str, np.ndarray]]:
-    """parakeet.bin's tensors from nano-parakeet's names, made one part at a time."""
-    yield from front_tensors(w)
-    for i in range(_LAYERS):
-        yield from layer_tensors(w, i)
-    yield from decoding_tensors(w)
+    rounded, flat = np.empty(bits.size, np.uint16), bits.reshape(-1)
+    for block in small_blocks(flat):
+        rounded[block] = (flat[block] + 0x7FFF + ((flat[block] >> 16) & 1)) >> 16
+    return rounded.reshape(bits.shape)
 
 
 def front_tensors(w: Mapping[str, np.ndarray]) -> list[tuple[str, np.ndarray]]:
@@ -102,12 +111,12 @@ def layer_tensors(w: Mapping[str, np.ndarray], i: int) -> list[tuple[str, np.nda
         (q + "out", bf16(w[p + "self_attn.linear_out.weight"])),
         (q + "ln_conv.w", bf16(w[p + "norm_conv.weight"])),
         (q + "ln_conv.b", bf16(w[p + "norm_conv.bias"])),
-        (q + "pw1", bf16(w[p + "conv.pointwise_conv1.weight"].reshape(2048, 1024))),
+        (q + "pw1", bf16(w[p + "conv.pointwise_conv1.weight"].squeeze())),
         # Batch norm folded into the depthwise conv, kept in fp32.
         (q + "dw.w", np.ascontiguousarray(w[p + "conv.depthwise_conv.weight"].reshape(1024, 9) * scale[:, None],
                                           dtype=np.float32)),
         (q + "dw.b", np.ascontiguousarray(w[bn + "bias"] - w[bn + "running_mean"] * scale, dtype=np.float32)),
-        (q + "pw2", bf16(w[p + "conv.pointwise_conv2.weight"].reshape(1024, 1024))),
+        (q + "pw2", bf16(w[p + "conv.pointwise_conv2.weight"].squeeze())),
         (q + "ff2.ln.w", bf16(w[p + "norm_feed_forward2.weight"])),
         (q + "ff2.ln.b", bf16(w[p + "norm_feed_forward2.bias"])),
         (q + "ff2.w1", bf16(w[p + "feed_forward2.linear1.weight"])),
@@ -170,6 +179,10 @@ def _round_bf16(array: np.ndarray) -> np.ndarray:
     return (bf16(array).astype(np.uint32) << 16).view(np.float32)
 
 
+def host_tensors() -> Iterable[tuple[str, np.ndarray]]:
+    return zip(("vocab.offsets", "vocab.bytes"), _vocab())
+
+
 def _vocab() -> tuple[np.ndarray, np.ndarray]:
     """The 8,192 SentencePiece pieces as UTF-8 bytes (control pieces empty), with offsets."""
     import sentencepiece
@@ -191,28 +204,23 @@ def _bundled_tokenizer() -> Path:
 
 
 def pack(weights: Path, out: Path) -> None:
-    pack_state(remap_hf_parakeet_state_dict(read_safetensors(weights)), out)
+    pack_state(Renamed(Safetensors(weights)), out)
 
 
-def pack_state(state: dict[str, np.ndarray], out: Path) -> None:
+def pack_state(state: Mapping[str, np.ndarray], out: Path) -> None:
     """Write *state* (nano-parakeet's names, fp32) to *out* as the engine's parakeet.bin."""
-    device = list(_device_tensors(state))
-    offsets, vocab_bytes = _vocab()
-    host = [("vocab.offsets", offsets), ("vocab.bytes", vocab_bytes)]
-    entries, offset = [], _HEADER
-    for name, array in device + host:
-        entries.append((name, offset, array.nbytes, int(any(name == h for h, _ in host))))
-        offset = -(-(offset + array.nbytes) // _ALIGN) * _ALIGN
-    header = bytearray(_HEADER)
-    header[:8] = b"NPK00001"
-    struct.pack_into("<I", header, 8, len(entries))
-    for i, (name, off, size, is_host) in enumerate(entries):
-        struct.pack_into("<64sQQI", header, 12 + i * 84, name.encode(), off, size, is_host)
+    layers = (partial(layer_tensors, state, i) for i in range(_LAYERS))
+    header, count, offset = bytearray(_HEADER), 0, _HEADER
     with written_whole(out) as staged, staged.open("wb") as f:
+        for name, array in tensors_of([partial(front_tensors, state), *layers, partial(decoding_tensors, state), host_tensors]):
+            f.seek(offset)
+            f.write(array.data)
+            struct.pack_into("<64sQQI", header, 12 + count * 84, name.encode(), offset, array.nbytes, name.startswith("vocab."))
+            count += 1
+            offset = -(-(offset + array.nbytes) // _ALIGN) * _ALIGN
+        header[:12] = b"NPK00001" + struct.pack("<I", count)
+        f.seek(0)
         f.write(header)
-        for (name, off, _, _), (_, array) in zip(entries, device + host):
-            f.seek(off)
-            f.write(np.ascontiguousarray(array).tobytes())
 
 
 if __name__ == "__main__":

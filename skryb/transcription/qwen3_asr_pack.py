@@ -15,17 +15,20 @@ then the tensors. Host tensors (vocab, prompt ids) sit after all device ones.
 import json
 import struct
 import sys
+from collections.abc import Iterable, Iterator
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
+from skryb.transcription.cpu_pack_file import in_order, small_blocks
+from skryb.transcription.openvino_graph import widen_bf16
 from skryb.transcription.whole_file import written_whole
 
 _ALIGN = 256
 _HEADER = 65536
 _ENCODER_LAYERS = 24
 _DECODER_LAYERS = 28
-_ROW_BLOCK = 16384
 PACK_MAGIC_BF16 = b"QASR0001"
 PACK_MAGIC_Q8 = b"QASR0002"
 _ENCODER_Q8_SUFFIXES = (".qkv.w", ".out.w", ".fc1.w", ".fc2.w")
@@ -42,16 +45,18 @@ def quantize_q8(bits: np.ndarray) -> np.ndarray:
     out = np.zeros(s_off + s_bytes, np.uint8)
     q_view = out[:q_bytes].view(np.int8).reshape(n, k)
     s_view = out[s_off:s_off + s_bytes].view(np.float16).reshape(n, k // 32)
-    for r0 in range(0, n, _ROW_BLOCK):
-        block = np.ascontiguousarray(bits[r0:r0 + _ROW_BLOCK])
-        rows = block.shape[0]
-        x = (block.astype(np.uint32) << 16).view(np.float32).reshape(rows, k // 32, 32)
+
+    def quantize(rows: slice) -> None:
+        x = widen_bf16(bits[rows]).reshape(-1, k // 32, 32)
         amax = np.abs(x).max(axis=2)
         scale = np.where(amax > 0, amax / np.float32(127), np.float32(1)).astype(np.float16)
         scale[scale == 0] = 1
         inv = np.float32(1) / scale.astype(np.float32)
-        q_view[r0:r0 + rows] = np.clip(np.rint(x * inv[..., None]), -127, 127).astype(np.int8).reshape(rows, k)
-        s_view[r0:r0 + rows] = scale
+        q_view[rows] = np.clip(np.rint(x * inv[..., None]), -127, 127).reshape(-1, k)
+        s_view[rows] = scale
+
+    for _ in in_order(partial(quantize, rows) for rows in small_blocks(bits)):
+        pass
     return out
 
 
@@ -115,7 +120,7 @@ def encoder_tensors(w: dict[str, np.ndarray], layers: int, width: int) -> list[t
     return t
 
 
-def _device_tensors(w: dict[str, np.ndarray], *, q8: bool = True, q8_encoder: bool = True) -> list[tuple[str, np.ndarray]]:
+def _device_tensors(w: dict[str, np.ndarray], *, q8: bool = True, q8_encoder: bool = True) -> Iterator[tuple[str, np.ndarray]]:
     enc = encoder_tensors(w, _ENCODER_LAYERS, 1024)
     m = "model.multi_modal_projector."
     enc += [
@@ -123,45 +128,44 @@ def _device_tensors(w: dict[str, np.ndarray], *, q8: bool = True, q8_encoder: bo
         ("proj.2.w", w[m + "linear_2.weight"]), ("proj.2.b", w[m + "linear_2.bias"]),
     ]
     if q8 and q8_encoder:
-        t: list[tuple[str, np.ndarray]] = []
         for name, arr in enc:
             if name in ("enc.conv_out.w", "proj.1.w", "proj.2.w") or name.endswith(_ENCODER_Q8_SUFFIXES):
-                t.append((name + ".q8", quantize_q8(arr.reshape(arr.shape[0], -1))))
+                yield name + ".q8", quantize_q8(arr.reshape(arr.shape[0], -1))
             else:
-                t.append((name, arr))
+                yield name, arr
     else:
-        t = enc
+        yield from enc
     d = "model.language_model."
     if q8:
-        t += [("dec.embed.q8", quantize_q8(w[d + "embed_tokens.weight"])), ("dec.norm", w[d + "norm.weight"])]
+        yield "dec.embed.q8", quantize_q8(w[d + "embed_tokens.weight"])
     else:
-        t += [("dec.embed", w[d + "embed_tokens.weight"]), ("dec.norm", w[d + "norm.weight"])]
+        yield "dec.embed", w[d + "embed_tokens.weight"]
+    yield "dec.norm", w[d + "norm.weight"]
     for i in range(_DECODER_LAYERS):
         p = f"{d}layers.{i}."
         s = p + "self_attn."
         qkv = np.concatenate([w[s + "q_proj.weight"], w[s + "k_proj.weight"], w[s + "v_proj.weight"]])
         gateup = np.concatenate([w[p + "mlp.gate_proj.weight"], w[p + "mlp.up_proj.weight"]])
-        t += [
+        yield from [
             (f"dec.{i}.ln1", w[p + "input_layernorm.weight"]),
             (f"dec.{i}.qnorm", w[s + "q_norm.weight"]),
             (f"dec.{i}.knorm", w[s + "k_norm.weight"]),
             (f"dec.{i}.ln2", w[p + "post_attention_layernorm.weight"]),
         ]
         if q8:
-            t += [
+            yield from [
                 (f"dec.{i}.qkv.q8", quantize_q8(qkv)),
                 (f"dec.{i}.o.q8", quantize_q8(w[s + "o_proj.weight"])),
                 (f"dec.{i}.gateup.q8", quantize_q8(gateup)),
                 (f"dec.{i}.down.q8", quantize_q8(w[p + "mlp.down_proj.weight"])),
             ]
         else:
-            t += [
+            yield from [
                 (f"dec.{i}.qkv", qkv),
                 (f"dec.{i}.o", w[s + "o_proj.weight"]),
                 (f"dec.{i}.gateup", gateup),
                 (f"dec.{i}.down", w[p + "mlp.down_proj.weight"]),
             ]
-    return t
 
 
 def _byte_decoder() -> dict[str, int]:
@@ -216,27 +220,26 @@ def pack(model_dir: Path, out: Path, *, q8: bool = True, q8_encoder: bool = True
 
 def write_pack(
     out: Path,
-    tensors: list[tuple[str, np.ndarray]],
-    host: list[tuple[str, np.ndarray]],
+    tensors: Iterable[tuple[str, np.ndarray]],
+    host: Iterable[tuple[str, np.ndarray]],
     *,
     magic: bytes = PACK_MAGIC_BF16,
 ) -> None:
-    """The device tensors, then the host ones, behind the header."""
-    entries = [(n, a, 0) for n, a in tensors] + [(n, a, 1) for n, a in host]
-    assert 8 + 4 + len(entries) * 84 <= _HEADER
+    """The device tensors, then the host ones, behind the header. Each is written as soon as it is made, so they never are in
+    memory together."""
     table, pos = [], _HEADER
-    for name, arr, is_host in entries:
-        table.append((name, pos, arr.nbytes, is_host))
-        pos += -(-arr.nbytes // _ALIGN) * _ALIGN
     with written_whole(out) as staged, staged.open("wb") as f:
-        head = magic + struct.pack("<I", len(entries))
-        for name, offset, nbytes, is_host in table:
-            head += name.encode().ljust(64, b"\0") + struct.pack("<QQI", offset, nbytes, is_host)
-        f.write(head.ljust(_HEADER, b"\0"))
-        for (_, arr, _), (_, offset, _, _) in zip(entries, table):
-            f.seek(offset)
-            f.write(np.ascontiguousarray(arr).tobytes())
+        for is_host, named in enumerate((tensors, host)):
+            for name, arr in named:
+                f.seek(pos)
+                f.write(np.ascontiguousarray(arr).data)
+                table.append(name.encode().ljust(64, b"\0") + struct.pack("<QQI", pos, arr.nbytes, is_host))
+                pos += -(-arr.nbytes // _ALIGN) * _ALIGN
         f.truncate(pos)
+        head = magic + struct.pack("<I", len(table)) + b"".join(table)
+        assert len(head) <= _HEADER
+        f.seek(0)
+        f.write(head)
 
 
 if __name__ == "__main__":

@@ -32,8 +32,11 @@ from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription.backend_imports import (
     make_engine_dependency_error,
 )
+from skryb.transcription.cpu_pack_file import small_blocks
 from skryb.transcription.engine import TranscriptionEngine
+from skryb.transcription.openvino_graph import widen_bf16
 from skryb.transcription.openvino_int8_weights import int8_rows
+from skryb.transcription.parakeet_pack import bf16
 from skryb.transcription.result import TranscriptionResult
 
 
@@ -44,6 +47,8 @@ _logger = logging.getLogger(__name__)
 _UNPACKED_DIRECTORY_NAME = ".phonon2"
 _CONTAINER_FILENAME = "model.fermion"
 _POINTWISE_CONV = re.compile(r"\.conv\.pointwise_conv[12]\.weight$")
+# The five weights that share a byte of a packed matrix: 0 for one below 0, 1 for 0, 2 for one above 0.
+_FIVE_SIGNS = (np.arange(256)[:, None] // 3 ** np.arange(5) % 3).astype(np.uint8)
 _THREADS_ENV = "FERMION_CPU_THREADS"
 _MAX_THREADS = 16
 # Fermion reads this many and leaves out the rest.
@@ -135,28 +140,9 @@ def phonon_container(snapshot: Path) -> Path:
     return _ensure_unpacked(fetch, snapshot, read_artifact(snapshot)["filename"]) / _CONTAINER_FILENAME
 
 
-def dense_weights(container: Path) -> dict[str, np.ndarray]:
-    """*container* (a Phonon ``model.fermion``) as dense fp32 tensors under transformers' ``ParakeetForTDT`` names.
-
-    Fermion's own reader (pure NumPy, from the pinned ``fermion-research``) expands every record exactly as
-    its transformers reference does. Batch norm's ``num_batches_tracked`` is left out: it is stored as fp16,
-    so large counts read as inf, and eval-mode batch norm never reads it.
-    """
-    from fermion._speech import _engine_phonon2
-
-    reader = _engine_phonon2.load("fermion_container")
-    tensors, _ = reader.read_container(str(container), threads=os.cpu_count() or 1)
-    dense = {}
-    for name, array in tensors.items():
-        if name.endswith("num_batches_tracked"):
-            continue
-        values = np.ascontiguousarray(array, dtype=np.float32)
-        dense[name] = values[:, :, None] if values.ndim == 2 and _POINTWISE_CONV.search(name) else values
-    return dense
-
-
 class PhononWeights:
-    """The tensors of :func:`dense_weights`, each expanded only when asked for: all of them at once take about 3.6 GB."""
+    """The tensors of *container* (a Phonon ``model.fermion``) in fp32 under transformers' ``ParakeetForTDT`` names, each
+    expanded only when asked for, as Fermion's own reader does it: all of them at once take about 3.6 GB."""
 
     def __init__(self, container: Path) -> None:
         from fermion._speech import _engine_phonon2
@@ -186,6 +172,31 @@ class PhononWeights:
         rows, scale = raw["sign"] * np.where(raw["is_hi"], high, low), scale[:, None]
         return (rows[:, :, None], scale[:, :, None]) if _POINTWISE_CONV.search(name) else (rows, scale)
 
+    def five_values(self, name: str) -> np.ndarray:
+        """A packed matrix a row at a time, without expanding it: each weight's ``code``, which is 0 for 0, 1 for its row's
+        ``low`` and 2 for its ``high``, and 8 more below 0. The two in fp32, rounded to bf16. Other tensors as ``self[name]``."""
+        record, packed, shape = self._record(name)
+        if record["k"] != "five_value":
+            return self[name]
+        outputs, inputs = shape
+        signs, is_high, sizes = np.split(np.frombuffer(packed, np.uint8), [outputs * -(-inputs // 5), -4 * outputs])
+        signs, is_high = signs.reshape(outputs, -1), np.unpackbits(is_high, bitorder="little")
+        rows = np.empty(outputs, [("code", np.uint8, inputs), ("low", np.float32), ("high", np.float32)])
+        rows["low"], rows["high"] = widen_bf16(bf16(sizes.view(np.float16).reshape(2, outputs)))
+        read = 0
+        for block in small_blocks(rows["code"]):
+            sign = np.take(_FIVE_SIGNS, signs[block], axis=0).reshape(-1, 5 * signs.shape[1])[:, :inputs]
+            there = np.flatnonzero(sign != 1)
+            code = np.zeros(sign.size, np.uint8)
+            code[there] = 1 + is_high[read:read + len(there)]  # only the weights that aren't 0 have a bit for their size
+            read += len(there)
+            rows["code"][block] = code.reshape(sign.shape) | (sign == 0).view(np.uint8) << 3
+        assert 0 <= len(is_high) - read < 8, f"{name} is damaged"
+        of_one_size = np.flatnonzero(rows["low"] == rows["high"])  # which is then the high one
+        rows["code"][of_one_size] += rows["code"][of_one_size] & 1
+        rows["low"][of_one_size] = 0
+        return rows
+
     def _record(self, name: str) -> tuple[dict, bytes, tuple[int, ...]]:
         record, start = self.header[name]
         return record, self._data[start:start + record["b"]].tobytes(), tuple(record["shape"])
@@ -194,7 +205,11 @@ class PhononWeights:
         record, packed, shape = self._record(name)
         kind = record["k"]
         if kind == "five_value":
-            values = self._reader._five_value(packed, shape)
+            # As the reader's own _five_value, which multiplies in fp16: no processor does that quickly.
+            raw = self._reader._five_value_raw(packed, shape)
+            low, high = (raw[size].astype(np.float32)[:, None] for size in ("lo", "hi"))
+            values = np.where(raw["is_hi"], high, low)
+            values *= raw["sign"]
         elif kind == "fp16":
             values = np.frombuffer(packed, np.float16).reshape(shape)
         else:

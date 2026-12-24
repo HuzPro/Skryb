@@ -18,7 +18,9 @@ from skryb.core.exceptions import (
 )
 from skryb.recording.audio_segment import AudioSegment
 from skryb.transcription import phonon2_cpu_adapter
+from skryb.transcription.openvino_graph import widen_bf16
 from skryb.transcription.openvino_int8_weights import int8_rows
+from skryb.transcription.parakeet_pack import bf16
 from skryb.transcription.phonon2_cpu_adapter import (
     Phonon2CpuAdapter,
     unpacked_model_dir,
@@ -291,70 +293,29 @@ class TestThreadCountOnWindows:
         assert phonon2_cpu_adapter.os.environ["FERMION_CPU_THREADS"] == "3"
 
 
-class _FakeContainerReader:
-    def __init__(self, tensors: dict[str, np.ndarray]) -> None:
-        self.tensors, self.read = tensors, []
-
-    def read_container(self, path: str, threads: int) -> tuple[dict[str, np.ndarray], dict]:
-        self.read.append(path)
-        return self.tensors, {}
-
-
-class TestDenseWeights:
-    """Phonon's container as dense fp32 weights, the way the GPU and NPU engines take Parakeet's."""
-
-    @pytest.fixture
-    def reader(self, monkeypatch: pytest.MonkeyPatch) -> _FakeContainerReader:
-        layer = "encoder.layers.0."
-        fake = _FakeContainerReader({
-            layer + "conv.pointwise_conv1.weight": np.ones((2048, 1024), dtype=np.float16),
-            layer + "conv.pointwise_conv2.weight": np.ones((1024, 1024), dtype=np.float16),
-            layer + "conv.depthwise_conv.weight": np.ones((1024, 1, 9), dtype=np.float16),
-            layer + "feed_forward1.linear1.weight": np.full((4096, 1024), 0.5, dtype=np.float16),
-            layer + "conv.batch_norm.num_batches_tracked": np.array(np.inf, dtype=np.float16),
-        })
-        package, speech = ModuleType("fermion"), ModuleType("fermion._speech")
-        speech._engine_phonon2 = SimpleNamespace(load=lambda name: fake if name == "fermion_container" else None)
-        package._speech = speech
-        monkeypatch.setitem(sys.modules, "fermion", package)
-        monkeypatch.setitem(sys.modules, "fermion._speech", speech)
-        return fake
-
-    def test_every_tensor_comes_back_dense_in_fp32(self, reader: _FakeContainerReader, tmp_path: Path) -> None:
-        dense = phonon2_cpu_adapter.dense_weights(tmp_path / "model.fermion")
-
-        assert {array.dtype for array in dense.values()} == {np.dtype(np.float32)}
-        assert dense["encoder.layers.0.feed_forward1.linear1.weight"].shape == (4096, 1024)
-        assert reader.read == [str(tmp_path / "model.fermion")]
-
-    def test_pointwise_convs_get_back_their_kernel_axis(self, reader: _FakeContainerReader, tmp_path: Path) -> None:
-        dense = phonon2_cpu_adapter.dense_weights(tmp_path / "model.fermion")
-
-        assert dense["encoder.layers.0.conv.pointwise_conv1.weight"].shape == (2048, 1024, 1)
-        assert dense["encoder.layers.0.conv.pointwise_conv2.weight"].shape == (1024, 1024, 1)
-        assert dense["encoder.layers.0.conv.depthwise_conv.weight"].shape == (1024, 1, 9)
-
-    def test_the_batch_norm_counter_stored_as_inf_is_left_out(self, reader: _FakeContainerReader, tmp_path: Path) -> None:
-        dense = phonon2_cpu_adapter.dense_weights(tmp_path / "model.fermion")
-
-        assert not [name for name in dense if name.endswith("num_batches_tracked")]
+def _packed(sign: np.ndarray, is_high: np.ndarray, low: np.ndarray, high: np.ndarray) -> bytes:
+    """A matrix as Phonon's file holds it: five signs a byte, to the base of 3, then a bit for each weight that isn't 0, which
+    says whether it is its row's high or its low, then these two of every row."""
+    rows, columns = sign.shape
+    filled = np.random.default_rng(2).integers(-1, 2, (rows, -(-columns // 5) * 5))  # what fills up a row's last byte means nothing
+    filled[:, :columns] = sign
+    fives = ((filled.reshape(rows, -1, 5) + 1) * 3 ** np.arange(5)).sum(axis=2)
+    bits = np.packbits(is_high[sign != 0], bitorder="little")
+    return b"".join(part.tobytes() for part in (fives.astype(np.uint8), bits, low.astype(np.float16), high.astype(np.float16)))
 
 
 class _FakePackedReader:
-    """Reads a packed matrix the way Fermion's reader does, from a plainer packing: signs, which size, two sizes a row."""
+    """Reads a packed matrix as Fermion's reader does."""
 
     def _five_value_raw(self, packed: bytes, shape: tuple[int, int]) -> dict:
-        rows, cells = shape[0], shape[0] * shape[1]
-        sizes = np.frombuffer(packed, np.float16, offset=2 * cells).reshape(2, rows)
-        return {
-            "sign": np.frombuffer(packed, np.int8, cells).reshape(shape),
-            "is_hi": np.frombuffer(packed, bool, cells, offset=cells).reshape(shape),
-            "lo": sizes[0], "hi": sizes[1],
-        }
-
-    def _five_value(self, packed: bytes, shape: tuple[int, int]) -> np.ndarray:
-        raw = self._five_value_raw(packed, shape)
-        return raw["sign"] * np.where(raw["is_hi"], raw["hi"][:, None], raw["lo"][:, None]).astype(np.float32)
+        rows, columns = shape
+        size = rows * -(-columns // 5)
+        fives = np.frombuffer(packed, np.uint8, size).reshape(rows, -1)
+        sign = np.stack([fives // 3 ** place % 3 for place in range(5)], axis=2).reshape(rows, -1)[:, :columns].astype(np.int8) - 1
+        is_high = np.zeros(shape, bool)
+        is_high[sign != 0] = np.unpackbits(np.frombuffer(packed, np.uint8, offset=size), bitorder="little")[:np.count_nonzero(sign)]
+        low, high = np.frombuffer(packed[-4 * rows:], np.float16).reshape(2, rows)
+        return {"sign": sign, "is_hi": is_high, "lo": low, "hi": high}
 
     def _intn(self, packed: bytes, shape: tuple[int, ...], bits: int) -> np.ndarray:
         assert bits == 8
@@ -362,7 +323,7 @@ class _FakePackedReader:
 
 
 class TestPhononWeights:
-    """One tensor at a time out of Phonon's container, for the graph the NPU engine writes."""
+    """One tensor at a time out of Phonon's container, for the files that Skryb's own engines and the NPU's read."""
 
     MATRIX, POINTWISE = "encoder.layers.0.feed_forward1.linear1", "encoder.layers.0.conv.pointwise_conv1"
 
@@ -371,10 +332,10 @@ class TestPhononWeights:
         rng = np.random.default_rng(11)
 
         def packed(rows: int, columns: int) -> bytes:
-            low, high = (rng.uniform(*span, rows).astype(np.float16) for span in ((0.001, 0.05), (0.05, 0.4)))
+            low, high = (rng.uniform(*span, rows) for span in ((0.001, 0.05), (0.05, 0.4)))
             low[3] = high[3] = 0
-            return b"".join(part.tobytes() for part in (
-                rng.integers(-1, 2, (rows, columns)).astype(np.int8), rng.random((rows, columns)) < 0.3, low, high))
+            low[5] = high[5]
+            return _packed(rng.integers(-1, 2, (rows, columns)), rng.random((rows, columns)) < 0.3, low, high)
 
         tensors = [
             (self.MATRIX, "five_value", [4096, 1024], packed(4096, 1024)),
@@ -408,6 +369,19 @@ class TestPhononWeights:
 
             assert rows.dtype == np.int8 and np.array_equal(rows, expected_rows)
             np.testing.assert_array_equal(scale, expected_scale)
+
+    def test_a_matrix_read_without_expanding_it_holds_the_same_numbers(self, weights) -> None:
+        for name in self.MATRIX + ".weight", self.POINTWISE + ".weight":
+            rows, numbers = weights.five_values(name), weights[name].squeeze()
+            sizes = np.stack([0 * rows["low"], rows["low"], rows["high"]], axis=1)
+            read = np.take_along_axis(sizes, (rows["code"] & 7).astype(int), axis=1) * np.where(rows["code"] & 8, -1, 1)
+
+            np.testing.assert_array_equal(read, widen_bf16(bf16(numbers)))
+            assert set(np.unique(rows["code"][5])) == {0, 2, 8 + 2} and rows["low"][5] == 0  # one size is the high one
+
+    def test_a_tensor_that_is_not_packed_is_read_as_it_is(self, weights) -> None:
+        for name in "decoder.embedding.weight", "encoder.layers.0.norm_out.bias":
+            np.testing.assert_array_equal(weights.five_values(name), weights[name])
 
 
 def test_the_decoder_is_told_the_names_to_favour_only_when_they_change(fermion: _FakeFermion, tmp_path: Path) -> None:

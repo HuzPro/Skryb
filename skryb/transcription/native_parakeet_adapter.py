@@ -10,7 +10,7 @@ import ctypes
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -165,18 +165,18 @@ def _phonon_snapshot(model_dir: Path, repo_id: str) -> Path | None:
     return snapshot
 
 
-def _safetensors_state(weights: Path) -> dict[str, np.ndarray]:
-    from skryb.transcription.parakeet_hf_checkpoint import remap_hf_parakeet_state_dict
-    from skryb.transcription.parakeet_pack import read_safetensors
+def _safetensors_state(weights: Path) -> Mapping[str, np.ndarray]:
+    from skryb.transcription.openvino_graph import Safetensors
+    from skryb.transcription.parakeet_pack import Renamed
 
-    return remap_hf_parakeet_state_dict(read_safetensors(weights))
+    return Renamed(Safetensors(weights))
 
 
-def _phonon_state(snapshot: Path) -> dict[str, np.ndarray]:
-    from skryb.transcription.parakeet_hf_checkpoint import remap_hf_parakeet_state_dict
-    from skryb.transcription.phonon2_cpu_adapter import dense_weights, phonon_container
+def _phonon_state(snapshot: Path) -> Mapping[str, np.ndarray]:
+    from skryb.transcription.parakeet_pack import Renamed
+    from skryb.transcription.phonon2_cpu_adapter import PhononWeights, phonon_container
 
-    return remap_hf_parakeet_state_dict(dense_weights(phonon_container(snapshot)))
+    return Renamed(PhononWeights(phonon_container(snapshot)))
 
 
 def _is_packed(packed: Path) -> bool:
@@ -187,7 +187,7 @@ def _is_packed(packed: Path) -> bool:
         return file.read(len(_PACK_MAGIC)) == _PACK_MAGIC
 
 
-def _pack_snapshot(packed: Path, state: Callable[[], dict[str, np.ndarray]]) -> None:
+def _pack_snapshot(packed: Path, state: Callable[[], Mapping[str, np.ndarray]]) -> None:
     from skryb.transcription.parakeet_pack import pack_state
 
     _logger.info("Packing Parakeet for the native engine (once per download): %s", packed)
