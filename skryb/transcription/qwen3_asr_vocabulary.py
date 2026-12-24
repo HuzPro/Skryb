@@ -12,6 +12,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from skryb.core.exceptions import TranscriptionError
+
 # A piece has a letter for each byte: the one Latin-1 has where that can be seen, the others from U+0100 on.
 _SEEN = {*range(0x21, 0x7F), *range(0xA1, 0xAD), *range(0xAE, 0x100)}
 _LETTERS = {byte: chr(byte) for byte in _SEEN} | {
@@ -52,6 +54,16 @@ class Vocabulary:
 
     def __init__(self, snapshot: Path) -> None:
         raw = (snapshot / "tokenizer.json").read_bytes()  # others go on while this waits for the disk
+        try:
+            self._read(raw)
+        except ValueError as exc:
+            raise TranscriptionError(
+                "The model is damaged. Delete it on the Model page, then download it again or pick another one."
+            ) from exc
+
+    def _read(self, raw: bytes) -> None:
+        if not raw.endswith(b"\n}"):
+            raise ValueError("tokenizer.json has lost its end")
         self._marks = {mark["content"]: mark["id"] for mark in _part(raw, "added_tokens", "normalizer")}
         self._words = _WORDS[_part(raw, "pre_tokenizer", "post_processor")["pretokenizers"][0]["pattern"]["Regex"]]
         self._numbers = _all_numbers(raw)
@@ -106,8 +118,9 @@ def _part(raw: bytes, name: str, following: str) -> Any:
 
 
 def _all_numbers(raw: bytes) -> dict[str, int]:
-    """The number of each piece, read some lines at a time so that others get a turn. A piece may be called "merges", too."""
-    at, end = raw.index(b'"vocab":') + len(b'"vocab":'), raw.rindex(b'"merges":')
+    """The number of each piece, read some lines at a time so that others get a turn. A piece may be called "merges", too, but no
+    list follows it."""
+    at, end = raw.index(b'"vocab":') + len(b'"vocab":'), raw.rindex(b'"merges": [')
     numbers: dict[str, int] = {}
     while at < end:
         cut = raw.find(b"\n", at + _BYTES_AT_ONCE, end)

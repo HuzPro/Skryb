@@ -104,9 +104,9 @@ def prompt_text(code_switch: bool) -> tuple[str, str]:
 def pack(model_dir: Path, out: Path) -> None:
     """Write *out* from the snapshot in *model_dir*, via a temporary name renamed into place."""
     config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    prefix, suffix = prompt_ids(model_dir, prompt_text(code_switch=True))
     tensors = _device_tensors(read_checkpoint(model_dir), config)
     offsets, blob = _vocab(model_dir, config["text_config"]["vocab_size"])
-    prefix, suffix = prompt_ids(model_dir, prompt_text(code_switch=True))
     host = [
         ("vocab.offsets", offsets), ("vocab.bytes", blob), ("prompt.prefix", prefix), ("prompt.suffix", suffix),
         ("config", engine_config(config)),
