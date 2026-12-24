@@ -226,6 +226,7 @@ from skryb.transcription.model_info import (
     LANGUAGES,
     ModelInfo,
     get_model_info,
+    models_for_other_languages,
 )
 from skryb.transcription.model_manager import ModelManager
 from skryb.transcription.native_engine_dll import NATIVE_GPU_ARCHS
@@ -2116,6 +2117,8 @@ def build_app(
         paste_again=record_and_transcribe_use_case.paste_last,
         always_paste_in=always_paste_in,
         open_history=functools.partial(show_page, "history"),
+        other_models=lambda: models_for_other_languages(lambda name: bool(settings_service.engine_candidates_for(name))),
+        choose_model=functools.partial(show_page, "transcription"),
     )
     MicrophoneNotices(
         event_bus,

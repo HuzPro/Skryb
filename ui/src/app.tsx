@@ -76,7 +76,7 @@ export function restoredPath(route: string | null | undefined): string | null {
 }
 
 const LaunchContext = createContext<LaunchArgs | null>(null);
-const VALID_PAGES = new Set<Page>(["settings", "history", "microphone", "setup", "updates", "meetings"]);
+const VALID_PAGES = new Set<Page>(["settings", "history", "microphone", "setup", "updates", "meetings", "transcription"]);
 
 /**
  * Shows the window as soon as the shell has mounted (main.tsx already loaded settings, app info

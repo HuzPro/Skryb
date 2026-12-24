@@ -536,6 +536,7 @@ describe("the page a launch opens", () => {
     expect(launchPath("microphone")).toBe("/microphone");
     expect(launchPath("setup")).toBe("/setup");
     expect(launchPath("updates")).toBe("/updates");
+    expect(launchPath("transcription")).toBe("/transcription");
   });
 
   it("reopens the page an update handed over, unless this version has no such page", () => {

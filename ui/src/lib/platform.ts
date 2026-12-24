@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
-export type Page = "settings" | "history" | "microphone" | "setup" | "updates" | "meetings";
+export type Page = "settings" | "history" | "microphone" | "setup" | "updates" | "meetings" | "transcription";
 
 export interface LaunchArgs {
   port: number;

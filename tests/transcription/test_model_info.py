@@ -26,6 +26,7 @@ from skryb.transcription.model_info import (
     migrate_engine_field,
     migrate_removed_models,
     model_label,
+    models_for_other_languages,
 )
 
 _REMOVED_MODEL_EXPECTATIONS = (
@@ -165,6 +166,16 @@ class TestLanguages:
     def test_parakeet_ultras_25_languages_are_the_nine_it_shares_with_cohere_and_sixteen_of_its_own(self) -> None:
         assert len(ONLY_ULTRA_KNOWS) + len(ALL_MODELS["parakeet-ultra"].languages) == 25
         assert not ONLY_ULTRA_KNOWS & set(LANGUAGES)
+
+    @pytest.mark.parametrize(("runs_here", "said"), [
+        ({"qwen3-asr-1.7b", "parakeet-ultra", "phonon-2.5-english"},
+         "Qwen3-ASR knows Urdu and Hindi, and Parakeet Ultra 16 other languages."),
+        ({"qwen3-asr-1.7b"}, "Qwen3-ASR knows Urdu and Hindi."),
+        ({"parakeet-ultra"}, "Parakeet Ultra knows 16 other languages."),
+        ({"phonon-2.5-english"}, ""),
+    ])
+    def test_only_a_model_this_pc_can_run_is_named_for_a_language_cohere_doesnt_know(self, runs_here: set[str], said: str) -> None:
+        assert models_for_other_languages(runs_here.__contains__) == said
 
 
 def _saved_config(path: Path, key: str, value: str) -> JsonConfigAdapter:

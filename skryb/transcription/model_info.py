@@ -295,6 +295,15 @@ ALL_MODELS: dict[str, ModelInfo] = {
 }
 
 
+def models_for_other_languages(runs_here: Callable[[str], bool]) -> str:
+    """Which models know what Cohere Transcribe doesn't, of those this PC can run, as a sentence; empty when none of them does."""
+    others = f"{len(ONLY_ULTRA_KNOWS)} other languages"
+    qwen, ultra = runs_here("qwen3-asr-1.7b"), runs_here(DEFAULT_MODEL)
+    if qwen and ultra:
+        return f"Qwen3-ASR knows Urdu and Hindi, and Parakeet Ultra {others}."
+    return "Qwen3-ASR knows Urdu and Hindi." if qwen else f"Parakeet Ultra knows {others}." if ultra else ""
+
+
 def is_catalog_model(name: str) -> bool:
     """Whether *name* should appear in the user-facing model catalog."""
     return name in ALL_MODELS
