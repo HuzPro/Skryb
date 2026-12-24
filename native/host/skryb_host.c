@@ -63,6 +63,7 @@ static const wchar_t *beside_this_dll(const wchar_t *name)
 #define EVENT_ANSWERED L"Local\\Skryb-launch-answered"
 #define REPLACE_WAIT_MS 30000
 #define ANSWER_WAIT_MS 20000
+#define ASK_AGAIN_MS 500
 
 #define WM_EARLY_TRAY (WM_APP + 1)
 #define WM_HANDOFF_TRAY (WM_APP + 2)
@@ -519,9 +520,13 @@ static int try_take_instance_lock(const wchar_t *appdata, int restarting)
             HANDLE answered = CreateEventW(NULL, FALSE, FALSE, EVENT_ANSWERED);
             DWORD w = WAIT_FAILED;
             if (asked && answered) {
+                int waited;
                 ResetEvent(answered);
-                SetEvent(asked);
-                w = WaitForSingleObject(answered, ANSWER_WAIT_MS);
+                /* Again and again, as one answer frees only one of several launches that ask in the same moment. */
+                for (waited = 0; w != WAIT_OBJECT_0 && waited < ANSWER_WAIT_MS; waited += ASK_AGAIN_MS) {
+                    SetEvent(asked);
+                    w = WaitForSingleObject(answered, ASK_AGAIN_MS);
+                }
                 if (w != WAIT_OBJECT_0)
                     ResetEvent(asked);
             }

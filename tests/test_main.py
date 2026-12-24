@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import itertools
 import json
 import logging
 import os
@@ -957,9 +958,10 @@ class TestLaunchingWhileACopyIsRunning:
         self,
         *,
         held: list[bool],
-        answered: bool = False,
+        answered: bool | list[bool] = False,
         ended: bool = False,
         restarting: bool = False,
+        recorded: list[tuple[int, int]] | None = None,
     ):
         mutex = MagicMock()
         mutex.acquire.side_effect = [not still_held for still_held in held]
@@ -969,8 +971,9 @@ class TestLaunchingWhileACopyIsRunning:
             patch("skryb.core.single_instance.RunningCopy") as copy,
             patch("skryb.__main__._show_instance_conflict") as conflict,
         ):
-            signal.return_value.ask.return_value = answered
+            signal.return_value.ask.side_effect = answered if isinstance(answered, list) else itertools.repeat(answered)
             copy.return_value.end.return_value = ended
+            copy.return_value.recorded.side_effect = recorded or itertools.repeat((4321, 1))
             took_lock = _take_instance_lock(mutex, paths, restarting=restarting)
         return took_lock, mutex, signal.return_value, copy, conflict
 
@@ -999,7 +1002,7 @@ class TestLaunchingWhileACopyIsRunning:
         )
 
         assert took_lock is True
-        copy.return_value.end.assert_called_once_with()
+        copy.return_value.end.assert_called_once_with((4321, 1))
         copy.return_value.record.assert_called_once_with()
         assert mutex.acquire.call_args.kwargs["wait_seconds"] > 0
         conflict.assert_not_called()
@@ -1019,8 +1022,18 @@ class TestLaunchingWhileACopyIsRunning:
         )
 
         assert took_lock is True
-        assert mutex.acquire.call_args.kwargs["wait_seconds"] == 0.0
+        assert mutex.acquire.call_args.kwargs["wait_seconds"] <= 1.0
         copy.return_value.record.assert_called_once_with()
+        conflict.assert_not_called()
+
+    def test_when_another_launch_has_replaced_the_stuck_copy_first_that_one_is_asked_and_never_ended(self) -> None:
+        took_lock, _mutex, _signal, copy, conflict = self._launch(
+            held=[True, True, True], answered=[False, True], ended=True, recorded=[(4321, 1), (8765, 2), (8765, 2)],
+        )
+
+        assert took_lock is False
+        copy.return_value.end.assert_called_once_with((4321, 1))
+        copy.return_value.record.assert_not_called()
         conflict.assert_not_called()
 
     def test_an_ended_copy_that_still_holds_the_lock_gets_the_conflict_message(self) -> None:

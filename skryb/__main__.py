@@ -265,7 +265,8 @@ def _take_instance_lock(
     """Hold the one-copy lock, or hand this launch to the copy already running.
 
     The copy running answers by checking for newer code. One that never
-    answers is stuck, so it is ended and this launch takes its place.
+    answers is stuck, so it is ended and this launch takes its place, unless
+    another launch was quicker: then that one is asked.
     """
     from skryb.core.single_instance import LaunchSignal, RunningCopy
 
@@ -273,13 +274,20 @@ def _take_instance_lock(
     if mutex.acquire(wait_seconds=_REPLACE_WAIT_SECONDS if restarting else 0.0):
         running_copy.record()
         return True
+    asked = running_copy.recorded()
     if LaunchSignal().ask(_ANSWER_WAIT_SECONDS):
         return False
-    # A copy that can't be ended may still have exited on its own meanwhile.
-    ended = running_copy.end()
-    if mutex.acquire(wait_seconds=_REPLACE_WAIT_SECONDS if ended else 0.0):
+
+    def another_was_quicker() -> bool:
+        return running_copy.recorded() != asked
+
+    # A copy that can't be ended may still have exited on its own meanwhile, or another launch has its place and says so in a moment.
+    ended = running_copy.end(asked)
+    if mutex.acquire(wait_seconds=_REPLACE_WAIT_SECONDS if ended else 1.0, give_up=another_was_quicker):
         running_copy.record()
         return True
+    if another_was_quicker():
+        return _take_instance_lock(mutex, paths, restarting=False)
     _show_instance_conflict()
     return False
 

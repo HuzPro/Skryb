@@ -3,6 +3,8 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -95,6 +97,13 @@ class TestWaitingForTheLock:
         # Every look closed the handle it opened.
         assert len(api.closed) == 10_000 - api.held_for
 
+    def test_it_stops_waiting_once_another_launch_has_the_lock(self) -> None:
+        clock = FakeClock()
+        mutex = SingleInstanceMutex(FlakyMutexApi(held_for=10_000), sleep=clock.sleep, clock=clock)
+
+        assert mutex.acquire(wait_seconds=30.0, give_up=lambda: clock.now > 1) is False
+        assert clock.now == pytest.approx(1.1)
+
     def test_without_a_wait_it_looks_once(self) -> None:
         api = FlakyMutexApi(held_for=1)
 
@@ -142,7 +151,29 @@ class AnsweringEvents(FakeEvents):
         return super().wait(handle, milliseconds)
 
 
+class CrowdedEvents(AnsweringEvents):
+    """So many *others* ask in the same moment, and the first answers free them."""
+
+    def __init__(self, others: int) -> None:
+        super().__init__()
+        self.others = others
+
+    def wait(self, handle: int, milliseconds: int) -> bool:
+        answered = super().wait(handle, milliseconds)
+        if milliseconds and self.others:
+            self.others -= 1
+            return False
+        return answered
+
+
 class TestLaunchSignal:
+    def test_a_launch_asks_again_when_the_answers_free_others_that_ask_in_the_same_moment(self) -> None:
+        events = CrowdedEvents(others=4)
+        events.running = LaunchSignal(events)
+
+        assert LaunchSignal(events).ask(timeout_seconds=20) is True
+        assert not any(events.signalled.values())
+
     def test_a_second_launch_is_answered_by_the_copy_running(self) -> None:
         events = AnsweringEvents()
         events.running = LaunchSignal(events)
@@ -237,6 +268,10 @@ class FakeProcesses:
         self.terminated.append((pid, started))
 
 
+def _end(copy: RunningCopy) -> bool:
+    return copy.end(copy.recorded())
+
+
 class TestRunningCopy:
     def test_a_record_names_the_process_and_when_it_started(self, tmp_path: Path) -> None:
         path = tmp_path / "Skryb" / "running.pid"
@@ -260,13 +295,13 @@ class TestRunningCopy:
         path.write_text(text, encoding="utf-8")
 
         with patch("skryb.core.single_instance.subprocess.run") as run:
-            assert RunningCopy(path, FakeProcesses({4321: 1})).end() is False
+            assert _end(RunningCopy(path, FakeProcesses({4321: 1}))) is False
 
         run.assert_not_called()
 
     def test_no_record_at_all_ends_nothing(self, tmp_path: Path) -> None:
         with patch("skryb.core.single_instance.subprocess.run") as run:
-            assert RunningCopy(tmp_path / "running.pid", FakeProcesses({})).end() is False
+            assert _end(RunningCopy(tmp_path / "running.pid", FakeProcesses({}))) is False
 
         run.assert_not_called()
 
@@ -279,7 +314,7 @@ class TestRunningCopy:
         processes = FakeProcesses({4321: 133000000099999999})
 
         with patch("skryb.core.single_instance.subprocess.run") as run:
-            ended = RunningCopy(path, processes).end()
+            ended = _end(RunningCopy(path, processes))
 
         assert ended is False
         run.assert_not_called()
@@ -291,7 +326,7 @@ class TestRunningCopy:
         processes = FakeProcesses({4321: 133000000000000000})
 
         with patch("skryb.core.single_instance.subprocess.run") as run:
-            assert RunningCopy(path, processes).end() is True
+            assert _end(RunningCopy(path, processes)) is True
 
         run.assert_called_once()
         assert processes.terminated == [(4321, 133000000000000000)]
@@ -326,6 +361,23 @@ class TestRealKernelObjects:
         assert LaunchSignal(names=names).ask(timeout_seconds=5) is True
         assert answered.wait(5)
 
+    def test_five_launches_in_the_same_moment_are_all_answered_by_a_copy_of_038_or_older(self) -> None:
+        names = (f"Local\\vtt-test-{uuid.uuid4()}", f"Local\\vtt-test-{uuid.uuid4()}")
+        api, over = Win32KernelMutexApi(), threading.Event()
+        asked, answered = map(api.create_event, names)
+
+        def answer_as_those_do() -> None:
+            while not over.wait(0.25):
+                if api.wait(asked, 0):
+                    api.set_event(answered)
+
+        threading.Thread(target=answer_as_those_do, daemon=True).start()
+        with ThreadPoolExecutor(5) as launches:
+            heard = list(launches.map(lambda _launch: LaunchSignal(names=names).ask(timeout_seconds=20), range(5)))
+        over.set()
+
+        assert heard == [True] * 5
+
     def test_an_unanswered_launch_gives_up_after_its_timeout(self) -> None:
         names = (f"Local\\vtt-test-{uuid.uuid4()}", f"Local\\vtt-test-{uuid.uuid4()}")
         LaunchSignal(names=names)
@@ -347,7 +399,7 @@ class TestRealKernelObjects:
         copy = RunningCopy(tmp_path / "running.pid")
         copy.record(stuck.pid)
 
-        assert copy.end() is True
+        assert _end(copy) is True
         assert stuck.wait(timeout=10) is not None
 
     def test_a_live_process_that_is_not_the_recorded_one_is_left_running(
@@ -358,10 +410,96 @@ class TestRealKernelObjects:
             path = tmp_path / "running.pid"
             path.write_text(f"{bystander.pid} 1", encoding="ascii")
 
-            assert RunningCopy(path).end() is False
+            assert _end(RunningCopy(path)) is False
             Win32KernelMutexApi().terminate(bystander.pid, 1)
             with pytest.raises(subprocess.TimeoutExpired):
                 bystander.wait(timeout=0.5)
         finally:
             bystander.kill()
             bystander.wait(timeout=10)
+
+
+# What a start of Skryb does until it has the lock or leaves, under names of its own. It has the lock for good, and answers unless it is stuck.
+_A_COPY = """
+import functools, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+
+import skryb.__main__ as start
+from skryb.core import single_instance
+
+name, config, stuck = sys.argv[1:]
+single_instance.LaunchSignal = functools.partial(single_instance.LaunchSignal, names=(name + "-asked", name + "-answered"))
+start._ANSWER_WAIT_SECONDS = 5.0
+start._show_instance_conflict = lambda: print("a message", flush=True)
+mutex = single_instance.SingleInstanceMutex(name=name)
+print("ready", flush=True)
+sys.stdin.readline()
+if start._take_instance_lock(mutex, SimpleNamespace(config_path=Path(config)), restarting=False):
+    signal = single_instance.LaunchSignal()
+    print("runs", flush=True)
+    while True:
+        time.sleep(0.25)
+        if stuck == "False":
+            signal.answer()
+"""
+
+
+class _Copies:
+    def __init__(self, folder: Path) -> None:
+        self._name, self._config = f"Local\\vtt-test-{uuid.uuid4()}", folder / "config.json"
+        self.started: list[subprocess.Popen[str]] = []
+
+    def start(self, number: int, stuck: bool = False) -> list[subprocess.Popen[str]]:
+        """So many in the same moment."""
+        copies = [
+            subprocess.Popen(
+                [sys.executable, "-c", _A_COPY, self._name, str(self._config), str(stuck)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            for _ in range(number)
+        ]
+        self.started += copies
+        assert [_next_line(copy) for copy in copies] == ["ready"] * number
+        for copy in copies:
+            assert copy.stdin is not None
+            copy.stdin.write("\n")
+            copy.stdin.flush()
+        return copies
+
+
+def _next_line(copy: subprocess.Popen[str]) -> str:
+    assert copy.stdout is not None
+    return copy.stdout.readline().strip()
+
+
+@pytest.fixture
+def copies(tmp_path: Path) -> Iterator[_Copies]:
+    copies = _Copies(tmp_path)
+    yield copies
+    for copy in copies.started:
+        copy.kill()
+        copy.communicate(timeout=10)
+
+
+@windows_only
+class TestSeveralLaunchesInTheSameMoment:
+    def test_all_five_leave_by_themselves_and_the_copy_running_goes_on(self, copies: _Copies) -> None:
+        [running] = copies.start(1)
+        assert _next_line(running) == "runs"
+
+        others = copies.start(5)
+
+        assert [(other.wait(20), _next_line(other)) for other in others] == [(0, "")] * 5
+        assert running.poll() is None
+
+    def test_a_copy_that_hangs_is_replaced_by_one_of_them_which_the_other_four_leave_alone(self, copies: _Copies) -> None:
+        [stuck] = copies.start(1, stuck=True)
+        assert _next_line(stuck) == "runs"
+
+        others, until = copies.start(5), time.monotonic() + 40
+        while sum(other.poll() is None for other in others) > 1 and time.monotonic() < until:
+            time.sleep(0.05)
+
+        assert stuck.wait(1) is not None
+        assert sorted((str(other.poll()), _next_line(other)) for other in others) == [("0", "")] * 4 + [("None", "runs")]
