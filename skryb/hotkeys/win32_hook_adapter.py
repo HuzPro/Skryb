@@ -84,11 +84,6 @@ class Win32HookAdapter(HotkeyListener):
 
     def pause(self) -> None:
         self._paused = True
-        # A key released while paused never reports its release here, and
-        # one left behind would swallow its next press. A stale held Win or
-        # Alt only sends a needless mask key, so those are kept.
-        with self._lock:
-            self._swallowed.clear()
 
     def resume(self) -> None:
         self._paused = False
@@ -108,9 +103,9 @@ class Win32HookAdapter(HotkeyListener):
                 hook.put_back()
 
     def _handle_key(self, is_key_down: bool, vk: int, late_by: float = 0.0) -> bool:
-        if self._paused:
-            return False
         with self._lock:
+            if is_key_down and self._paused:
+                return False
             self._track_menu_key(is_key_down, vk)
             if vk == keys.VK_ESCAPE and self._handle_escape(is_key_down):
                 return True

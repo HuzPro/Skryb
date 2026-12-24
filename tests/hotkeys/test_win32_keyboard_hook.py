@@ -21,6 +21,9 @@ from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys.win32_keyboard_hook import Win32KeyboardHook
 from skryb.hotkeys.win32_raw_keyboard import Stroke
+from skryb.settings.win32_capture_bridge import Win32CaptureBridge
+from skryb.tray.app import SystemTrayApp
+from skryb.ui.api_handlers import ShortcutCapture
 
 
 def _lparam(vk: int, flags: int = 0, extra: int = 0, scan_code: int = 0, time: int = 0):
@@ -319,7 +322,8 @@ class FakeWindows:
         vk, down, time = stroke
         _info, lparam = _lparam(vk, time=time)
         message = wkh._WM_KEYDOWN if down else wkh._WM_KEYUP
-        return any(proc(wkh._HC_ACTION, message, lparam) == wkh._SUPPRESS for proc in list(self.hooks.values()))
+        newest_first = reversed(list(self.hooks.values()))
+        return any(proc(wkh._HC_ACTION, message, lparam) == wkh._SUPPRESS for proc in newest_first)
 
     def _hand_on(self, stroke: Stroke) -> None:
         vk, down, _time = stroke
@@ -388,7 +392,8 @@ class Listener:
         monkeypatch.setattr(wkh, "window_in_front_refuses_keys", lambda: False)
         self.windows, self.dictation = FakeWindows().stand_in(monkeypatch), []
         shortcut.set_callbacks(lambda: self.dictation.append("starts"), lambda: self.dictation.append("ends"))
-        self.hook = Win32HookAdapter([shortcut])._hook
+        self.adapter = Win32HookAdapter([shortcut])
+        self.hook = self.adapter._hook
         self.hook._raw_keyboard = RawKeyboard(self.windows)
         self.hook._install_hook()
 
@@ -405,6 +410,27 @@ class Listener:
     def its_thread_goes_on(self) -> None:
         while self.windows.raw_input:
             self.hook._raw_input_came(self.windows.raw_input.pop(0))
+
+
+class Settings:
+    """Where a shortcut is recorded. Skryb's own code does that here, only without its threads."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, listener: Listener) -> None:
+        monkeypatch.setattr(wkh.Win32LowLevelHook, "start", lambda hook: hook._install_hook())
+        monkeypatch.setattr(wkh.Win32LowLevelHook, "stop", lambda hook: hook._uninstall_hook())
+        self.app = SystemTrayApp(MagicMock(), MagicMock(), MagicMock(), listener.adapter, MagicMock())
+        self.shown: list[str] = []
+        self._soon: list[Callable[[], None]] = []
+        self._capture = ShortcutCapture(
+            Win32CaptureBridge(self.app.heard_while_paused), lambda event: self.shown.append(event["keys"]),
+            pause=self.app.pause_listener, resume=self.app.resume_listener, run_in_background=self._soon.append,
+        )
+        self.records = self._capture.start
+
+    def is_done(self) -> None:
+        self._capture.stop()
+        while self._soon:
+            self._soon.pop()()
 
 
 _SHORTCUT = (_CTRL, VK_LMENU, _M)
@@ -1017,6 +1043,36 @@ class TestAKeyThatIsDownBeforeTheHookIsIn:
         listener.its_thread_goes_on()
 
         assert listener.dictation == ["starts"]
+
+
+class TestWhileSettingsRecordsAShortcut:
+    def test_ctrl_and_alt_let_go_meanwhile_are_not_held_any_more_afterwards(self, monkeypatch):
+        listener = Listener(monkeypatch, _toggle())
+        settings = Settings(monkeypatch, listener)
+        for vk in (_CTRL, VK_LMENU):
+            listener.windows.key(vk, down=True)
+        settings.records()
+        for vk in (_CTRL, VK_LMENU):
+            listener.windows.key(vk, down=False)
+        listener.tap(_F9)
+        settings.is_done()
+
+        listener.tap(_M)
+        assert listener.dictation == []
+        assert listener.windows.typed[-2:] == [(_M, True), (_M, False)]
+
+        listener.tap(*_SHORTCUT)
+        assert listener.dictation == ["starts"]
+
+    def test_a_shortcut_that_was_held_already_ends_its_recording_when_it_is_let_go(self, monkeypatch):
+        listener = Listener(monkeypatch, HoldStrategy((from_vk(_F9),)))
+        settings = Settings(monkeypatch, listener)
+        listener.windows.key(_F9, down=True)
+        settings.records()
+        for is_down in (True, True, False):
+            listener.windows.key(_F9, down=is_down)
+
+        assert listener.dictation == ["starts", "ends"]
 
 
 class TestAHookThatWindowsStoppedCalling:

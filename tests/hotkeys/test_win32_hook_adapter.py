@@ -442,6 +442,18 @@ class TestWin32HookAdapterPause:
         assert resumed == [True, True]
         assert calls.log == ["dictate on"]
 
+    def test_modifiers_let_go_during_the_pause_are_not_held_any_more(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl+alt+m"))
+        _press(adapter, keys.VK_LCONTROL, keys.VK_LMENU)
+
+        adapter.pause()
+        _release(adapter, keys.VK_LCONTROL, keys.VK_LMENU)
+        adapter.resume()
+
+        assert _tap(adapter, _M) == [False, False]
+        assert calls.log == []
+
 
 class TestKeysThatSkrybPressesItself:
     """A paste lets go of the keys being held and presses its own; Windows shows the hook all of them."""
