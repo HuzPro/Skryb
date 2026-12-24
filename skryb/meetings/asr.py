@@ -193,7 +193,7 @@ class MeetingModels:
                 self._diarizer = NativeDiarizer(self._diarizer_snapshot(), native_dll, finished)
                 return self._diarizer, None
             except TranscriptionError as error:
-                _logger.warning("The native diarizer didn't load, so the PyTorch one runs: %s", error)
+                _logger.warning("The native diarizer didn't load, so another one runs: %s", error)
         if gpu_available():
             self._diarizer = Diarizer(self._diarizer_snapshot())
         else:
