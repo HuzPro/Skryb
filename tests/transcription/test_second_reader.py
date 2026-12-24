@@ -3,7 +3,7 @@
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +62,23 @@ class _Slow(_Model):
         return super().transcribe(audio)
 
 
+class _OnADisk(_Model):
+    def packed_file(self) -> Path:
+        return Path("qwen3-asr.bin")
+
+
+def _on_a_slow_disk(monkeypatch) -> threading.Event:
+    """Every file takes longer than anybody waits, until the event is set."""
+    is_there = threading.Event()
+
+    def pieces(_file: Path, _slow: float) -> Iterator[float]:
+        while not is_there.wait(0.01):
+            yield 1000.0
+
+    monkeypatch.setattr(second_reader, "read_from_a_slow_disk", pieces)
+    return is_there
+
+
 def _read(model: TranscriptionEngine) -> TranscriptionResult:
     return model.transcribe(_SOUND)
 
@@ -84,6 +101,29 @@ def test_readings_that_follow_each_other_load_it_once_and_after_a_while_it_is_go
     assert _comes_true(lambda: shelf.given[0].dispose_called)
     assert reader.read(_read).text == "Kal subah milte hain."
     assert len(shelf.given) == 2
+
+
+def test_nobody_waits_for_a_model_that_comes_from_a_slow_disk_but_once_it_is_there_it_reads(monkeypatch) -> None:
+    is_there, model = _on_a_slow_disk(monkeypatch), _OnADisk()
+    reader = SecondReader(_Shelf(model), lambda: True, patience=60)
+    began = time.monotonic()
+
+    assert [reader.read(_read) for _ in range(3)] == [None] * 3
+    assert time.monotonic() - began < 30 and model.load_model_calls == 0
+    is_there.set()
+    assert _comes_true(lambda: model.load_model_calls) and reader.read(_read).text == "Kal subah milte hain."
+
+
+def test_a_model_that_has_to_go_while_it_comes_from_a_slow_disk_is_not_loaded_any_more(monkeypatch) -> None:
+    is_there, shelf = _on_a_slow_disk(monkeypatch), _Shelf(_OnADisk())
+    reader = SecondReader(shelf, lambda: True, patience=60)
+
+    assert reader.read(_read) is None
+    reader.rest()
+    is_there.set()
+
+    assert reader.read(_read).text == "Kal subah milte hain."
+    assert [model.load_model_calls for model in shelf.given] == [0, 1]
 
 
 def test_nobody_waits_longer_than_the_patience_and_the_next_one_finds_it_loaded() -> None:

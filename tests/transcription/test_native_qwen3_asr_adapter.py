@@ -107,14 +107,6 @@ def test_dispose_before_loading_does_nothing(tmp_path: Path) -> None:
     NativeQwen3AsrAdapter(tmp_path).dispose()
 
 
-def test_the_byte_decoder_maps_all_256_bytes_back_exactly_once() -> None:
-    decoder = qwen3_asr_pack._byte_decoder()
-
-    assert sorted(decoder.values()) == list(range(256))
-    assert decoder["Ġ"] == ord(" ")
-    assert decoder["Ċ"] == ord("\n")
-
-
 def test_the_vocab_keeps_token_bytes_and_blanks_only_special_tokens(tmp_path: Path) -> None:
     tokenizer = {
         "model": {"vocab": {"Hello": 0, "Ġworld": 1, "Ã©": 2, "Ġ": 3}},

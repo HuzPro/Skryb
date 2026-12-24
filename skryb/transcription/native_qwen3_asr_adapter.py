@@ -27,6 +27,7 @@ from skryb.transcription.cuts import mended
 from skryb.transcription.native_engine_dll import SHIPPED_DLL, card_has_room, cuda_dll_name, native_engine_dll, open_native_engine
 from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.qwen3_asr_prompt import prompt_text
+from skryb.transcription.qwen3_asr_vocabulary import Vocabulary
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
 
@@ -575,6 +576,9 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
             question_probability=self._last_question_probability,
         )
 
+    def packed_file(self) -> Path:
+        return self._packed_path()
+
     def _packed_path(self) -> Path:
         return packed_model_path(self._snapshot)
 
@@ -653,10 +657,7 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
     def _ensure_tokenizer(self) -> Callable[[str], list[int]]:
         with self._tokenizer_lock:
             if self._tokenizer is None:
-                from tokenizers import Tokenizer
-
-                tokenizer = Tokenizer.from_file(str(self._snapshot / "tokenizer.json"))
-                self._tokenizer = lambda piece: tokenizer.encode(piece, add_special_tokens=False).ids
+                self._tokenizer = Vocabulary(self._snapshot).encode
             return self._tokenizer
 
     def _token_ids(self, text: str) -> list[int]:

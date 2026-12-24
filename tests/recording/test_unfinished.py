@@ -122,7 +122,7 @@ def test_the_last_piece_of_a_long_recording_costs_no_more_than_the_first_as_noth
 
 def test_a_pause_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pieces: list[int] = []
-    monkeypatch.setattr(unfinished, "put_on_disk", lambda file: (file.flush(), pieces.append(file.tell())))
+    monkeypatch.setattr(unfinished, "put_on_disk", lambda file: (pieces.append(file.tell()), file.flush()))
     recording, path = _begin(tmp_path)
     _say(recording, _sound(1.0))
     _until(lambda: _on_disk(path).size == RATE)

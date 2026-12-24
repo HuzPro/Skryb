@@ -49,6 +49,7 @@ from skryb.transcription.openvino_qwen3_asr_graph import (
 )
 from skryb.transcription.qwen3_asr_adapter import fold_loops, is_looping, new_token_budget
 from skryb.transcription.qwen3_asr_prompt import ASR_TEXT_MARK, LANGUAGE_NAMES, NOBODY, SURE_OF_NOBODY, prompt_text
+from skryb.transcription.qwen3_asr_vocabulary import Vocabulary
 from skryb.transcription.result import TranscriptionResult
 from skryb.transcription.roman_urdu import romanize
 from skryb.transcription.speculative_draft import Draft
@@ -117,7 +118,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self._encoder: object = None
         self._decoder: _Decoder | None = None
         self._embedding: np.ndarray | None = None
-        self._tokenizer: object = None
+        self._tokenizer: Vocabulary | None = None
         self._token_cache: dict[str, tuple[int, ...]] = {}
         self._eos: tuple[int, ...] = ()
         self._device: str | None = None
@@ -348,7 +349,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             prompt = np.concatenate([self._embeds(prefix), audio, self._embeds(suffix[:len(suffix) - len(told)])])
             budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
             tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0])
-        return self._finish(self._tokenizer.decode(tokens, skip_special_tokens=False))
+        return self._finish(self._tokenizer.decode(tokens))
 
     def _words_around(self, audio_tokens: int, context: str | None, language: str | None) -> list[list[int]]:
         """The prompt before and after the audio. The oldest names stay out of one longer than the NPU takes.
@@ -399,7 +400,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         cached = self._token_cache.get(text)
         if cached is not None:
             return list(cached)
-        ids = self._tokenizer.encode(text, add_special_tokens=False).ids
+        ids = self._tokenizer.encode(text)
         if len(self._token_cache) >= _TOKEN_CACHE_LIMIT:
             self._token_cache.clear()
         self._token_cache[text] = tuple(ids)
@@ -554,11 +555,9 @@ def _word_scores(embedding: np.ndarray, decoder: object, device: str) -> np.ndar
     return np.concatenate([after_prompt, run.scores(prompt[:PASS_WIDTH], len(prompt))[-PASS_WIDTH:]])
 
 
-def _tokenizer(snapshot: Path) -> tuple[object, tuple[int, ...]]:
+def _tokenizer(snapshot: Path) -> tuple[Vocabulary, tuple[int, ...]]:
     import json
-
-    from tokenizers import Tokenizer
 
     generation = json.loads((snapshot / "generation_config.json").read_text(encoding="utf-8"))
     eos = generation["eos_token_id"]
-    return Tokenizer.from_file(str(snapshot / "tokenizer.json")), tuple(eos if isinstance(eos, list) else [eos])
+    return Vocabulary(snapshot), tuple(eos if isinstance(eos, list) else [eos])
