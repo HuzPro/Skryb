@@ -20,6 +20,10 @@ _logger = logging.getLogger(__name__)
 # Released on their own, these open the Start menu or the focused app's menu bar.
 _MENU_KEYS = frozenset({keys.VK_LMENU, keys.VK_RMENU, keys.VK_LWIN, keys.VK_RWIN})
 
+# Keys that went down while the listener was paused, and haven't come up yet. Over the whole
+# run of the app: every saved shortcut change builds a new listener.
+_pressed_while_paused: set[int] = set()
+
 
 def _never_cancels() -> bool:
     return False
@@ -104,8 +108,12 @@ class Win32HookAdapter(HotkeyListener):
 
     def _handle_key(self, is_key_down: bool, vk: int, late_by: float = 0.0) -> bool:
         with self._lock:
-            if is_key_down and self._paused:
-                return False
+            # A key pressed while paused is for no shortcut, and held on after that it isn't for the app either.
+            held_on = vk in _pressed_while_paused
+            if is_key_down and (self._paused or held_on):
+                _pressed_while_paused.add(vk)
+                return held_on
+            _pressed_while_paused.discard(vk)
             self._track_menu_key(is_key_down, vk)
             if vk == keys.VK_ESCAPE and self._handle_escape(is_key_down):
                 return True
