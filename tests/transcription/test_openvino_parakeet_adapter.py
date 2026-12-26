@@ -238,6 +238,8 @@ class _FakeCore:
         behaviour = self._behaviour[device]
         if behaviour.endswith(" folded"):
             behaviour = behaviour.removesuffix(" folded") if "NPUW_FOLD" in config else "ok"
+        elif behaviour.endswith(" whole"):
+            behaviour = behaviour.removesuffix(" whole") if "NPUW_FOLD" not in config else "ok"
         if behaviour == "refuse" or behaviour == f"refuse {frames}":
             raise RuntimeError(f"{device} cannot compile this graph")
         # The real one saves what it compiled, and over a file it can't open, such as after a driver update. The
@@ -271,14 +273,60 @@ def _graph_file(folder: Path) -> Path:
 
 
 class TestCompilingOneLength:
-    def test_the_npu_gets_the_encoder_folded_into_one_layer_so_it_compiles_in_a_sixth_of_the_time(self, engine_on) -> None:
+    def test_the_npu_gets_the_whole_encoder_by_default_and_folded_with_dq_as_fallback(self, engine_on) -> None:
         core = _FakeCore({"NPU": "ok", "CPU": "ok"})
         engine, _, _ = engine_on(core)
 
         engine.load_model()
         _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
 
-        assert all(config.get("NPUW_FOLD") == "YES" for config in core.configs)
+        assert all("NPUW_FOLD" not in config for config in core.configs)
+
+    def test_persistent_infer_request_is_reused_and_clears_stale_tail_frames(self) -> None:
+        class _FakeTensor:
+            def __init__(self, arr: np.ndarray) -> None:
+                self.data = arr
+
+        class _FakeRequest:
+            def __init__(self, size: int) -> None:
+                self.in0 = _FakeTensor(np.zeros((1, 128, size), np.float32))
+                self.in1 = _FakeTensor(np.zeros((1,), np.int64))
+                self.out0 = _FakeTensor(np.zeros((1, size // 8 + 1, 4), np.float32))
+                self.out1 = _FakeTensor(np.zeros((1,), np.int64))
+                self.infer_calls = 0
+
+            def get_input_tensor(self, idx: int) -> _FakeTensor:
+                return self.in0 if idx == 0 else self.in1
+
+            def get_output_tensor(self, idx: int) -> _FakeTensor:
+                return self.out0 if idx == 0 else self.out1
+
+            def infer(self) -> None:
+                self.infer_calls += 1
+                n = int(self.in1.data[0])
+                assert not self.in0.data[..., n:].any(), "stale tail frames must be zeroed"
+                self.out1.data[0] = (n - 1) // 8 + 1
+                self.out0.data[0, :int(self.out1.data[0])] = 1.0
+
+        class _RequestCompiled(_FakeCompiled):
+            def __init__(self) -> None:
+                super().__init__("NPU")
+                self.requests_created = 0
+                self.req: _FakeRequest | None = None
+
+            def create_infer_request(self) -> _FakeRequest:
+                self.requests_created += 1
+                self.req = _FakeRequest(512)
+                return self.req
+
+        comp = _RequestCompiled()
+        encoder = CompiledEncoder({512: comp})
+        out1 = encoder(np.ones((1, 128, 400), np.float32))
+        out2 = encoder(np.ones((1, 128, 120), np.float32))
+
+        assert comp.requests_created == 1
+        assert comp.req is not None and comp.req.infer_calls == 2
+        assert out1.shape == (50, 4) and out2.shape == (15, 4)
 
     def test_the_npu_gets_the_length_baked_in_at_full_clock_and_high_priority(self, tmp_path) -> None:
         core = _FakeCore({"NPU": "ok"})
@@ -500,14 +548,15 @@ class TestStartingUp:
         assert made == []
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
-    def test_the_10_second_length_comes_up_first_and_the_20_second_one_behind_it(self, engine_on) -> None:
+    def test_the_10_second_length_comes_up_first_and_the_remaining_lengths_behind_it(self, engine_on) -> None:
         core = _FakeCore({"NPU": "ok", "CPU": "ok"})
         engine, _, _ = engine_on(core)
 
         engine.load_model()
-        _eventually(lambda: engine.lengths_up == 2)
+        _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
 
-        assert core.compiled == [("NPU", 1024), ("NPU", 2048)]
+        assert core.compiled[0] == ("NPU", FIRST_BUCKET_FRAMES)
+        assert sorted(frames for _, frames in core.compiled) == list(BUCKET_FRAMES)
 
     def test_an_engine_asked_for_one_length_brings_up_only_that_one_and_cuts_longer_audio_to_fit(self, engine_on) -> None:
         core = _FakeCore({"NPU": "ok", "CPU": "ok"})
@@ -641,11 +690,12 @@ class TestWhenTheNpuWillNotRunIt:
         assert engine.device_note == f"Your NPU couldn't run the model, so your processor took over. {IN_THE_LOGS}"
         assert engine.transcribe(_speech(3)).text == "from openvino"
 
-    @pytest.mark.parametrize("trouble", ["refuse folded", "wrong folded", "nan folded"])
-    def test_an_npu_that_wont_run_the_folded_encoder_runs_it_whole_and_later_starts_go_straight_to_that(
+    @pytest.mark.parametrize("trouble", ["refuse whole", "wrong whole", "nan whole"])
+    def test_an_npu_that_wont_run_the_whole_encoder_runs_it_folded_with_dq_and_later_starts_go_straight_to_that(
         self, engine_on, trouble: str,
     ) -> None:
         folded = []
+        dq_flags = []
         for _ in range(2):
             core = _FakeCore({"NPU": trouble, "CPU": "ok"})
             engine, _, _ = engine_on(core)
@@ -653,12 +703,14 @@ class TestWhenTheNpuWillNotRunIt:
             _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
             assert engine.encoder_device == "NPU" and engine.device_note is None
             folded.append(["NPUW_FOLD" in config for config in core.configs])
+            dq_flags.append([config.get("NPUW_DQ") for config in core.configs if "NPUW_FOLD" in config])
 
-        whole = [False] * len(BUCKET_FRAMES)
-        assert folded == [[True, *whole], whole]
+        all_folded = [True] * len(BUCKET_FRAMES)
+        assert folded == [[False, *all_folded], all_folded]
+        assert dq_flags == [["YES"] * len(BUCKET_FRAMES)] * 2
 
     @pytest.mark.parametrize(("devices", "ends_up_on"), [
-        ({"NPU": "wrong folded", "GPU": "ok", "CPU": "ok"}, "NPU"),
+        ({"NPU": "wrong whole", "GPU": "ok", "CPU": "ok"}, "NPU"),
         ({"NPU": "wrong", "GPU": "ok", "CPU": "ok"}, "GPU"),
         ({"NPU": "wrong", "CPU": "ok"}, "CPU"),
     ])
@@ -767,17 +819,19 @@ class TestWhenTheNpuWillNotRunIt:
 
 class TestIntelGraphics:
     @pytest.mark.parametrize("name", ["GPU", "GPU.1"])
-    def test_without_an_npu_they_run_the_encoder_at_the_same_two_lengths_compared_once_with_the_cpu(
+    def test_without_an_npu_they_run_the_encoder_at_the_same_lengths_compared_once_with_the_cpu(
         self, engine_on, name: str,
     ) -> None:
-        for compared in (2, 0):
+        for compared in (len(BUCKET_FRAMES), 0):
             core = _FakeCore({name: "ok", "CPU": "ok"})
             engine, _, _ = engine_on(core)
 
             engine.load_model()
-            _eventually(lambda: engine.lengths_up == 2)
+            _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
 
-            assert core.compiled == [(name, 1024), (name, 2048)] and core.compared_on_cpu == compared
+            assert core.compiled[0] == (name, FIRST_BUCKET_FRAMES)
+            assert sorted(frames for _, frames in core.compiled) == list(BUCKET_FRAMES)
+            assert core.compared_on_cpu == compared
             assert engine.encoder_device == "GPU" and engine.device_note is None
             assert engine.transcribe(_speech(3)).text == "from openvino"
 
@@ -813,7 +867,7 @@ class TestIntelGraphics:
     def test_when_they_stop_working_mid_session_the_dictation_is_redone_on_the_cpu(self, engine_on) -> None:
         engine, _, _ = engine_on(_FakeCore({"GPU": "ok", "CPU": "ok"}))
         engine.load_model()
-        _eventually(lambda: engine.lengths_up == 2)
+        _eventually(lambda: engine.lengths_up == len(BUCKET_FRAMES))
         for compiled in engine._model._encoder._compiled_by_frames.values():
             compiled.broken = "CL_OUT_OF_RESOURCES"
 

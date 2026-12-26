@@ -342,7 +342,7 @@ def _adapter_kinds() -> dict[str, str]:
         engines.setdefault(luid, set()).add(engine)
     kinds = {}
     for luid, names in engines.items():
-        if names <= {"compute", "copy"}:
+        if names and names <= {"compute", "copy", "neural"}:
             kinds[luid] = "npu"
         elif "videodecode" in names:
             kinds[luid] = "gpu"

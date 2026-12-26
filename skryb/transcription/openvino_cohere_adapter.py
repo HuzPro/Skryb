@@ -23,14 +23,23 @@ from skryb.transcription.cpu_pack_file import fetch, read_pack
 from skryb.transcription.cpu_parakeet_adapter import processor_engine
 from skryb.transcription.openvino_cohere_graph import VERSION, X_SCALE, CohereLayers
 from skryb.transcription.openvino_devices import CPU, NPU, NPU_CONFIG, compared_before, saved_as, shown, trusted
-from skryb.transcription.openvino_parakeet_adapter import import_openvino
+from skryb.transcription.openvino_parakeet_adapter import import_openvino, set_numpy_blas_threads
 
 _logger = logging.getLogger(__name__)
 
 # In rows of 80 ms, up to the 35 s that are read in one go. An NPU's program takes sound of one length and shorter sound is filled up, so
 # more of them mean less work for nothing: a quarter of all dictations are under 2 s and half are under 5. 64 rows fill its multipliers.
+# On Nano (width 768) 32 rows underfills the NPU and runs slower than 64 (44 ms vs 32 ms), so Nano starts at 64.
 LENGTHS = (32, 64, 128, 192, 256, 320, 448)
+_NANO_MAX_WIDTH = 768
+_SCALE_IN = np.float32(X_SCALE)
+_SCALE_OUT = np.float32(1.0 / X_SCALE)
 _SAMPLES_PER_ROW = 1280
+
+
+def lengths_for(width: int) -> tuple[int, ...]:
+    """The fixed lengths to compile for an encoder of *width*: Nano starts at 64 rows where the NPU is faster than at 32."""
+    return tuple(rows for rows in LENGTHS if rows >= 64) if 64 <= width <= _NANO_MAX_WIDTH else LENGTHS
 CONFIG = {
     "PERFORMANCE_HINT": "LATENCY",
     # OpenVINO's own compiler on every NPU. On the oldest it would ask the driver's, which can be years old.
@@ -51,6 +60,9 @@ class _Pass:
 
     def __init__(self, compiled: object, weights: list[dict[str, object]], tensors: list[object], heard: object) -> None:
         self.compiled, self._tensors, self._heard, self._requests = compiled, tensors, heard, []
+        tensors[0].data.fill(0)
+        heard.data.fill(0)
+        self._last_len = 0
         for at, of_layer in enumerate(weights):
             request = compiled.create_infer_request()
             for name, tensor in {**of_layer, "x": tensors[at % 2], "heard": heard}.items():
@@ -59,14 +71,24 @@ class _Pass:
             self._requests.append(request)
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
+        n = len(x)
         taken, given = self._tensors[0].data[0], self._tensors[len(self._requests) % 2].data[0]
-        taken[:len(x)], taken[len(x):] = x * np.float32(X_SCALE), 0
-        self._heard.data[0] = np.arange(len(taken)) < len(x)
+        taken[:n] = x * _SCALE_IN
+        prev = self._last_len
+        if n < prev:
+            taken[n:prev] = 0
+        if n != prev:
+            heard = self._heard.data[0]
+            if n > prev:
+                heard[prev:n] = 1
+            else:
+                heard[n:prev] = 0
+            self._last_len = n
         for request in self._requests:
             request.start_async()
         for request in self._requests:
             request.wait()
-        return given[:len(x)].astype(np.float32) / np.float32(X_SCALE)
+        return given[:n].astype(np.float32) * _SCALE_OUT
 
 
 class LayersOnNpu:
@@ -83,6 +105,7 @@ class LayersOnNpu:
         self._new = openvino.Tensor if device == CPU else self._core.get_default_context(device).create_host_tensor
         self._all = range(self._layers.count) if whole else None
         self._passes: dict[int, _Pass] = {}
+        self._lock = threading.Lock()
         with ThreadPoolExecutor(4) as pool:
             self._weights = [{}] if whole else list(pool.map(self._placed, range(self._layers.count)))
 
@@ -103,7 +126,9 @@ class LayersOnNpu:
     def add(self, rows: int) -> None:
         compiled = self._core.compile_model(self._layers.graph(self._openvino, rows, self._all), self._device, self._options(rows)[0])
         tensors = [self._tensor(np.float16, [1, rows, self.width]) for _ in range(2)]
-        self._passes[rows] = _Pass(compiled, self._weights, tensors, self._tensor(np.float16, [1, rows]))
+        entry = _Pass(compiled, self._weights, tensors, self._tensor(np.float16, [1, rows]))
+        with self._lock:
+            self._passes = {**self._passes, rows: entry}
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
         """What the last layer makes of the rows for the first."""
@@ -133,6 +158,7 @@ class NpuCohereEngine(CohereEngine):
         lib.ct_finish.argtypes = [ctypes.c_void_p, _FLOATS, ctypes.c_int, ctypes.c_void_p]
         self.layers: LayersOnNpu | None = None
         self.note: str | None = None  # why they are not on the NPU
+        self._x_buf: np.ndarray | None = None
 
     def listen(self, samples: np.ndarray, drop: ctypes.c_int | None = None, out: np.ndarray | None = None) -> int:
         if self.layers is not None:
@@ -146,7 +172,10 @@ class NpuCohereEngine(CohereEngine):
         self, layers: LayersOnNpu, samples: np.ndarray, drop: ctypes.c_int | None = None, out: np.ndarray | None = None,
     ) -> int:
         """The same as ``listen``, with *layers* in the place of the processor's own."""
-        samples, x = np.ascontiguousarray(samples, np.float32), np.empty((LENGTHS[-1], layers.width), np.float32)
+        samples = np.ascontiguousarray(samples, np.float32)
+        if self._x_buf is None or self._x_buf.shape[1] != layers.width:
+            self._x_buf = np.empty((LENGTHS[-1], layers.width), np.float32)
+        x = self._x_buf
         rows = self._lib.ct_begin(self.handle, samples, samples.size, x)
         if not rows or (drop is not None and drop.value):
             return 0
@@ -161,9 +190,19 @@ class NpuCohereEngine(CohereEngine):
 class OpenVinoCohereAdapter(CpuCohereAdapter):
     engine_class = NpuCohereEngine
 
+    def __init__(self, snapshot: Path, language: str | None = None) -> None:
+        super().__init__(snapshot, language)
+        self._blas_threads_before: int | None = None
+
     def load_model(self) -> None:
         super().load_model()
         threading.Thread(target=self._hand_over, args=(self._engine,), daemon=True, name="npu-bring-up").start()
+
+    def dispose(self) -> None:
+        if self._blas_threads_before is not None:
+            set_numpy_blas_threads(self._blas_threads_before)
+            self._blas_threads_before = None
+        super().dispose()
 
     @property
     def encoder_device(self) -> str:
@@ -190,19 +229,32 @@ class OpenVinoCohereAdapter(CpuCohereAdapter):
             _logger.warning("The NPU didn't take over from the processor", exc_info=True)
             engine.note = f"Your NPU couldn't run the model, so your processor took over. {in_words(failure)}"
         else:
+            if layers is not None and self._blas_threads_before is None:
+                self._blas_threads_before = set_numpy_blas_threads(1)
             engine.layers, engine.note = layers, None
             _logger.info("[load_model cohere npu] %s after %.2fs", "took over" if layers else "put away", time.monotonic() - started_at)
 
     def _layers_on_npu(self, engine: NpuCohereEngine) -> LayersOnNpu | None:
         """Ready for sound of every length, or None if the model was put away meanwhile."""
         layers = LayersOnNpu(import_openvino(), self._packed, self._snapshot / ".openvino")
-        for rows in LENGTHS:
+        target_lengths = lengths_for(layers.width)
+        if all(compared_before(layers.saved(rows)) for rows in target_lengths):
+            with ThreadPoolExecutor(min(3, len(target_lengths))) as pool:
+                futures = [pool.submit(self._add_if_active, engine, layers, rows) for rows in target_lengths]
+                for future in futures:
+                    future.result()
+            return layers if self._engine is engine else None
+        for rows in target_lengths:
             if self._engine is not engine:
                 return None
             if not compared_before(layers.saved(rows)):
                 engine.note = "Getting your NPU ready for the first time. Your processor is doing the work until then."
             self._add_length(layers, rows)
         return layers
+
+    def _add_if_active(self, engine: NpuCohereEngine, layers: LayersOnNpu, rows: int) -> None:
+        if self._engine is engine:
+            self._add_length(layers, rows)
 
     def _add_length(self, layers: LayersOnNpu, rows: int) -> None:
         layers.add(rows)

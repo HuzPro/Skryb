@@ -29,7 +29,9 @@ CHUNK_FRAMES = 100
 TOKENS_PER_CHUNK = 13
 WINDOW_CHUNKS = 8
 WINDOW_FRAMES = WINDOW_CHUNKS * CHUNK_FRAMES
-ENCODER_FILENAME = "audio-encoder.xml"
+ENCODER_FILENAME = "audio-encoder-2.xml"
+# Up to 0.39.1: fp16 audio encoder (606 MB vs 348 MB int8).
+REPLACED_ENCODER_FILENAME = "audio-encoder.xml"
 DECODER_FILENAME = "text-decoder-2.xml"
 # Up to 0.32. It worked its position angles out in the graph.
 REPLACED_DECODER_FILENAME = "text-decoder.xml"
@@ -60,7 +62,7 @@ def build(openvino: object, snapshot: Path, target: Path) -> None:
     weights = open_checkpoint(snapshot)
     target.mkdir(parents=True, exist_ok=True)
     if not (target / ENCODER_FILENAME).is_file():
-        save(openvino, build_audio(openvino, weights, config), target / ENCODER_FILENAME, compress_to_fp16=True)
+        save(openvino, build_audio(openvino, weights, config), target / ENCODER_FILENAME, compress_to_fp16=False)
     if not (target / DECODER_FILENAME).is_file():
         head = "lm_head.weight" if config.get("model_type") == "jais_asr" else None
         save(openvino, build_decoder(openvino, weights, config["text_config"], head=head), target / DECODER_FILENAME,
@@ -89,18 +91,22 @@ def build_audio(openvino: object, weights: Safetensors, config: dict) -> object:
     length = WINDOW_CHUNKS * TOKENS_PER_CHUNK
     x = ops.reshape(x, g.const([1, length, d_model]), False)
 
+    def linear(inp: object, name: str, bias: bool = True) -> object:
+        y = g.int8_linear(inp, name + ".weight")
+        return ops.add(y, g.const(weights[name + ".bias"])) if bias else y
+
     keep = ops.less(g.const(np.arange(length, dtype=np.int64)[None, :]), ops.unsqueeze(valid, g.const([1])))
     keep = ops.unsqueeze(keep, g.const([1, 2]))
     heads_first = lambda t: ops.transpose(ops.reshape(t, g.const([1, length, heads, head_dim]), False), g.const([0, 2, 1, 3]))
     for i in range(audio["encoder_layers"]):
         p = f"{_AUDIO_PREFIX}layers.{i}."
         h = g.layer_norm(x, p + "self_attn_layer_norm")
-        q, k, v = (heads_first(g.dense(h, p + f"self_attn.{n}_proj")) for n in "qkv")
+        q, k, v = (heads_first(linear(h, p + f"self_attn.{n}_proj")) for n in "qkv")
         o = ops.scaled_dot_product_attention(q, k, v, keep, causal=False)
         o = ops.reshape(ops.transpose(o, g.const([0, 2, 1, 3])), g.const([1, length, d_model]), False)
-        x = ops.add(x, g.dense(o, p + "self_attn.out_proj"))
+        x = ops.add(x, linear(o, p + "self_attn.out_proj"))
         h = g.layer_norm(x, p + "final_layer_norm")
-        x = ops.add(x, g.dense(ops.gelu(g.dense(h, p + "fc1"), "erf"), p + "fc2"))
+        x = ops.add(x, linear(ops.gelu(linear(h, p + "fc1"), "erf"), p + "fc2"))
     x = g.layer_norm(x, f"{_AUDIO_PREFIX}ln_post")
     if config.get("model_type") == "jais_asr":
         x = g.dense(ops.gelu(g.dense(x, f"{_AUDIO_PREFIX}proj1"), "erf"), f"{_AUDIO_PREFIX}proj2")

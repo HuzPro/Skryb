@@ -322,6 +322,24 @@ def test_when_a_recording_begins_only_what_the_processor_still_reads_is_had_back
     assert had_back == ["heard.n", None]
 
 
+def test_nano_skips_the_slower_32_row_length_while_2b_keeps_it() -> None:
+    assert openvino_cohere_adapter.lengths_for(768) == (64, 128, 192, 256, 320, 448)
+    assert openvino_cohere_adapter.lengths_for(1280) == LENGTHS
+
+
+def test_parallel_warm_load_keeps_every_length_in_layers(cohere, tmp_path) -> None:
+    first = _Npu(tmp_path / "npu")
+    cohere(first)
+    _wait_for_the_npu()
+
+    second = _Npu(tmp_path / "npu")
+    adapter = cohere(second)
+    _wait_for_the_npu()
+
+    assert adapter.encoder_device == "NPU"
+    assert sorted(second.lengths) == list(LENGTHS)
+
+
 def test_qwen_reads_what_cohere_is_unsure_of_here_too_once_it_is_downloaded(tmp_path) -> None:
     _download(tmp_path, "example/cohere", "1")
     second = _build_openvino_cohere_engine(_spec(tmp_path, "example/cohere", "1")).second_reader

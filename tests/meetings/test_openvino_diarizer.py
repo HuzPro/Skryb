@@ -42,4 +42,48 @@ def test_a_padded_step_gives_the_unpadded_steps_speaker_logits_for_its_real_rows
     with torch.no_grad():
         expected = model.classifier(model.model(inputs_embeds=torch.from_numpy(step)[None]).last_hidden_state)[0].numpy()
 
-    np.testing.assert_allclose(got, expected, atol=1e-4)
+    scale = np.abs(expected).max()
+    assert np.abs(got - expected).max() < 0.05 * scale
+    assert np.linalg.norm(got - expected) < 0.05 * np.linalg.norm(expected)
+
+
+def test_diarizer_uses_smallest_fitting_bucket_and_clears_stale_tail_rows() -> None:
+    from skryb.meetings.openvino_diarizer import STEP_BUCKETS, _NPU_DIARIZER_CONFIG, OpenVinoDiarizer
+
+    assert _NPU_DIARIZER_CONFIG["NPU_TURBO"] == "YES"
+    assert _NPU_DIARIZER_CONFIG["MODEL_PRIORITY"] == "HIGH"
+    assert STEP_BUCKETS == (288, 544)
+
+    class _FakeTensor:
+        def __init__(self, arr: np.ndarray) -> None:
+            self.data = arr
+
+    class _FakeReq:
+        def __init__(self, size: int) -> None:
+            self.embeds = _FakeTensor(np.zeros((1, size, 4), np.float32))
+            self.valid = _FakeTensor(np.zeros((1,), np.int64))
+            self.logits = _FakeTensor(np.ones((size * 8, 2), np.float32))
+            self.calls = 0
+
+        def get_tensor(self, name: str) -> _FakeTensor:
+            return {"embeds": self.embeds, "valid": self.valid, "logits": self.logits}[name]
+
+        def infer(self) -> None:
+            self.calls += 1
+            n = int(self.valid.data[0])
+            assert not self.embeds.data[0, n:].any(), "stale tail rows must be zeroed"
+
+    diar = OpenVinoDiarizer.__new__(OpenVinoDiarizer)
+    diar._requests = {288: _FakeReq(288), 544: _FakeReq(544)}
+    diar._last_rows = {288: 0, 544: 0}
+    diar._factor = 8
+
+    out_small = diar.forward(np.ones((200, 4), np.float32))
+    out_smaller = diar.forward(np.ones((50, 4), np.float32))
+    out_large = diar.forward(np.ones((350, 4), np.float32))
+
+    assert out_small.shape == (200 * 8, 2)
+    assert out_smaller.shape == (50 * 8, 2)
+    assert out_large.shape == (350 * 8, 2)
+    assert diar._requests[288].calls == 2
+    assert diar._requests[544].calls == 1

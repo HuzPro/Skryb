@@ -41,11 +41,12 @@ from skryb.transcription.openvino_devices import (
     CPU, NPU, NPU_CONFIG, called, intel_graphics, saved_as, shown, surviving, trusted,
 )
 from skryb.transcription.openvino_parakeet_adapter import (
-    delete_cache_directory, delete_graph, import_openvino, split_at_pauses,
+    delete_cache_directory, delete_graph, import_openvino, set_numpy_blas_threads, split_at_pauses,
 )
 from skryb.transcription.openvino_graph import open_checkpoint, opset, widen_bf16
 from skryb.transcription.openvino_qwen3_asr_graph import (
-    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, WINDOW_FRAMES, build, window_tokens,
+    DECODER_FILENAME, EMBEDDING, ENCODER_FILENAME, REPLACED_DECODER_FILENAME, REPLACED_ENCODER_FILENAME,
+    WINDOW_FRAMES, build, window_tokens,
 )
 from skryb.transcription.qwen3_asr_adapter import fold_loops, is_looping, new_token_budget
 from skryb.transcription.qwen3_asr_prompt import ASR_TEXT_MARK, LANGUAGE_NAMES, NOBODY, SURE_OF_NOBODY, prompt_text
@@ -86,6 +87,10 @@ _NPU_DECODER_CONFIG = {
     "NPUW_LLM_MAX_GENERATION_TOKEN_LEN": PASS_WIDTH,
     "NPUW_LLM_PREFILL_CHUNK_SIZE": PREFILL_CHUNK,
     "NPUW_LLM_PREFILL_ATTENTION_HINT": "STATIC",
+    # Measured on Wildcat Lake NPU 5: cuts every 16-token pass from 65.5 ms to 54.6 ms with bit-identical logits.
+    "NPUW_LLM_GENERATE_HINT": "BEST_PERF",
+    "NPUW_LLM_OPTIMIZE_V_TENSORS": "YES",
+    "NPUW_ATTN_NO_COPY": "YES",
 }
 # Per model folder. A settings change during a start, or a model picked again while its new decoder is still being made,
 # would write the same files from two threads.
@@ -116,7 +121,10 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         self._draft_engine = draft_engine
         self._drafter_asked_for = False
         self._encoder: object = None
+        self._encoder_req: tuple[object, object] | None = None
         self._decoder: _Decoder | None = None
+        self._draft_pool: ThreadPoolExecutor | None = None
+        self._blas_threads_before: int | None = None
         self._embedding: np.ndarray | None = None
         self._tokenizer: Vocabulary | None = None
         self._token_cache: dict[str, tuple[int, ...]] = {}
@@ -155,6 +163,8 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
                 with _ONE_LOAD_AT_A_TIME[str(self._files)]:
                     self._build_and_bring_up(openvino, snapshot)
             self._tokenizer, self._eos = tokenizer.result()
+        if self._device == NPU and self._blas_threads_before is None:
+            self._blas_threads_before = set_numpy_blas_threads(1)
         _logger.info("[load_model %s openvino] on %s in %.2fs", self.name, self._device, time.monotonic() - started_at)
         if self._language == "en":
             self._ask_for_drafter()
@@ -170,6 +180,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         for stale in _STALE_CACHE_DIRECTORY_NAMES:
             delete_cache_directory(self._files / stale)
         delete_graph(self._files / REPLACED_DECODER_FILENAME)
+        delete_graph(self._files / REPLACED_ENCODER_FILENAME)
 
     def _goes_on_with_the_old_decoder(self) -> bool:
         """Whether an update left the NPU's old decoder, so that dictation needn't wait over a minute for the new one."""
@@ -184,8 +195,12 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def _bring_up_as_before_the_update(self) -> None:
         """OpenVINO finds what it compiled then by the options, so these are the ones of Skryb 0.32."""
         saved = {"CACHE_DIR": str(self._files / "compiled-npu")}
-        config = {name: value for name, value in _NPU_DECODER_CONFIG.items() if name not in NPU_CONFIG}
-        self._encoder = self._core.compile_model(str(self._files / ENCODER_FILENAME), NPU, saved)
+        dropped = {*NPU_CONFIG, "NPUW_LLM_GENERATE_HINT", "NPUW_LLM_OPTIMIZE_V_TENSORS", "NPUW_ATTN_NO_COPY"}
+        config = {name: value for name, value in _NPU_DECODER_CONFIG.items() if name not in dropped}
+        encoder_file = self._files / ENCODER_FILENAME
+        if not encoder_file.is_file():
+            encoder_file = self._files / REPLACED_ENCODER_FILENAME
+        self._encoder = self._core.compile_model(str(encoder_file), NPU, saved)
         decoder = self._core.compile_model(str(self._files / REPLACED_DECODER_FILENAME), NPU, {**config, **saved})
         self._decoder, self._device, self._audio_device = _Decoder(decoder, on_npu=True), NPU, NPU
 
@@ -227,14 +242,18 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
 
     def _bring_up(self, candidates: list[str]) -> None:
         """Both graphs, each on the first of *candidates* that takes it and computes what the CPU does."""
+        encoder_file = self._files / ENCODER_FILENAME
+        if not encoder_file.is_file():
+            encoder_file = self._files / REPLACED_ENCODER_FILENAME
         decoder_file = self._files / DECODER_FILENAME
         if not decoder_file.is_file():  # still being made
             decoder_file = self._files / REPLACED_DECODER_FILENAME
         word_scores = partial(_word_scores, self._embedding)
         with ThreadPoolExecutor(2) as pool:
-            encoder = pool.submit(self._compiled, candidates, self._files / ENCODER_FILENAME, NPU_CONFIG, _encoded_noise)
+            encoder = pool.submit(self._compiled, candidates, encoder_file, NPU_CONFIG, _encoded_noise)
             decoder = pool.submit(self._compiled, candidates, decoder_file, _NPU_DECODER_CONFIG, word_scores)
             (self._encoder, self._audio_device), (compiled, self._device) = encoder.result(), decoder.result()
+        self._encoder_req = None
         self._note = self._why_here()
         self._decoder = _Decoder(compiled, on_npu=self._device == NPU)
         if self._device not in (NPU, CPU):
@@ -275,7 +294,7 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
 
     def _graph_for(self, device: str, path: Path) -> object:
         """The file as it is, except a decoder on anything but the NPU, whose own pipeline trims the scores itself."""
-        if device == NPU or path.name == ENCODER_FILENAME:
+        if device == NPU or path.name in (ENCODER_FILENAME, REPLACED_ENCODER_FILENAME):
             return str(path)
         decoder = self._core.read_model(str(path))
         score_last_rows_only(self._ops, decoder)
@@ -341,14 +360,15 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
 
     def _transcribe_piece(self, samples: np.ndarray, context: str | None, language: str | None) -> str:
         # The draft is written while the encoder and the prompt run, so it costs next to no wait.
-        with ThreadPoolExecutor(1) as beside:
-            drafting = beside.submit(self._draft, samples, language)
-            audio = self._audio(samples)
-            prefix, suffix = self._words_around(len(audio), context, language)
-            told = self._told(suffix)
-            prompt = np.concatenate([self._embeds(prefix), audio, self._embeds(suffix[:len(suffix) - len(told)])])
-            budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
-            tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0])
+        if self._draft_pool is None:
+            self._draft_pool = ThreadPoolExecutor(1)
+        drafting = self._draft_pool.submit(self._draft, samples, language)
+        audio = self._audio(samples)
+        prefix, suffix = self._words_around(len(audio), context, language)
+        told = self._told(suffix)
+        prompt = np.concatenate([self._embeds(prefix), audio, self._embeds(suffix[:len(suffix) - len(told)])])
+        budget = min(new_token_budget(samples.size / _SAMPLE_RATE), MAX_RESPONSE_TOKENS - PASS_WIDTH)
+        tokens = self._decoder.decode(prompt, drafting.result, self._embeds, budget, self._eos, told, self._ids(NOBODY)[0])
         return self._finish(self._tokenizer.decode(tokens))
 
     def _words_around(self, audio_tokens: int, context: str | None, language: str | None) -> list[list[int]]:
@@ -373,9 +393,26 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
         return text.split(ASR_TEXT_MARK)[-1].strip()
 
     def _audio(self, samples: np.ndarray) -> np.ndarray:
-        samples = np.pad(samples, (0, max(0, _SHORTEST_SAMPLES - samples.size)))
+        if samples.size < _SHORTEST_SAMPLES:
+            samples = np.pad(samples, (0, _SHORTEST_SAMPLES - samples.size))
         mel = log_mel_features(samples)
+        request = self._audio_request()
         out = []
+        if request is not None and hasattr(request, "get_tensor"):
+            mel_buf = request.get_tensor("mel").data
+            valid_buf = request.get_tensor("valid").data
+            audio_out = request.get_tensor("audio").data
+            for start in range(0, mel.shape[1], WINDOW_FRAMES):
+                window = mel[:, start:start + WINDOW_FRAMES]
+                real = window.shape[1]
+                mel_buf[0, :, :real] = window
+                if real < WINDOW_FRAMES:
+                    mel_buf[0, :, real:] = 0.0
+                valid = window_tokens(real)
+                valid_buf[0] = valid
+                request.infer()
+                out.append(np.asarray(audio_out)[:valid].copy())
+            return np.concatenate(out)
         for start in range(0, mel.shape[1], WINDOW_FRAMES):
             window = mel[:, start:start + WINDOW_FRAMES]
             real = window.shape[1]
@@ -384,6 +421,15 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
             result = self._encoder.infer_new_request({"mel": window[None], "valid": np.array([valid], np.int64)})
             out.append(np.asarray(next(iter(result.values())))[:valid])
         return np.concatenate(out)
+
+    def _audio_request(self) -> object | None:
+        if self._encoder_req is not None and self._encoder_req[0] is self._encoder:
+            return self._encoder_req[1]
+        if hasattr(self._encoder, "create_infer_request"):
+            request = self._encoder.create_infer_request()
+            self._encoder_req = (self._encoder, request)
+            return request
+        return None
 
     def _draft(self, samples: np.ndarray, language: str | None) -> list[int]:
         """Another engine's transcript of the clip as token ids; nothing for other languages or without one."""
@@ -412,8 +458,15 @@ class OpenVinoQwen3AsrAdapter(TranscriptionEngine):
     def dispose(self) -> None:
         with self._lock:
             self._encoder = None
+            self._encoder_req = None
             self._decoder = None
             self._embedding = None
+            if self._draft_pool is not None:
+                self._draft_pool.shutdown(wait=False)
+                self._draft_pool = None
+            if self._blas_threads_before is not None:
+                set_numpy_blas_threads(self._blas_threads_before)
+                self._blas_threads_before = None
             self._drop_the_smaller_engine()
 
     def _drop_the_smaller_engine(self) -> None:
@@ -437,6 +490,9 @@ class _Decoder:
         self._on_npu = on_npu
         self._cache_len = 0
         self._mask = np.zeros(0, np.int64)
+        self._beam = np.zeros(1, np.int32)
+        self._ones = np.ones(MAX_PROMPT_TOKENS + MAX_RESPONSE_TOKENS + PASS_WIDTH, np.int64)
+        self._pos = np.arange(MAX_PROMPT_TOKENS + MAX_RESPONSE_TOKENS + PASS_WIDTH, dtype=np.int64)
 
     def decode(
         self, prompt: np.ndarray, drafted: Callable[[], list[int]], embeds: Callable[[list[int]], np.ndarray],
@@ -485,14 +541,16 @@ class _Decoder:
         """A score for every word piece after each of *embeds*, which go in at position *start*."""
         end = start + len(embeds)
         if self._on_npu:
-            self._mask = np.ones(end, np.int64)
+            mask = self._ones[:end] if end <= len(self._ones) else np.ones(end, np.int64)
         else:
             if start < self._cache_len:
                 self._mask[start - self._cache_len:] = 0
             self._mask = np.concatenate([self._mask, np.ones(len(embeds), np.int64)])
+            mask = self._mask
+        pos = self._pos[start:end] if end <= len(self._pos) else np.arange(start, end, dtype=np.int64)
         result = self._request.infer({
-            "inputs_embeds": embeds[None], "attention_mask": self._mask[None],
-            "position_ids": np.arange(start, end, dtype=np.int64)[None], "beam_idx": np.zeros(1, np.int32),
+            "inputs_embeds": embeds[None], "attention_mask": mask[None],
+            "position_ids": pos[None], "beam_idx": self._beam,
         })
         self._cache_len = end
         return result[self._compiled.output("logits")][0]
