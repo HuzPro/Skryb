@@ -262,13 +262,12 @@ void NdEngine::forward(const float* embeds, int rows, int valid, float* logits) 
         if (it == graph_cache.end() && ++graph_hits[gkey] >= 2 && graph_cache.size() < 64) {
             sync_tiles();
             HIP_OK(hipStreamSynchronize(s));
-            hipGraph_t graph = nullptr;
-            hipGraphExec_t exec = nullptr;
-            HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
+            CaptureGuard cap(s);
             HIP_OK(hipMemcpyAsync(in, h_in, in_bytes, hipMemcpyHostToDevice, s));
             emit_body(in, raw, x, h, qkv, at, ff, up, dense, out, out32, tiles_d, n_tiles);
             HIP_OK(hipMemcpyAsync(h_out, out32, out_bytes, hipMemcpyDeviceToHost, s));
-            HIP_OK(hipStreamEndCapture(s, &graph));
+            hipGraph_t graph = cap.finish();
+            hipGraphExec_t exec = nullptr;
             HIP_OK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
             (void)hipGraphDestroy(graph);
             it = graph_cache.emplace(gkey, exec).first;

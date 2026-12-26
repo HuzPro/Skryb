@@ -46,7 +46,7 @@ __device__ __forceinline__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)
 // cosines[k * kBins] holds the exact symmetric Hann window (since cos(0) == 1), and the 255.5-sample shift multiplies
 // each DFT bin by a unit-magnitude phase factor, leaving re^2 + im^2 identical to the folded DFT.
 __global__ __launch_bounds__(kBins) void features_kernel(const float* __restrict__ sound, int n, const float* __restrict__ cosines,
-                                                         const float* __restrict__ sines, const float* __restrict__ filters, float* mel) {
+                                                         const float* __restrict__, const float* __restrict__ filters, float* mel) {
     __shared__ float re[512], im[512], power[kBins];
     const int t = blockIdx.x, i = threadIdx.x;
     auto sample = [&](int at) { return at < 0 || at >= n ? 0.f : at ? sound[at] - 0.97f * sound[at - 1] : sound[0]; };
@@ -243,8 +243,11 @@ struct CtEngine {
     int* h_meta = nullptr;         // pinned host staging for dec_meta on CUDA
     float* h_scores = nullptr;     // pinned host staging for scores D2H on CUDA
     float* h_sound = nullptr;      // pinned host staging for sound H2D on CUDA
+    AttnTile* h_tiles = nullptr;   // pinned host staging for encoder tiles H2D on CUDA
     hipGraphExec_t read1_graph = nullptr;
     hipEvent_t ends[2] = {};  // of the last two stretches of encoder layers
+    hipEvent_t h2d_done = nullptr;
+    bool h2d_pending = false;
     std::string error;
 
     void load(const char* path);
@@ -257,12 +260,14 @@ struct CtEngine {
         if (s) (void)hipStreamSynchronize(s);
         if (read1_graph) (void)hipGraphExecDestroy(read1_graph);
         for (hipEvent_t end : ends) if (end) (void)hipEventDestroy(end);
+        if (h2d_done) (void)hipEventDestroy(h2d_done);
         for (void* p : memory) (void)hipFree(p);
         (void)hipFree(lines.self_kv);
         (void)hipFree(lines.cross_kv);
         if (h_meta) (void)hipHostFree(h_meta);
         if (h_scores) (void)hipHostFree(h_scores);
         if (h_sound) (void)hipHostFree(h_sound);
+        if (h_tiles) (void)hipHostFree(h_tiles);
     }
 
    private:
@@ -479,8 +484,10 @@ void CtEngine::load(const char* path) {
     HIP_OK(hipHostMalloc(&h_meta, 4 * sizeof(int), hipHostMallocDefault));
     HIP_OK(hipHostMalloc(&h_scores, (size_t)kMostScored * vocab * sizeof(float), hipHostMallocDefault));
     HIP_OK(hipHostMalloc(&h_sound, (size_t)kFrames * kHop * sizeof(float), hipHostMallocDefault));
+    HIP_OK(hipHostMalloc(&h_tiles, (size_t)(2 * kHeard / 16) * sizeof(AttnTile), hipHostMallocDefault));
 #endif
     for (hipEvent_t& end : ends) HIP_OK(hipEventCreateWithFlags(&end, hipEventDisableTiming));
+    HIP_OK(hipEventCreateWithFlags(&h2d_done, hipEventDisableTiming));
 
     reading.upload([&](uint64_t at, uint64_t) -> std::pair<char*, uint64_t> {
         at += kHeader;
@@ -576,18 +583,29 @@ int CtEngine::listen(Texts& to, int place, const float* samples, int n, float* o
     to.heard[place] = 0;
     if (n < 2 * kHop || n > kFrames * kHop) return 0;
     const int frames = n / kHop, once = halved(frames), twice = halved(once), rows = halved(twice);
-    std::vector<AttnTile> cut(2 * kHeard / 16);
-    for (int q = 0; q < rows; q += 16) cut[q / 16] = {q, std::min(q + 16, rows), 0, rows};
-    for (int k = 0; k < rows; k += kKeys) cut[kHeard / 16 + k / kKeys] = {0, kPass, k, std::min(k + kKeys, rows)};
-    send(tiles, cut.data(), cut.size());
-    if (h_sound) {
+    if (h_sound && h_tiles) {
+        if (h2d_pending) {
+            HIP_OK(hipEventSynchronize(h2d_done));
+            h2d_pending = false;
+        }
+        const size_t n_cut = 2 * kHeard / 16;
+        for (size_t i = 0; i < n_cut; i++) h_tiles[i] = {};
+        for (int q = 0; q < rows; q += 16) h_tiles[q / 16] = {q, std::min(q + 16, rows), 0, rows};
+        for (int k = 0; k < rows; k += kKeys) h_tiles[kHeard / 16 + k / kKeys] = {0, kPass, k, std::min(k + kKeys, rows)};
+        send(tiles, h_tiles, n_cut);
         uint32_t random = 1;
         for (int i = 0; i < n; i++) {
             random = random * 1664525 + 1013904223;
             h_sound[i] = samples[i] + (int32_t)random * (kHiss * 0x1p-31f);
         }
         send(sound, h_sound, n);
+        HIP_OK(hipEventRecord(h2d_done, s));
+        h2d_pending = true;
     } else {
+        std::vector<AttnTile> cut(2 * kHeard / 16);
+        for (int q = 0; q < rows; q += 16) cut[q / 16] = {q, std::min(q + 16, rows), 0, rows};
+        for (int k = 0; k < rows; k += kKeys) cut[kHeard / 16 + k / kKeys] = {0, kPass, k, std::min(k + kKeys, rows)};
+        send(tiles, cut.data(), cut.size());
         std::vector<float> with_hiss(n);  // for digital silence: the model never saw it, and without any noise it makes something up
         uint32_t random = 1;
         for (int i = 0; i < n; i++) {
@@ -647,12 +665,11 @@ int CtEngine::read(const int* tokens, int n, int start, int rows, float* out) {
 #ifdef __CUDACC__
     if (n == 1 && rows == 1) {
         if (!read1_graph) {
-            hipGraph_t graph = nullptr;
-            HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
+            CaptureGuard cap(s);
             pass(dec_meta + 1, {1, 0, 1, nullptr, nullptr, dec_meta, dec_meta + 2});
             score(0, 1, scores);
             HIP_OK(hipMemcpyAsync(h_scores, scores, (size_t)vocab * 4, hipMemcpyDeviceToHost, s));
-            HIP_OK(hipStreamEndCapture(s, &graph));
+            hipGraph_t graph = cap.finish();
             HIP_OK(hipGraphInstantiate(&read1_graph, graph, nullptr, nullptr, 0));
             (void)hipGraphDestroy(graph);
         }

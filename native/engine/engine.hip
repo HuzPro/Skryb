@@ -928,10 +928,16 @@ void QasrEngine::ensure_round_graph(bf16* dx, int k) {
         HIP_OK(hipGraphExecDestroy(round_graph));
         round_graph = nullptr;
     }
+#ifdef __CUDACC__
+    CaptureGuard cap(s);
+    emit_decode_round(dx, k, dec_pos_d, 0);
+    hipGraph_t graph = cap.finish();
+#else
     hipGraph_t graph = nullptr;
     HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
     emit_decode_round(dx, k, dec_pos_d, 0);
     HIP_OK(hipStreamEndCapture(s, &graph));
+#endif
     HIP_OK(hipGraphInstantiate(&round_graph, graph, nullptr, nullptr, 0));
     (void)hipGraphDestroy(graph);
     graph_key = want;

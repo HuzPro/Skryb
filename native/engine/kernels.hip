@@ -1306,12 +1306,12 @@ __global__ __launch_bounds__(kGemvM1Waves * 32) void gemv_q4_kernel(const bf16* 
     }
 }
 
-// 4-bit GEMV for 2 <= M <= 8 rows: X tiled in shared memory (BK = 512, <= 8 KB smem), 4 warps/block,
+// 4-bit GEMV for 2 <= M <= 8 rows: X tiled in shared memory (BK = 1024, <= 16 KB smem), 4 warps/block,
 // 2 output columns per warp (or fused gate+up silu_mul when e.silu_gate is set). Supports per-row argmax.
 template <int MR>
 __global__ __launch_bounds__(128) void gemv_q4_multi_kernel(const bf16* __restrict__ X, int ldx, int M, Q4 w, int N,
                                                             int K, Epi e) {
-    constexpr int KS = 512, KV = KS / 8, KG = KS / 32;
+    constexpr int KS = 1024, KV = KS / 8;
     __shared__ uint4 xs[MR * KV];
     __shared__ unsigned long long best[4][MR];
     const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
@@ -1540,12 +1540,29 @@ float* Stream::parts(size_t floats) const {
 
 namespace {
 
+// Runtime check for GPUs that execute the software-tile GEMM path (sm_61/sm_75, AMD gfx10xx, or MMA_SOFT_LAYOUT).
+// Kept runtime (not #ifdef MMA_SOFT) so host and every device arch instantiate identical kernel templates.
+bool uses_soft_tiles() {
+#ifdef MMA_SOFT_LAYOUT
+    return true;
+#else
+    static const bool soft = [] {
+        hipDeviceProp_t prop{};
+        if (hipGetDeviceProperties(&prop, 0) != hipSuccess) return false;
+#ifdef __CUDACC__
+        return prop.major < 8;
+#else
+        return std::strncmp(prop.gcnArchName, "gfx10", 5) == 0;
+#endif
+    }();
+    return soft;
+#endif
+}
+
 // Long inputs: 128x128 tiles with M on grid.x. Short ones (dictation prefill): 64-wide column tiles so
 // each weight is read once, and K split until enough blocks keep every compute unit busy.
 template <class AL, class WL>
 void launch_gemm(const Stream& s, const AL& a, const WL& W, int M, int N, int K, const Epi& e) {
-#ifdef MMA_SOFT
-    // Large M benefits from 128x128x32 A+B reuse; small M uses 64x64x32 (0B stack, 2 blocks/SM).
     if (M >= 512 || K % 64) {
         gemm_kernel<128, 128, 32><<<dim3(cdiv(M, 128), cdiv(N, 128), 1), 256, 0, s>>>(a, W, M, N, K, K, 1, e, nullptr);
         return;
@@ -1555,28 +1572,19 @@ void launch_gemm(const Stream& s, const AL& a, const WL& W, int M, int N, int K,
     while (tiles * splits < busy_blocks() && K % (splits * 2 * 64) == 0 && K / (splits * 2) >= 512) splits *= 2;
     float* ws = splits > 1 ? s.parts((size_t)splits * M * N) : nullptr;
     const dim3 g(cdiv(N, 64), cdiv(M, bm), splits);
-    if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
-    else gemm_kernel<64, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
-    if (ws) gemm_finish_kernel<<<cdiv(M * N, 256), 256, 0, s>>>(ws, splits, M, N, e);
-#else
-    if (M >= 512 || K % 64) {
-        gemm_kernel<128, 128, 32><<<dim3(cdiv(M, 128), cdiv(N, 128), 1), 256, 0, s>>>(a, W, M, N, K, K, 1, e, nullptr);
-        return;
-    }
-    const int bm = M > 64 ? 128 : 64, tiles = cdiv(M, bm) * cdiv(N, 64);
-    int splits = 1;
-    while (tiles * splits < busy_blocks() && K % (splits * 2 * 64) == 0 && K / (splits * 2) >= 512) splits *= 2;
-    float* ws = splits > 1 ? s.parts((size_t)splits * M * N) : nullptr;
-    const dim3 g(cdiv(N, 64), cdiv(M, bm), splits);
+    if (uses_soft_tiles()) {
+        if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        else gemm_kernel<64, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+    } else {
 #ifdef __CUDACC__
-    // Its 64-deep K step needs 54 KB of shared memory; CUDA caps a block's static share at 48 KB.
-    if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        // Its 64-deep K step needs 54 KB of shared memory; CUDA caps a block's static share at 48 KB.
+        if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
 #else
-    if (bm == 128) gemm_kernel<128, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        if (bm == 128) gemm_kernel<128, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
 #endif
-    else gemm_kernel<64, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        else gemm_kernel<64, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+    }
     if (ws) gemm_finish_kernel<<<cdiv(M * N, 256), 256, 0, s>>>(ws, splits, M, N, e);
-#endif
 }
 
 }  // namespace
@@ -1942,6 +1950,9 @@ float q4_error(DeviceScratch& dev, int N, int K) {
     e.ldo = N;
     const bf16* rows = (const bf16*)dev.upload(x.bits);
     gemv_q4(dev.s, rows, Q4{q, sc}, N, K, e);
+    Epi few = e;
+    few.out = dev.zeros<bf16>((size_t)4 * N);
+    gemm_q4(dev.s, rows, K, Q4{q, sc}, 4, N, K, few);
     Epi many = e;
     many.out = dev.zeros<bf16>((size_t)M * N);
     gemm_q4(dev.s, rows, K, Q4{q, sc}, M, N, K, many);
@@ -1959,7 +1970,10 @@ float q4_error(DeviceScratch& dev, int N, int K) {
         for (int n = 0; n < N; n++)
             for (int k = 0; k < K; k++) ref[(size_t)m * N + n] += weight((size_t)n * K + k) * x.values[(size_t)m * K + k];
     const std::vector<double> first(ref.begin(), ref.begin() + N);
-    return std::max(relative_error(dev.download(e.out, N), first), relative_error(dev.download(many.out, ref.size()), ref));
+    const std::vector<double> first4(ref.begin(), ref.begin() + (size_t)4 * N);
+    return std::max({relative_error(dev.download(e.out, N), first),
+                     relative_error(dev.download(few.out, (size_t)4 * N), first4),
+                     relative_error(dev.download(many.out, ref.size()), ref)});
 }
 
 float q8_error(DeviceScratch& dev, int M, int N, int K) {
@@ -2112,6 +2126,71 @@ float grouped_rms_error(DeviceScratch& dev) {
     return relative_error(dev.download(y, ref.size()), ref);
 }
 
+float gemv_f32_error(DeviceScratch& dev, int M, int N, int K) {
+    const Bf16Data a = random_bf16((size_t)M * K, 51 + M), w = random_bf16((size_t)N * K, 52 + N);
+    float* out = dev.zeros<float>((size_t)M * N);
+    gemm_f32(dev.s, (const bf16*)dev.upload(a.bits), K, (const bf16*)dev.upload(w.bits), M, N, K, out);
+    std::vector<float> got((size_t)M * N);
+    gpu_ok(hipMemcpyAsync(got.data(), out, got.size() * 4, hipMemcpyDeviceToHost, dev.s), "gemm_f32");
+    gpu_ok(hipStreamSynchronize(dev.s), "gemm_f32");
+    double worst = 0, scale = 1e-30;
+    for (int m = 0; m < M; m++)
+        for (int n = 0; n < N; n++) {
+            double acc = 0;
+            for (int k = 0; k < K; k++) acc += (double)a.values[(size_t)m * K + k] * w.values[(size_t)n * K + k];
+            scale = std::max(scale, std::fabs(acc));
+            worst = std::max(worst, std::fabs((double)got[(size_t)m * N + n] - acc));
+        }
+    return (float)(worst / scale);
+}
+
+float cross_attention_error(DeviceScratch& dev, int rows, int keys, bool apart) {
+    const int D = 128, heads = 4;
+    const Bf16Data q = random_bf16((size_t)rows * heads * D, 61 + rows + keys);
+    std::vector<Bf16Data> k, v;
+    Rows at{};
+    for (int r = 0; r < (apart ? rows : 1); r++) {
+        k.push_back(random_bf16((size_t)keys * heads * D, 62 + rows + keys + 100 * r));
+        v.push_back(random_bf16((size_t)keys * heads * D, 63 + rows + keys + 100 * r));
+        at.k[r] = (bf16*)dev.upload(k[r].bits);
+        at.v[r] = (bf16*)dev.upload(v[r].bits);
+    }
+    for (int r = 0; r < rows; r++) at.pos[r] = apart ? std::max(1, keys - 9 * r) : keys;
+    AttnArgs a{};
+    a.q = (const bf16*)dev.upload(q.bits); a.q_rs = heads * D; a.q_hs = D;
+    a.k = at.k[0]; a.k_rs = heads * D; a.k_hs = D;
+    a.v = at.v[0]; a.v_rs = heads * D; a.v_hs = D;
+    a.o = dev.zeros<bf16>((size_t)rows * heads * D); a.o_rs = heads * D; a.o_hs = D;
+    a.part_o = dev.zeros<float>((size_t)kDecSplits * heads * rows * D);
+    a.part_ml = dev.zeros<float>((size_t)kDecSplits * heads * rows * 2);
+    a.group = 1; a.n_heads = heads; a.scale = 1.f / std::sqrt((float)D);
+    const int* len_d = dev.upload(std::vector<int>{keys});
+    if (apart) cross_attention_apart(dev.s, a, at, rows);
+    else cross_attention_fused(dev.s, a, rows, keys, len_d);
+    std::vector<double> ref((size_t)rows * heads * D);
+    for (int h = 0; h < heads; h++)
+        for (int r = 0; r < rows; r++) {
+            const int len = at.pos[r];
+            const std::vector<float>& kr = k[apart ? r : 0].values, &vr = v[apart ? r : 0].values;
+            std::vector<double> p(len);
+            double mx = -1e300, sum = 0;
+            for (int j = 0; j < len; j++) {
+                double dot = 0;
+                for (int d = 0; d < D; d++)
+                    dot += (double)q.values[(size_t)r * a.q_rs + h * D + d] * kr[(size_t)j * a.k_rs + h * D + d];
+                p[j] = dot * a.scale;
+                mx = std::max(mx, p[j]);
+            }
+            for (double& x : p) sum += (x = std::exp(x - mx));
+            for (int d = 0; d < D; d++) {
+                double o = 0;
+                for (int j = 0; j < len; j++) o += p[j] * vr[(size_t)j * a.v_rs + h * D + d];
+                ref[(size_t)r * a.o_rs + h * D + d] = o / sum;
+            }
+        }
+    return relative_error(dev.download(a.o, ref.size()), ref);
+}
+
 std::string run_self_checks(const Stream& s) {
     DeviceScratch dev{s};
     std::string failed;
@@ -2123,6 +2202,7 @@ std::string run_self_checks(const Stream& s) {
     expect("gemm 600x64x64", gemm_error(dev, 600, 64, 64), 1e-2f);
     expect("gemm 100x80x192", gemm_error(dev, 100, 80, 192), 1e-2f);
     expect("gemv 3x50x256", gemm_error(dev, 3, 50, 256), 1e-2f);
+    expect("gemv_f32 4x50x256", gemv_f32_error(dev, 4, 50, 256), 1e-2f);
     expect("gemm_q8 40x96x2048", q8_error(dev, 40, 96, 2048), 1e-2f);
     expect("gemv_q8 1x50x1024", q8_error(dev, 1, 50, 1024), 1e-2f);
     expect("gemv_q8 8x50x1024", q8_error(dev, 8, 50, 1024), 1e-2f);
@@ -2132,6 +2212,8 @@ std::string run_self_checks(const Stream& s) {
     expect("decode_attention 1 short", decode_attention_error(dev, 1, 7), 2e-2f);
     expect("decode_attention 8", decode_attention_error(dev, 8, 73), 2e-2f);
     expect("decode_attention 8 apart", decode_attention_error(dev, 8, 73, true), 2e-2f);
+    expect("cross_attention 1", cross_attention_error(dev, 1, 73, false), 2e-2f);
+    expect("cross_attention 4 apart", cross_attention_error(dev, 4, 73, true), 2e-2f);
     expect("q4 50x256", q4_error(dev, 50, 256), 1e-2f);
     expect("q4 50x2048", q4_error(dev, 50, 2048), 1e-2f);
     expect("grouped rms_norm", grouped_rms_error(dev), 1e-2f);

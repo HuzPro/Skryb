@@ -141,11 +141,16 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
             return
         start = 0
         if language is None:
-            first_out = list(super()._read_on(parts[:1], language, clean, so_far, first))
-            yield from first_out
-            if so_far.drop.value or not first_out:
+            part0 = parts[0]
+            if so_far.drop.value:
                 return
-            language = first_out[0].language or language
+            known0 = (part0.size, hash(part0[::100].tobytes()), self._writer.names, clean)
+            if known0 not in so_far.finished:
+                written0 = self._written(part0, language, clean, so_far.guesses.get(first, []), ctypes.c_int(0))
+                so_far.guesses[first] = list(written0.draft) or so_far.guesses.get(first, [])
+                so_far.finished[known0] = written0
+            yield so_far.finished[known0]
+            language = so_far.finished[known0].language or language
             start = 1
         remaining = parts[start:]
         if len(remaining) < 2:
@@ -159,9 +164,25 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
         if len(uncached) < 2:
             yield from super()._read_on(remaining, language, clean, so_far, first + start)
             return
+        batch_language = language
         self.expect(uncached)
         try:
-            yield from super()._read_on(remaining, language, clean, so_far, first + start)
+            for at, part in enumerate(remaining, first + start):
+                if so_far.drop.value:
+                    return
+                known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
+                if known not in so_far.finished:
+                    written = self._written(part, language, clean, so_far.guesses.get(at, []), so_far.drop)
+                    so_far.guesses[at] = list(written.draft) or so_far.guesses.get(at, [])
+                    if so_far.drop.value:
+                        yield written
+                        return
+                    so_far.finished[known] = written
+                yield so_far.finished[known]
+                new_lang = so_far.finished[known].language or language
+                if new_lang != batch_language and self._expected:
+                    self.expect(())
+                language = new_lang
         finally:
             self.expect(())
 

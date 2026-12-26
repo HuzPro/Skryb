@@ -160,7 +160,10 @@ class NativeDiarizer:
         """Stack every ``subsampling_factor`` mel frames (the last group zero-padded) and project them."""
         padding = -len(features) % factor
         stacked = np.pad(features, ((0, padding), (0, 0))).reshape(-1, factor * features.shape[1])
-        return stacked @ self._embedder_T
+        embedder_t = getattr(self, "_embedder_T", None)
+        if embedder_t is None:
+            embedder_t = self._embedder_T = np.ascontiguousarray(self._embedder.T)
+        return stacked @ embedder_t
 
 
 class StreamingFeatures:

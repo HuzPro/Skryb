@@ -83,6 +83,31 @@ class Stream {
     float* room = nullptr;
 };
 
+// Ends and discards an in-progress stream capture if an exception unwinds before finish().
+struct CaptureGuard {
+    hipStream_t s;
+    bool active = false;
+    explicit CaptureGuard(hipStream_t stream) : s(stream) {
+        HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
+        active = true;
+    }
+    CaptureGuard(const CaptureGuard&) = delete;
+    CaptureGuard& operator=(const CaptureGuard&) = delete;
+    hipGraph_t finish() {
+        hipGraph_t g = nullptr;
+        active = false;
+        HIP_OK(hipStreamEndCapture(s, &g));
+        return g;
+    }
+    ~CaptureGuard() {
+        if (active) {
+            hipGraph_t g = nullptr;
+            (void)hipStreamEndCapture(s, &g);
+            if (g) (void)hipGraphDestroy(g);
+        }
+    }
+};
+
 // C[M][N] = A[M][K] * W[N][K]^T, K a multiple of 32 (8 when M <= 8).
 void gemm(const Stream& s, const bf16* A, int lda, const bf16* W, int M, int N, int K, const Epi& e);
 // The same for up to 64 rows, as fp32 [M][N]: a token's score, say, with every digit it has.
