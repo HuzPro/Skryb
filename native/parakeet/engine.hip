@@ -65,7 +65,7 @@ struct NpkEngine {
     std::vector<uint32_t> vocab_off;
     std::vector<uint8_t> vocab;
     std::unordered_map<std::string, std::pair<void*, size_t>> scratch;
-    float *window = nullptr, *cos_sin = nullptr, *fb = nullptr;
+    float *window = nullptr, *cos_sin = nullptr, *fb = nullptr, *pe_div = nullptr;
     // Decoder: LSTM states (2 layers x 640) in two sets; a step reads set `cur` and writes the other, and an
     // emitted token makes the written set current. One captured graph per direction runs a whole step.
     float *H[2] = {nullptr, nullptr}, *C[2] = {nullptr, nullptr}, *pred = nullptr;
@@ -150,18 +150,21 @@ void NpkEngine::load(const char* path) {
     CloseHandle(f);
 
     // NeMo's fixed featurizer buffers: a symmetric 400-sample Hann window centred in 512, DFT tables, mel bands.
-    std::vector<float> win(512, 0.f), cs(1024), mel = mel_filterbank();
+    std::vector<float> win(512, 0.f), cs(1024), mel = mel_filterbank(), div(kD / 2);
     for (int i = 0; i < 400; i++) win[56 + i] = (float)(0.5 - 0.5 * std::cos(2.0 * kPi * i / 399.0));
     for (int k = 0; k < 512; k++) {
         cs[k] = (float)std::cos(2.0 * kPi * k / 512.0);
         cs[512 + k] = (float)std::sin(2.0 * kPi * k / 512.0);
     }
+    for (int i = 0; i < kD / 2; i++) div[i] = std::exp((float)(2 * i) * -(std::log(10000.0f) / kD));
     HIP_OK(hipMalloc(&window, 512 * 4));
     HIP_OK(hipMalloc(&cos_sin, 1024 * 4));
     HIP_OK(hipMalloc(&fb, mel.size() * 4));
+    HIP_OK(hipMalloc(&pe_div, (kD / 2) * 4));
     HIP_OK(hipMemcpy(window, win.data(), 512 * 4, hipMemcpyHostToDevice));
     HIP_OK(hipMemcpy(cos_sin, cs.data(), 1024 * 4, hipMemcpyHostToDevice));
     HIP_OK(hipMemcpy(fb, mel.data(), mel.size() * 4, hipMemcpyHostToDevice));
+    HIP_OK(hipMemcpy(pe_div, div.data(), (kD / 2) * 4, hipMemcpyHostToDevice));
     for (float** p : {&H[0], &H[1], &C[0], &C[1]}) HIP_OK(hipMalloc(p, 2 * kPred * 4));
     HIP_OK(hipMalloc(&pred, kPred * 4));
     HIP_OK(hipMalloc(&x_dec, kPred * 2));
@@ -273,18 +276,9 @@ std::string NpkEngine::transcribe(const float* pcm, int n) {
     e = Epi{}; e.bias = w("sub.out.b"); e.out = x; e.ldo = kD;
     gemm(s, p2, 4096, w("sub.out.w"), T, kD, 4096, e);
 
-    // Relative positions t - 1 down to -(t - 1), sin on even and cos on odd dims, in bf16 like the model.
-    std::vector<uint16_t> pe_host((size_t)(2 * T - 1) * kD);
-    for (int r = 0; r < 2 * T - 1; r++) {
-        const float pos = (float)(T - 1 - r);
-        for (int i = 0; i < kD / 2; i++) {
-            const float div = std::exp((float)(2 * i) * -(std::log(10000.0f) / kD));
-            pe_host[(size_t)r * kD + 2 * i] = to_bf16_bits(std::sin(pos * div));
-            pe_host[(size_t)r * kD + 2 * i + 1] = to_bf16_bits(std::cos(pos * div));
-        }
-    }
-    bf16* pe = buf<bf16>("pe", pe_host.size());
-    HIP_OK(hipMemcpyAsync(pe, pe_host.data(), pe_host.size() * 2, hipMemcpyHostToDevice, s));
+    // Relative positions t - 1 down to -(t - 1), sin on even and cos on odd dims, computed directly on the GPU.
+    bf16* pe = buf<bf16>("pe", (size_t)(2 * T - 1) * kD);
+    pk_pos_enc(s, pe_div, T, pe);
     for (int i = 0; i < kLayers; i++) layer(i, x, T, pe);
     bf16* enc = buf<bf16>("enc", (size_t)T * kPred);
     e = Epi{}; e.bias = w("joint.enc.b"); e.out = enc; e.ldo = kPred;
@@ -406,7 +400,7 @@ NPK_API void npk_free(NpkEngine* e) {
     if (e->s) (void)hipStreamSynchronize(e->s);
     for (auto& kv : e->scratch) (void)hipFree(kv.second.first);
     for (auto& g : e->step) if (g) (void)hipGraphExecDestroy(g);
-    void* devs[] = {e->window, e->cos_sin, e->fb, e->H[0], e->H[1], e->C[0], e->C[1], e->pred, e->x_dec,
+    void* devs[] = {e->window, e->cos_sin, e->fb, e->pe_div, e->H[0], e->H[1], e->C[0], e->C[1], e->pred, e->x_dec,
                     e->h0_bf16, e->h1_bf16, e->z, e->logits, e->label_t, e->td};
     for (void* p : devs) if (p) (void)hipFree(p);
     if (e->io) (void)hipHostFree(e->io);

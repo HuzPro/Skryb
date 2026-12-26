@@ -6,7 +6,7 @@ It can write eight lines of a recording in little more time than one, when it kn
 import ctypes
 import logging
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -132,6 +132,85 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
 
     def _key(self, samples: np.ndarray, language: str | None) -> tuple[object, ...]:
         return id(samples), language, self._writer.names
+
+    def _read_on(
+        self, parts: list[np.ndarray], language: str | None, clean: bool, so_far: TextSoFar, first: int = 0,
+    ) -> Iterator[Written]:
+        if len(parts) < 2 or clean or self._expected or not isinstance(self._engine, _CardsEngine):
+            yield from super()._read_on(parts, language, clean, so_far, first)
+            return
+        start = 0
+        if language is None:
+            part0 = parts[0]
+            if so_far.drop.value:
+                return
+            known0 = (part0.size, hash(part0[::100].tobytes()), self._writer.names, clean)
+            if known0 not in so_far.finished:
+                written0 = self._written(part0, language, clean, so_far.guesses.get(first, []), ctypes.c_int(0))
+                so_far.guesses[first] = list(written0.draft) or so_far.guesses.get(first, [])
+                so_far.finished[known0] = written0
+            yield so_far.finished[known0]
+            language = so_far.finished[known0].language or language
+            start = 1
+        remaining = parts[start:]
+        if len(remaining) < 2:
+            yield from super()._read_on(remaining, language, clean, so_far, first + start)
+            return
+        uncached = []
+        for part in remaining:
+            known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
+            if known not in so_far.finished and 0 < part.size <= LONGEST and part.dtype == np.float32:
+                uncached.append((AudioSegment(part, 16_000), None, language))
+        if len(uncached) < 2:
+            yield from super()._read_on(remaining, language, clean, so_far, first + start)
+            return
+        batch_language = language
+        self.expect(uncached)
+        try:
+            for at, part in enumerate(remaining, first + start):
+                if so_far.drop.value:
+                    return
+                known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
+                if known not in so_far.finished:
+                    written = self._written(part, language, clean, so_far.guesses.get(at, []), so_far.drop)
+                    so_far.guesses[at] = list(written.draft) or so_far.guesses.get(at, [])
+                    if so_far.drop.value:
+                        yield written
+                        return
+                    so_far.finished[known] = written
+                yield so_far.finished[known]
+                new_lang = so_far.finished[known].language or language
+                if new_lang != batch_language and self._expected:
+                    self.expect(())
+                language = new_lang
+        finally:
+            self.expect(())
+
+    def _read_cuts(
+        self, written: list[Written], clean: bool, so_far: TextSoFar,
+    ) -> Callable[[list[tuple[np.ndarray, int]]], list[str]] | None:
+        if clean or self._expected or not isinstance(self._engine, _CardsEngine):
+            return None
+
+        def batch_cuts(cuts: list[tuple[np.ndarray, int]]) -> list[str]:
+            uncached = []
+            for around, at in cuts:
+                lang = written[~at].language
+                known = (around.size, hash(around[::100].tobytes()), self._writer.names, clean)
+                if known not in so_far.finished and 0 < around.size <= LONGEST and around.dtype == np.float32:
+                    uncached.append((AudioSegment(around, 16_000), None, lang))
+            if len(uncached) >= 2:
+                self.expect(uncached)
+            try:
+                return [
+                    "".join(self._texts(super(NativeCohereAdapter, self)._read_on([around], written[~at].language, clean, so_far, at)))
+                    for around, at in cuts
+                ]
+            finally:
+                if len(uncached) >= 2:
+                    self.expect(())
+
+        return batch_cuts
 
     def _written(self, samples: np.ndarray, language: str | None, clean: bool, draft: list[int], drop: ctypes.c_int) -> Written:
         line = None if clean else self._expected.get(self._key(samples, language))

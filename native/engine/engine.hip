@@ -280,7 +280,7 @@ struct QasrEngine {
     int* dec_pos_d = nullptr;  // [pos, seed_id] device slot immediately preceding ids_round[0]
     int* ids_round = nullptr;  // [last token, drafts...]
     int* ids_ver = nullptr;
-    // Host staging for decode rounds (kept pageable: hipHostMalloc costs ~200 ms on first load under ROCm).
+    // Host staging for decode rounds: pinned on CUDA (cheap <0.5 ms), pageable on ROCm (~200 ms first-load cost).
     struct RoundIO {
         int pos;
         int seed_id;
@@ -289,7 +289,9 @@ struct QasrEngine {
         float pairs[2 * kMaxRows];
         float comma_pairs[2 * kMaxRows];
     };
-    RoundIO round_io{};
+    RoundIO round_io_pageable{};
+    RoundIO* round_io_pinned = nullptr;
+    RoundIO& rio() { return round_io_pinned ? *round_io_pinned : round_io_pageable; }
     hipGraphExec_t round_graph = nullptr;
     struct GraphKey {
         void *kv = nullptr, *dx = nullptr, *dh = nullptr, *dqkv = nullptr, *dattn = nullptr, *dgu = nullptr, *dact = nullptr;
@@ -613,6 +615,9 @@ void QasrEngine::load(const char* path) {
     const size_t fixed_bytes = align256(o_comma + kMaxRows * 2 * 4);
 
     const auto t_alloc = Clock::now();
+#ifdef __CUDACC__
+    HIP_OK(hipHostMalloc(&round_io_pinned, sizeof(RoundIO), hipHostMallocDefault));
+#endif
     std::vector<std::pair<uint64_t, uint64_t>> spans;
     for (const auto& kv : table) if (!kv.second.host) spans.push_back({kv.second.off, kv.second.off + kv.second.bytes});
     HIP_OK(weights.allocate(spans));
@@ -839,7 +844,7 @@ void QasrEngine::decoder_layers(int M, int pos0, const AttnTile* tiles, int n_ti
         ptag("p.o", "d.o", "v.o");
         rms_norm(s, x, D, Ly.ln2, h, M, D, cfg.norm_groups);
         ptag("p.norm", "d.norm", "v.norm");
-        const bool fused_silu = dec && (draft || cfg.q8 || (cfg.q4 && M == 1));
+        const bool fused_silu = dec && (draft || cfg.q8 || cfg.q4);
         if (fused_silu) {
             e = Epi{}; e.out = act; e.ldo = FF; e.silu_gate = 1;
             mm(h, D, Ly.gu, Ly.q_gu, Ly.q8_gu, FF, D, e);
@@ -867,7 +872,8 @@ void QasrEngine::logits_argmax(const bf16* x, int M, int* ids, bool draft) {
     if (profile) tick(draft ? "d.norm" : "v.norm");
     Epi e;
     e.argmax = argkeys;
-    if (draft || cfg.q4) gemv_q4(s, dh, q_head, cfg.vocab, D, e);
+    if (draft || (cfg.q4 && M == 1)) gemv_q4(s, dh, q_head, cfg.vocab, D, e);
+    else if (cfg.q4) gemm_q4(s, dh, D, q_head, M, cfg.vocab, D, e);
     else if (cfg.q8) gemm_q8(s, dh, D, q8_embed, M, cfg.vocab, D, e);
     else gemm(s, dh, D, w("dec.embed"), M, cfg.vocab, D, e);
     argmax_ids(s, argkeys, ids, M);
@@ -922,10 +928,16 @@ void QasrEngine::ensure_round_graph(bf16* dx, int k) {
         HIP_OK(hipGraphExecDestroy(round_graph));
         round_graph = nullptr;
     }
+#ifdef __CUDACC__
+    CaptureGuard cap(s);
+    emit_decode_round(dx, k, dec_pos_d, 0);
+    hipGraph_t graph = cap.finish();
+#else
     hipGraph_t graph = nullptr;
     HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
     emit_decode_round(dx, k, dec_pos_d, 0);
     HIP_OK(hipStreamEndCapture(s, &graph));
+#endif
     HIP_OK(hipGraphInstantiate(&round_graph, graph, nullptr, nullptr, 0));
     (void)hipGraphDestroy(graph);
     graph_key = want;
@@ -963,18 +975,19 @@ void QasrEngine::keep(Writing& w, int t, const float* logits, const float* comma
 bool QasrEngine::begin(Writing& w, const Read& r, int* id) {
     HIP_OK(hipMemsetAsync(argkeys, 0, kMaxRows * 8, s));
     const bf16* language_row = r.last_row - (size_t)r.told * cfg.dec_d;
+    auto& io = rio();
     if (r.told) {
         logits_argmax(language_row, 1, ids_ver);
-        HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids_ver, 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipMemcpyAsync(io.ids_ver, ids_ver, 4, hipMemcpyDeviceToHost, s));
     }
     logits_argmax(r.last_row, 1, id);
-    HIP_OK(hipMemcpyAsync(round_io.ids_round, id, 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipMemcpyAsync(round_io.pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(io.ids_round, id, 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(io.pairs, pair, 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(io.comma_pairs, comma_pair, 2 * 4, hipMemcpyDeviceToHost, s));
     HIP_OK(hipStreamSynchronize(s));
-    if (r.told && round_io.ids_ver[0] == nobody_id && likely(language_row, nobody_id) > kSureOfNobody) return false;
-    if (ends(w, round_io.ids_round[0])) return false;
-    keep(w, round_io.ids_round[0], round_io.pairs, round_io.comma_pairs);
+    if (r.told && io.ids_ver[0] == nobody_id && likely(language_row, nobody_id) > kSureOfNobody) return false;
+    if (ends(w, io.ids_round[0])) return false;
+    keep(w, io.ids_round[0], io.pairs, io.comma_pairs);
     return true;
 }
 
@@ -1052,36 +1065,37 @@ void QasrEngine::generate(const Read& r, Writing& w) {
         }
         const int k = std::min(draft_len, max_new - (int)out.size());
         const bool use_graph = !profile && !no_graph && k == draft_len;
-        round_io.pos = pos;
-        round_io.seed_id = next_seed;
-        HIP_OK(hipMemcpyAsync(dec_pos_d, &round_io.pos, 8, hipMemcpyHostToDevice, s));
+        auto& io = rio();
+        io.pos = pos;
+        io.seed_id = next_seed;
+        HIP_OK(hipMemcpyAsync(dec_pos_d, &io.pos, 8, hipMemcpyHostToDevice, s));
         if (use_graph) {
             ensure_round_graph(dx, k);
             HIP_OK(hipGraphLaunch(round_graph, s));
         } else {
             emit_decode_round(dx, k, nullptr, pos);
         }
-        HIP_OK(hipMemcpyAsync(round_io.ids_round, ids_round, (k + 1) * 4, hipMemcpyDeviceToHost, s));
-        HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids_ver, (k + 1) * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipMemcpyAsync(io.ids_round, ids_round, (k + 1) * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipMemcpyAsync(io.ids_ver, ids_ver, (k + 1) * 4, hipMemcpyDeviceToHost, s));
         if (dot_id >= 0 && question_id >= 0) {
-            HIP_OK(hipMemcpyAsync(round_io.pairs, pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+            HIP_OK(hipMemcpyAsync(io.pairs, pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
             if (comma_id >= 0)
-                HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
+                HIP_OK(hipMemcpyAsync(io.comma_pairs, comma_pair, (k + 1) * 2 * 4, hipMemcpyDeviceToHost, s));
         }
         HIP_OK(hipStreamSynchronize(s));
         int a = 0;
-        while (a < k && round_io.ids_round[1 + a] == round_io.ids_ver[a]) a++;
+        while (a < k && io.ids_round[1 + a] == io.ids_ver[a]) a++;
         rounds++;
         accepted += a;
         // Drafts 1..a equal the verified tokens; the verified token after them comes free.
         for (int i = 0; i <= a; i++) {
-            const int t = round_io.ids_ver[i];
+            const int t = io.ids_ver[i];
             if (ends(w, t)) return;
-            keep(w, t, round_io.pairs + 2 * i, round_io.comma_pairs + 2 * i);
+            keep(w, t, io.pairs + 2 * i, io.comma_pairs + 2 * i);
             follow(t);
         }
         pos += a + 1;
-        next_seed = round_io.ids_ver[a];
+        next_seed = io.ids_ver[a];
     }
 }
 
@@ -1268,9 +1282,12 @@ QasrEngine::Read QasrEngine::read_in(const float* pcm, int n, const std::vector<
     HIP_OK(hipMemcpyAsync(tiles_d, tiles.data(), tiles.size() * sizeof(AttnTile), hipMemcpyHostToDevice, s));
     HIP_OK(hipMemcpyAsync(ids_d, ids.data(), ids.size() * 4, hipMemcpyHostToDevice, s));
 
-    // Phase boundaries sync the stream: a few microseconds each, and the times are then exact.
+    // Sync once after H2D staging (i == 0); skip mid-compute phase syncs unless profiling.
     Clock::time_point mark[4];
-    auto phase = [&](int i) { HIP_OK(hipStreamSynchronize(s)); mark[i] = Clock::now(); };
+    auto phase = [&](int i) {
+        if (profile || i == 0) HIP_OK(hipStreamSynchronize(s));
+        mark[i] = Clock::now();
+    };
     phase(0);
     log_mel(s, pcm_d, n_eff, frames, fpad, tables, filters, mel_scratch, gmax, melT);
     bf16* x = buf<bf16>("ex", (size_t)T * ED);
@@ -1394,7 +1411,6 @@ int QasrEngine::make_room_for_lines(int prompt) {
 // Reads one more line in beside the others. 1: done. 0: there is no place for it until others have ended. -2: it has to
 // be transcribed on its own, because it is too long or the card has no memory for it.
 int QasrEngine::begin_line(int number, const float* pcm, int n, const std::vector<int>& pre, const std::vector<int>& suf) {
-    if (cfg.q4) return -2;
     if (const int there = make_room_for_lines((int)(pre.size() + suf.size())); there != 1) return there;
     size_t i = 0;
     while (i < lines.size() && lines[i].number >= 0) i++;
@@ -1421,17 +1437,18 @@ void QasrEngine::write_lines(int rows) {
     embed_rows(ids, nullptr, 0, dx, rows);
     decoder_layers(rows, 0, nullptr, 0, false, nullptr, true);
     logits_argmax(dx, rows, ids);
-    HIP_OK(hipMemcpyAsync(round_io.ids_ver, ids, rows * 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipMemcpyAsync(round_io.pairs, pair, rows * 2 * 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipMemcpyAsync(round_io.comma_pairs, comma_pair, rows * 2 * 4, hipMemcpyDeviceToHost, s));
+    auto& io = rio();
+    HIP_OK(hipMemcpyAsync(io.ids_ver, ids, rows * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(io.pairs, pair, rows * 2 * 4, hipMemcpyDeviceToHost, s));
+    HIP_OK(hipMemcpyAsync(io.comma_pairs, comma_pair, rows * 2 * 4, hipMemcpyDeviceToHost, s));
     HIP_OK(hipStreamSynchronize(s));
     line_passes++;
     for (int r = 0; r < rows && r < (int)lines.size(); r++) {
         Line& line = lines[r];
         if (line.number < 0) continue;
         line.pos++;
-        line.ended = ends(line.w, round_io.ids_ver[r]);
-        if (!line.ended) keep(line.w, round_io.ids_ver[r], round_io.pairs + 2 * r, round_io.comma_pairs + 2 * r);
+        line.ended = ends(line.w, io.ids_ver[r]);
+        if (!line.ended) keep(line.w, io.ids_ver[r], io.pairs + 2 * r, io.comma_pairs + 2 * r);
     }
 }
 
@@ -1565,6 +1582,7 @@ QASR_API void qasr_free(QasrEngine* e) {
     for (auto& line : e->lines) (void)hipFree(line.kv);
     for (void* p : e->q4_mem) (void)hipFree(p);
     if (e->fixed_mem) (void)hipFree(e->fixed_mem);
+    if (e->round_io_pinned) (void)hipHostFree(e->round_io_pinned);
     delete e;
 }
 

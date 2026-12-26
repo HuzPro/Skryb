@@ -116,10 +116,10 @@ _CLIPS_FOR = {"card": set(), "speakers": {"meeting"}, "together": {"book", "meet
 
 _PACKAGES = {
     "nano_parakeet": "nano-parakeet==0.2.1", "huggingface_hub": "huggingface-hub",
-    "pyarrow": "pyarrow", "sentencepiece": "sentencepiece", "soundfile": "soundfile", "tokenizers": "tokenizers>=0.23.1,<0.24",
-    "zstandard": "zstandard",
+    "pyarrow": "pyarrow", "sentencepiece": "sentencepiece", "silero_vad": "silero-vad>=6.3,<6.4",
+    "soundfile": "soundfile", "tokenizers": "tokenizers>=0.23.1,<0.24", "zstandard": "zstandard",
 }
-_WITHOUT_WHAT_THEY_NEED = ("nano_parakeet",)  # that would be PyTorch, which Skryb's own engines never use
+_WITHOUT_WHAT_THEY_NEED = ("nano_parakeet", "silero_vad")  # that would be PyTorch, which Skryb's own engines never use
 
 NO_CARD = """There is no NVIDIA card in this computer, so none of the engines could be tried.
 On Google Colab: open the menu Runtime, then Change runtime type, choose T4 GPU and press Save. Then press Run all again.

@@ -177,16 +177,77 @@ __global__ __launch_bounds__(256) void gemm_kernel(AL A, WL W, int M, int N, int
     for (int kt = 0; kt < nk; kt++) {
         const int buf = kt & 1;
         if (kt + 1 < nk) gload(k_begin + (kt + 1) * BK);
-        for (int kk = 0; kk < BK; kk += 16) {
-            Frag af[TM], bfr[TN];
-            for (int i = 0; i < TM; i++) af[i] = frag_lds(&As[buf][wm * WM + i * 16][kk], PAD, lane);
-            for (int j = 0; j < TN; j++) bfr[j] = frag_lds(&Bs[buf][wn * WN + j * 16][kk], PAD, lane);
-            for (int i = 0; i < TM; i++)
-                for (int j = 0; j < TN; j++) acc[i][j] = mma(af[i], bfr[j], acc[i][j]);
+#ifdef MMA_SOFT
+        // Stream 2 k-elements at a time directly from shared memory: keeps live fragments small,
+        // eliminating stack frames and register spills on sm_61/sm_75. Unpack B once outside the i loop.
+        const int a_row0 = wm * WM + (lane >> 2);
+        const int b_col0 = wn * WN + (lane & 3) * 4;
+        for (int kk = 0; kk < BK; kk += 2) {
+            unsigned av[TM][2];
+            float b0[TN][4], b1[TN][4];
+            #pragma unroll
+            for (int i = 0; i < TM; i++) {
+                av[i][0] = *(const unsigned*)&As[buf][a_row0 + i * 16][kk];
+                av[i][1] = *(const unsigned*)&As[buf][a_row0 + i * 16 + 8][kk];
+            }
+            #pragma unroll
+            for (int j = 0; j < TN; j++) {
+                const int bc = b_col0 + j * 16;
+                #pragma unroll
+                for (int c = 0; c < 4; c++) {
+                    const unsigned bv = *(const unsigned*)&Bs[buf][bc + c][kk];
+                    b0[j][c] = lo(bv);
+                    b1[j][c] = hi(bv);
+                }
+            }
+            #pragma unroll
+            for (int i = 0; i < TM; i++) {
+                const float a00 = lo(av[i][0]), a01 = hi(av[i][0]);
+                const float a10 = lo(av[i][1]), a11 = hi(av[i][1]);
+                #pragma unroll
+                for (int j = 0; j < TN; j++) {
+                    #pragma unroll
+                    for (int c = 0; c < 4; c++) {
+                        acc[i][j][c] = fmaf(a01, b1[j][c], fmaf(a00, b0[j][c], acc[i][j][c]));
+                        acc[i][j][4 + c] = fmaf(a11, b1[j][c], fmaf(a10, b0[j][c], acc[i][j][4 + c]));
+                    }
+                }
+            }
         }
+#else
+        for (int kk = 0; kk < BK; kk += 16) {
+            FragB bfr[TN];
+            #pragma unroll
+            for (int j = 0; j < TN; j++) bfr[j] = frag_lds_b(&Bs[buf][wn * WN + j * 16][kk], PAD, lane);
+            #pragma unroll
+            for (int i = 0; i < TM; i++) {
+                const FragA af = frag_lds_a(&As[buf][wm * WM + i * 16][kk], PAD, lane);
+                #pragma unroll
+                for (int j = 0; j < TN; j++) acc[i][j] = mma(af, bfr[j], acc[i][j]);
+            }
+        }
+#endif
         if (kt + 1 < nk) sstore(buf ^ 1);
         __syncthreads();
     }
+#ifdef MMA_NV
+    if (!ws && !e.row_map && ((e.ldo | N) & 1) == 0) {
+        for (int i = 0; i < TM; i++)
+            for (int j = 0; j < TN; j++) {
+                #pragma unroll
+                for (int t = 0; t < 8; t += 2) {
+                    const int row = m0 + wm * WM + i * 16 + acc_row(lane, t);
+                    const int col = n0 + wn * WN + j * 16 + acc_col(lane, t);
+                    if (row >= M || col >= N) continue;
+                    const bf16 r0 = epi_value(e, row, col, acc[i][j][t]);
+                    const bf16 r1 = epi_value(e, row, col + 1, acc[i][j][t + 1]);
+                    *(unsigned*)(e.out + (size_t)row * e.ldo + col) =
+                        (unsigned)bf16_bits(r0) | ((unsigned)bf16_bits(r1) << 16);
+                }
+            }
+        return;
+    }
+#endif
     for (int i = 0; i < TM; i++)
         for (int j = 0; j < TN; j++) {
             for (int t = 0; t < 8; t++) {
@@ -277,12 +338,65 @@ __global__ __launch_bounds__(256) void gemv_kernel(const bf16* __restrict__ X, i
     }
 }
 
+// Fast fp32-output GEMV for M <= 8 rows (Cohere's LM head): 2 output cols/wave, X staged in shared memory.
+template <int MR>
+__global__ __launch_bounds__(256) void gemv_f32_kernel(const bf16* __restrict__ X, int ldx, int M, const bf16* __restrict__ W,
+                                                       int N, int K, float* __restrict__ out) {
+    constexpr int KS = 2048, KV = KS / 8;
+    __shared__ uint4 xs[MR * KV];
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int n0 = blockIdx.x * 16 + wave * 2;
+    float acc[2][MR];
+    #pragma unroll
+    for (int c = 0; c < 2; c++)
+        #pragma unroll
+        for (int m = 0; m < MR; m++) acc[c][m] = 0.f;
+    for (int k0 = 0; k0 < K; k0 += KS) {
+        const int kv_n = min(KS, K - k0) / 8;
+        __syncthreads();
+        for (int i = threadIdx.x; i < MR * kv_n; i += 256) {
+            const int m = i / kv_n, kv = i - m * kv_n;
+            xs[m * KV + kv] = m < M ? *(const uint4*)(X + (size_t)m * ldx + k0 + kv * 8) : uint4{0, 0, 0, 0};
+        }
+        __syncthreads();
+        const uint4* w0 = (const uint4*)(W + (size_t)min(n0, N - 1) * K + k0);
+        const uint4* w1 = (const uint4*)(W + (size_t)min(n0 + 1, N - 1) * K + k0);
+        for (int kv = lane; kv < kv_n; kv += 32) {
+            const uint4 a0 = w0[kv], a1 = w1[kv];
+            #pragma unroll
+            for (int m = 0; m < MR; m++) {
+                const uint4 x = xs[m * KV + kv];
+                acc[0][m] = dot8(a0, x, acc[0][m]);
+                acc[1][m] = dot8(a1, x, acc[1][m]);
+            }
+        }
+    }
+    #pragma unroll
+    for (int c = 0; c < 2; c++)
+        #pragma unroll
+        for (int m = 0; m < MR; m++) acc[c][m] = wave_sum(acc[c][m]);
+    if (lane == 0) {
+        #pragma unroll
+        for (int c = 0; c < 2; c++) {
+            const int n = n0 + c;
+            if (n >= N) continue;
+            for (int m = 0; m < M && m < MR; m++) out[(size_t)m * N + n] = acc[c][m];
+        }
+    }
+}
+
 // 8-bit GEMV for M == 1: L1-direct zero-LDS, 2 cols/wave (or fused gate+up silu_mul when e.silu_gate is set).
-__global__ __launch_bounds__(256) void gemv_q8_m1_kernel(const bf16* __restrict__ X, Q8 W, int N, int K, Epi e) {
-    __shared__ unsigned long long best[8];
+// 4 warps/block on CUDA for finer SM wave balance; 8 warps/block on ROCm.
+#ifdef __CUDACC__
+constexpr int kGemvM1Waves = 4;
+#else
+constexpr int kGemvM1Waves = 8;
+#endif
+__global__ __launch_bounds__(kGemvM1Waves * 32) void gemv_q8_m1_kernel(const bf16* __restrict__ X, Q8 W, int N, int K, Epi e) {
+    __shared__ unsigned long long best[kGemvM1Waves];
     const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
     const int groups = K >> 5, hgroups = K >> 4;
-    const int n0 = e.silu_gate ? (blockIdx.x * 8 + wave) : (blockIdx.x * 16 + wave * 2);
+    const int n0 = e.silu_gate ? (blockIdx.x * kGemvM1Waves + wave) : (blockIdx.x * (kGemvM1Waves * 2) + wave * 2);
     if (e.silu_gate && n0 >= N) return;
     const int n_a = min(n0, N - 1);
     const int n_b = e.silu_gate ? (n0 + N) : min(n0 + 1, N - 1);
@@ -344,57 +458,106 @@ __global__ __launch_bounds__(256) void gemv_q8_m1_kernel(const bf16* __restrict_
     __syncthreads();
     if (threadIdx.x == 0) {
         unsigned long long k = 0;
-        for (int i = 0; i < 8; i++) k = best[i] > k ? best[i] : k;
+        for (int i = 0; i < kGemvM1Waves; i++) k = best[i] > k ? best[i] : k;
         atomicMax(e.argmax, k);
     }
 }
 
-// 8-bit GEMV for 2 <= M <= 8 rows: L1-direct zero-LDS, 1 col/wave, scale folded into unpacked weights.
-template <int MR>
+// 8-bit GEMV for 2 <= M <= 8 rows: X tiled in shared memory, scale factored outside the 16-element dot
+// (matching gemv_q8_m1_kernel's rounding and saving 16 fp32 multiplies per group). 2 cols/wave for MR <= 4.
+template <int MR, int COLS>
 __global__ __launch_bounds__(256) void gemv_q8_kernel(const bf16* __restrict__ X, int ldx, int M, Q8 W, int N, int K,
                                                       Epi e) {
+    constexpr int KS = 1024, KV = KS / 8;
+    __shared__ uint4 xs[MR * KV];
     __shared__ unsigned long long best[8][MR];
     const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
-    const int n = blockIdx.x * 8 + wave;
-    const int groups = K >> 5, hgroups = K >> 4;
-    float acc[MR];
+    const int n0 = blockIdx.x * (8 * COLS) + wave * COLS;
+    const int groups = K >> 5;
+    float acc[COLS][MR];
     #pragma unroll
-    for (int m = 0; m < MR; m++) acc[m] = 0.f;
-    if (n < N) {
-        const uint4* wq = (const uint4*)(W.q + (size_t)n * K);
-        const f16* ws = W.s + (size_t)n * groups;
-        for (int hg = lane; hg < hgroups; hg += 32) {
-            const uint4 qv = wq[hg];
-            const float sc = (float)ws[hg >> 1];
-            const unsigned qw[4] = {qv.x, qv.y, qv.z, qv.w};
-            const int kbase = hg << 4;
+    for (int c = 0; c < COLS; c++)
+        #pragma unroll
+        for (int m = 0; m < MR; m++) acc[c][m] = 0.f;
+    for (int k0 = 0; k0 < K; k0 += KS) {
+        const int kn = min(KS, K - k0), kv_n = kn >> 3, hg_n = kn >> 4;
+        __syncthreads();
+        for (int i = tid; i < MR * kv_n; i += 256) {
+            const int m = i / kv_n, kv = i - m * kv_n;
+            xs[m * KV + kv] = m < M ? *(const uint4*)(X + (size_t)m * ldx + k0 + (kv << 3)) : uint4{0, 0, 0, 0};
+        }
+        __syncthreads();
+        const uint4* wq[COLS];
+        const f16* ws[COLS];
+        #pragma unroll
+        for (int c = 0; c < COLS; c++) {
+            const int nc = min(n0 + c, N - 1);
+            wq[c] = (const uint4*)(W.q + (size_t)nc * K + k0);
+            ws[c] = W.s + (size_t)nc * groups + (k0 >> 5);
+        }
+        for (int hg = lane; hg < hg_n; hg += 32) {
+            uint4 qv[COLS];
+            float sc[COLS];
             #pragma unroll
-            for (int j = 0; j < 4; j++) {
-                const float a0 = (float)(int)(signed char)(qw[j] & 0xffu) * sc;
-                const float a1 = (float)(int)(signed char)((qw[j] >> 8) & 0xffu) * sc;
-                const float a2 = (float)(int)(signed char)((qw[j] >> 16) & 0xffu) * sc;
-                const float a3 = (float)(int)(signed char)(qw[j] >> 24) * sc;
-                const int kj = kbase + j * 4;
+            for (int c = 0; c < COLS; c++) {
+                qv[c] = wq[c][hg];
+                sc[c] = (float)ws[c][hg >> 1];
+            }
+            float d[COLS][MR];
+            #pragma unroll
+            for (int c = 0; c < COLS; c++)
                 #pragma unroll
-                for (int m = 0; m < MR; m++) {
-                    const uint2 xv = *(const uint2*)(X + (size_t)(m < M ? m : 0) * ldx + kj);
-                    acc[m] = fmaf(a3, hi(xv.y), fmaf(a2, lo(xv.y), fmaf(a1, hi(xv.x), fmaf(a0, lo(xv.x), acc[m]))));
+                for (int m = 0; m < MR; m++) d[c][m] = 0.f;
+            #pragma unroll
+            for (int m = 0; m < MR; m++) {
+                const uint4 x0 = xs[m * KV + (hg << 1)];
+                const uint4 x1 = xs[m * KV + (hg << 1) + 1];
+                const unsigned xw[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+                #pragma unroll
+                for (int c = 0; c < COLS; c++) {
+                    const unsigned qw[4] = {qv[c].x, qv[c].y, qv[c].z, qv[c].w};
+                    float dm = d[c][m];
+                    #pragma unroll
+                    for (int j = 0; j < 4; j++) {
+                        dm = fmaf((float)(int)(signed char)(qw[j] & 0xffu), lo(xw[j * 2]), dm);
+                        dm = fmaf((float)(int)(signed char)((qw[j] >> 8) & 0xffu), hi(xw[j * 2]), dm);
+                        dm = fmaf((float)(int)(signed char)((qw[j] >> 16) & 0xffu), lo(xw[j * 2 + 1]), dm);
+                        dm = fmaf((float)(int)(signed char)(qw[j] >> 24), hi(xw[j * 2 + 1]), dm);
+                    }
+                    d[c][m] = dm;
                 }
             }
+            #pragma unroll
+            for (int c = 0; c < COLS; c++)
+                #pragma unroll
+                for (int m = 0; m < MR; m++) acc[c][m] = fmaf(sc[c], d[c][m], acc[c][m]);
         }
-        #pragma unroll
-        for (int m = 0; m < MR; m++) acc[m] = wave_sum(acc[m]);
     }
+    #pragma unroll
+    for (int c = 0; c < COLS; c++)
+        #pragma unroll
+        for (int m = 0; m < MR; m++) acc[c][m] = wave_sum(acc[c][m]);
     if (!e.argmax) {
-        if (lane == 0 && n < N)
-            for (int m = 0; m < M && m < MR; m++) e.out[(size_t)m * e.ldo + n] = epi_value(e, m, n, acc[m]);
+        if (lane == 0)
+            #pragma unroll
+            for (int c = 0; c < COLS; c++) {
+                const int n = n0 + c;
+                if (n >= N) continue;
+                for (int m = 0; m < M && m < MR; m++) e.out[(size_t)m * e.ldo + n] = epi_value(e, m, n, acc[c][m]);
+            }
         return;
     }
     if (lane == 0)
         for (int m = 0; m < MR; m++) {
-            best[wave][m] = (n < N)
-                                ? (((unsigned long long)fkey(f(b(acc[m]))) << 32) | (0xffffffffu - (unsigned)n))
-                                : 0ull;
+            unsigned long long k = 0;
+            #pragma unroll
+            for (int c = 0; c < COLS; c++) {
+                const int n = n0 + c;
+                if (n >= N) continue;
+                const unsigned long long key = ((unsigned long long)fkey(f(b(acc[c][m]))) << 32) | (0xffffffffu - (unsigned)n);
+                k = key > k ? key : k;
+            }
+            best[wave][m] = k;
         }
     __syncthreads();
     if (tid < MR && tid < M) {
@@ -404,47 +567,63 @@ __global__ __launch_bounds__(256) void gemv_q8_kernel(const bf16* __restrict__ X
     }
 }
 
-// Fused gate+up + silu_mul for 2 <= M <= 8 rows on Q8 weights: one wave computes gate[n] and up[n].
+// Fused gate+up + silu_mul for 2 <= M <= 8 rows on Q8 weights: X tiled in shared memory, scale factored outside
+// the 16-element dot (matching gemv_q8_m1_kernel).
 template <int MR>
 __global__ __launch_bounds__(256) void gemv_q8_silu_kernel(const bf16* __restrict__ X, int ldx, int M, Q8 W, int N,
                                                            int K, bf16* out, int ldo) {
-    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    constexpr int KS = 1024, KV = KS / 8;
+    __shared__ uint4 xs[MR * KV];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
     const int n = blockIdx.x * 8 + wave;
-    if (n >= N) return;
-    const int groups = K >> 5, hgroups = K >> 4;
-    const uint4* wqg = (const uint4*)(W.q + (size_t)n * K);
-    const f16* wsg = W.s + (size_t)n * groups;
-    const uint4* wqu = (const uint4*)(W.q + (size_t)(n + N) * K);
-    const f16* wsu = W.s + (size_t)(n + N) * groups;
+    const int groups = K >> 5;
     float ag[MR], au[MR];
     #pragma unroll
     for (int m = 0; m < MR; m++) ag[m] = au[m] = 0.f;
-    for (int hg = lane; hg < hgroups; hg += 32) {
-        const uint4 qg = wqg[hg], qu = wqu[hg];
-        const float scg = (float)wsg[hg >> 1], scu = (float)wsu[hg >> 1];
-        const unsigned wg[4] = {qg.x, qg.y, qg.z, qg.w};
-        const unsigned wu[4] = {qu.x, qu.y, qu.z, qu.w};
-        const int kbase = hg << 4;
-        #pragma unroll
-        for (int j = 0; j < 4; j++) {
-            const float g0 = (float)(int)(signed char)(wg[j] & 0xffu) * scg;
-            const float g1 = (float)(int)(signed char)((wg[j] >> 8) & 0xffu) * scg;
-            const float g2 = (float)(int)(signed char)((wg[j] >> 16) & 0xffu) * scg;
-            const float g3 = (float)(int)(signed char)(wg[j] >> 24) * scg;
-            const float u0 = (float)(int)(signed char)(wu[j] & 0xffu) * scu;
-            const float u1 = (float)(int)(signed char)((wu[j] >> 8) & 0xffu) * scu;
-            const float u2 = (float)(int)(signed char)((wu[j] >> 16) & 0xffu) * scu;
-            const float u3 = (float)(int)(signed char)(wu[j] >> 24) * scu;
-            const int kj = kbase + j * 4;
-            #pragma unroll
-            for (int m = 0; m < MR; m++) {
-                const uint2 xv = *(const uint2*)(X + (size_t)(m < M ? m : 0) * ldx + kj);
-                const float x0 = lo(xv.x), x1 = hi(xv.x), x2 = lo(xv.y), x3 = hi(xv.y);
-                ag[m] = fmaf(g3, x3, fmaf(g2, x2, fmaf(g1, x1, fmaf(g0, x0, ag[m]))));
-                au[m] = fmaf(u3, x3, fmaf(u2, x2, fmaf(u1, x1, fmaf(u0, x0, au[m]))));
+    for (int k0 = 0; k0 < K; k0 += KS) {
+        const int kn = min(KS, K - k0), kv_n = kn >> 3, hg_n = kn >> 4;
+        __syncthreads();
+        for (int i = tid; i < MR * kv_n; i += 256) {
+            const int m = i / kv_n, kv = i - m * kv_n;
+            xs[m * KV + kv] = m < M ? *(const uint4*)(X + (size_t)m * ldx + k0 + (kv << 3)) : uint4{0, 0, 0, 0};
+        }
+        __syncthreads();
+        if (n < N) {
+            const uint4* wqg = (const uint4*)(W.q + (size_t)n * K + k0);
+            const f16* wsg = W.s + (size_t)n * groups + (k0 >> 5);
+            const uint4* wqu = (const uint4*)(W.q + (size_t)(n + N) * K + k0);
+            const f16* wsu = W.s + (size_t)(n + N) * groups + (k0 >> 5);
+            for (int hg = lane; hg < hg_n; hg += 32) {
+                const uint4 qg = wqg[hg], qu = wqu[hg];
+                const float scg = (float)wsg[hg >> 1], scu = (float)wsu[hg >> 1];
+                const unsigned wg[4] = {qg.x, qg.y, qg.z, qg.w};
+                const unsigned wu[4] = {qu.x, qu.y, qu.z, qu.w};
+                #pragma unroll
+                for (int m = 0; m < MR; m++) {
+                    const uint4 x0 = xs[m * KV + (hg << 1)];
+                    const uint4 x1 = xs[m * KV + (hg << 1) + 1];
+                    const unsigned xw[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+                    float dg = 0.f, du = 0.f;
+                    #pragma unroll
+                    for (int j = 0; j < 4; j++) {
+                        const float xv0 = lo(xw[j * 2]), xv1 = hi(xw[j * 2]);
+                        const float xv2 = lo(xw[j * 2 + 1]), xv3 = hi(xw[j * 2 + 1]);
+                        dg = fmaf((float)(int)(signed char)(wg[j] & 0xffu), xv0, dg);
+                        dg = fmaf((float)(int)(signed char)((wg[j] >> 8) & 0xffu), xv1, dg);
+                        dg = fmaf((float)(int)(signed char)((wg[j] >> 16) & 0xffu), xv2, dg);
+                        dg = fmaf((float)(int)(signed char)(wg[j] >> 24), xv3, dg);
+                        du = fmaf((float)(int)(signed char)(wu[j] & 0xffu), xv0, du);
+                        du = fmaf((float)(int)(signed char)((wu[j] >> 8) & 0xffu), xv1, du);
+                        du = fmaf((float)(int)(signed char)((wu[j] >> 16) & 0xffu), xv2, du);
+                        du = fmaf((float)(int)(signed char)(wu[j] >> 24), xv3, du);
+                    }
+                    ag[m] = fmaf(scg, dg, ag[m]);
+                    au[m] = fmaf(scu, du, au[m]);
+                }
             }
         }
     }
+    if (n >= N) return;
     #pragma unroll
     for (int m = 0; m < MR; m++) { ag[m] = wave_sum(ag[m]); au[m] = wave_sum(au[m]); }
     if (lane == 0)
@@ -543,6 +722,63 @@ __global__ __launch_bounds__(256) void layer_norm_kernel(const bf16* __restrict_
         int c = threadIdx.x * PER + i;
         y[(size_t)blockIdx.x * D + c] = b((v[i] - mean) * rstd * f(w[c]) + f(bb[c]));
     }
+}
+
+// Single-warp RMSNorm for small batches (M <= 8): vectorized uint4, zero __syncthreads(), zero shared memory.
+template <int D>
+__global__ __launch_bounds__(32) void rms_norm_warp_kernel(const bf16* __restrict__ x, int ldx, const bf16* __restrict__ w,
+                                                           bf16* y, int groups) {
+    constexpr int VECS = D / 256;  // 32 lanes * 8 bf16/uint4 = 256 elements per pass
+    const int lane = threadIdx.x, row = blockIdx.x / groups, g = blockIdx.x - row * groups;
+    const uint4* xr = (const uint4*)(x + (size_t)row * ldx + g * D);
+    const uint4* wg = (const uint4*)(w + g * D);
+    uint4* yr = (uint4*)(y + (size_t)blockIdx.x * D);
+    uint4 vx[VECS];
+    float s = 0.f;
+    #pragma unroll
+    for (int it = 0; it < VECS; it++) {
+        const uint4 xv = xr[it * 32 + lane];
+        vx[it] = xv;
+        const unsigned xw[4] = {xv.x, xv.y, xv.z, xv.w};
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            const float v0 = lo(xw[i]), v1 = hi(xw[i]);
+            s = fmaf(v0, v0, s);
+            s = fmaf(v1, v1, s);
+        }
+    }
+    const float r = rsqrtf(wave_sum(s) / (float)D + 1e-6f);
+    #pragma unroll
+    for (int it = 0; it < VECS; it++) {
+        const uint4 xv = vx[it], wv = wg[it * 32 + lane];
+        const unsigned xw[4] = {xv.x, xv.y, xv.z, xv.w};
+        const unsigned ww[4] = {wv.x, wv.y, wv.z, wv.w};
+        unsigned ow[4];
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            const bf16 r0 = b(lo(ww[i]) * f(b(lo(xw[i]) * r)));
+            const bf16 r1 = b(hi(ww[i]) * f(b(hi(xw[i]) * r)));
+            ow[i] = (unsigned)bf16_bits(r0) | ((unsigned)bf16_bits(r1) << 16);
+        }
+        yr[it * 32 + lane] = uint4{ow[0], ow[1], ow[2], ow[3]};
+    }
+}
+
+// Single-warp per-head RMSNorm without RoPE (for cross-attention queries, D = 128).
+__global__ __launch_bounds__(32) void head_rms_norm_128_kernel(bf16* q, const bf16* __restrict__ qn, int heads) {
+    const int lane = threadIdx.x, r = blockIdx.x, h = blockIdx.y;
+    uint2* row = (uint2*)(q + ((size_t)r * heads + h) * 128);
+    const uint2 xv = row[lane];
+    const uint2 wv = ((const uint2*)qn)[lane];
+    const float x0 = lo(xv.x), x1 = hi(xv.x), x2 = lo(xv.y), x3 = hi(xv.y);
+    const float s = wave_sum(fmaf(x0, x0, fmaf(x1, x1, fmaf(x2, x2, x3 * x3))));
+    const float rr = rsqrtf(s / 128.f + 1e-6f);
+    const bf16 o0 = b(lo(wv.x) * f(b(x0 * rr)));
+    const bf16 o1 = b(hi(wv.x) * f(b(x1 * rr)));
+    const bf16 o2 = b(lo(wv.y) * f(b(x2 * rr)));
+    const bf16 o3 = b(hi(wv.y) * f(b(x3 * rr)));
+    row[lane] = uint2{(unsigned)bf16_bits(o0) | ((unsigned)bf16_bits(o1) << 16),
+                      (unsigned)bf16_bits(o2) | ((unsigned)bf16_bits(o3) << 16)};
 }
 
 // One block per (row, group): each group of D columns is normalised on its own, with its own slice of w.
@@ -646,9 +882,9 @@ __global__ __launch_bounds__(32) void attn_kernel(AttnArgs a) {
     const bf16* Q = a.q + h * a.q_hs;
     const bf16* Kp = a.k + kvh * a.k_hs;
     const bf16* Vp = a.v + kvh * a.v_hs;
-    Frag qf[KS];
+    FragA qf[KS];
     for (int ks = 0; ks < KS; ks++)
-        qf[ks] = frag_rows(lane, [&](int r) { return t.q0 + r < t.q1 ? Q + (size_t)(t.q0 + r) * a.q_rs + ks * 16 : nullptr; });
+        qf[ks] = frag_rows_a(lane, [&](int r) { return t.q0 + r < t.q1 ? Q + (size_t)(t.q0 + r) * a.q_rs + ks * 16 : nullptr; });
     Acc o[KS];
     for (int ks = 0; ks < KS; ks++) o[ks] = Acc{};
     float m[8], l[8];
@@ -658,7 +894,7 @@ __global__ __launch_bounds__(32) void attn_kernel(AttnArgs a) {
     for (int kb = t.k0; kb < kend; kb += 16) {
         Acc s = Acc{};
         for (int ks = 0; ks < KS; ks++) {
-            const Frag kf = frag_rows(lane, [&](int r) { return kb + r < kend ? Kp + (size_t)(kb + r) * a.k_rs + ks * 16 : nullptr; });
+            const FragB kf = frag_rows_b(lane, [&](int r) { return kb + r < kend ? Kp + (size_t)(kb + r) * a.k_rs + ks * 16 : nullptr; });
             s = mma(qf[ks], kf, s);
         }
         for (int j = lane; j < 16 * D / 8; j += 32) {
@@ -687,9 +923,9 @@ __global__ __launch_bounds__(32) void attn_kernel(AttnArgs a) {
             Ps[acc_row(lane, i)][acc_col(lane, i)] = b(p[i]);
         }
         __syncthreads();
-        const Frag pf = frag_lds(&Ps[0][0], 24, lane);
+        const FragA pf = frag_lds_a(&Ps[0][0], 24, lane);
         for (int nt = 0; nt < KS; nt++)
-            o[nt] = mma(pf, frag_at(lane, [&](int r, int k) { return Vs[k][nt * 16 + r]; }), o[nt]);
+            o[nt] = mma(pf, frag_at_b(lane, [&](int r, int k) { return Vs[k][nt * 16 + r]; }), o[nt]);
         __syncthreads();
     }
     if (a.part_o) {
@@ -859,6 +1095,97 @@ __global__ __launch_bounds__(128) void decode_attn_combine_kernel(AttnArgs a, in
     a.o[(size_t)r * a.o_rs + h * a.o_hs + d] = b(osum * inv);
 }
 
+// Split-key non-causal cross-attention for head_dim = 128, M <= 8 rows: 16 splits x n_heads blocks fill all SMs.
+template <int MR>
+__global__ __launch_bounds__(32) void cross_attn_split_kernel(AttnArgs a, int rows, int fixed_kv,
+                                                              const int* __restrict__ kv_len_ptr) {
+    const int lane = threadIdx.x, sp = blockIdx.x, h = blockIdx.y, kvh = h / a.group;
+    const int kv_len = kv_len_ptr ? *kv_len_ptr : fixed_kv;
+    const int d0 = lane * 4;
+    float q0[MR], q1[MR], q2[MR], q3[MR];
+    float o0[MR], o1[MR], o2[MR], o3[MR];
+    float m[MR], l[MR];
+    #pragma unroll
+    for (int r = 0; r < MR; r++) {
+        const int rr = r < rows ? r : 0;
+        const uint2 qv = *(const uint2*)(a.q + (size_t)rr * a.q_rs + h * a.q_hs + d0);
+        q0[r] = lo(qv.x) * a.scale; q1[r] = hi(qv.x) * a.scale;
+        q2[r] = lo(qv.y) * a.scale; q3[r] = hi(qv.y) * a.scale;
+        o0[r] = o1[r] = o2[r] = o3[r] = 0.f;
+        m[r] = NEG_INF; l[r] = 0.f;
+    }
+    const bf16* Kp = a.k + kvh * a.k_hs;
+    const bf16* Vp = a.v + kvh * a.v_hs;
+    for (int k = sp; k < kv_len; k += kDecSplits) {
+        const uint2 kv = *(const uint2*)(Kp + (size_t)k * a.k_rs + d0);
+        const uint2 vv = *(const uint2*)(Vp + (size_t)k * a.v_rs + d0);
+        const float k0 = lo(kv.x), k1 = hi(kv.x), k2 = lo(kv.y), k3 = hi(kv.y);
+        #pragma unroll
+        for (int r = 0; r < MR; r++) {
+            if (r >= rows) continue;
+            const float dot = fmaf(q0[r], k0, fmaf(q1[r], k1, fmaf(q2[r], k2, q3[r] * k3)));
+            take_key(wave_sum(dot), vv, m[r], l[r], o0[r], o1[r], o2[r], o3[r]);
+        }
+    }
+    for (int r = 0; r < MR && r < rows; r++) {
+        const size_t slot = ((size_t)sp * a.n_heads + h) * rows + r;
+        float* po = a.part_o + slot * 128 + d0;
+        po[0] = o0[r]; po[1] = o1[r]; po[2] = o2[r]; po[3] = o3[r];
+        if (lane == 0) {
+            a.part_ml[slot * 2] = m[r];
+            a.part_ml[slot * 2 + 1] = l[r];
+        }
+    }
+}
+
+// Split-key non-causal cross-attention for rows of several texts: row r attends to [0, at.pos[r]) of at.k[r]/at.v[r].
+template <int MR>
+__global__ __launch_bounds__(32) void cross_attn_apart_kernel(AttnArgs a, Rows at, int rows) {
+    const int lane = threadIdx.x, sp = blockIdx.x, h = blockIdx.y, kvh = h / a.group;
+    const int d0 = lane * 4;
+    float q0[MR], q1[MR], q2[MR], q3[MR];
+    float o0[MR], o1[MR], o2[MR], o3[MR];
+    float m[MR], l[MR];
+    int max_len = 0;
+    #pragma unroll
+    for (int r = 0; r < MR; r++) {
+        const int rr = r < rows ? r : 0;
+        const uint2 qv = *(const uint2*)(a.q + (size_t)rr * a.q_rs + h * a.q_hs + d0);
+        q0[r] = lo(qv.x) * a.scale; q1[r] = hi(qv.x) * a.scale;
+        q2[r] = lo(qv.y) * a.scale; q3[r] = hi(qv.y) * a.scale;
+        o0[r] = o1[r] = o2[r] = o3[r] = 0.f;
+        m[r] = NEG_INF; l[r] = 0.f;
+        max_len = max(max_len, at.pos[rr]);
+    }
+    for (int k = sp; k < max_len; k += kDecSplits) {
+        uint2 kv[MR], vv[MR];
+        #pragma unroll
+        for (int r = 0; r < MR; r++) {
+            const int rr = r < rows ? r : 0;
+            const int len = at.pos[rr];
+            const size_t from = len > 0 ? (size_t)min(k, len - 1) : 0;
+            kv[r] = *(const uint2*)(at.k[rr] + from * a.k_rs + kvh * a.k_hs + d0);
+            vv[r] = *(const uint2*)(at.v[rr] + from * a.v_rs + kvh * a.v_hs + d0);
+        }
+        #pragma unroll
+        for (int r = 0; r < MR; r++) {
+            if (r >= rows || k >= at.pos[r]) continue;
+            const float k0 = lo(kv[r].x), k1 = hi(kv[r].x), k2 = lo(kv[r].y), k3 = hi(kv[r].y);
+            const float dot = fmaf(q0[r], k0, fmaf(q1[r], k1, fmaf(q2[r], k2, q3[r] * k3)));
+            take_key(wave_sum(dot), vv[r], m[r], l[r], o0[r], o1[r], o2[r], o3[r]);
+        }
+    }
+    for (int r = 0; r < MR && r < rows; r++) {
+        const size_t slot = ((size_t)sp * a.n_heads + h) * rows + r;
+        float* po = a.part_o + slot * 128 + d0;
+        po[0] = o0[r]; po[1] = o1[r]; po[2] = o2[r]; po[3] = o3[r];
+        if (lane == 0) {
+            a.part_ml[slot * 2] = m[r];
+            a.part_ml[slot * 2 + 1] = l[r];
+        }
+    }
+}
+
 // One thread per (row, group of 32).
 __global__ void quantize_q4_kernel(const bf16* __restrict__ w, int N, int K, uint4* q, f16* scale) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x, groups = K / 32;
@@ -900,11 +1227,11 @@ __global__ void quantize_q4_from_q8_kernel(Q8 w, int N, int K, uint4* q, f16* sc
     scale[i] = sh;
 }
 
-// 256 threads, 2 output columns per wave (or fused gate+up silu_mul when e.silu_gate is set); L1-direct X.
-__global__ __launch_bounds__(256) void gemv_q4_kernel(const bf16* __restrict__ X, Q4 w, int N, int K, Epi e) {
-    __shared__ unsigned long long best[8];
+// 2 output columns per wave (or fused gate+up silu_mul when e.silu_gate is set); L1-direct X.
+__global__ __launch_bounds__(kGemvM1Waves * 32) void gemv_q4_kernel(const bf16* __restrict__ X, Q4 w, int N, int K, Epi e) {
+    __shared__ unsigned long long best[kGemvM1Waves];
     const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, groups = K >> 5;
-    const int n0 = e.silu_gate ? (blockIdx.x * 8 + wave) : (blockIdx.x * 16 + wave * 2);
+    const int n0 = e.silu_gate ? (blockIdx.x * kGemvM1Waves + wave) : (blockIdx.x * (kGemvM1Waves * 2) + wave * 2);
     if (e.silu_gate && n0 >= N) return;
     const int n_a = min(n0, N - 1);
     const int n_b = e.silu_gate ? (n0 + N) : min(n0 + 1, N - 1);
@@ -974,8 +1301,118 @@ __global__ __launch_bounds__(256) void gemv_q4_kernel(const bf16* __restrict__ X
     __syncthreads();
     if (threadIdx.x == 0) {
         unsigned long long k = 0;
-        for (int i = 0; i < 8; i++) k = best[i] > k ? best[i] : k;
+        for (int i = 0; i < kGemvM1Waves; i++) k = best[i] > k ? best[i] : k;
         atomicMax(e.argmax, k);
+    }
+}
+
+// 4-bit GEMV for 2 <= M <= 8 rows: X tiled in shared memory (BK = 1024, <= 16 KB smem), 4 warps/block,
+// 2 output columns per warp (or fused gate+up silu_mul when e.silu_gate is set). Supports per-row argmax.
+template <int MR>
+__global__ __launch_bounds__(128) void gemv_q4_multi_kernel(const bf16* __restrict__ X, int ldx, int M, Q4 w, int N,
+                                                            int K, Epi e) {
+    constexpr int KS = 1024, KV = KS / 8;
+    __shared__ uint4 xs[MR * KV];
+    __shared__ unsigned long long best[4][MR];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
+    const int groups = K >> 5;
+    const int n0 = e.silu_gate ? (blockIdx.x * 4 + wave) : (blockIdx.x * 8 + wave * 2);
+    const int n_a = min(n0, N - 1);
+    const int n_b = e.silu_gate ? (n_a + N) : min(n0 + 1, N - 1);
+    float acc0[MR], acc1[MR];
+    #pragma unroll
+    for (int m = 0; m < MR; m++) acc0[m] = acc1[m] = 0.f;
+    for (int k0 = 0; k0 < K; k0 += KS) {
+        const int kn = min(KS, K - k0), kv_n = kn >> 3, g_n = kn >> 5;
+        __syncthreads();
+        for (int i = tid; i < MR * kv_n; i += 128) {
+            const int m = i / kv_n, kv = i - m * kv_n;
+            xs[m * KV + kv] = m < M ? *(const uint4*)(X + (size_t)m * ldx + k0 + (kv << 3)) : uint4{0, 0, 0, 0};
+        }
+        __syncthreads();
+        const uint4* qr0 = w.q + (size_t)n_a * groups + (k0 >> 5);
+        const f16* sr0 = w.s + (size_t)n_a * groups + (k0 >> 5);
+        const uint4* qr1 = w.q + (size_t)n_b * groups + (k0 >> 5);
+        const f16* sr1 = w.s + (size_t)n_b * groups + (k0 >> 5);
+        if (lane < g_n) {
+            const uint4 q0 = qr0[lane], q1 = qr1[lane];
+            const float sc0 = (float)sr0[lane], sc1 = (float)sr1[lane];
+            const unsigned w0[4] = {q0.x, q0.y, q0.z, q0.w};
+            const unsigned w1[4] = {q1.x, q1.y, q1.z, q1.w};
+            #pragma unroll
+            for (int m = 0; m < MR; m++) {
+                const uint4* xp = &xs[m * KV + (lane << 2)];
+                float d0 = 0.f, d1 = 0.f;
+                #pragma unroll
+                for (int j = 0; j < 4; j++) {
+                    const uint4 xv = xp[j];
+                    const unsigned u0 = w0[j], u1 = w1[j];
+                    const float x0 = lo(xv.x), x1 = hi(xv.x), x2 = lo(xv.y), x3 = hi(xv.y);
+                    const float x4 = lo(xv.z), x5 = hi(xv.z), x6 = lo(xv.w), x7 = hi(xv.w);
+                    d0 = fmaf((float)((int)(u0 & 15u) - 8), x0, d0);
+                    d1 = fmaf((float)((int)(u1 & 15u) - 8), x0, d1);
+                    d0 = fmaf((float)((int)((u0 >> 4) & 15u) - 8), x1, d0);
+                    d1 = fmaf((float)((int)((u1 >> 4) & 15u) - 8), x1, d1);
+                    d0 = fmaf((float)((int)((u0 >> 8) & 15u) - 8), x2, d0);
+                    d1 = fmaf((float)((int)((u1 >> 8) & 15u) - 8), x2, d1);
+                    d0 = fmaf((float)((int)((u0 >> 12) & 15u) - 8), x3, d0);
+                    d1 = fmaf((float)((int)((u1 >> 12) & 15u) - 8), x3, d1);
+                    d0 = fmaf((float)((int)((u0 >> 16) & 15u) - 8), x4, d0);
+                    d1 = fmaf((float)((int)((u1 >> 16) & 15u) - 8), x4, d1);
+                    d0 = fmaf((float)((int)((u0 >> 20) & 15u) - 8), x5, d0);
+                    d1 = fmaf((float)((int)((u1 >> 20) & 15u) - 8), x5, d1);
+                    d0 = fmaf((float)((int)((u0 >> 24) & 15u) - 8), x6, d0);
+                    d1 = fmaf((float)((int)((u1 >> 24) & 15u) - 8), x6, d1);
+                    d0 = fmaf((float)((int)((u0 >> 28) & 15u) - 8), x7, d0);
+                    d1 = fmaf((float)((int)((u1 >> 28) & 15u) - 8), x7, d1);
+                }
+                acc0[m] = fmaf(sc0, d0, acc0[m]);
+                acc1[m] = fmaf(sc1, d1, acc1[m]);
+            }
+        }
+    }
+    #pragma unroll
+    for (int m = 0; m < MR; m++) {
+        acc0[m] = wave_sum(acc0[m]);
+        acc1[m] = wave_sum(acc1[m]);
+    }
+    if (e.silu_gate) {
+        if (lane == 0 && n0 < N) {
+            for (int m = 0; m < M && m < MR; m++) {
+                const float g = f(b(acc0[m]));
+                e.out[(size_t)m * e.ldo + n0] = b(f(b(g / (1.f + expf(-g)))) * f(b(acc1[m])));
+            }
+        }
+        return;
+    }
+    if (!e.argmax) {
+        if (lane == 0) {
+            for (int m = 0; m < M && m < MR; m++) {
+                if (n0 < N) e.out[(size_t)m * e.ldo + n0] = epi_value(e, m, n0, acc0[m]);
+                if (n0 + 1 < N) e.out[(size_t)m * e.ldo + n0 + 1] = epi_value(e, m, n0 + 1, acc1[m]);
+            }
+        }
+        return;
+    }
+    if (lane == 0) {
+        for (int m = 0; m < MR; m++) {
+            unsigned long long k = 0;
+            if (n0 < N) {
+                unsigned long long key = ((unsigned long long)fkey(f(b(acc0[m]))) << 32) | (0xffffffffu - (unsigned)n0);
+                k = key > k ? key : k;
+            }
+            if (n0 + 1 < N) {
+                unsigned long long key = ((unsigned long long)fkey(f(b(acc1[m]))) << 32) | (0xffffffffu - (unsigned)(n0 + 1));
+                k = key > k ? key : k;
+            }
+            best[wave][m] = k;
+        }
+    }
+    __syncthreads();
+    if (tid < MR && tid < M) {
+        unsigned long long k = 0;
+        for (int wv = 0; wv < 4; wv++) k = best[wv][tid] > k ? best[wv][tid] : k;
+        atomicMax(&e.argmax[tid], k);
     }
 }
 
@@ -1103,6 +1540,25 @@ float* Stream::parts(size_t floats) const {
 
 namespace {
 
+// Runtime check for GPUs that execute the software-tile GEMM path (sm_61/sm_75, AMD gfx10xx, or MMA_SOFT_LAYOUT).
+// Kept runtime (not #ifdef MMA_SOFT) so host and every device arch instantiate identical kernel templates.
+bool uses_soft_tiles() {
+#ifdef MMA_SOFT_LAYOUT
+    return true;
+#else
+    static const bool soft = [] {
+        hipDeviceProp_t prop{};
+        if (hipGetDeviceProperties(&prop, 0) != hipSuccess) return false;
+#ifdef __CUDACC__
+        return prop.major < 8;
+#else
+        return std::strncmp(prop.gcnArchName, "gfx10", 5) == 0;
+#endif
+    }();
+    return soft;
+#endif
+}
+
 // Long inputs: 128x128 tiles with M on grid.x. Short ones (dictation prefill): 64-wide column tiles so
 // each weight is read once, and K split until enough blocks keep every compute unit busy.
 template <class AL, class WL>
@@ -1116,13 +1572,18 @@ void launch_gemm(const Stream& s, const AL& a, const WL& W, int M, int N, int K,
     while (tiles * splits < busy_blocks() && K % (splits * 2 * 64) == 0 && K / (splits * 2) >= 512) splits *= 2;
     float* ws = splits > 1 ? s.parts((size_t)splits * M * N) : nullptr;
     const dim3 g(cdiv(N, 64), cdiv(M, bm), splits);
+    if (uses_soft_tiles()) {
+        if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        else gemm_kernel<64, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+    } else {
 #ifdef __CUDACC__
-    // Its 64-deep K step needs 54 KB of shared memory; CUDA caps a block's static share at 48 KB.
-    if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        // Its 64-deep K step needs 54 KB of shared memory; CUDA caps a block's static share at 48 KB.
+        if (bm == 128) gemm_kernel<128, 64, 32><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
 #else
-    if (bm == 128) gemm_kernel<128, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        if (bm == 128) gemm_kernel<128, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
 #endif
-    else gemm_kernel<64, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+        else gemm_kernel<64, 64, 64><<<g, 256, 0, s>>>(a, W, M, N, K, K / splits, 0, e, ws);
+    }
     if (ws) gemm_finish_kernel<<<cdiv(M * N, 256), 256, 0, s>>>(ws, splits, M, N, e);
 }
 
@@ -1141,32 +1602,51 @@ void gemm(const Stream& s, const bf16* A, int lda, const bf16* W, int M, int N, 
 }
 
 void gemm_f32(hipStream_t s, const bf16* A, int lda, const bf16* W, int M, int N, int K, float* out) {
+    if (M <= 8) {
+        const dim3 g(cdiv(N, 16));
+        if (M == 1) gemv_f32_kernel<1><<<g, 256, 0, s>>>(A, lda, M, W, N, K, out);
+        else if (M == 2) gemv_f32_kernel<2><<<g, 256, 0, s>>>(A, lda, M, W, N, K, out);
+        else if (M <= 4) gemv_f32_kernel<4><<<g, 256, 0, s>>>(A, lda, M, W, N, K, out);
+        else gemv_f32_kernel<8><<<g, 256, 0, s>>>(A, lda, M, W, N, K, out);
+        return;
+    }
     gemm_kernel<64, 64, 64><<<dim3(cdiv(N, 64)), 256, 0, s>>>(DenseA{A, lda}, DenseW{W}, M, N, K, K, 0, Epi{}, out);
 }
 
 void gemm_q8(const Stream& s, const bf16* A, int lda, const Q8& W, int M, int N, int K, const Epi& e) {
     if (M == 1) {
-        dim3 g(e.silu_gate ? cdiv(N, 8) : cdiv(N, 16));
-        gemv_q8_m1_kernel<<<g, 256, 0, s>>>(A, W, N, K, e);
+        dim3 g(e.silu_gate ? cdiv(N, kGemvM1Waves) : cdiv(N, kGemvM1Waves * 2));
+        gemv_q8_m1_kernel<<<g, kGemvM1Waves * 32, 0, s>>>(A, W, N, K, e);
         return;
     }
     if (M <= 8) {
-        dim3 g(cdiv(N, 8));
         if (e.silu_gate) {
+            dim3 g(cdiv(N, 8));
             if (M == 2) gemv_q8_silu_kernel<2><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e.out, e.ldo);
             else if (M <= 4) gemv_q8_silu_kernel<4><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e.out, e.ldo);
             else gemv_q8_silu_kernel<8><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e.out, e.ldo);
             return;
         }
-        if (M == 2) gemv_q8_kernel<2><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
-        else if (M <= 4) gemv_q8_kernel<4><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
-        else gemv_q8_kernel<8><<<g, 256, 0, s>>>(A, lda, M, W, N, K, e);
+        if (M == 2) gemv_q8_kernel<2, 2><<<dim3(cdiv(N, 16)), 256, 0, s>>>(A, lda, M, W, N, K, e);
+        else if (M <= 4) gemv_q8_kernel<4, 2><<<dim3(cdiv(N, 16)), 256, 0, s>>>(A, lda, M, W, N, K, e);
+        else gemv_q8_kernel<8, 1><<<dim3(cdiv(N, 8)), 256, 0, s>>>(A, lda, M, W, N, K, e);
         return;
     }
     launch_gemm(s, DenseA{A, lda}, Q8W{W}, M, N, K, e);
 }
 
 void gemm_q4(const Stream& s, const bf16* A, int lda, const Q4& W, int M, int N, int K, const Epi& e) {
+    if (M == 1) {
+        gemv_q4(s, A, W, N, K, e);
+        return;
+    }
+    if (M <= 8) {
+        dim3 g(e.silu_gate ? cdiv(N, 4) : cdiv(N, 8));
+        if (M == 2) gemv_q4_multi_kernel<2><<<g, 128, 0, s>>>(A, lda, M, W, N, K, e);
+        else if (M <= 4) gemv_q4_multi_kernel<4><<<g, 128, 0, s>>>(A, lda, M, W, N, K, e);
+        else gemv_q4_multi_kernel<8><<<g, 128, 0, s>>>(A, lda, M, W, N, K, e);
+        return;
+    }
     launch_gemm(s, DenseA{A, lda}, Q4W{W}, M, N, K, e);
 }
 
@@ -1201,11 +1681,42 @@ void layer_norm(hipStream_t s, const bf16* x, const bf16* w, const bf16* bb, bf1
 
 void rms_norm(hipStream_t s, const bf16* x, int ldx, const bf16* w, bf16* y, int rows, int d, int groups) {
     const int D = d / groups;
+    if (rows <= 8) {
+        if (D == 2048) { rms_norm_warp_kernel<2048><<<rows * groups, 32, 0, s>>>(x, ldx, w, y, groups); return; }
+        if (D == 1280) { rms_norm_warp_kernel<1280><<<rows * groups, 32, 0, s>>>(x, ldx, w, y, groups); return; }
+        if (D == 1024) { rms_norm_warp_kernel<1024><<<rows * groups, 32, 0, s>>>(x, ldx, w, y, groups); return; }
+        if (D == 768) { rms_norm_warp_kernel<768><<<rows * groups, 32, 0, s>>>(x, ldx, w, y, groups); return; }
+    }
     if (D == 2048) rms_norm_kernel<2048><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
     else if (D == 1280) rms_norm_kernel<1280><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
     else if (D == 1024) rms_norm_kernel<1024><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
     else if (D == 768) rms_norm_kernel<768><<<rows * groups, 256, 0, s>>>(x, ldx, w, y, groups);
     else throw std::runtime_error("rms_norm: no kernel for width " + std::to_string(D));
+}
+
+void head_rms_norm(hipStream_t s, bf16* q, const bf16* qn, int rows, int heads, int head_dim) {
+    if (head_dim == 128) {
+        head_rms_norm_128_kernel<<<dim3(rows, heads), 32, 0, s>>>(q, qn, heads);
+        return;
+    }
+    throw std::runtime_error("head_rms_norm: unsupported head_dim " + std::to_string(head_dim));
+}
+
+void cross_attention_fused(hipStream_t s, const AttnArgs& a, int rows, int kv_len, const int* kv_len_ptr) {
+    dim3 g(kDecSplits, a.n_heads);
+    if (rows == 1) cross_attn_split_kernel<1><<<g, 32, 0, s>>>(a, rows, kv_len, kv_len_ptr);
+    else if (rows == 2) cross_attn_split_kernel<2><<<g, 32, 0, s>>>(a, rows, kv_len, kv_len_ptr);
+    else if (rows <= 4) cross_attn_split_kernel<4><<<g, 32, 0, s>>>(a, rows, kv_len, kv_len_ptr);
+    else cross_attn_split_kernel<8><<<g, 32, 0, s>>>(a, rows, kv_len, kv_len_ptr);
+    decode_attn_combine_kernel<<<dim3(rows, a.n_heads), 128, 0, s>>>(a, rows);
+}
+
+void cross_attention_apart(hipStream_t s, const AttnArgs& a, const Rows& at, int rows) {
+    dim3 g(kDecSplits, a.n_heads);
+    if (rows <= 2) cross_attn_apart_kernel<2><<<g, 32, 0, s>>>(a, at, rows);
+    else if (rows <= 4) cross_attn_apart_kernel<4><<<g, 32, 0, s>>>(a, at, rows);
+    else cross_attn_apart_kernel<8><<<g, 32, 0, s>>>(a, at, rows);
+    decode_attn_combine_kernel<<<dim3(rows, a.n_heads), 128, 0, s>>>(a, rows);
 }
 
 void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, bf16* kc, bf16* vc, int rows, int pos0,
@@ -1268,7 +1779,7 @@ void quantize_q4_from_q8(hipStream_t s, const Q8& w, int N, int K, uint4* q, f16
 }
 
 void gemv_q4(hipStream_t s, const bf16* x, const Q4& w, int N, int K, const Epi& e) {
-    gemv_q4_kernel<<<e.silu_gate ? cdiv(N, 8) : cdiv(N, 16), 256, 0, s>>>(x, w, N, K, e);
+    gemv_q4_kernel<<<e.silu_gate ? cdiv(N, kGemvM1Waves) : cdiv(N, kGemvM1Waves * 2), kGemvM1Waves * 32, 0, s>>>(x, w, N, K, e);
 }
 
 void embed_q4(hipStream_t s, const int* ids, const Q4& table, const bf16* audio, int audio_start, bf16* out, int rows, int d) {
@@ -1439,6 +1950,9 @@ float q4_error(DeviceScratch& dev, int N, int K) {
     e.ldo = N;
     const bf16* rows = (const bf16*)dev.upload(x.bits);
     gemv_q4(dev.s, rows, Q4{q, sc}, N, K, e);
+    Epi few = e;
+    few.out = dev.zeros<bf16>((size_t)4 * N);
+    gemm_q4(dev.s, rows, K, Q4{q, sc}, 4, N, K, few);
     Epi many = e;
     many.out = dev.zeros<bf16>((size_t)M * N);
     gemm_q4(dev.s, rows, K, Q4{q, sc}, M, N, K, many);
@@ -1456,7 +1970,10 @@ float q4_error(DeviceScratch& dev, int N, int K) {
         for (int n = 0; n < N; n++)
             for (int k = 0; k < K; k++) ref[(size_t)m * N + n] += weight((size_t)n * K + k) * x.values[(size_t)m * K + k];
     const std::vector<double> first(ref.begin(), ref.begin() + N);
-    return std::max(relative_error(dev.download(e.out, N), first), relative_error(dev.download(many.out, ref.size()), ref));
+    const std::vector<double> first4(ref.begin(), ref.begin() + (size_t)4 * N);
+    return std::max({relative_error(dev.download(e.out, N), first),
+                     relative_error(dev.download(few.out, (size_t)4 * N), first4),
+                     relative_error(dev.download(many.out, ref.size()), ref)});
 }
 
 float q8_error(DeviceScratch& dev, int M, int N, int K) {
@@ -1609,6 +2126,71 @@ float grouped_rms_error(DeviceScratch& dev) {
     return relative_error(dev.download(y, ref.size()), ref);
 }
 
+float gemv_f32_error(DeviceScratch& dev, int M, int N, int K) {
+    const Bf16Data a = random_bf16((size_t)M * K, 51 + M), w = random_bf16((size_t)N * K, 52 + N);
+    float* out = dev.zeros<float>((size_t)M * N);
+    gemm_f32(dev.s, (const bf16*)dev.upload(a.bits), K, (const bf16*)dev.upload(w.bits), M, N, K, out);
+    std::vector<float> got((size_t)M * N);
+    gpu_ok(hipMemcpyAsync(got.data(), out, got.size() * 4, hipMemcpyDeviceToHost, dev.s), "gemm_f32");
+    gpu_ok(hipStreamSynchronize(dev.s), "gemm_f32");
+    double worst = 0, scale = 1e-30;
+    for (int m = 0; m < M; m++)
+        for (int n = 0; n < N; n++) {
+            double acc = 0;
+            for (int k = 0; k < K; k++) acc += (double)a.values[(size_t)m * K + k] * w.values[(size_t)n * K + k];
+            scale = std::max(scale, std::fabs(acc));
+            worst = std::max(worst, std::fabs((double)got[(size_t)m * N + n] - acc));
+        }
+    return (float)(worst / scale);
+}
+
+float cross_attention_error(DeviceScratch& dev, int rows, int keys, bool apart) {
+    const int D = 128, heads = 4;
+    const Bf16Data q = random_bf16((size_t)rows * heads * D, 61 + rows + keys);
+    std::vector<Bf16Data> k, v;
+    Rows at{};
+    for (int r = 0; r < (apart ? rows : 1); r++) {
+        k.push_back(random_bf16((size_t)keys * heads * D, 62 + rows + keys + 100 * r));
+        v.push_back(random_bf16((size_t)keys * heads * D, 63 + rows + keys + 100 * r));
+        at.k[r] = (bf16*)dev.upload(k[r].bits);
+        at.v[r] = (bf16*)dev.upload(v[r].bits);
+    }
+    for (int r = 0; r < rows; r++) at.pos[r] = apart ? std::max(1, keys - 9 * r) : keys;
+    AttnArgs a{};
+    a.q = (const bf16*)dev.upload(q.bits); a.q_rs = heads * D; a.q_hs = D;
+    a.k = at.k[0]; a.k_rs = heads * D; a.k_hs = D;
+    a.v = at.v[0]; a.v_rs = heads * D; a.v_hs = D;
+    a.o = dev.zeros<bf16>((size_t)rows * heads * D); a.o_rs = heads * D; a.o_hs = D;
+    a.part_o = dev.zeros<float>((size_t)kDecSplits * heads * rows * D);
+    a.part_ml = dev.zeros<float>((size_t)kDecSplits * heads * rows * 2);
+    a.group = 1; a.n_heads = heads; a.scale = 1.f / std::sqrt((float)D);
+    const int* len_d = dev.upload(std::vector<int>{keys});
+    if (apart) cross_attention_apart(dev.s, a, at, rows);
+    else cross_attention_fused(dev.s, a, rows, keys, len_d);
+    std::vector<double> ref((size_t)rows * heads * D);
+    for (int h = 0; h < heads; h++)
+        for (int r = 0; r < rows; r++) {
+            const int len = at.pos[r];
+            const std::vector<float>& kr = k[apart ? r : 0].values, &vr = v[apart ? r : 0].values;
+            std::vector<double> p(len);
+            double mx = -1e300, sum = 0;
+            for (int j = 0; j < len; j++) {
+                double dot = 0;
+                for (int d = 0; d < D; d++)
+                    dot += (double)q.values[(size_t)r * a.q_rs + h * D + d] * kr[(size_t)j * a.k_rs + h * D + d];
+                p[j] = dot * a.scale;
+                mx = std::max(mx, p[j]);
+            }
+            for (double& x : p) sum += (x = std::exp(x - mx));
+            for (int d = 0; d < D; d++) {
+                double o = 0;
+                for (int j = 0; j < len; j++) o += p[j] * vr[(size_t)j * a.v_rs + h * D + d];
+                ref[(size_t)r * a.o_rs + h * D + d] = o / sum;
+            }
+        }
+    return relative_error(dev.download(a.o, ref.size()), ref);
+}
+
 std::string run_self_checks(const Stream& s) {
     DeviceScratch dev{s};
     std::string failed;
@@ -1620,6 +2202,7 @@ std::string run_self_checks(const Stream& s) {
     expect("gemm 600x64x64", gemm_error(dev, 600, 64, 64), 1e-2f);
     expect("gemm 100x80x192", gemm_error(dev, 100, 80, 192), 1e-2f);
     expect("gemv 3x50x256", gemm_error(dev, 3, 50, 256), 1e-2f);
+    expect("gemv_f32 4x50x256", gemv_f32_error(dev, 4, 50, 256), 1e-2f);
     expect("gemm_q8 40x96x2048", q8_error(dev, 40, 96, 2048), 1e-2f);
     expect("gemv_q8 1x50x1024", q8_error(dev, 1, 50, 1024), 1e-2f);
     expect("gemv_q8 8x50x1024", q8_error(dev, 8, 50, 1024), 1e-2f);
@@ -1629,6 +2212,8 @@ std::string run_self_checks(const Stream& s) {
     expect("decode_attention 1 short", decode_attention_error(dev, 1, 7), 2e-2f);
     expect("decode_attention 8", decode_attention_error(dev, 8, 73), 2e-2f);
     expect("decode_attention 8 apart", decode_attention_error(dev, 8, 73, true), 2e-2f);
+    expect("cross_attention 1", cross_attention_error(dev, 1, 73, false), 2e-2f);
+    expect("cross_attention 4 apart", cross_attention_error(dev, 4, 73, true), 2e-2f);
     expect("q4 50x256", q4_error(dev, 50, 256), 1e-2f);
     expect("q4 50x2048", q4_error(dev, 50, 2048), 1e-2f);
     expect("grouped rms_norm", grouped_rms_error(dev), 1e-2f);
