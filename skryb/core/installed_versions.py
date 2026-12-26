@@ -209,7 +209,8 @@ def _is_junction(entry: os.DirEntry[str]) -> bool:
     if is_junction is not None:
         return bool(is_junction())
     if sys.platform == "win32":
-        return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+        return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
     return False
 
 
