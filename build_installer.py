@@ -17,11 +17,18 @@ path passed via ``--iscc``.
 """
 
 import argparse
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from release.errors import ReleaseError
-from release.installer import compile_installer, locate_iscc, stage_payload
+from release.errors import InstallerBuildError, ReleaseError
+from release.installer import (
+    clone_payload_for_version,
+    compile_installer,
+    locate_iscc,
+    stage_payload,
+)
 from release.version import resolve_version
 
 
@@ -32,23 +39,76 @@ _ISS_PATH = _REPO_ROOT / "installer" / "Skryb.iss"
 def main(argv: list[str]) -> int:
     args = _parse_args(argv)
     try:
-        setup = _build(args)
+        setups = _build(args)
     except ReleaseError as error:
         print(f"Installer build aborted: {error}", file=sys.stderr)
         return 1
-    print(f"Built {setup}")
+    for setup in setups:
+        print(f"Built {setup}")
     return 0
 
 
-def _build(args: argparse.Namespace) -> Path:
+def _build(args: argparse.Namespace) -> list[Path]:
     version = resolve_version(args.version, _REPO_ROOT / "pyproject.toml")
+    extra_versions = _extra_versions(args.also_version, version)
+    python_dir = Path(args.python_dir)
+    wheel_cache = Path(args.wheel_cache) if args.wheel_cache.strip() else None
     payload_dir = _REPO_ROOT / "build" / "installer-payload"
     output_dir = _REPO_ROOT / "dist"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    stage_payload(_REPO_ROOT, payload_dir, Path(args.python_dir), version)
+    stage_payload(_REPO_ROOT, payload_dir, python_dir, version, wheel_cache=wheel_cache)
+    targets: list[tuple[str, Path]] = [(version, payload_dir)]
+    for extra in extra_versions:
+        extra_payload = _REPO_ROOT / "build" / f"installer-payload-{extra}"
+        clone_payload_for_version(_REPO_ROOT, payload_dir, extra_payload, python_dir, extra)
+        targets.append((extra, extra_payload))
+
     iscc = locate_iscc(args.iscc)
-    return compile_installer(_ISS_PATH, payload_dir, version, output_dir, iscc)
+    if len(targets) == 1:
+        return [compile_installer(_ISS_PATH, payload_dir, version, output_dir, iscc)]
+    built = _compile_all_installers(targets, output_dir, iscc)
+    _order_mtimes(built)
+    return built
+
+
+def _extra_versions(raw_versions: list[str], primary_version: str) -> list[str]:
+    extras: list[str] = []
+    seen = {primary_version}
+    for raw in raw_versions:
+        extra = raw.strip().removeprefix("v")
+        if not extra:
+            continue
+        if extra in seen:
+            raise InstallerBuildError(f"duplicate version {extra!r} in --also-version")
+        seen.add(extra)
+        extras.append(extra)
+    return extras
+
+
+def _compile_all_installers(
+    targets: list[tuple[str, Path]],
+    output_dir: Path,
+    iscc: Path,
+) -> list[Path]:
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        futures = [
+            pool.submit(compile_installer, _ISS_PATH, target_payload, target_version, output_dir, iscc)
+            for target_version, target_payload in targets
+        ]
+        return [future.result() for future in futures]
+
+
+def _order_mtimes(paths: list[Path]) -> None:
+    """Keep setup timestamps in build order so mtime-sorted callers see the primary version first."""
+    previous = 0.0
+    for path in paths:
+        stat = path.stat()
+        mtime = stat.st_mtime
+        if mtime <= previous:
+            mtime = previous + 1.0
+            os.utime(path, (stat.st_atime, mtime))
+        previous = mtime
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -67,6 +127,17 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--iscc",
         default="",
         help="Path to ISCC.exe. Auto-detected from the default install if omitted.",
+    )
+    parser.add_argument(
+        "--wheel-cache",
+        default="",
+        help="Optional directory to cache downloaded wheels and build dependencies.",
+    )
+    parser.add_argument(
+        "--also-version",
+        action="append",
+        default=[],
+        help="Also build an installer for this version by cloning the staged payload.",
     )
     return parser.parse_args(argv)
 

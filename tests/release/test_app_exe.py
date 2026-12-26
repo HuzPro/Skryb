@@ -6,11 +6,13 @@ that build is given: the version numbers, the resources, and the stack size read
 """
 
 import struct
+import threading
 from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from release.app_exe import CONSOLE_EXE, HOST_DLL, WINDOWED_EXE, dlls_needed_to_start, file_version, resource_script, stack_size
+import release.app_exe as app_exe
+from release.app_exe import CONSOLE_EXE, HOST_DLL, WINDOWED_EXE, build_host, build_programs, dlls_needed_to_start, file_version, resource_script, stack_size
 from release.errors import InstallerBuildError
 
 
@@ -196,3 +198,82 @@ class TestTheDllsAnExeNeedsToStart:
     @pytest.mark.parametrize("listing", ["", "dumpbin : fatal error LNK1181: cannot open input file", "\n\n  Summary\n"])
     def test_a_listing_that_names_no_dll_gives_none(self, listing):
         assert dlls_needed_to_start(listing) == []
+
+
+class TestMsvcToolchainAndParallelBuilds:
+    def test_msvc_lookup_is_cached_across_concurrent_calls(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(app_exe, "_MSVC_CACHE", {})
+        calls = 0
+        barrier = threading.Barrier(2)
+
+        def fake_finder():
+            nonlocal calls
+            calls += 1
+            return {"PATH": "C:\\msvc"}, Path("C:\\msvc\\cl.exe")
+
+        monkeypatch.setattr(app_exe, "_load_msvc_finder", lambda _root: fake_finder)
+        results: list[tuple[dict[str, str], Path]] = []
+
+        def worker() -> None:
+            barrier.wait()
+            results.append(app_exe._msvc_toolchain(tmp_path))
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert calls == 1
+        assert len(results) == 2
+        assert results[0] == results[1]
+
+    def test_build_programs_compiles_both_exes_and_checks_each(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(app_exe, "_MSVC_CACHE", {})
+        monkeypatch.setattr(app_exe, "_load_msvc_finder", lambda _root: (lambda: ({"PATH": "C:\\msvc"}, Path("C:\\msvc\\cl.exe"))))
+        monkeypatch.setattr(app_exe, "manifest_of", lambda _exe: b"<assembly/>")
+        monkeypatch.setattr(app_exe, "stack_size", lambda _exe: 2_000_000)
+
+        compiled: list[str] = []
+        checked: list[str] = []
+        lock = threading.Lock()
+
+        def fake_compile(_compiler, _env, _work, _src, _res, target: Path, _cflags, _lflags) -> None:
+            target.write_bytes(b"MZ")
+            with lock:
+                compiled.append(target.name)
+
+        def fake_check(exe: Path, _python_dir: Path, _dumpbin: Path, _env: dict[str, str]) -> None:
+            with lock:
+                checked.append(exe.name)
+
+        monkeypatch.setattr(app_exe, "_compile_and_link", fake_compile)
+        monkeypatch.setattr(app_exe, "_require_no_installed_dlls", fake_check)
+
+        build_programs(tmp_path / "repo", tmp_path / "python", tmp_path / "programs")
+
+        assert set(compiled) == {WINDOWED_EXE, CONSOLE_EXE}
+        assert set(checked) == {WINDOWED_EXE, CONSOLE_EXE}
+
+    def test_build_host_uses_explicit_python_headers_dir_when_provided(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(app_exe, "_MSVC_CACHE", {})
+        monkeypatch.setattr(app_exe, "_load_msvc_finder", lambda _root: (lambda: ({"PATH": "C:\\msvc"}, Path("C:\\msvc\\cl.exe"))))
+
+        recorded: list[tuple[Path, tuple[str, ...], tuple[str, ...]]] = []
+
+        def fake_compile(_compiler, _env, _work, _src, _res, target: Path, cflags: tuple[str, ...], lflags: tuple[str, ...]) -> None:
+            recorded.append((target, cflags, lflags))
+
+        monkeypatch.setattr(app_exe, "_compile_and_link", fake_compile)
+        staged = tmp_path / "staged"
+        headers = tmp_path / "standalone-python"
+
+        build_host(tmp_path / "repo", staged, "99.0.0")
+        build_host(tmp_path / "repo", staged, "99.0.0", python_headers_dir=headers)
+
+        assert recorded[0][0] == staged / HOST_DLL
+        assert f"/I{staged / 'include'}" in recorded[0][1]
+        assert f"/LIBPATH:{staged / 'libs'}" in recorded[0][2]
+        assert recorded[1][0] == staged / HOST_DLL
+        assert f"/I{headers / 'include'}" in recorded[1][1]
+        assert f"/LIBPATH:{headers / 'libs'}" in recorded[1][2]

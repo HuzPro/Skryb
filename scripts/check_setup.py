@@ -6,6 +6,7 @@ python scripts/check_setup.py <the folder with a setup and a newer one>
 import _winapi
 import contextlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,20 +47,33 @@ def run(program: Path, *switches: str) -> None:
     subprocess.run(["taskkill", "/f", "/t", "/im", "Skryb.exe"], capture_output=True)  # setup has started it
 
 
+def _still_uninstalling(skryb: Path, before: dict[str, bytes]) -> bool:
+    if (skryb / "unins000.exe").exists() or (skryb / "unins000.dat").exists():
+        return True
+    return str(skryb) not in before and skryb.exists()
+
+
 def uninstall(skryb: Path, before: dict[str, bytes]) -> None:
     run(skryb / "unins000.exe")
-    for _ in range(60):  # it deletes itself once it has ended
-        now = everything(place)
-        if now == before:
-            return
-        time.sleep(0.5)
+    for _ in range(150):  # it deletes itself once it has ended
+        if not _still_uninstalling(skryb, before):
+            now = everything(place)
+            if now == before:
+                return
+        time.sleep(0.2)
+    now = everything(place)
     raise SystemExit(
         f"Gone: {sorted(before.keys() - now.keys())}\nStill there: {sorted(now.keys() - before.keys())}\n"
         f"Changed: {sorted(name for name in before.keys() & now.keys() if before[name] != now[name])}"
     )
 
 
-setup, newer = sorted(Path(sys.argv[1]).resolve().glob("*.exe"), key=os.path.getmtime)
+def _setup_sort_key(path: Path) -> tuple[tuple[int, ...], float]:
+    version = path.stem.rpartition("-")[2]
+    return tuple(int(part) for part in re.findall(r"\d+", version)), os.path.getmtime(path)
+
+
+setup, newer = sorted(Path(sys.argv[1]).resolve().glob("*.exe"), key=_setup_sort_key)
 place = Path(tempfile.mkdtemp()).resolve()
 photos, pytorch = place / "Photos", place / "PyTorch, as drive C is full"
 put(photos, ["2025/lake.jpg"])

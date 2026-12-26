@@ -12,6 +12,10 @@ the runtime NOTICE are pure functions (unit-tested); copying files and
 running subprocesses are thin, separately-named steps.
 """
 
+import base64
+import csv
+import hashlib
+import io
 import os
 import re
 import shutil
@@ -20,10 +24,11 @@ import sys
 import tempfile
 import zipfile
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from release import APP_NAME
-from release.app_exe import CONSOLE_EXE, build_host, build_programs, check_they_run
+from release.app_exe import CONSOLE_EXE, HOST_DLL, build_host, build_programs, check_they_run
 from release.errors import InstallerBuildError
 from skryb.core.installed_versions import LEFT_BY_SETUPS_UP_TO_035, PROGRAMS, PYTHON_UP_TO_035
 
@@ -145,21 +150,55 @@ def notice_text(version: str) -> str:
 # --- payload staging and compilation (I/O) -------------------------------
 
 
-def stage_payload(repo_root: Path, payload_dir: Path, python_dir: Path, version: str) -> None:
+def stage_payload(
+    repo_root: Path,
+    payload_dir: Path,
+    python_dir: Path,
+    version: str,
+    *,
+    wheel_cache: Path | None = None,
+) -> None:
     """Stage everything the installer ships: one version of Skryb as Setup unpacks it, and the launcher."""
     _require_standalone_runtime(python_dir)
     _reset_dir(payload_dir)
     folder = payload_dir / "version"
     shutil.copytree(python_dir, folder)
-    _install_packages(folder / "python.exe", repo_root)
-    build_programs(repo_root, folder, folder / "programs")
-    build_host(repo_root, folder, version)
+    _install_packages(folder / "python.exe", repo_root, wheel_cache=wheel_cache)
+    _build_native_binaries(repo_root, folder, version)
     _drop_what_nothing_uses(folder)
     bundle_stdlib_zip(folder)
     _write_licences(repo_root, folder, version)
     _compile_packages(folder / "python.exe", repo_root)
     _see_it_start(payload_dir, folder)
     _write_text(payload_dir / "bin" / "skryb.cmd", cmd_shim_text())
+
+
+def clone_payload_for_version(
+    repo_root: Path,
+    source_payload_dir: Path,
+    target_payload_dir: Path,
+    python_dir: Path,
+    version: str,
+) -> None:
+    """Hardlink-clone a staged payload and replace only the files that carry the release version."""
+    _hardlink_tree(source_payload_dir, target_payload_dir)
+    folder = target_payload_dir / "version"
+    (folder / HOST_DLL).unlink(missing_ok=True)
+    build_host(repo_root, folder, version, python_headers_dir=python_dir)
+    (folder / "NOTICE.txt").unlink(missing_ok=True)
+    _write_text(folder / "NOTICE.txt", notice_text(version))
+    _rewrite_skryb_dist_info(folder / "Lib" / "site-packages", version)
+    (folder / "Lib" / "site-packages" / "skryb" / "modules.bin").unlink(missing_ok=True)
+    _run_in(folder / "python.exe", repo_root, "-I", str(repo_root / "release" / "startup_file.py"))
+    _see_it_start(target_payload_dir, folder)
+
+
+def _build_native_binaries(repo_root: Path, folder: Path, version: str) -> None:
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        programs = pool.submit(build_programs, repo_root, folder, folder / "programs")
+        host = pool.submit(build_host, repo_root, folder, version)
+        programs.result()
+        host.result()
 
 
 def compile_installer(
@@ -200,17 +239,121 @@ def _require_existing(path: Path) -> Path:
     return path
 
 
-def _install_packages(python_exe: Path, repo_root: Path) -> None:
-    """Into the copy of the runtime that ships, with the pip that comes with it: only the listed files, and Skryb's wheel."""
-    pip = [str(python_exe), "-m", "pip", "install", "--isolated", "--no-deps", "--no-compile", "--no-warn-script-location"]
-    subprocess.run([*pip, "--require-hashes", "--only-binary", ":all:", "-r", str(repo_root / _PACKAGES)], check=True)
+def _install_packages(
+    python_exe: Path,
+    repo_root: Path,
+    *,
+    wheel_cache: Path | None = None,
+) -> None:
+    """Into the copy of the runtime that ships: only the listed files, and Skryb's wheel."""
+    uv = _uv_executable()
+    subprocess.run(
+        _install_requirements_command(python_exe, repo_root / _PACKAGES, uv=uv, wheel_cache=wheel_cache),
+        check=True,
+    )
     with tempfile.TemporaryDirectory() as scratch:
-        subprocess.run([*pip, "--no-index", str(_build_app_wheel(python_exe, repo_root, Path(scratch)))], check=True)
+        wheel = _build_app_wheel(python_exe, repo_root, Path(scratch), uv=uv, wheel_cache=wheel_cache)
+        subprocess.run(_install_wheel_command(python_exe, wheel, uv=uv), check=True)
 
 
-def _build_app_wheel(python_exe: Path, repo_root: Path, scratch: Path) -> Path:
+def _uv_executable() -> str | None:
+    return shutil.which("uv")
+
+
+def _install_requirements_command(
+    python_exe: Path,
+    packages_file: Path,
+    *,
+    uv: str | None,
+    wheel_cache: Path | None,
+) -> list[str]:
+    if uv:
+        command = [
+            uv, "pip", "install",
+            "--python", str(python_exe),
+            "--no-python-downloads",
+            "--no-deps",
+            "--no-compile-bytecode",
+            "--link-mode", "copy",
+            "--no-config",
+            "--require-hashes",
+            "--only-binary", ":all:",
+        ]
+        if wheel_cache is not None:
+            command.extend(["--cache-dir", str(wheel_cache)])
+        command.extend(["-r", str(packages_file)])
+        return command
+    command = [
+        str(python_exe), "-m", "pip", "install",
+        "--isolated", "--no-deps", "--no-compile", "--no-warn-script-location",
+    ]
+    if wheel_cache is not None:
+        command.extend(["--cache-dir", str(wheel_cache)])
+    command.extend(["--require-hashes", "--only-binary", ":all:", "-r", str(packages_file)])
+    return command
+
+
+def _build_wheel_command(
+    python_exe: Path,
+    source: Path,
+    out_dir: Path,
+    *,
+    uv: str | None,
+    wheel_cache: Path | None,
+) -> list[str]:
+    if uv:
+        command = [
+            uv, "build", "--wheel",
+            "--python", str(python_exe),
+            "--no-python-downloads",
+            "--no-config",
+            "--no-create-gitignore",
+        ]
+        if wheel_cache is not None:
+            command.extend(["--cache-dir", str(wheel_cache)])
+        command.extend(["--out-dir", str(out_dir), str(source)])
+        return command
+    command = [str(python_exe), "-m", "pip", "wheel", "--isolated", "--no-deps"]
+    if wheel_cache is not None:
+        command.extend(["--cache-dir", str(wheel_cache)])
+    command.extend(["-w", str(out_dir), str(source)])
+    return command
+
+
+def _install_wheel_command(python_exe: Path, wheel: Path, *, uv: str | None) -> list[str]:
+    if uv:
+        return [
+            uv, "pip", "install",
+            "--python", str(python_exe),
+            "--no-python-downloads",
+            "--no-deps",
+            "--no-compile-bytecode",
+            "--link-mode", "copy",
+            "--no-config",
+            "--no-index",
+            "--no-cache",
+            str(wheel),
+        ]
+    return [
+        str(python_exe), "-m", "pip", "install",
+        "--isolated", "--no-deps", "--no-compile", "--no-warn-script-location",
+        "--no-index", str(wheel),
+    ]
+
+
+def _build_app_wheel(
+    python_exe: Path,
+    repo_root: Path,
+    scratch: Path,
+    *,
+    uv: str | None = None,
+    wheel_cache: Path | None = None,
+) -> Path:
     source = _stage_wheel_source(repo_root, scratch)
-    subprocess.run([str(python_exe), "-m", "pip", "wheel", "--no-deps", "-w", str(scratch), str(source)], check=True)
+    subprocess.run(
+        _build_wheel_command(python_exe, source, scratch, uv=uv, wheel_cache=wheel_cache),
+        check=True,
+    )
     wheels = list(scratch.glob("*.whl"))
     if len(wheels) != 1:
         raise InstallerBuildError(f"expected exactly one app wheel in {scratch}, found {len(wheels)}")
@@ -331,6 +474,7 @@ _UNUSED = (
 )
 
 _PACK_STDLIB_SCRIPT = (
+    "from concurrent.futures import ThreadPoolExecutor\n"
     "import pathlib, py_compile, sys, zipfile\n"
     "lib_dir = pathlib.Path(sys.argv[1])\n"
     "zip_path = pathlib.Path(sys.argv[2])\n"
@@ -341,13 +485,19 @@ _PACK_STDLIB_SCRIPT = (
     "    for p in sorted(lib_dir.rglob('*.py'))\n"
     "    if p.relative_to(lib_dir).parts[0] not in keep\n"
     "]\n"
+    "for _, rel in py_files:\n"
+    "    (tmp_pyc / rel.parent).mkdir(parents=True, exist_ok=True)\n"
+    "def compile_one(item):\n"
+    "    src, rel = item\n"
+    "    cfile = tmp_pyc / rel.with_suffix('.pyc')\n"
+    "    py_compile.compile(str(src), cfile=str(cfile), dfile=rel.as_posix(), doraise=True)\n"
+    "    return rel.with_suffix('.pyc').as_posix(), cfile.read_bytes()\n"
+    "with ThreadPoolExecutor() as pool:\n"
+    "    compiled = list(pool.map(compile_one, py_files))\n"
     "with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_STORED) as zf:\n"
-    "    for src, rel in py_files:\n"
-    "        cfile = tmp_pyc / rel.with_suffix('.pyc')\n"
-    "        cfile.parent.mkdir(parents=True, exist_ok=True)\n"
-    "        py_compile.compile(str(src), cfile=str(cfile), dfile=rel.as_posix(), doraise=True)\n"
+    "    for arcname, data in compiled:\n"
     # Not zf.write: it stores when the file was compiled, so no two builds would be the same.
-    "        zf.writestr(zipfile.ZipInfo(rel.with_suffix('.pyc').as_posix()), cfile.read_bytes())\n"
+    "        zf.writestr(zipfile.ZipInfo(arcname), data)\n"
 )
 
 
@@ -451,3 +601,115 @@ def _reset_dir(path: Path) -> None:
     if path.exists():
         shutil.rmtree(path)
     path.mkdir(parents=True)
+
+
+def _hardlink_tree(source: Path, target: Path) -> None:
+    _reset_dir(target)
+    for root, dirs, files in os.walk(source):
+        rel_root = Path(root).relative_to(source)
+        dest_root = target / rel_root
+        for name in dirs:
+            (dest_root / name).mkdir(exist_ok=True)
+        for name in files:
+            _link_or_copy(Path(root) / name, dest_root / name)
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _rewrite_skryb_dist_info(site_packages: Path, version: str) -> None:
+    """Replace ``skryb-*.dist-info`` with a fresh ``skryb-<version>.dist-info`` without mutating hardlinks."""
+    dist_infos = sorted(
+        path for path in site_packages.iterdir()
+        if path.is_dir() and path.name.lower().startswith("skryb-") and path.name.lower().endswith(".dist-info")
+    )
+    if len(dist_infos) != 1:
+        raise InstallerBuildError(
+            f"expected exactly one skryb-*.dist-info in {site_packages}, found {len(dist_infos)}"
+        )
+    old_dist_info = dist_infos[0]
+    new_name = f"skryb-{version}.dist-info"
+    staged = site_packages / f".{new_name}.tmp"
+    _reset_dir(staged)
+
+    metadata_bytes = _rewrite_metadata_version(
+        (old_dist_info / "METADATA").read_text(encoding="utf-8"),
+        version,
+    ).encode("utf-8")
+
+    for src in sorted(old_dist_info.rglob("*")):
+        rel = src.relative_to(old_dist_info)
+        dst = staged / rel
+        if src.is_dir():
+            dst.mkdir(parents=True, exist_ok=True)
+        elif rel.as_posix() in ("RECORD", "direct_url.json"):
+            continue
+        elif rel.as_posix() == "METADATA":
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(metadata_bytes)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+
+    old_record = old_dist_info / "RECORD"
+    if old_record.is_file():
+        rewritten = _rewrite_record(
+            old_record.read_text(encoding="utf-8"),
+            old_dist_info.name,
+            new_name,
+            metadata_bytes,
+        )
+        (staged / "RECORD").write_text(rewritten, encoding="utf-8")
+
+    shutil.rmtree(old_dist_info)
+    staged.rename(site_packages / new_name)
+
+
+def _rewrite_metadata_version(metadata_text: str, version: str) -> str:
+    lines = metadata_text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if not line.strip():
+            break
+        if line.startswith("Version:"):
+            ending = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+            lines[index] = f"Version: {version}{ending}"
+            return "".join(lines)
+    raise InstallerBuildError("skryb METADATA is missing a Version header")
+
+
+def _rewrite_record(
+    record_text: str,
+    old_dist_info_name: str,
+    new_dist_info_name: str,
+    metadata_bytes: bytes,
+) -> str:
+    old_prefix = f"{old_dist_info_name}/"
+    new_prefix = f"{new_dist_info_name}/"
+    metadata_hash = _record_hash(metadata_bytes)
+    metadata_size = str(len(metadata_bytes))
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    for row in csv.reader(io.StringIO(record_text)):
+        if not row:
+            continue
+        entry = row[0].replace("\\", "/")
+        if entry == f"{old_prefix}direct_url.json":
+            continue
+        if entry == f"{old_prefix}METADATA":
+            writer.writerow([f"{new_prefix}METADATA", metadata_hash, metadata_size])
+        elif entry == f"{old_prefix}RECORD":
+            writer.writerow([f"{new_prefix}RECORD", "", ""])
+        elif entry.startswith(old_prefix):
+            writer.writerow([new_prefix + entry[len(old_prefix):], *row[1:]])
+        else:
+            writer.writerow(row)
+    return output.getvalue()
+
+
+def _record_hash(data: bytes) -> str:
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+    return f"sha256={digest}"

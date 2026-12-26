@@ -8,7 +8,12 @@ thin I/O steps exercised in CI. The launcher shim and the runtime NOTICE
 text are also pinned down, since both ship verbatim to users.
 """
 
+import base64
+import csv
+import hashlib
+import io
 import json
+import os
 import re
 import sys
 import tomllib
@@ -17,20 +22,29 @@ from pathlib import Path
 
 import pytest
 
+import build_installer
+import release.installer as installer_module
 from release.errors import InstallerBuildError
 from release.installer import (
     _NATIVE_CPU_BUILDS,
     _UI_SHELL_IN_WHEEL,
+    _build_wheel_command,
     _drop_what_nothing_uses,
+    _install_requirements_command,
+    _install_wheel_command,
     _require_standalone_runtime,
+    _rewrite_metadata_version,
+    _rewrite_skryb_dist_info,
     _stage_wheel_source,
     build_iscc_args,
     bundle_stdlib_zip,
+    clone_payload_for_version,
     cmd_shim_text,
     iss_defines,
     notice_text,
     stdlib_zip_name,
 )
+from skryb.core.build_info import _version_from_dist_info
 from skryb.core.installed_versions import LEFT_BY_SETUPS_UP_TO_035, PYTHON_UP_TO_035
 from skryb.transcription.pytorch_files import FILES as PYTORCH_FILES
 from skryb.ui.launcher import FROM_FLAG, SETTINGS_WINDOW_FLAG
@@ -169,6 +183,295 @@ class TestBundlingStdlibZip:
         assert (lib / "site-packages" / "third_party" / "__init__.py").is_file()
         assert (lib / "ensurepip" / "__init__.py").is_file()
         assert (lib / "ctypes" / "macholib" / "README.ctypes").is_file()
+
+    def test_parallel_packing_keeps_member_order_and_timestamps_deterministic(self, tmp_path: Path):
+        outputs = []
+        for label in ("first", "second"):
+            runtime = tmp_path / label
+            runtime.mkdir()
+            (runtime / "python312.dll").write_bytes(b"")
+            lib = runtime / "Lib"
+            for index in range(25):
+                pkg = lib / f"pkg_{index:02d}"
+                pkg.mkdir(parents=True)
+                (pkg / "__init__.py").write_text(f"N = {index}\n", encoding="utf-8")
+                (pkg / "mod.py").write_text(f"def fn(): return {index}\n", encoding="utf-8")
+            zip_path = bundle_stdlib_zip(runtime, compiler_exe=Path(sys.executable))
+            with zipfile.ZipFile(zip_path) as archive:
+                outputs.append([(info.filename, info.date_time) for info in archive.infolist()])
+
+        assert outputs[0] == outputs[1]
+        assert [name for name, _ in outputs[0]] == sorted(name for name, _ in outputs[0])
+
+
+class TestPackageInstallCommands:
+    def test_uses_uv_with_hashes_and_optional_wheel_cache(self, tmp_path: Path):
+        python_exe = tmp_path / "python.exe"
+        packages = tmp_path / "packages.txt"
+        cache = tmp_path / "wheel-cache"
+        source = tmp_path / "src"
+        wheel = tmp_path / "skryb-0.39.1-py3-none-any.whl"
+
+        req_cmd = _install_requirements_command(python_exe, packages, uv="uv", wheel_cache=cache)
+        req_no_cache = _install_requirements_command(python_exe, packages, uv="uv", wheel_cache=None)
+        build_cmd = _build_wheel_command(python_exe, source, tmp_path, uv="uv", wheel_cache=cache)
+        install_wheel_cmd = _install_wheel_command(python_exe, wheel, uv="uv")
+
+        assert req_cmd[:4] == ["uv", "pip", "install", "--python"]
+        assert "--require-hashes" in req_cmd and "--only-binary" in req_cmd and ":all:" in req_cmd
+        assert "--no-deps" in req_cmd and "--no-compile-bytecode" in req_cmd
+        assert "--cache-dir" in req_cmd and str(cache) in req_cmd
+        assert "--cache-dir" not in req_no_cache
+        assert build_cmd[:3] == ["uv", "build", "--wheel"]
+        assert "--cache-dir" in build_cmd and str(cache) in build_cmd
+        assert "--no-index" in install_wheel_cmd and "--no-cache" in install_wheel_cmd
+
+    def test_falls_back_to_isolated_pip_with_optional_wheel_cache(self, tmp_path: Path):
+        python_exe = tmp_path / "python.exe"
+        packages = tmp_path / "packages.txt"
+        cache = tmp_path / "wheel-cache"
+        source = tmp_path / "src"
+        wheel = tmp_path / "skryb-0.39.1-py3-none-any.whl"
+
+        req_cmd = _install_requirements_command(python_exe, packages, uv=None, wheel_cache=cache)
+        req_no_cache = _install_requirements_command(python_exe, packages, uv=None, wheel_cache=None)
+        build_cmd = _build_wheel_command(python_exe, source, tmp_path, uv=None, wheel_cache=cache)
+        install_wheel_cmd = _install_wheel_command(python_exe, wheel, uv=None)
+
+        assert req_cmd[:4] == [str(python_exe), "-m", "pip", "install"]
+        assert "--isolated" in req_cmd and "--require-hashes" in req_cmd
+        assert "--cache-dir" in req_cmd and str(cache) in req_cmd
+        assert "--cache-dir" not in req_no_cache
+        assert build_cmd[:4] == [str(python_exe), "-m", "pip", "wheel"]
+        assert "--isolated" in build_cmd and "--cache-dir" in build_cmd and str(cache) in build_cmd
+        assert "--isolated" in install_wheel_cmd and "--no-index" in install_wheel_cmd
+
+
+def _fake_staged_payload(root: Path, version: str = "0.39.1") -> Path:
+    payload = root / "source-payload"
+    ver = payload / "version"
+    site = ver / "Lib" / "site-packages"
+    dist_info = site / f"skryb-{version}.dist-info"
+    (dist_info / "licenses").mkdir(parents=True)
+    (ver / "programs").mkdir(parents=True)
+    (site / "skryb").mkdir(parents=True)
+    (payload / "bin").mkdir(parents=True)
+
+    (ver / "python.exe").write_bytes(b"MZ python")
+    (ver / "python312.zip").write_bytes(b"PK stdlib")
+    (ver / "skryb_host.dll").write_bytes(f"MZ host {version}".encode("utf-8"))
+    (ver / "NOTICE.txt").write_text(notice_text(version), encoding="utf-8")
+    (ver / "programs" / "Skryb.exe").write_bytes(b"MZ skryb")
+    (payload / "bin" / "skryb.cmd").write_text(cmd_shim_text(), encoding="utf-8")
+
+    init_bytes = b'"""Skryb package."""\n'
+    (site / "skryb" / "__init__.py").write_bytes(init_bytes)
+    (site / "skryb" / "modules.bin").write_bytes(f"bundle:{dist_info.name}".encode("utf-8"))
+
+    metadata = f"Metadata-Version: 2.4\nName: skryb\nVersion: {version}\n\nLong description mentioning {version} body\n"
+    wheel_meta = "Wheel-Version: 1.0\nGenerator: setuptools\n"
+    license_bytes = b"Apache License 2.0\n"
+    (dist_info / "METADATA").write_text(metadata, encoding="utf-8")
+    (dist_info / "WHEEL").write_text(wheel_meta, encoding="utf-8")
+    (dist_info / "licenses" / "LICENSE.txt").write_bytes(license_bytes)
+    (dist_info / "direct_url.json").write_text(f'{{"url": "file:///tmp/skryb-{version}-py3-none-any.whl"}}', encoding="utf-8")
+
+    def _rec_hash(data: bytes) -> str:
+        return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+
+    meta_bytes = metadata.encode("utf-8")
+    wheel_bytes = wheel_meta.encode("utf-8")
+    rows = [
+        [f"{dist_info.name}/METADATA", _rec_hash(meta_bytes), str(len(meta_bytes))],
+        [f"{dist_info.name}/WHEEL", _rec_hash(wheel_bytes), str(len(wheel_bytes))],
+        [f"{dist_info.name}/licenses/LICENSE.txt", _rec_hash(license_bytes), str(len(license_bytes))],
+        [f"{dist_info.name}/direct_url.json", _rec_hash(b"x"), "1"],
+        [f"{dist_info.name}/RECORD", "", ""],
+        ["skryb/__init__.py", _rec_hash(init_bytes), str(len(init_bytes))],
+    ]
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    (dist_info / "RECORD").write_text(buf.getvalue(), encoding="utf-8")
+    return payload
+
+
+class TestClonePayloadForVersion:
+    def test_rewrites_dist_info_metadata_and_record_hashes(self, tmp_path: Path):
+        payload = _fake_staged_payload(tmp_path, "0.39.1")
+        site = payload / "version" / "Lib" / "site-packages"
+
+        _rewrite_skryb_dist_info(site, "99.0.0")
+
+        assert not (site / "skryb-0.39.1.dist-info").exists()
+        new_dist = site / "skryb-99.0.0.dist-info"
+        assert new_dist.is_dir()
+        assert not (new_dist / "direct_url.json").exists()
+        assert _version_from_dist_info(site) == "99.0.0"
+
+        metadata_bytes = (new_dist / "METADATA").read_bytes()
+        expected_hash = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(metadata_bytes).digest()).rstrip(b"=").decode("ascii")
+        assert b"Version: 99.0.0\n" in metadata_bytes
+        assert b"Long description mentioning 0.39.1 body" in metadata_bytes
+
+        rows = {row[0]: (row[1], row[2]) for row in csv.reader(io.StringIO((new_dist / "RECORD").read_text(encoding="utf-8")))}
+        assert rows["skryb-99.0.0.dist-info/METADATA"] == (expected_hash, str(len(metadata_bytes)))
+        assert rows["skryb-99.0.0.dist-info/RECORD"] == ("", "")
+        assert "skryb-99.0.0.dist-info/WHEEL" in rows
+        assert "skryb-99.0.0.dist-info/licenses/LICENSE.txt" in rows
+        assert "skryb/__init__.py" in rows
+        assert not any("0.39.1" in path or "direct_url.json" in path for path in rows)
+
+    def test_rejects_metadata_without_version_header(self):
+        with pytest.raises(InstallerBuildError, match="Version header"):
+            _rewrite_metadata_version("Name: skryb\n\nVersion: in body\n", "99.0.0")
+
+    def test_clones_with_hardlinks_without_mutating_source_payload(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        source = _fake_staged_payload(tmp_path, "0.39.1")
+        target = tmp_path / "target-payload"
+        repo = tmp_path / "repo"
+        python_dir = tmp_path / "standalone-python"
+
+        host_calls: list[tuple[Path, str, Path | None]] = []
+        run_calls: list[tuple[Path, tuple[str, ...]]] = []
+        started_calls: list[tuple[Path, Path]] = []
+
+        def fake_build_host(_repo: Path, folder: Path, ver: str, python_headers_dir: Path | None = None) -> None:
+            host_calls.append((folder, ver, python_headers_dir))
+            (folder / "skryb_host.dll").write_bytes(f"MZ host {ver}".encode("utf-8"))
+
+        def fake_run_in(python_exe: Path, _repo: Path, *arguments: str) -> None:
+            run_calls.append((python_exe, arguments))
+            site = python_exe.parent / "Lib" / "site-packages"
+            dist_name = next(site.glob("skryb-*.dist-info")).name
+            (site / "skryb" / "modules.bin").write_bytes(f"bundle:{dist_name}".encode("utf-8"))
+
+        def fake_see_it_start(payload_dir: Path, folder: Path) -> None:
+            started_calls.append((payload_dir, folder))
+
+        monkeypatch.setattr(installer_module, "build_host", fake_build_host)
+        monkeypatch.setattr(installer_module, "_run_in", fake_run_in)
+        monkeypatch.setattr(installer_module, "_see_it_start", fake_see_it_start)
+
+        clone_payload_for_version(repo, source, target, python_dir, "99.0.0")
+
+        # Source payload must be completely untouched.
+        assert (source / "version" / "skryb_host.dll").read_bytes() == b"MZ host 0.39.1"
+        assert "0.39.1" in (source / "version" / "NOTICE.txt").read_text(encoding="utf-8")
+        assert _version_from_dist_info(source / "version" / "Lib" / "site-packages") == "0.39.1"
+        assert (source / "version" / "Lib" / "site-packages" / "skryb" / "modules.bin").read_bytes() == b"bundle:skryb-0.39.1.dist-info"
+
+        # Target payload has all version-specific files updated and shared files hardlinked.
+        assert (target / "version" / "skryb_host.dll").read_bytes() == b"MZ host 99.0.0"
+        assert "99.0.0" in (target / "version" / "NOTICE.txt").read_text(encoding="utf-8")
+        assert "0.39.1" not in (target / "version" / "NOTICE.txt").read_text(encoding="utf-8")
+        assert _version_from_dist_info(target / "version" / "Lib" / "site-packages") == "99.0.0"
+        assert (target / "version" / "Lib" / "site-packages" / "skryb" / "modules.bin").read_bytes() == b"bundle:skryb-99.0.0.dist-info"
+
+        assert os.stat(source / "version" / "python312.zip").st_ino == os.stat(target / "version" / "python312.zip").st_ino
+        assert os.stat(source / "version" / "skryb_host.dll").st_ino != os.stat(target / "version" / "skryb_host.dll").st_ino
+        assert host_calls == [(target / "version", "99.0.0", python_dir)]
+        assert run_calls == [(target / "version" / "python.exe", ("-I", str(repo / "release" / "startup_file.py")))]
+        assert started_calls == [(target, target / "version")]
+
+
+class TestStagePayloadOrchestration:
+    def test_forwards_wheel_cache_and_runs_programs_and_host_builds(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        python_dir = tmp_path / "standalone"
+        (python_dir / "Lib").mkdir(parents=True)
+        (python_dir / "python.exe").write_bytes(b"MZ")
+        payload_dir = tmp_path / "payload"
+        cache_dir = tmp_path / "wheel-cache"
+        events: list[str] = []
+
+        def fake_install(_exe: Path, _repo: Path, *, wheel_cache: Path | None = None) -> None:
+            assert wheel_cache == cache_dir
+            events.append("install")
+
+        def fake_programs(_repo: Path, _folder: Path, _programs_dir: Path) -> None:
+            events.append("programs")
+
+        def fake_host(_repo: Path, _folder: Path, _version: str) -> None:
+            events.append("host")
+
+        monkeypatch.setattr(installer_module, "_install_packages", fake_install)
+        monkeypatch.setattr(installer_module, "build_programs", fake_programs)
+        monkeypatch.setattr(installer_module, "build_host", fake_host)
+        monkeypatch.setattr(installer_module, "_drop_what_nothing_uses", lambda _f: events.append("drop"))
+        monkeypatch.setattr(installer_module, "bundle_stdlib_zip", lambda _f: events.append("zip"))
+        monkeypatch.setattr(installer_module, "_write_licences", lambda _r, _f, _v: events.append("licences"))
+        monkeypatch.setattr(installer_module, "_compile_packages", lambda _e, _r: events.append("compile"))
+        monkeypatch.setattr(installer_module, "_see_it_start", lambda _p, _f: events.append("start"))
+
+        installer_module.stage_payload(tmp_path / "repo", payload_dir, python_dir, "0.39.1", wheel_cache=cache_dir)
+
+        assert events[0] == "install"
+        assert set(events[1:3]) == {"programs", "host"}
+        assert events[3:] == ["drop", "zip", "licences", "compile", "start"]
+        assert (payload_dir / "bin" / "skryb.cmd").is_file()
+
+
+class TestBuildInstallerCli:
+    def test_stages_once_clones_also_versions_and_compiles_in_parallel(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+        monkeypatch.setattr(build_installer, "_REPO_ROOT", tmp_path)
+        monkeypatch.setattr(build_installer, "_ISS_PATH", tmp_path / "installer" / "Skryb.iss")
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "skryb"\nversion = "0.39.1"\n', encoding="utf-8")
+
+        staged: list[tuple[Path, Path, str, Path | None]] = []
+        cloned: list[tuple[Path, Path, Path, str]] = []
+        compiled: list[tuple[str, Path]] = []
+
+        def fake_stage(_repo: Path, payload_dir: Path, python_dir: Path, version: str, *, wheel_cache: Path | None = None) -> None:
+            staged.append((payload_dir, python_dir, version, wheel_cache))
+
+        def fake_clone(_repo: Path, source: Path, target: Path, python_dir: Path, version: str) -> None:
+            cloned.append((source, target, python_dir, version))
+
+        def fake_compile(_iss: Path, payload_dir: Path, version: str, output_dir: Path, _iscc: Path) -> Path:
+            compiled.append((version, payload_dir))
+            setup = output_dir / f"Skryb-Setup-{version}.exe"
+            setup.write_bytes(version.encode("utf-8"))
+            # Simulate 99.0.0 finishing slightly earlier than the primary version.
+            stamp = 1_700_000_000.0 if version == "99.0.0" else 1_700_000_010.0
+            os.utime(setup, (stamp, stamp))
+            return setup
+
+        monkeypatch.setattr(build_installer, "stage_payload", fake_stage)
+        monkeypatch.setattr(build_installer, "clone_payload_for_version", fake_clone)
+        monkeypatch.setattr(build_installer, "locate_iscc", lambda _explicit: tmp_path / "ISCC.exe")
+        monkeypatch.setattr(build_installer, "compile_installer", fake_compile)
+
+        rc = build_installer.main([
+            "--python-dir", str(tmp_path / "py"),
+            "--wheel-cache", str(tmp_path / "cache"),
+            "--also-version", "99.0.0",
+        ])
+
+        assert rc == 0
+        assert staged == [(tmp_path / "build" / "installer-payload", tmp_path / "py", "0.39.1", tmp_path / "cache")]
+        assert cloned == [(
+            tmp_path / "build" / "installer-payload",
+            tmp_path / "build" / "installer-payload-99.0.0",
+            tmp_path / "py",
+            "99.0.0",
+        )]
+        assert dict(compiled) == {
+            "0.39.1": tmp_path / "build" / "installer-payload",
+            "99.0.0": tmp_path / "build" / "installer-payload-99.0.0",
+        }
+        primary = tmp_path / "dist" / "Skryb-Setup-0.39.1.exe"
+        extra = tmp_path / "dist" / "Skryb-Setup-99.0.0.exe"
+        assert primary.stat().st_mtime < extra.stat().st_mtime
+        out_lines = capsys.readouterr().out.strip().splitlines()
+        assert out_lines == [f"Built {primary}", f"Built {extra}"]
+
+    def test_rejects_duplicate_also_version(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+        monkeypatch.setattr(build_installer, "_REPO_ROOT", tmp_path)
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "skryb"\nversion = "0.39.1"\n', encoding="utf-8")
+
+        rc = build_installer.main(["--python-dir", str(tmp_path / "py"), "--also-version", "0.39.1"])
+
+        assert rc == 1
+        assert "duplicate version" in capsys.readouterr().err
 
 
 class TestLeavingOutWhatNothingUses:

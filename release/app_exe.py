@@ -17,7 +17,9 @@ import re
 import struct
 import subprocess
 import tempfile
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePath
 
 from release import APP_NAME
@@ -32,6 +34,8 @@ _HOST_SOURCE = Path("native") / "host" / "skryb_host.c"
 _ICON = Path("brand") / "skryb.ico"
 _TRAY_LOADING_ICONS = {2: Path("brand") / "tray-loading-dark.ico", 3: Path("brand") / "tray-loading-light.ico"}
 _MSVC_FINDER = Path("native") / "tdt" / "build.py"
+_MSVC_CACHE_LOCK = threading.Lock()
+_MSVC_CACHE: dict[Path, tuple[dict[str, str], Path]] = {}
 # The programs may lie beside the DLLs of 0.35, which Windows would take before anything else, so they need none of those.
 # Their C runtime is the part of Windows: vcruntime compiled in, the universal CRT shared with Python.
 _WINDOWS_OWN_C_RUNTIME = ("/NODEFAULTLIB:libucrt.lib", "ucrt.lib")
@@ -151,32 +155,55 @@ def manifest_of(exe: Path) -> bytes:
 
 def build_programs(repo_root: Path, python_dir: Path, programs_dir: Path) -> None:
     """Skryb.exe and skryb-cli.exe, each like the program of *python_dir* that it stands in for."""
-    environment, compiler = _load_msvc_finder(repo_root)()
+    environment, compiler = _msvc_toolchain(repo_root)
     programs_dir.mkdir(parents=True, exist_ok=True)
-    for exe_name, interpreter, compiler_flags, linker_flags in _PROGRAMS:
-        with tempfile.TemporaryDirectory() as scratch:
-            work = Path(scratch)
-            manifest = work / "python.manifest"
-            manifest.write_bytes(manifest_of(python_dir / interpreter))
-            resources = resource_script(_PROGRAMS_VERSION, exe_name, repo_root / _ICON, manifest)
-            _compile_and_link(
-                compiler, environment, work, repo_root / _PROGRAM_SOURCE, resources, programs_dir / exe_name, compiler_flags,
-                # /Brepro leaves the time of the build out: the same source gives the same program.
-                (*_WINDOWS_OWN_C_RUNTIME, *linker_flags, "/MANIFEST:NO", "/Brepro", f"/STACK:{stack_size(python_dir / interpreter)}"),
-            )
-        _require_no_installed_dlls(programs_dir / exe_name, python_dir, compiler.with_name("dumpbin.exe"), environment)
+    with ThreadPoolExecutor(max_workers=len(_PROGRAMS)) as pool:
+        futures = [
+            pool.submit(_build_one_program, repo_root, python_dir, programs_dir, compiler, environment, spec)
+            for spec in _PROGRAMS
+        ]
+        for future in futures:
+            future.result()
 
 
-def build_host(repo_root: Path, python_dir: Path, version: str) -> None:
+def _build_one_program(
+    repo_root: Path,
+    python_dir: Path,
+    programs_dir: Path,
+    compiler: Path,
+    environment: dict[str, str],
+    spec: tuple[str, str, tuple[str, ...], tuple[str, ...]],
+) -> None:
+    exe_name, interpreter, compiler_flags, linker_flags = spec
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        manifest = work / "python.manifest"
+        manifest.write_bytes(manifest_of(python_dir / interpreter))
+        resources = resource_script(_PROGRAMS_VERSION, exe_name, repo_root / _ICON, manifest)
+        _compile_and_link(
+            compiler, environment, work, repo_root / _PROGRAM_SOURCE, resources, programs_dir / exe_name, compiler_flags,
+            # /Brepro leaves the time of the build out: the same source gives the same program.
+            (*_WINDOWS_OWN_C_RUNTIME, *linker_flags, "/MANIFEST:NO", "/Brepro", f"/STACK:{stack_size(python_dir / interpreter)}"),
+        )
+    _require_no_installed_dlls(programs_dir / exe_name, python_dir, compiler.with_name("dumpbin.exe"), environment)
+
+
+def build_host(
+    repo_root: Path,
+    python_dir: Path,
+    version: str,
+    python_headers_dir: Path | None = None,
+) -> None:
     """``skryb_host.dll`` of this version, beside the Python it runs."""
-    environment, compiler = _load_msvc_finder(repo_root)()
+    environment, compiler = _msvc_toolchain(repo_root)
+    headers = python_headers_dir or python_dir
     icons = {number: repo_root / icon for number, icon in _TRAY_LOADING_ICONS.items()}
     with tempfile.TemporaryDirectory() as scratch:
         _compile_and_link(
             compiler, environment, Path(scratch), repo_root / _HOST_SOURCE,
             resource_script(version, HOST_DLL, repo_root / _ICON, extra_icons=icons), python_dir / HOST_DLL,
-            ("/LD", f'/DSKRYB_VERSION="{version}"', f"/I{python_dir / 'include'}"),
-            (f"/LIBPATH:{python_dir / 'libs'}", *_HOST_LINKER_FLAGS),
+            ("/LD", f'/DSKRYB_VERSION="{version}"', f"/I{headers / 'include'}"),
+            (f"/LIBPATH:{headers / 'libs'}", *_HOST_LINKER_FLAGS),
         )
 
 
@@ -276,6 +303,16 @@ def _check_it_starts_python(exe: Path, interpreter: Path) -> None:
             f"{exe.name} did not start the bundled Python as {interpreter.name} does: "
             f"exit code {result.returncode}, reported {started!r}"
         )
+
+
+def _msvc_toolchain(repo_root: Path) -> tuple[dict[str, str], Path]:
+    key = repo_root.resolve()
+    with _MSVC_CACHE_LOCK:
+        cached = _MSVC_CACHE.get(key)
+        if cached is None:
+            cached = _load_msvc_finder(repo_root)()
+            _MSVC_CACHE[key] = cached
+        return cached
 
 
 def _load_msvc_finder(repo_root: Path):
