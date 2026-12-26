@@ -26,8 +26,14 @@ DEFAULT_LABEL = "Windows default"
 # restarts it too can crash inside the driver; the tray menu and a plugged-in
 # device can both ask at once.
 _PORTAUDIO_LOCK = threading.Lock()
+_PORTAUDIO_GENERATION = 0
 # Every stream ``start_stream`` opened, and whether it is a recording.
 _streams: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+
+
+def portaudio_generation() -> int:
+    """Bumped on every PortAudio re-scan so cached streams know when they were invalidated."""
+    return _PORTAUDIO_GENERATION
 
 # Host APIs' own names for "whatever Windows' default is", which the
 # picker already offers as the default.
@@ -74,6 +80,7 @@ def refresh_portaudio() -> None:
 
 
 def _restart(sd: Any) -> None:
+    global _PORTAUDIO_GENERATION
     # PortAudio frees the streams it still has. Whoever closes one of those later can
     # close a newer stream that got its address, so each is closed here, by its own object.
     sd.stop()
@@ -82,6 +89,54 @@ def _restart(sd: Any) -> None:
     if sd._initialized:  # not after a restart that failed halfway
         sd._terminate()  # the only way to see hot-plugged devices
     sd._initialize()
+    _PORTAUDIO_GENERATION += 1
+
+
+def _start_or_close(stream: Any) -> None:
+    try:
+        stream.start()
+    except Exception:
+        close_stream(stream)
+        raise
+
+
+def open_stream(create: Callable[[], Any]) -> Any:
+    """Open a stream without starting it, tracked so a PortAudio re-scan closes it safely."""
+    with _PORTAUDIO_LOCK:
+        stream = create()
+        _streams[stream] = False
+        return stream
+
+
+def restart_stream(stream: Any, *, recording: bool = False) -> bool:
+    """Start an already-open stream under the PortAudio lock, or return False if a re-scan closed it."""
+    with _PORTAUDIO_LOCK:
+        if getattr(stream, "closed", False) is True or stream not in _streams:
+            return False
+        _start_or_close(stream)
+        _streams[stream] = recording
+        return True
+
+
+def pause_stream(stream: Any) -> bool:
+    """Abort ``stream`` and keep it open for reuse; closes it and returns False if it refuses to stop."""
+    with _PORTAUDIO_LOCK:
+        if stream in _streams:
+            _streams[stream] = False
+        stream.abort()
+        if not stream.stopped:
+            stream.stop()
+            stream.close()
+            return False
+        return True
+
+
+def close_tracked_stream(stream: Any) -> None:
+    """Close a tracked stream under the PortAudio lock, ignoring one already closed by a re-scan."""
+    with _PORTAUDIO_LOCK:
+        if getattr(stream, "closed", False) is True:
+            return
+        close_stream(stream)
 
 
 def start_stream(
@@ -93,11 +148,7 @@ def start_stream(
         _streams[stream] = recording
         if instead_of is not None:
             close_stream(instead_of)
-        try:
-            stream.start()
-        except Exception:
-            close_stream(stream)
-            raise
+        _start_or_close(stream)
         return stream
 
 

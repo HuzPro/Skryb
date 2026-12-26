@@ -233,6 +233,7 @@ class RecordAndTranscribeUseCase:
         self._wake_after_idle_seconds = wake_after_idle_seconds
         self._clock = clock
         self._engine_used_at = clock()
+        self._needs_wake = False
         # The model gave its memory back in a quiet spell, and the last try to have it again failed.
         self._model_missing = False
         self._lost_card = lost_card
@@ -404,12 +405,16 @@ class RecordAndTranscribeUseCase:
             elif self._clock() - self._engine_used_at >= seconds:
                 self._engine.rest()
 
-    def _wake_engine_if_idle(self) -> None:
+    def _should_wake_engine(self) -> bool:
         if self._unwritten:
-            return  # an older text wakes it, and must not wait for this
+            return False  # an older text wakes it, and must not wait for this
         wake_after = self._wake_after_idle_seconds()
-        if wake_after <= 0 or self._clock() - self._engine_used_at < wake_after:
+        return wake_after > 0 and self._clock() - self._engine_used_at >= wake_after
+
+    def _wake_engine_if_idle(self) -> None:
+        if not self._needs_wake:
             return
+        self._needs_wake = False
         self._engine_used_at = self._clock()
         self._dispatcher.dispatch(self._wake_engine)
 
@@ -551,6 +556,8 @@ class RecordAndTranscribeUseCase:
         self._state_machine.transition_to(AppState.RECORDING)
         self._event_bus.publish(RecordingStartedEvent())
         self._schedule_cap_timer()
+        if not self._streaming_active:
+            self._wake_engine_if_idle()
         _logger.info(
             "%s started. The first sound came %.2fs after the microphone opened.",
             "Streaming" if self._streaming_active else "Recording", waited,
@@ -569,6 +576,7 @@ class RecordAndTranscribeUseCase:
 
     def _close_unheard_microphone(self) -> None:
         self._opening = None
+        self._needs_wake = False
         self._stop_working_ahead()
         try:
             if self._streaming_active:
@@ -704,10 +712,14 @@ class RecordAndTranscribeUseCase:
         self._paused = False
         self._reset_cap()
         self._engine.recording_begins()
-        self._wake_engine_if_idle()
+        # Mark the engine as active from the hotkey press so idle rest cannot unload it while
+        # the microphone opens, while deferring the heavy warmup pass until audio is flowing.
+        self._needs_wake = self._should_wake_engine()
+        self._engine_used_at = self._clock()
         try:
             self._open_microphone()
         except Exception as e:
+            self._needs_wake = False
             self._report_no_recording(e)
             return
         self._opening = _Opening()

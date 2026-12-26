@@ -223,6 +223,12 @@ def recording_pixels(frame: Frame, screen_scale: float, skin: PillSkin) -> numpy
     return pixels
 
 
+def warm_pill_cache(skin: PillSkin = DEFAULT_SKIN, screen_scale: float = 1.0) -> None:
+    """Pre-warm PIL, font and static pill surfaces off the GUI thread so the first show has no cold render stall."""
+    _still_pixels(None, False, "", screen_scale, skin)
+    premultiplied_array(render(settled_label_frame(TRANSCRIBING_LABEL), screen_scale, skin))
+
+
 def premultiplied_bgra(image: Image.Image) -> bytes:
     return premultiplied_array(image).tobytes()
 

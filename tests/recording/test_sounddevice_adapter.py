@@ -71,7 +71,7 @@ class TestSoundDeviceAdapterStopRecording:
         assert result.sample_rate == 16000
 
     @patch("skryb.recording.sounddevice_adapter.sd")
-    def test_the_microphone_closes_at_once_without_waiting_for_a_block_nobody_gets(self, mock_sd):
+    def test_the_microphone_stops_at_once_and_keeps_the_stream_open_for_reuse(self, mock_sd):
         adapter = SoundDeviceAdapter(sample_rate=16000)
         adapter.start_recording()
 
@@ -79,7 +79,61 @@ class TestSoundDeviceAdapterStopRecording:
 
         mock_sd.InputStream.return_value.abort.assert_called_once()
         mock_sd.InputStream.return_value.stop.assert_not_called()
+        mock_sd.InputStream.return_value.close.assert_not_called()
+
+        adapter.dispose()
         mock_sd.InputStream.return_value.close.assert_called_once()
+
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_reuses_the_open_stream_across_consecutive_recordings(self, mock_sd):
+        adapter = SoundDeviceAdapter(sample_rate=16000)
+
+        adapter.start_recording()
+        adapter.stop_recording()
+        adapter.start_recording()
+        adapter.stop_recording()
+
+        mock_sd.InputStream.assert_called_once()
+        assert mock_sd.InputStream.return_value.start.call_count == 2
+        assert mock_sd.InputStream.return_value.abort.call_count == 2
+
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_reopens_the_stream_if_restarting_the_cached_stream_fails(self, mock_sd):
+        mock_sd.PortAudioError = type("PortAudioError", (Exception,), {})
+        first = mock_sd.first_stream
+        second = mock_sd.second_stream
+        first.closed = False
+        first.stopped = True
+        second.closed = False
+        second.stopped = True
+        mock_sd.InputStream.side_effect = [first, second]
+        adapter = SoundDeviceAdapter(sample_rate=16000)
+
+        adapter.start_recording()
+        adapter.stop_recording()
+        first.start.side_effect = mock_sd.PortAudioError("stale stream")
+        adapter.start_recording()
+
+        assert mock_sd.InputStream.call_count == 2
+        first.close.assert_called_once()
+        second.start.assert_called_once()
+
+    @patch("skryb.recording.sounddevice_adapter.sd")
+    def test_warm_in_background_opens_an_idle_stream_reused_by_first_recording(self, mock_sd):
+        mock_sd.InputStream.return_value.closed = False
+        mock_sd.InputStream.return_value.stopped = True
+        adapter = SoundDeviceAdapter(sample_rate=16000)
+
+        adapter._warm_stream()
+
+        mock_sd.InputStream.assert_called_once()
+        mock_sd.InputStream.return_value.start.assert_not_called()
+        assert adapter.is_recording() is False
+
+        adapter.start_recording()
+
+        mock_sd.InputStream.assert_called_once()
+        mock_sd.InputStream.return_value.start.assert_called_once()
 
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_should_report_not_recording_after_stop(self, mock_sd):
@@ -351,6 +405,8 @@ class TestChoosingTheMicrophone:
         mic.changed = True
         adapter = mic.adapter()
         opened_after: list[int] = []
+        mock_sd.stream.closed = False
+        mock_sd.stream.stopped = True
         mock_sd.InputStream.side_effect = lambda **_kwargs: (
             opened_after.append(mic.rescans) or mock_sd.stream
         )
@@ -359,8 +415,14 @@ class TestChoosingTheMicrophone:
             adapter.start_recording()
             adapter.stop_recording()
 
-        assert opened_after == [1, 1, 1]
+        assert opened_after == [1]
+        assert mic.rescans == 1
         assert _opened_device(mock_sd) is None
+
+        mic.changed = True
+        adapter.start_recording()
+        assert opened_after == [1, 2]
+        assert mic.rescans == 2
 
     @patch("skryb.recording.sounddevice_adapter.sd")
     def test_falls_back_to_the_default_and_says_so_when_it_is_unplugged(self, mock_sd):
