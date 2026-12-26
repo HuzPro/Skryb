@@ -13,7 +13,12 @@ _AROUND = 5 * 16_000  # with 3 s on each side, the words at the cut weren't hear
 _WORDS_AROUND, _FEWEST_ALIKE = 4, 4
 
 
-def mended(texts: "list[str]", parts: "list[np.ndarray]", read: "Callable[[np.ndarray, int], str]") -> list[str]:
+def mended(
+    texts: "list[str]",
+    parts: "list[np.ndarray]",
+    read: "Callable[[np.ndarray, int], str]",
+    read_all: "Callable[[list[tuple[np.ndarray, int]]], list[str]] | None" = None,
+) -> list[str]:
     """The *texts* of *parts*, where each meets the next with the mark and the capital that *read* hears there.
 
     It is given the sound from 5 s before the cut to 5 s after it, and a number of its own for it, below zero. Where the words at
@@ -22,11 +27,17 @@ def mended(texts: "list[str]", parts: "list[np.ndarray]", read: "Callable[[np.nd
     import numpy as np
 
     texts = list(texts)
+    cuts: list[tuple[int, np.ndarray]] = []
     for at, (one, other) in enumerate(pairwise(parts[:len(texts)])):
-        before, after = texts[at], texts[at + 1]
-        if " " in before and after:  # a language written without spaces has no words to look for
-            heard = read(np.concatenate([one[-_AROUND:], other[:_AROUND]]), -1 - at)
-            texts[at], texts[at + 1] = _met(before, after, heard)
+        if " " in texts[at] and texts[at + 1]:  # a language written without spaces has no words to look for
+            cuts.append((at, np.concatenate([one[-_AROUND:], other[:_AROUND]])))
+    if read_all is not None and len(cuts) >= 2:
+        heards = read_all([(around, -1 - at) for at, around in cuts])
+        for (at, _), heard in zip(cuts, heards, strict=True):
+            texts[at], texts[at + 1] = _met(texts[at], texts[at + 1], heard)
+        return texts
+    for at, around in cuts:
+        texts[at], texts[at + 1] = _met(texts[at], texts[at + 1], read(around, -1 - at))
     return texts
 
 

@@ -117,6 +117,7 @@ class NativeDiarizer:
         weights = snapshot / "model.safetensors"
         header, data_start = _safetensors_header(weights)
         self._embedder = _read_tensor(weights, header, data_start, "model.audio_tower.embedder.projection.weight")
+        self._embedder_T = np.ascontiguousarray(self._embedder.T)
         self._silence = _read_tensor(weights, header, data_start, "silence_embeds")
         self._cache = SpeakerCache(speaker_cache_settings(config, finished))
         self._stream = DiarizerStream(snapshot, self._model_step, finished)
@@ -159,7 +160,7 @@ class NativeDiarizer:
         """Stack every ``subsampling_factor`` mel frames (the last group zero-padded) and project them."""
         padding = -len(features) % factor
         stacked = np.pad(features, ((0, padding), (0, 0))).reshape(-1, factor * features.shape[1])
-        return stacked @ self._embedder.T
+        return stacked @ self._embedder_T
 
 
 class StreamingFeatures:
@@ -178,6 +179,7 @@ class StreamingFeatures:
         window[offset:offset + self.win_length] = np.hanning(self.win_length)
         self._window = window
         self._filters = slaney_mel_filters(int(config["sampling_rate"]), self.n_fft, int(config["feature_size"]))
+        self._filters_T = np.ascontiguousarray(self._filters.T)
 
     def __call__(self, audio: np.ndarray, center: bool, last: bool) -> np.ndarray:
         """[frames][mel bins] for the frames this chunk fully holds."""
@@ -197,10 +199,10 @@ class StreamingFeatures:
         frames = 1 + (len(x) - self.n_fft) // self.hop_length
         if frames < 1 or valid < 1:
             return np.zeros((0, self._filters.shape[0]), np.float32)
-        index = np.arange(self.n_fft)[None, :] + self.hop_length * np.arange(frames)[:, None]
-        spectrum = np.fft.rfft(x[index] * self._window, axis=-1)
+        windowed = np.lib.stride_tricks.sliding_window_view(x, self.n_fft)[::self.hop_length][:frames]
+        spectrum = np.fft.rfft(windowed * self._window, axis=-1)
         power = (spectrum.real ** 2 + spectrum.imag ** 2).astype(np.float32)
-        mel = power @ self._filters.T
+        mel = power @ self._filters_T
         return np.log(mel + np.float32(_LOG_ZERO_GUARD)).astype(np.float32)[:valid]
 
 

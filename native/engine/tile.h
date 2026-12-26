@@ -26,6 +26,8 @@ __device__ __forceinline__ float hi(unsigned w) { return __uint_as_float(w & 0xf
 #ifdef MMA_NV
 
 struct Frag { unsigned x, y, z, w; };
+using FragA = Frag;
+using FragB = Frag;
 struct Acc {
     float v[8];
     __device__ float& operator[](int i) { return v[i]; }
@@ -65,6 +67,12 @@ __device__ __forceinline__ Frag frag_at(int lane, At at) {
     auto pack = [&](int r, int k) { return (unsigned)bf16_bits(at(r, k)) | ((unsigned)bf16_bits(at(r, k + 1)) << 16); };
     return Frag{pack(g, c), pack(g + 8, c), pack(g, c + 8), pack(g + 8, c + 8)};
 }
+template <class Rows> __device__ __forceinline__ FragA frag_rows_a(int lane, Rows rows) { return frag_rows(lane, rows); }
+template <class Rows> __device__ __forceinline__ FragB frag_rows_b(int lane, Rows rows) { return frag_rows(lane, rows); }
+__device__ __forceinline__ FragA frag_lds_a(const bf16* p, int ld, int lane) { return frag_lds(p, ld, lane); }
+__device__ __forceinline__ FragB frag_lds_b(const bf16* p, int ld, int lane) { return frag_lds(p, ld, lane); }
+template <class At> __device__ __forceinline__ FragA frag_at_a(int lane, At at) { return frag_at(lane, at); }
+template <class At> __device__ __forceinline__ FragB frag_at_b(int lane, At at) { return frag_at(lane, at); }
 
 // D = A B + D for one m16n8k16 half; b0, b1 are B column n's k pairs (k 2j.., 2j + 8..) of lane n * 4 + j.
 __device__ __forceinline__ void mma16816(float* d, const Frag& a, unsigned b0, unsigned b1) {
@@ -118,8 +126,10 @@ __device__ __forceinline__ Acc row_sum(Acc v) {
 
 #elif defined(MMA_SOFT)
 
-// Lane l takes A's rows l / 4 and l / 4 + 8 against B's columns (l % 4) * 4 .. +3. A Frag holds its rows for either
-// side; the compiler drops the loads of the side that isn't used.
+// Lane l takes A's rows l / 4 and l / 4 + 8 against B's columns (l % 4) * 4 .. +3. FragA and FragB hold
+// only their own side so arrays of fragments don't triple register pressure or spill to local memory on sm_61/sm_75.
+struct FragA { uint4 a[2][2]; };
+struct FragB { uint4 b[4][2]; };
 struct Frag { uint4 a[2][2], b[4][2]; };
 struct Acc {
     float v[8];
@@ -132,6 +142,24 @@ __device__ __forceinline__ int acc_col(int lane, int t) { return (lane & 3) * 4 
 
 // load(r, h) is row r's k 8 h .. 8 h + 7.
 template <class Load>
+__device__ __forceinline__ FragA frag_a_of(int lane, Load load) {
+    FragA f;
+    #pragma unroll
+    for (int h = 0; h < 2; h++)
+        #pragma unroll
+        for (int i = 0; i < 2; i++) f.a[i][h] = load((lane >> 2) + i * 8, h);
+    return f;
+}
+template <class Load>
+__device__ __forceinline__ FragB frag_b_of(int lane, Load load) {
+    FragB f;
+    #pragma unroll
+    for (int h = 0; h < 2; h++)
+        #pragma unroll
+        for (int j = 0; j < 4; j++) f.b[j][h] = load((lane & 3) * 4 + j, h);
+    return f;
+}
+template <class Load>
 __device__ __forceinline__ Frag frag_of(int lane, Load load) {
     Frag f;
     for (int h = 0; h < 2; h++) {
@@ -143,6 +171,20 @@ __device__ __forceinline__ Frag frag_of(int lane, Load load) {
 
 // Rows are 16-byte aligned here: every head is 64 or 128 wide.
 template <class Rows>
+__device__ __forceinline__ FragA frag_rows_a(int lane, Rows rows) {
+    return frag_a_of(lane, [&](int r, int h) {
+        const bf16* p = rows(r);
+        return p ? *(const uint4*)(p + h * 8) : uint4{0, 0, 0, 0};
+    });
+}
+template <class Rows>
+__device__ __forceinline__ FragB frag_rows_b(int lane, Rows rows) {
+    return frag_b_of(lane, [&](int r, int h) {
+        const bf16* p = rows(r);
+        return p ? *(const uint4*)(p + h * 8) : uint4{0, 0, 0, 0};
+    });
+}
+template <class Rows>
 __device__ __forceinline__ Frag frag_rows(int lane, Rows rows) {
     return frag_of(lane, [&](int r, int h) {
         const bf16* p = rows(r);
@@ -150,10 +192,30 @@ __device__ __forceinline__ Frag frag_rows(int lane, Rows rows) {
     });
 }
 
+__device__ __forceinline__ FragA frag_lds_a(const bf16* p, int ld, int lane) {
+    return frag_a_of(lane, [&](int r, int h) { return *(const uint4*)(p + r * ld + h * 8); });
+}
+__device__ __forceinline__ FragB frag_lds_b(const bf16* p, int ld, int lane) {
+    return frag_b_of(lane, [&](int r, int h) { return *(const uint4*)(p + r * ld + h * 8); });
+}
 __device__ __forceinline__ Frag frag_lds(const bf16* p, int ld, int lane) {
     return frag_of(lane, [&](int r, int h) { return *(const uint4*)(p + r * ld + h * 8); });
 }
 
+template <class At>
+__device__ __forceinline__ FragA frag_at_a(int lane, At at) {
+    return frag_a_of(lane, [&](int r, int h) {
+        auto w = [&](int k) { return (unsigned)bf16_bits(at(r, h * 8 + k)) | ((unsigned)bf16_bits(at(r, h * 8 + k + 1)) << 16); };
+        return uint4{w(0), w(2), w(4), w(6)};
+    });
+}
+template <class At>
+__device__ __forceinline__ FragB frag_at_b(int lane, At at) {
+    return frag_b_of(lane, [&](int r, int h) {
+        auto w = [&](int k) { return (unsigned)bf16_bits(at(r, h * 8 + k)) | ((unsigned)bf16_bits(at(r, h * 8 + k + 1)) << 16); };
+        return uint4{w(0), w(2), w(4), w(6)};
+    });
+}
 template <class At>
 __device__ __forceinline__ Frag frag_at(int lane, At at) {
     return frag_of(lane, [&](int r, int h) {
@@ -162,11 +224,15 @@ __device__ __forceinline__ Frag frag_at(int lane, At at) {
     });
 }
 
-__device__ __forceinline__ Acc mma(const Frag& a, const Frag& b, Acc c) {
+template <class FA, class FB>
+__device__ __forceinline__ Acc mma(const FA& a, const FB& b, Acc c) {
     using namespace mma_detail;
     auto dot2 = [](unsigned x, unsigned y, float acc) { return fmaf(hi(x), hi(y), fmaf(lo(x), lo(y), acc)); };
+    #pragma unroll
     for (int h = 0; h < 2; h++)
+        #pragma unroll
         for (int i = 0; i < 2; i++)
+            #pragma unroll
             for (int j = 0; j < 4; j++) {
                 const uint4 x = a.a[i][h], y = b.b[j][h];
                 c[i * 4 + j] = dot2(x.w, y.w, dot2(x.z, y.z, dot2(x.y, y.y, dot2(x.x, y.x, c[i * 4 + j]))));
@@ -256,6 +322,15 @@ __device__ __forceinline__ Frag frag_at(int lane, At at) {
 
 __device__ __forceinline__ Acc mma(Frag a, Frag b, Acc c) { return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, c); }
 #endif
+
+using FragA = Frag;
+using FragB = Frag;
+template <class Rows> __device__ __forceinline__ FragA frag_rows_a(int lane, Rows rows) { return frag_rows(lane, rows); }
+template <class Rows> __device__ __forceinline__ FragB frag_rows_b(int lane, Rows rows) { return frag_rows(lane, rows); }
+__device__ __forceinline__ FragA frag_lds_a(const bf16* p, int ld, int lane) { return frag_lds(p, ld, lane); }
+__device__ __forceinline__ FragB frag_lds_b(const bf16* p, int ld, int lane) { return frag_lds(p, ld, lane); }
+template <class At> __device__ __forceinline__ FragA frag_at_a(int lane, At at) { return frag_at(lane, at); }
+template <class At> __device__ __forceinline__ FragB frag_at_b(int lane, At at) { return frag_at(lane, at); }
 
 // A row's 16 columns sit in the 16 lanes that share l / 16.
 __device__ __forceinline__ Acc row_max(Acc v) {

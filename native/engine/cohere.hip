@@ -42,25 +42,45 @@ __device__ __forceinline__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)
 
 // ---- sound features: 128 log-mel bands every 10 ms, each band levelled over the piece ----
 
-// One frame per block. A window is the same forwards and backwards: with its two halves folded onto each other, what is left of the
-// Fourier transform is two products of 200 by 256. The window is in the tables, and there is silence before and after the sound.
+// One frame per block: 512-point shared-memory radix-2 Cooley-Tukey FFT on the 400-sample Hann-windowed frame.
+// cosines[k * kBins] holds the exact symmetric Hann window (since cos(0) == 1), and the 255.5-sample shift multiplies
+// each DFT bin by a unit-magnitude phase factor, leaving re^2 + im^2 identical to the folded DFT.
 __global__ __launch_bounds__(kBins) void features_kernel(const float* __restrict__ sound, int n, const float* __restrict__ cosines,
                                                          const float* __restrict__ sines, const float* __restrict__ filters, float* mel) {
-    __shared__ float even[kHalf], odd[kHalf], power[kBins];
+    __shared__ float re[512], im[512], power[kBins];
     const int t = blockIdx.x, i = threadIdx.x;
     auto sample = [&](int at) { return at < 0 || at >= n ? 0.f : at ? sound[at] - 0.97f * sound[at - 1] : sound[0]; };
+    re[i] = 0.f;
+    re[i + 256] = 0.f;
+    im[i] = 0.f;
+    im[i + 256] = 0.f;
+    __syncthreads();
     if (i < kHalf) {
-        const float right = sample(t * kHop + i), left = sample(t * kHop - 1 - i);
-        even[i] = right + left;
-        odd[i] = right - left;
+        const float w = cosines[i * kBins];
+        re[__brev((unsigned)(256 + i)) >> 23] = w * sample(t * kHop + i);
+        re[__brev((unsigned)(255 - i)) >> 23] = w * sample(t * kHop - 1 - i);
     }
     __syncthreads();
-    float re = 0.f, im = 0.f;
-    for (int k = 0; k < kHalf; k++) {
-        re = fmaf(even[k], cosines[k * kBins + i], re);
-        im = fmaf(odd[k], sines[k * kBins + i], im);
+    #pragma unroll
+    for (int stage = 0; stage < 9; stage++) {
+        const int half = 1 << stage;
+        const int g = i >> stage;
+        const int j = i & (half - 1);
+        const int a = (g << (stage + 1)) + j;
+        const int b = a + half;
+        float si, co;
+        __sincosf(-3.14159265358979323846f * (float)j / (float)half, &si, &co);
+        const float br = re[b], bi = im[b];
+        const float tr = co * br - si * bi;
+        const float ti = si * br + co * bi;
+        const float ar = re[a], ai = im[a];
+        re[a] = ar + tr;
+        im[a] = ai + ti;
+        re[b] = ar - tr;
+        im[b] = ai - ti;
+        __syncthreads();
     }
-    power[i] = re * re + im * im;
+    power[i] = re[i] * re[i] + im[i] * im[i];
     __syncthreads();
     if (i >= kBands) return;
     float v = 0.f;
@@ -70,17 +90,19 @@ __global__ __launch_bounds__(kBins) void features_kernel(const float* __restrict
 
 // One band per block: its mean taken off, then divided by its spread.
 __global__ __launch_bounds__(256) void level_kernel(const float* __restrict__ mel, int frames, bf16* out) {
-    __shared__ float part[256];
+    __shared__ float red[8];
     const float* band = mel + blockIdx.x;
     auto sum = [&](auto of) {
         float v = 0.f;
         for (int t = threadIdx.x; t < frames; t += 256) v += of(band[(size_t)t * kBands]);
+        for (int m = 16; m; m >>= 1) v += __shfl_xor(v, m, 32);
         __syncthreads();
-        part[threadIdx.x] = v;
+        if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = v;
         __syncthreads();
-        v = 0.f;
-        for (int i = 0; i < 256; i++) v += part[i];
-        return v;
+        float total = 0.f;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) total += red[i];
+        return total;
     };
     // Added up from the first frame's level: in digital silence the rounding errors of a plain sum are larger than what differs.
     const float first = band[0], mean = first + sum([first](float v) { return v - first; }) / frames;
@@ -217,6 +239,11 @@ struct CtEngine {
     float *sound, *mel, *part_o, *part_ml, *scores;
     AttnTile *tiles, *line_tiles;  // the encoder's, then from kHeard / 16 on the decoder's; and those of the lines
     int* ids;
+    int* dec_meta = nullptr;       // device [pos, token_id, heard] for single-token CUDA graph replay
+    int* h_meta = nullptr;         // pinned host staging for dec_meta on CUDA
+    float* h_scores = nullptr;     // pinned host staging for scores D2H on CUDA
+    float* h_sound = nullptr;      // pinned host staging for sound H2D on CUDA
+    hipGraphExec_t read1_graph = nullptr;
     hipEvent_t ends[2] = {};  // of the last two stretches of encoder layers
     std::string error;
 
@@ -228,10 +255,14 @@ struct CtEngine {
     void free_lines();
     ~CtEngine() {
         if (s) (void)hipStreamSynchronize(s);
+        if (read1_graph) (void)hipGraphExecDestroy(read1_graph);
         for (hipEvent_t end : ends) if (end) (void)hipEventDestroy(end);
         for (void* p : memory) (void)hipFree(p);
         (void)hipFree(lines.self_kv);
         (void)hipFree(lines.cross_kv);
+        if (h_meta) (void)hipHostFree(h_meta);
+        if (h_scores) (void)hipHostFree(h_scores);
+        if (h_sound) (void)hipHostFree(h_sound);
     }
 
    private:
@@ -293,7 +324,13 @@ struct CtEngine {
     }
     // What a pass reads: a row for each token, of one text from position *at* on, or of any of several *lines*. Then every row has *parts*
     // tiles of its own to look at its sound with.
-    struct Pass { int rows, at, parts; const AttnTile* tiles; const Next* lines; };
+    struct Pass {
+        int rows, at, parts;
+        const AttnTile* tiles;
+        const Next* lines;
+        const int* pos_ptr = nullptr;
+        const int* heard_ptr = nullptr;
+    };
 
     void look_back(const Look& l, int layer, const Pass& p) {
         const Texts& of = p.lines ? lines : alone;
@@ -314,8 +351,8 @@ struct CtEngine {
             qk_norm_rope(s, g, l.qn, l.kn, apart, p.rows, turn_text, heads, kv_heads);
             decode_attention(s, a, apart, p.rows);
         } else {
-            qk_norm_rope(s, g, l.qn, l.kn, k, v, p.rows, p.at, turn_text, heads, kv_heads);
-            decode_attention(s, a, p.rows);
+            qk_norm_rope(s, g, l.qn, l.kn, k, v, p.rows, p.at, turn_text, heads, kv_heads, p.pos_ptr);
+            decode_attention(s, a, p.rows, p.pos_ptr);
         }
         add_to_x(l.out, h, p.rows);
     }
@@ -326,12 +363,24 @@ struct CtEngine {
         const bf16* k = of.cross_kv + (size_t)layer * 2 * sounds;
         rms_norm(s, x, hidden, l.norm, h, p.rows, hidden);
         store(l.in, h, p.rows, g);
-        qk_norm_rope(s, g, l.qn, l.qn, nullptr, nullptr, p.rows, 0, no_turn, heads, 0);
-        const AttnArgs a{g, q, kHead, k, q, kHead, k + sounds, q, kHead, h, q, kHead, 1, p.tiles, p.parts * (p.lines ? p.rows : 1), heads,
-                         0, 0, 1.f / std::sqrt((float)kHead), p.lines || p.parts > 1 ? part_o : nullptr, part_ml};
-        attention(s, a, kHead);
-        if (p.lines) attention_combine_apart(s, a, p.rows, p.parts);
-        else if (p.parts > 1) attention_combine(s, a, p.rows, p.parts);
+        if (!p.lines) {
+            head_rms_norm(s, g, l.qn, p.rows, heads, kHead);
+            const AttnArgs a{g, q, kHead, k, q, kHead, k + sounds, q, kHead, h, q, kHead, 1, nullptr, 0, heads,
+                             0, 0, 1.f / std::sqrt((float)kHead), part_o, part_ml};
+            cross_attention_fused(s, a, p.rows, alone.heard[0], p.heard_ptr);
+        } else {
+            head_rms_norm(s, g, l.qn, p.rows, heads, kHead);
+            const AttnArgs a{g, q, kHead, k, q, kHead, k + sounds, q, kHead, h, q, kHead, 1, nullptr, 0, heads,
+                             0, 0, 1.f / std::sqrt((float)kHead), part_o, part_ml};
+            Rows apart{};
+            for (int r = 0; r < p.rows; r++) {
+                const int pl = p.lines[r].place;
+                apart.k[r] = (bf16*)k + (size_t)pl * kHeard * q;
+                apart.v[r] = (bf16*)(k + sounds) + (size_t)pl * kHeard * q;
+                apart.pos[r] = lines.heard[pl];
+            }
+            cross_attention_apart(s, a, apart, p.rows);
+        }
         add_to_x(l.out, h, p.rows);
     }
     // Reads up to kPass tokens; x then holds what the model makes of each.
@@ -425,6 +474,12 @@ void CtEngine::load(const char* path) {
     tiles = room<AttnTile>(2 * kHeard / 16);
     line_tiles = room<AttnTile>(cdiv(kMostScored, kPass) * most_parts);
     ids = room<int>(kMostTokens + 1);
+    dec_meta = room<int>(4);
+#ifdef __CUDACC__
+    HIP_OK(hipHostMalloc(&h_meta, 4 * sizeof(int), hipHostMallocDefault));
+    HIP_OK(hipHostMalloc(&h_scores, (size_t)kMostScored * vocab * sizeof(float), hipHostMallocDefault));
+    HIP_OK(hipHostMalloc(&h_sound, (size_t)kFrames * kHop * sizeof(float), hipHostMallocDefault));
+#endif
     for (hipEvent_t& end : ends) HIP_OK(hipEventCreateWithFlags(&end, hipEventDisableTiming));
 
     reading.upload([&](uint64_t at, uint64_t) -> std::pair<char*, uint64_t> {
@@ -521,18 +576,27 @@ int CtEngine::listen(Texts& to, int place, const float* samples, int n, float* o
     to.heard[place] = 0;
     if (n < 2 * kHop || n > kFrames * kHop) return 0;
     const int frames = n / kHop, once = halved(frames), twice = halved(once), rows = halved(twice);
-    std::vector<float> with_hiss(n);  // for digital silence: the model never saw it, and without any noise it makes something up
-    uint32_t random = 1;
-    for (int i = 0; i < n; i++) {
-        random = random * 1664525 + 1013904223;
-        with_hiss[i] = samples[i] + (int32_t)random * (kHiss * 0x1p-31f);
-    }
     std::vector<AttnTile> cut(2 * kHeard / 16);
     for (int q = 0; q < rows; q += 16) cut[q / 16] = {q, std::min(q + 16, rows), 0, rows};
     for (int k = 0; k < rows; k += kKeys) cut[kHeard / 16 + k / kKeys] = {0, kPass, k, std::min(k + kKeys, rows)};
     send(tiles, cut.data(), cut.size());
-    send(sound, with_hiss.data(), n);
-    HIP_OK(hipStreamSynchronize(s));  // from here on what was sent may go
+    if (h_sound) {
+        uint32_t random = 1;
+        for (int i = 0; i < n; i++) {
+            random = random * 1664525 + 1013904223;
+            h_sound[i] = samples[i] + (int32_t)random * (kHiss * 0x1p-31f);
+        }
+        send(sound, h_sound, n);
+    } else {
+        std::vector<float> with_hiss(n);  // for digital silence: the model never saw it, and without any noise it makes something up
+        uint32_t random = 1;
+        for (int i = 0; i < n; i++) {
+            random = random * 1664525 + 1013904223;
+            with_hiss[i] = samples[i] + (int32_t)random * (kHiss * 0x1p-31f);
+        }
+        send(sound, with_hiss.data(), n);
+        HIP_OK(hipStreamSynchronize(s));  // from here on what was sent may go
+    }
 
     features_kernel<<<frames, kBins, 0, s>>>(sound, n, cosines, sines, filters, mel);
     level_kernel<<<kBands, 256, 0, s>>>(mel, frames, features);
@@ -544,9 +608,9 @@ int CtEngine::listen(Texts& to, int place, const float* samples, int n, float* o
     for (size_t i = 0; i < hear.size(); i++) {
         const Hear& l = hear[i];
         const hipEvent_t end = ends[i / kStretch % 2];
-        if (i % kStretch == 0) {
+        if (drop && i % kStretch == 0) {
             HIP_OK(hipEventSynchronize(end));  // so never more than two stretches are waiting on the card when it is dropped
-            if (drop && *drop) return 0;
+            if (*drop) return 0;
         }
         feed_forward(l.ff1, rows);
         look_around(l.att, rows);
@@ -555,7 +619,7 @@ int CtEngine::listen(Texts& to, int place, const float* samples, int n, float* o
         gated_conv_kernel<<<dim3(width / 256, rows), 256, 0, s>>>(g, rows, width, l.w, l.bias, h);
         add_to_x(l.out, h, rows);
         feed_forward(l.ff2, rows);
-        if (i % kStretch == kStretch - 1) HIP_OK(hipEventRecord(end, s));
+        if (drop && i % kStretch == kStretch - 1) HIP_OK(hipEventRecord(end, s));
     }
     rms_norm(s, x, width, heard_norm, h, rows, width);
     store(bridge, h, rows, x);
@@ -580,18 +644,42 @@ int CtEngine::listen(Texts& to, int place, const float* samples, int n, float* o
 int CtEngine::read(const int* tokens, int n, int start, int rows, float* out) {
     const int heard = alone.heard[0];
     if (!heard || rows < 1 || rows > std::min(n, kMostScored) || start < 0 || start > kMostTokens - n) return 0;
-    // The kernels round a single row in another way than two to eight of them. So a last token that would be alone gets company, itself, and
-    // every token has the same scores to the last bit however many are read with it: a right draft can never change a word.
-    std::vector<int> given(tokens, tokens + n);
-    given.push_back(given.back());
-    send(ids, given.data(), given.size());
+#ifdef __CUDACC__
+    if (n == 1 && rows == 1) {
+        if (!read1_graph) {
+            hipGraph_t graph = nullptr;
+            HIP_OK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
+            pass(dec_meta + 1, {1, 0, 1, nullptr, nullptr, dec_meta, dec_meta + 2});
+            score(0, 1, scores);
+            HIP_OK(hipMemcpyAsync(h_scores, scores, (size_t)vocab * 4, hipMemcpyDeviceToHost, s));
+            HIP_OK(hipStreamEndCapture(s, &graph));
+            HIP_OK(hipGraphInstantiate(&read1_graph, graph, nullptr, nullptr, 0));
+            (void)hipGraphDestroy(graph);
+        }
+        h_meta[0] = start;
+        h_meta[1] = tokens[0];
+        h_meta[2] = heard;
+        HIP_OK(hipMemcpyAsync(dec_meta, h_meta, 3 * sizeof(int), hipMemcpyHostToDevice, s));
+        HIP_OK(hipGraphLaunch(read1_graph, s));
+        HIP_OK(hipStreamSynchronize(s));
+        std::memcpy(out, h_scores, (size_t)vocab * 4);
+        return 1;
+    }
+#endif
+    send(ids, tokens, n);
     for (int at = 0, unscored = n - rows; at < n; at += kPass) {
         const int here = std::min(kPass, n - at), first = std::max(0, unscored - at);
-        pass(ids + at, {std::max(here, 2), start + at, cdiv(heard, kKeys), tiles + kHeard / 16, nullptr});
+        pass(ids + at, {here, start + at, cdiv(heard, kKeys), tiles + kHeard / 16, nullptr});
         if (first < here) score(first, here - first, scores + (size_t)(at + first - unscored) * vocab);
     }
-    HIP_OK(hipMemcpyAsync(out, scores, (size_t)rows * vocab * 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipStreamSynchronize(s));
+    if (h_scores) {
+        HIP_OK(hipMemcpyAsync(h_scores, scores, (size_t)rows * vocab * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipStreamSynchronize(s));
+        std::memcpy(out, h_scores, (size_t)rows * vocab * 4);
+    } else {
+        HIP_OK(hipMemcpyAsync(out, scores, (size_t)rows * vocab * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipStreamSynchronize(s));
+    }
     return rows;
 }
 
@@ -600,33 +688,29 @@ int CtEngine::read_lines(const Next* given, int n, float* out) {
     std::vector<Next> all(given, given + n);
     for (const Next& row : all)
         if (row.place < 0 || row.place >= lines.places || !lines.heard[row.place] || row.at < 0 || row.at >= kMostTokens) return 0;
-    if (n % kPass == 1) all.push_back({all.back().place, all.back().token, all.back().at + 1});  // company, as in read()
     std::vector<int> tokens;
-    std::vector<AttnTile> look;
+    tokens.reserve(all.size());
     std::vector<Pass> passes;
     for (size_t first = 0; first < all.size(); first += kPass) {
         const Next* row = &all[first];
-        Pass p{(int)std::min<size_t>(kPass, all.size() - first), 0, 0, line_tiles + look.size(), row};
-        for (int r = 0; r < p.rows; r++) {
-            tokens.push_back(row[r].token);
-            p.parts = std::max(p.parts, cdiv(lines.heard[row[r].place], kKeys));
-        }
-        for (int part = 0; part < p.parts; part++)
-            for (int r = 0; r < p.rows; r++) {
-                const int from = row[r].place * kHeard, end = from + lines.heard[row[r].place];
-                look.push_back({0, kPass, std::min(from + part * kKeys, end), std::min(from + (part + 1) * kKeys, end)});
-            }
+        Pass p{(int)std::min<size_t>(kPass, all.size() - first), 0, 0, nullptr, row};
+        for (int r = 0; r < p.rows; r++) tokens.push_back(row[r].token);
         passes.push_back(p);
     }
     send(ids, tokens.data(), tokens.size());
-    send(line_tiles, look.data(), look.size());
     for (size_t i = 0; i < passes.size(); i++) {
         const int first = (int)i * kPass;
         pass(ids + first, passes[i]);
         score(0, std::min(kPass, n - first), scores + (size_t)first * vocab);
     }
-    HIP_OK(hipMemcpyAsync(out, scores, (size_t)n * vocab * 4, hipMemcpyDeviceToHost, s));
-    HIP_OK(hipStreamSynchronize(s));
+    if (h_scores) {
+        HIP_OK(hipMemcpyAsync(h_scores, scores, (size_t)n * vocab * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipStreamSynchronize(s));
+        std::memcpy(out, h_scores, (size_t)n * vocab * 4);
+    } else {
+        HIP_OK(hipMemcpyAsync(out, scores, (size_t)n * vocab * 4, hipMemcpyDeviceToHost, s));
+        HIP_OK(hipStreamSynchronize(s));
+    }
     return n;
 }
 

@@ -32,9 +32,10 @@ int cdiv(int a, int c) { return (a + c - 1) / c; }
 // ---- features ----
 
 // One frame per block. The padded signal is the pre-emphasised one, reflected at both ends (torch.stft, center).
+// 512-point radix-2 Cooley-Tukey FFT in shared memory (9 stages vs 512-step O(N^2) DFT).
 __global__ __launch_bounds__(256) void log_mel_kernel(const float* __restrict__ pcm, int n, const float* __restrict__ win,
                                                       const float* __restrict__ cs, const float* __restrict__ fb, float* out) {
-    __shared__ float x[NFFT], pw[BINS];
+    __shared__ float re[NFFT], im[NFFT], pw[BINS];
     const int t = blockIdx.x, tid = threadIdx.x;
     for (int i = tid; i < NFFT; i += 256) {
         int q = t * HOP + i - NFFT / 2;
@@ -42,24 +43,51 @@ __global__ __launch_bounds__(256) void log_mel_kernel(const float* __restrict__ 
         if (q >= n) q = 2 * (n - 1) - q;
         q = max(0, min(n - 1, q));
         const float y = q == 0 ? pcm[0] : pcm[q] - 0.97f * pcm[q - 1];
-        x[i] = y * win[i];
+        const unsigned rev = __brev((unsigned)i) >> 23;
+        re[rev] = y * win[i];
+        im[rev] = 0.f;
     }
     __syncthreads();
+    #pragma unroll
+    for (int s = 0; s < 9; s++) {
+        const int half = 1 << s;
+        const int group = tid >> s;
+        const int j = tid & (half - 1);
+        const int a = (group << (s + 1)) + j;
+        const int b = a + half;
+        const int tw = j << (8 - s);
+        const float wr = cs[tw], wi = -cs[NFFT + tw];
+        const float rb = re[b], ib = im[b];
+        const float tr = fmaf(wr, rb, -wi * ib);
+        const float ti = fmaf(wr, ib, wi * rb);
+        const float ra = re[a], ia = im[a];
+        re[a] = ra + tr;
+        im[a] = ia + ti;
+        re[b] = ra - tr;
+        im[b] = ia - ti;
+        __syncthreads();
+    }
     for (int k = tid; k < BINS; k += 256) {
-        float re = 0.f, im = 0.f;
-        int idx = 0;
-        for (int i = 0; i < NFFT; i++) {
-            re = fmaf(x[i], cs[idx], re);
-            im = fmaf(x[i], cs[NFFT + idx], im);
-            idx = (idx + k) & (NFFT - 1);
-        }
-        pw[k] = re * re + im * im;
+        const float rk = re[k], ik = im[k];
+        pw[k] = fmaf(rk, rk, ik * ik);
     }
     __syncthreads();
-    for (int m = tid; m < MELS; m += 256) {
+    if (tid < MELS) {
         float acc = 0.f;
-        for (int k = 0; k < BINS; k++) acc = fmaf(fb[m * BINS + k], pw[k], acc);
-        out[(size_t)t * MELS + m] = logf(acc + 5.960464e-8f);
+        const float* fbr = fb + tid * BINS;
+        for (int k = 0; k < BINS; k++) acc = fmaf(fbr[k], pw[k], acc);
+        out[(size_t)t * MELS + tid] = logf(acc + 5.960464e-8f);
+    }
+}
+
+__global__ __launch_bounds__(256) void pos_enc_kernel(const float* __restrict__ div, int T, bf16* out) {
+    const int r = blockIdx.x;
+    const float pos = (float)(T - 1 - r);
+    bf16* row = out + (size_t)r * D;
+    for (int i = threadIdx.x; i < D / 2; i += 256) {
+        const float a = pos * div[i];
+        row[2 * i] = b(sinf(a));
+        row[2 * i + 1] = b(cosf(a));
     }
 }
 
@@ -131,14 +159,14 @@ __global__ __launch_bounds__(32) void relpos_attn_kernel(const bf16* __restrict_
     __shared__ float Bd[16][33];
     const int lane = threadIdx.x, h = blockIdx.y, q0 = blockIdx.x * 16;
     const int npos = 2 * T - 1;
-    Frag qu[KS], qv[KS];
+    FragA qu[KS], qv[KS];
     for (int ks = 0; ks < KS; ks++) {
         auto q = [&](const bf16* bias, int r, int k) {
             const int qrow = q0 + r, d = ks * 16 + k;
             return qrow < T ? b(f(qkv[(size_t)qrow * QKV + h * DK + d]) + f(bias[h * DK + d])) : b(0.f);
         };
-        qu[ks] = frag_at(lane, [&](int r, int k) { return q(u, r, k); });
-        qv[ks] = frag_at(lane, [&](int r, int k) { return q(vb, r, k); });
+        qu[ks] = frag_at_a(lane, [&](int r, int k) { return q(u, r, k); });
+        qv[ks] = frag_at_a(lane, [&](int r, int k) { return q(vb, r, k); });
     }
     Acc o[KS];
     for (int nt = 0; nt < KS; nt++) o[nt] = Acc{};
@@ -151,10 +179,10 @@ __global__ __launch_bounds__(32) void relpos_attn_kernel(const bf16* __restrict_
         for (int ks = 0; ks < KS; ks++) {
             const int off = h * DK + ks * 16;
             auto pos = [&](int r) -> const bf16* { return r >= 0 && r < npos ? p + (size_t)r * D + off : nullptr; };
-            const Frag kf = frag_rows(lane, [&](int r) { return kb + r < T ? qkv + (size_t)(kb + r) * QKV + D + off : nullptr; });
+            const FragB kf = frag_rows_b(lane, [&](int r) { return kb + r < T ? qkv + (size_t)(kb + r) * QKV + D + off : nullptr; });
             sc = mma(qu[ks], kf, sc);
-            b0 = mma(qv[ks], frag_rows(lane, [&](int r) { return pos(base + r); }), b0);
-            b1 = mma(qv[ks], frag_rows(lane, [&](int r) { return pos(base + 16 + r); }), b1);
+            b0 = mma(qv[ks], frag_rows_b(lane, [&](int r) { return pos(base + r); }), b0);
+            b1 = mma(qv[ks], frag_rows_b(lane, [&](int r) { return pos(base + 16 + r); }), b1);
         }
         for (int i = 0; i < 8; i++) {
             Bd[acc_row(lane, i)][acc_col(lane, i)] = b0[i];
@@ -187,9 +215,9 @@ __global__ __launch_bounds__(32) void relpos_attn_kernel(const bf16* __restrict_
             Ps[acc_row(lane, i)][acc_col(lane, i)] = b(pr[i]);
         }
         __syncthreads();
-        const Frag pf = frag_lds(&Ps[0][0], 24, lane);
+        const FragA pf = frag_lds_a(&Ps[0][0], 24, lane);
         for (int nt = 0; nt < KS; nt++)
-            o[nt] = mma(pf, frag_at(lane, [&](int r, int k) { return Vs[k][nt * 16 + r]; }), o[nt]);
+            o[nt] = mma(pf, frag_at_b(lane, [&](int r, int k) { return Vs[k][nt * 16 + r]; }), o[nt]);
         __syncthreads();
     }
     for (int i = 0; i < 8; i++) {
@@ -219,22 +247,38 @@ __global__ void glu_dwconv_silu_kernel(const bf16* __restrict__ g, int T, const 
 
 // ---- TDT decoder ----
 
-// One block per unit: its four gate rows against [x; h], then the cell update.
+// 4 units per block (1 warp per unit): vectorized uint2/float4 loads, wave_sum, zero __syncthreads().
 __global__ __launch_bounds__(128) void lstm_step_kernel(const bf16* __restrict__ x, const float* __restrict__ h,
                                                         const float* __restrict__ c, const bf16* __restrict__ w_ih,
                                                         const bf16* __restrict__ w_hh, const float* __restrict__ bias,
                                                         float* h_out, float* c_out, bf16* h_bf16) {
-    __shared__ float red[4];
-    const int unit = blockIdx.x;
-    float gate[4];
-    for (int g = 0; g < 4; g++) {
-        const int row = g * PRED + unit;
-        float acc = 0.f;
-        for (int k = threadIdx.x; k < PRED; k += 128)
-            acc = fmaf(f(w_ih[(size_t)row * PRED + k]), f(x[k]), fmaf(f(w_hh[(size_t)row * PRED + k]), h[k], acc));
-        gate[g] = block_sum(acc, red) + bias[row];
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int unit = blockIdx.x * 4 + wave;
+    if (unit >= PRED) return;
+    float gate[4] = {0.f, 0.f, 0.f, 0.f};
+    const uint2* xv = (const uint2*)x;
+    const float4* hv = (const float4*)h;
+    for (int k4 = lane; k4 < PRED / 4; k4 += 32) {
+        const uint2 xw = xv[k4];
+        const float4 hf = hv[k4];
+        const float x0 = __uint_as_float(xw.x << 16), x1 = __uint_as_float(xw.x & 0xffff0000u);
+        const float x2 = __uint_as_float(xw.y << 16), x3 = __uint_as_float(xw.y & 0xffff0000u);
+        #pragma unroll
+        for (int g = 0; g < 4; g++) {
+            const int row = g * PRED + unit;
+            const uint2 wi = ((const uint2*)(w_ih + (size_t)row * PRED))[k4];
+            const uint2 wh = ((const uint2*)(w_hh + (size_t)row * PRED))[k4];
+            float a = gate[g];
+            a = fmaf(__uint_as_float(wi.x << 16), x0, fmaf(__uint_as_float(wh.x << 16), hf.x, a));
+            a = fmaf(__uint_as_float(wi.x & 0xffff0000u), x1, fmaf(__uint_as_float(wh.x & 0xffff0000u), hf.y, a));
+            a = fmaf(__uint_as_float(wi.y << 16), x2, fmaf(__uint_as_float(wh.y << 16), hf.z, a));
+            a = fmaf(__uint_as_float(wi.y & 0xffff0000u), x3, fmaf(__uint_as_float(wh.y & 0xffff0000u), hf.w, a));
+            gate[g] = a;
+        }
     }
-    if (threadIdx.x == 0) {
+    #pragma unroll
+    for (int g = 0; g < 4; g++) gate[g] = wave_sum(gate[g]) + bias[g * PRED + unit];
+    if (lane == 0) {
         const float cn = sigm(gate[1]) * c[unit] + sigm(gate[0]) * tanhf(gate[2]);
         const float hn = sigm(gate[3]) * tanhf(cn);
         c_out[unit] = cn;
@@ -245,12 +289,22 @@ __global__ __launch_bounds__(128) void lstm_step_kernel(const bf16* __restrict__
 
 __global__ __launch_bounds__(128) void linear640_kernel(const float* __restrict__ h, const bf16* __restrict__ w,
                                                         const bf16* __restrict__ bias, float* out) {
-    __shared__ float red[4];
-    const int j = blockIdx.x;
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int j = blockIdx.x * 4 + wave;
+    if (j >= PRED) return;
+    const float4* hv = (const float4*)h;
+    const uint2* wv = (const uint2*)(w + (size_t)j * PRED);
     float acc = 0.f;
-    for (int k = threadIdx.x; k < PRED; k += 128) acc = fmaf(f(w[(size_t)j * PRED + k]), f(b(h[k])), acc);
-    acc = block_sum(acc, red);
-    if (threadIdx.x == 0) out[j] = f(b(acc + f(bias[j])));
+    for (int k4 = lane; k4 < PRED / 4; k4 += 32) {
+        const float4 hf = hv[k4];
+        const uint2 ww = wv[k4];
+        acc = fmaf(__uint_as_float(ww.x << 16), f(b(hf.x)), acc);
+        acc = fmaf(__uint_as_float(ww.x & 0xffff0000u), f(b(hf.y)), acc);
+        acc = fmaf(__uint_as_float(ww.y << 16), f(b(hf.z)), acc);
+        acc = fmaf(__uint_as_float(ww.y & 0xffff0000u), f(b(hf.w)), acc);
+    }
+    acc = wave_sum(acc);
+    if (lane == 0) out[j] = f(b(acc + f(bias[j])));
 }
 
 __global__ void joint_window_kernel(const bf16* __restrict__ enc, const float* __restrict__ pred, const int* __restrict__ tT,
@@ -327,11 +381,11 @@ void pk_glu_dwconv_silu(hipStream_t s, const bf16* g, int t, const float* w, con
 
 void pk_lstm_step(hipStream_t s, const bf16* x, const float* h, const float* c, const bf16* w_ih, const bf16* w_hh,
                   const float* bias, float* h_out, float* c_out, bf16* h_bf16) {
-    lstm_step_kernel<<<PRED, 128, 0, s>>>(x, h, c, w_ih, w_hh, bias, h_out, c_out, h_bf16);
+    lstm_step_kernel<<<cdiv(PRED, 4), 128, 0, s>>>(x, h, c, w_ih, w_hh, bias, h_out, c_out, h_bf16);
 }
 
 void pk_linear640(hipStream_t s, const float* h, const bf16* w, const bf16* bias, float* out) {
-    linear640_kernel<<<PRED, 128, 0, s>>>(h, w, bias, out);
+    linear640_kernel<<<cdiv(PRED, 4), 128, 0, s>>>(h, w, bias, out);
 }
 
 void pk_joint_window(hipStream_t s, const bf16* enc, const float* pred, const int* tT, int rows, bf16* z) {
@@ -344,4 +398,8 @@ void pk_token_duration(hipStream_t s, const bf16* logits, int rows, int* out) {
 
 void pk_embed(hipStream_t s, const bf16* table, const int* label, bf16* x) {
     embed_kernel<<<cdiv(PRED, 256), 256, 0, s>>>(table, label, x);
+}
+
+void pk_pos_enc(hipStream_t s, const float* div, int T, bf16* out) {
+    pos_enc_kernel<<<2 * T - 1, 256, 0, s>>>(div, T, out);
 }

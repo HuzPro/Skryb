@@ -412,14 +412,66 @@ class NativeQwen3AsrAdapter(NativeGpuEngine):
             return self._read_pieces(
                 samples, lambda piece, at: self._read_again(piece, at, prefix, suffix, language, so_far), language, so_far,
             )
-        return self._transcribe_pieces(
-            samples,
-            lambda piece: lib.qasr_transcribe_prompted(
+        run_single = lambda piece: self._decoded(
+            lambda: lib.qasr_transcribe_prompted(
                 handle, piece.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), piece.size,
                 prefix.ctypes.data_as(ints), prefix.size, suffix.ctypes.data_as(ints), suffix.size,
                 self._text, _TEXT_BUFFER_BYTES,
             ),
             language,
+        )
+        if so_far is None and not self._expected and hasattr(lib, "qasr_line_begin") and samples.size > _LONG_CLIP_SECONDS * _SAMPLE_RATE:
+            pieces = _split_long_audio(samples)
+            if len(pieces) >= 2:
+                return self._read_pieces_batched(pieces, context, language, run_single)
+        return self._read_pieces(samples, lambda piece, _: run_single(piece), language)
+
+    def _read_pieces_batched(
+        self,
+        pieces: list[np.ndarray],
+        context: str | None,
+        language: str | None,
+        run_single: Callable[[np.ndarray], TranscriptionResult],
+    ) -> TranscriptionResult:
+        started_at = time.perf_counter()
+
+        def run_batch(chunks: list[np.ndarray]) -> list[TranscriptionResult]:
+            segs = [AudioSegment(piece, _SAMPLE_RATE) for piece in chunks]
+            self.expect([(seg, context, language) for seg in segs])
+            out: list[TranscriptionResult] = []
+            for seg, piece in zip(segs, chunks, strict=True):
+                line = self._expected.get(_line_key(seg, context, language))
+                step: TranscriptionResult | None = None
+                if line is not None and not line.alone:
+                    self._write_beside_others(line, None)
+                    step = line.result
+                if step is None:
+                    step = run_single(piece)
+                out.append(step)
+            return out
+
+        texts: list[str] = []
+        last_question_prob: float | None = None
+        try:
+            steps = run_batch(pieces)
+            for step in steps:
+                texts.append(step.text)
+                if step.question_probability is not None:
+                    last_question_prob = step.question_probability
+            texts = mended(
+                texts,
+                pieces,
+                lambda around, _: run_single(around).text,
+                lambda cuts: [step.text for step in run_batch([around for around, _ in cuts])],
+            )
+        finally:
+            self.expect(())
+        return TranscriptionResult(
+            text=" ".join(filter(None, texts)),
+            language=language or "",
+            language_probability=0.0,
+            transcription_seconds=time.perf_counter() - started_at,
+            question_probability=last_question_prob,
         )
 
     def expect(self, lines: Sequence[ExpectedLine]) -> None:

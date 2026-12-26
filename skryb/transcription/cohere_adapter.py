@@ -124,7 +124,7 @@ class CohereAdapter(TranscriptionEngine):
         parts = split_at_pauses(audio.data, LONGEST)
         written = list(self._read_on(parts, self._language, clean, so_far))
         across = lambda around, at: "".join(self._texts(self._read_on([around], written[~at].language, clean, so_far, at)))
-        texts = mended(self._texts(written), parts, across)
+        texts = mended(self._texts(written), parts, across, self._read_cuts(written, clean, so_far))
         language = next((part.language for part in written if part.language), self._language or "en")
         between = "" if language in _WITHOUT_SPACES else " "
         whole = written[0] if len(written) == 1 else Written([])  # a doubt is about one part, and another model does no better with all
@@ -136,6 +136,11 @@ class CohereAdapter(TranscriptionEngine):
 
     def _texts(self, written: "Iterable[Written]") -> list[str]:
         return [self._writer.text(part.tokens) for part in written]
+
+    def _read_cuts(
+        self, written: list[Written], clean: bool, so_far: TextSoFar,
+    ) -> Callable[[list[tuple[np.ndarray, int]]], list[str]] | None:
+        return None
 
     def _read_on(
         self, parts: list[np.ndarray], language: str | None, clean: bool, so_far: TextSoFar, first: int = 0,

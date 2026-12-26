@@ -115,6 +115,13 @@ void qk_norm_rope(hipStream_t s, bf16* qkv, const bf16* qn, const bf16* kn, cons
                   const float* inv_freq, int q_heads, int kv_heads);
 // Heads 64, 96, 128 or 160 wide.
 void attention(hipStream_t s, const AttnArgs& a, int head_dim);
+// Per-head RMSNorm in place on q[rows][heads][head_dim], without RoPE (for cross-attention queries).
+void head_rms_norm(hipStream_t s, bf16* q, const bf16* qn, int rows, int heads, int head_dim = 128);
+// Split-key cross-attention for M <= 8 query rows (head_dim = 128) against [0, kv_len) keys/values.
+// When kv_len_ptr is set, kv_len is read on device for CUDA graph replay across varying clip lengths.
+void cross_attention_fused(hipStream_t s, const AttnArgs& a, int rows, int kv_len, const int* kv_len_ptr = nullptr);
+// Split-key cross-attention for rows of several texts: row r reads at.k[r], at.v[r] of length at.pos[r].
+void cross_attention_apart(hipStream_t s, const AttnArgs& a, const Rows& at, int rows);
 // Split-key causal decode attention (16 splits, shared KV across rows) for M <= 8, head_dim = 128.
 // Uses a.part_o ([16][heads][M][128]) and a.part_ml ([16][heads][M][2]); reads pos from (*pos_ptr + pos_off).
 constexpr int kDecSplits = 16;

@@ -7,13 +7,28 @@ __device__ __forceinline__ float f(bf16 x) { return (float)x; }
 __device__ __forceinline__ bf16 b(float x) { return (bf16)x; }
 
 __global__ void to_bf16_kernel(const float* __restrict__ src, size_t n, bf16* dst) {
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) dst[i] = b(src[i]);
+    const size_t i4 = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t base = i4 * 4;
+    if (base + 3 < n) {
+        const float4 v = ((const float4*)src)[i4];
+        const bf16 r0 = b(v.x), r1 = b(v.y), r2 = b(v.z), r3 = b(v.w);
+        ((uint2*)dst)[i4] = uint2{(unsigned)bf16_bits(r0) | ((unsigned)bf16_bits(r1) << 16),
+                                  (unsigned)bf16_bits(r2) | ((unsigned)bf16_bits(r3) << 16)};
+    } else {
+        for (size_t i = base; i < n; i++) dst[i] = b(src[i]);
+    }
 }
 
 __global__ void to_f32_kernel(const bf16* __restrict__ src, size_t n, float* dst) {
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) dst[i] = f(src[i]);
+    const size_t i4 = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t base = i4 * 4;
+    if (base + 3 < n) {
+        const uint2 v = ((const uint2*)src)[i4];
+        ((float4*)dst)[i4] = float4{__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u),
+                                    __uint_as_float(v.y << 16), __uint_as_float(v.y & 0xffff0000u)};
+    } else {
+        for (size_t i = base; i < n; i++) dst[i] = f(src[i]);
+    }
 }
 
 __global__ void conv_weight_kernel(const float* __restrict__ src, int N, int C, int K, bf16* dst) {
@@ -42,11 +57,11 @@ int cdiv(size_t a, int c) { return (int)((a + c - 1) / c); }
 }  // namespace
 
 void nd_to_bf16(hipStream_t s, const float* src, size_t n, bf16* dst) {
-    to_bf16_kernel<<<cdiv(n, 256), 256, 0, s>>>(src, n, dst);
+    to_bf16_kernel<<<cdiv((n + 3) / 4, 256), 256, 0, s>>>(src, n, dst);
 }
 
 void nd_to_f32(hipStream_t s, const bf16* src, size_t n, float* dst) {
-    to_f32_kernel<<<cdiv(n, 256), 256, 0, s>>>(src, n, dst);
+    to_f32_kernel<<<cdiv((n + 3) / 4, 256), 256, 0, s>>>(src, n, dst);
 }
 
 void nd_conv_weight(hipStream_t s, const float* src, int N, int C, int K, bf16* dst) {

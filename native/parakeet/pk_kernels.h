@@ -30,3 +30,5 @@ void pk_joint_window(hipStream_t s, const bf16* enc, const float* pred, const in
 void pk_token_duration(hipStream_t s, const bf16* logits, int rows, int* out);
 // Embedding row of `label` (device int) into x.
 void pk_embed(hipStream_t s, const bf16* table, const int* label, bf16* x);
+// Relative sinusoidal positional encoding [(2*T - 1)][1024] bf16 computed on device from precomputed 512 div terms.
+void pk_pos_enc(hipStream_t s, const float* div, int T, bf16* out);
