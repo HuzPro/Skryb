@@ -127,3 +127,35 @@ class TestCompositeModelManager:
 
         assert composite.get_model_path(info.name) == expected
         assert isinstance(composite, ModelManager)
+
+    def test_deduplicates_shared_child_managers_across_engines(self) -> None:
+        info = _info()
+        list_calls = 0
+        installed_calls = 0
+
+        class _CountingManager(_FakeManager):
+            def list_models(self) -> list[ModelInfo]:
+                nonlocal list_calls
+                list_calls += 1
+                return super().list_models()
+
+            def is_installed(self, name: str) -> bool:
+                nonlocal installed_calls
+                installed_calls += 1
+                return super().is_installed(name)
+
+        shared = _CountingManager(models=[info], installed={info.name: False})
+        composite = CompositeModelManager(
+            by_engine={
+                "nano_parakeet": shared,
+                "openvino_parakeet": shared,
+                "native_parakeet": shared,
+                "cpu_parakeet": shared,
+            },
+            active_engine_provider=lambda: "openvino_parakeet",
+        )
+
+        assert composite.list_models() == [info]
+        assert composite.is_installed(info.name) is False
+        assert list_calls == 1
+        assert installed_calls == 1
