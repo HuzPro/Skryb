@@ -32,6 +32,12 @@
 #ifndef NeededMB
   #define NeededMB "300"
 #endif
+#ifndef Compression
+  #define Compression "lzma2/max"
+#endif
+#ifndef SolidCompression
+  #define SolidCompression "yes"
+#endif
 
 #define AppName "Skryb"
 
@@ -64,8 +70,8 @@ UninstallLogMode=overwrite
 ; The exact time of each file: skryb\modules.bin is only used while every source has the one it was made from.
 TimeStampsInUTC=yes
 TimeStampRounding=0
-Compression=lzma2/max
-SolidCompression=yes
+Compression={#Compression}
+SolidCompression={#SolidCompression}
 ; The 64-bit compressor in its own process: the same output, about a fifth faster to build.
 LZMAUseSeparateProcess=yes
 LZMANumBlockThreads=4

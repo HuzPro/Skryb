@@ -93,8 +93,16 @@ def _compile_all_installers(
 ) -> list[Path]:
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         futures = [
-            pool.submit(compile_installer, _ISS_PATH, target_payload, target_version, output_dir, iscc)
-            for target_version, target_payload in targets
+            pool.submit(
+                compile_installer,
+                _ISS_PATH,
+                target_payload,
+                target_version,
+                output_dir,
+                iscc,
+                fast_compression=index > 0,
+            )
+            for index, (target_version, target_payload) in enumerate(targets)
         ]
         return [future.result() for future in futures]
 

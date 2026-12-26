@@ -37,6 +37,7 @@ from release.installer import (
     _rewrite_skryb_dist_info,
     _stage_wheel_source,
     build_iscc_args,
+    bundle_site_packages_zip,
     bundle_stdlib_zip,
     clone_payload_for_version,
     cmd_shim_text,
@@ -202,6 +203,56 @@ class TestBundlingStdlibZip:
 
         assert outputs[0] == outputs[1]
         assert [name for name, _ in outputs[0]] == sorted(name for name, _ in outputs[0])
+
+
+class TestBundlingSitePackagesZip:
+    def test_packs_only_pure_python_third_party_packages_and_writes_pth(self, tmp_path: Path):
+        site = tmp_path / "Lib" / "site-packages"
+        (site / "pure_pkg" / "sub").mkdir(parents=True)
+        (site / "pure_pkg" / "__init__.py").write_text("VAL = 7\n", encoding="utf-8")
+        (site / "pure_pkg" / "sub" / "mod.py").write_text("def ok(): return 7\n", encoding="utf-8")
+        (site / "pure_pkg" / "py.typed").write_text("", encoding="utf-8")
+        (site / "solo_mod.py").write_text("SOLO = 'yes'\n", encoding="utf-8")
+        # Companion data folder keeps soundfile-style wrapper loose.
+        (site / "wrapper.py").write_text("WRAP = True\n", encoding="utf-8")
+        (site / "_wrapper_data").mkdir()
+        (site / "_wrapper_data" / "lib.dll").write_bytes(b"MZ")
+        # Packages with binaries/data, Skryb itself, certifi, comtypes, and dist-info stay loose.
+        (site / "native_pkg").mkdir()
+        (site / "native_pkg" / "__init__.py").write_text("N = 1\n", encoding="utf-8")
+        (site / "native_pkg" / "_ext.pyd").write_bytes(b"MZ")
+        (site / "data_pkg").mkdir()
+        (site / "data_pkg" / "__init__.py").write_text("D = 1\n", encoding="utf-8")
+        (site / "data_pkg" / "model.bin").write_bytes(b"data")
+        for keep_name in ("skryb", "certifi", "comtypes"):
+            (site / keep_name).mkdir()
+            (site / keep_name / "__init__.py").write_text("KEEP = 1\n", encoding="utf-8")
+        (site / "pure_pkg-1.0.dist-info").mkdir()
+        (site / "pure_pkg-1.0.dist-info" / "METADATA").write_text("Name: pure_pkg\n", encoding="utf-8")
+
+        zip_path = bundle_site_packages_zip(tmp_path, compiler_exe=Path(sys.executable))
+
+        assert zip_path == site / "_packages.zip"
+        assert (site / "_packages.pth").read_text(encoding="utf-8") == "_packages.zip\n"
+        with zipfile.ZipFile(zip_path) as archive:
+            assert set(archive.namelist()) == {"pure_pkg/__init__.pyc", "pure_pkg/sub/mod.pyc", "solo_mod.pyc"}
+        assert not (site / "pure_pkg").exists()
+        assert not (site / "solo_mod.py").exists()
+        assert (site / "wrapper.py").is_file()
+        assert (site / "native_pkg" / "_ext.pyd").is_file()
+        assert (site / "data_pkg" / "model.bin").is_file()
+        for keep_name in ("skryb", "certifi", "comtypes"):
+            assert (site / keep_name / "__init__.py").is_file()
+        assert (site / "pure_pkg-1.0.dist-info" / "METADATA").is_file()
+
+    def test_returns_none_when_no_site_packages_are_packable(self, tmp_path: Path):
+        site = tmp_path / "Lib" / "site-packages"
+        (site / "skryb").mkdir(parents=True)
+        (site / "skryb" / "__init__.py").write_text("", encoding="utf-8")
+
+        assert bundle_site_packages_zip(tmp_path, compiler_exe=Path(sys.executable)) is None
+        assert not (site / "_packages.zip").exists()
+        assert not (site / "_packages.pth").exists()
 
 
 class TestPackageInstallCommands:
@@ -398,6 +449,7 @@ class TestStagePayloadOrchestration:
         monkeypatch.setattr(installer_module, "build_host", fake_host)
         monkeypatch.setattr(installer_module, "_drop_what_nothing_uses", lambda _f: events.append("drop"))
         monkeypatch.setattr(installer_module, "bundle_stdlib_zip", lambda _f: events.append("zip"))
+        monkeypatch.setattr(installer_module, "bundle_site_packages_zip", lambda _f: events.append("site-zip"))
         monkeypatch.setattr(installer_module, "_write_licences", lambda _r, _f, _v: events.append("licences"))
         monkeypatch.setattr(installer_module, "_compile_packages", lambda _e, _r: events.append("compile"))
         monkeypatch.setattr(installer_module, "_see_it_start", lambda _p, _f: events.append("start"))
@@ -406,7 +458,7 @@ class TestStagePayloadOrchestration:
 
         assert events[0] == "install"
         assert set(events[1:3]) == {"programs", "host"}
-        assert events[3:] == ["drop", "zip", "licences", "compile", "start"]
+        assert events[3:] == ["drop", "zip", "site-zip", "licences", "compile", "start"]
         assert (payload_dir / "bin" / "skryb.cmd").is_file()
 
 
@@ -418,7 +470,7 @@ class TestBuildInstallerCli:
 
         staged: list[tuple[Path, Path, str, Path | None]] = []
         cloned: list[tuple[Path, Path, Path, str]] = []
-        compiled: list[tuple[str, Path]] = []
+        compiled: list[tuple[str, Path, bool]] = []
 
         def fake_stage(_repo: Path, payload_dir: Path, python_dir: Path, version: str, *, wheel_cache: Path | None = None) -> None:
             staged.append((payload_dir, python_dir, version, wheel_cache))
@@ -426,8 +478,16 @@ class TestBuildInstallerCli:
         def fake_clone(_repo: Path, source: Path, target: Path, python_dir: Path, version: str) -> None:
             cloned.append((source, target, python_dir, version))
 
-        def fake_compile(_iss: Path, payload_dir: Path, version: str, output_dir: Path, _iscc: Path) -> Path:
-            compiled.append((version, payload_dir))
+        def fake_compile(
+            _iss: Path,
+            payload_dir: Path,
+            version: str,
+            output_dir: Path,
+            _iscc: Path,
+            *,
+            fast_compression: bool = False,
+        ) -> Path:
+            compiled.append((version, payload_dir, fast_compression))
             setup = output_dir / f"Skryb-Setup-{version}.exe"
             setup.write_bytes(version.encode("utf-8"))
             # Simulate 99.0.0 finishing slightly earlier than the primary version.
@@ -454,9 +514,9 @@ class TestBuildInstallerCli:
             tmp_path / "py",
             "99.0.0",
         )]
-        assert dict(compiled) == {
-            "0.39.1": tmp_path / "build" / "installer-payload",
-            "99.0.0": tmp_path / "build" / "installer-payload-99.0.0",
+        assert {ver: (payload, fast) for ver, payload, fast in compiled} == {
+            "0.39.1": (tmp_path / "build" / "installer-payload", False),
+            "99.0.0": (tmp_path / "build" / "installer-payload-99.0.0", True),
         }
         primary = tmp_path / "dist" / "Skryb-Setup-0.39.1.exe"
         extra = tmp_path / "dist" / "Skryb-Setup-99.0.0.exe"
@@ -481,7 +541,8 @@ class TestLeavingOutWhatNothingUses:
             "include/Python.h", "libs/python312.lib", "Scripts/pip.exe", "Lib/idlelib/idle.py", "Lib/ensurepip/__init__.py",
             "Lib/venv/__init__.py", "DLLs/_testcapi.pyd", "tcl/tk86t.lib", "tcl/tix8.4.3/Tix.tcl", "tcl/tk8.6/demos/widget",
             f"{site}/pip/__init__.py", f"{site}/pip-26.3.1.dist-info/METADATA", f"{site}/numpy/_core/tests/test_ünïcode.py",
-            f"{site}/numpy/_core/lib/npymath.lib", f"{site}/silero_vad/data/silero_vad.onnx",
+            f"{site}/numpy/_core/lib/npymath.lib", f"{site}/numpy/__init__.pyi", f"{site}/numpy/f2py/f2py2e.py",
+            f"{site}/numpy/_core/include/numpy/arrayobject.h", f"{site}/silero_vad/data/silero_vad.onnx",
         )
         kept = (
             "python.exe", "Lib/tkinter/__init__.py", "DLLs/_ctypes.pyd", "tcl/tk8.6/ttk/ttk.tcl", f"{site}/numpy/__init__.py",

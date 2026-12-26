@@ -167,6 +167,7 @@ def stage_payload(
     _build_native_binaries(repo_root, folder, version)
     _drop_what_nothing_uses(folder)
     bundle_stdlib_zip(folder)
+    bundle_site_packages_zip(folder)
     _write_licences(repo_root, folder, version)
     _compile_packages(folder / "python.exe", repo_root)
     _see_it_start(payload_dir, folder)
@@ -207,10 +208,14 @@ def compile_installer(
     version: str,
     output_dir: Path,
     iscc_path: Path,
+    *,
+    fast_compression: bool = False,
 ) -> Path:
     """Compile the installer with ISCC; return the produced setup .exe."""
     output_basename = f"{APP_NAME}-Setup-{version}"
     defines = iss_defines(version, payload_dir)
+    if fast_compression:
+        defines = {**defines, "Compression": "lzma2/fast", "SolidCompression": "no"}
     args = build_iscc_args(iss_path, output_dir, output_basename, defines)
     subprocess.run([str(iscc_path), *args], check=True, cwd=str(payload_dir.parent))
     return output_dir / f"{output_basename}.exe"
@@ -462,7 +467,8 @@ _KEEP_LOOSE_STDLIB_DIRS = frozenset({
 })
 
 # What nobody can reach from Skryb. Of CPython: its C headers and link libraries (skryb_host.dll is built with them before
-# they go), its editor, demos, tests and pip. Of the packages: their tests, and all but one of the models inside silero-vad.
+# they go), its editor, demos, tests and pip. Of the packages: their tests, type stubs, NumPy's Fortran/C build tools,
+# and all but one of the models inside silero-vad.
 _UNUSED = (
     "include", "libs", "Scripts",
     "Lib/ensurepip", "Lib/idlelib", "Lib/lib2to3", "Lib/pydoc_data", "Lib/test", "Lib/turtledemo", "Lib/venv",
@@ -470,7 +476,51 @@ _UNUSED = (
     "tcl/nmake", "tcl/tix*", "tcl/*.lib", "tcl/*.sh", "tcl/tk8.6/demos",
     "Lib/site-packages/pip", "Lib/site-packages/pip-*", "Lib/site-packages/README.txt",
     "Lib/site-packages/**/tests", "Lib/site-packages/**/*.lib", "Lib/site-packages/**/*.pdb",
+    "Lib/site-packages/**/*.pyi",
+    "Lib/site-packages/numpy/f2py", "Lib/site-packages/numpy/_core/include", "Lib/site-packages/numpy/doc",
     "Lib/site-packages/silero_vad/data/*.onnx", "Lib/site-packages/silero_vad/data/*.safetensors",
+)
+
+# Third-party trees kept loose even if they look pure-Python: Skryb itself, certifi's CA bundle,
+# and comtypes (which writes generated wrappers under comtypes/gen at runtime).
+_KEEP_LOOSE_SITE_PACKAGES = frozenset({
+    "skryb",
+    "certifi",
+    "comtypes",
+})
+_PURE_PYTHON_SUFFIXES = frozenset({".py", ".pyc", ".pyi"})
+_PURE_PYTHON_NAMES = frozenset({"py.typed"})
+_SITE_PACKAGES_ZIP = "_packages.zip"
+_SITE_PACKAGES_PTH = "_packages.pth"
+
+_PACK_SITE_PACKAGES_SCRIPT = (
+    "from concurrent.futures import ThreadPoolExecutor\n"
+    "import pathlib, py_compile, sys, zipfile\n"
+    "site_dir = pathlib.Path(sys.argv[1])\n"
+    "zip_path = pathlib.Path(sys.argv[2])\n"
+    "tmp_pyc = pathlib.Path(sys.argv[3])\n"
+    "targets = sys.argv[4:]\n"
+    "py_files = []\n"
+    "for name in sorted(targets):\n"
+    "    entry = site_dir / name\n"
+    "    if entry.is_file():\n"
+    "        py_files.append((entry, entry.relative_to(site_dir)))\n"
+    "    elif entry.is_dir():\n"
+    "        for p in sorted(entry.rglob('*.py')):\n"
+    "            if '__pycache__' not in p.relative_to(site_dir).parts:\n"
+    "                py_files.append((p, p.relative_to(site_dir)))\n"
+    "for _, rel in py_files:\n"
+    "    (tmp_pyc / rel.parent).mkdir(parents=True, exist_ok=True)\n"
+    "def compile_one(item):\n"
+    "    src, rel = item\n"
+    "    cfile = tmp_pyc / rel.with_suffix('.pyc')\n"
+    "    py_compile.compile(str(src), cfile=str(cfile), dfile=rel.as_posix(), doraise=True)\n"
+    "    return rel.with_suffix('.pyc').as_posix(), cfile.read_bytes()\n"
+    "with ThreadPoolExecutor() as pool:\n"
+    "    compiled = list(pool.map(compile_one, py_files))\n"
+    "with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_STORED) as zf:\n"
+    "    for arcname, data in compiled:\n"
+    "        zf.writestr(zipfile.ZipInfo(arcname), data)\n"
 )
 
 _PACK_STDLIB_SCRIPT = (
@@ -529,6 +579,88 @@ def bundle_stdlib_zip(python_dir: Path, *, compiler_exe: Path | None = None) -> 
         )
     _prune_packed_stdlib_files(lib_dir)
     return zip_path
+
+
+def bundle_site_packages_zip(python_dir: Path, *, compiler_exe: Path | None = None) -> Path | None:
+    """Pack pure-Python third-party packages into ``_packages.zip`` + ``_packages.pth``.
+
+    Only packages containing exclusively Python sources/stubs (no DLLs, ``.pyd`` extensions,
+    or runtime data files) are packed; ``.dist-info`` metadata stays loose for licenses and
+    ``importlib.metadata``.
+    """
+    site_dir = python_dir / "Lib" / "site-packages"
+    if not site_dir.is_dir():
+        return None
+    targets = _packable_site_package_entries(site_dir)
+    if not targets:
+        return None
+    zip_path = site_dir / _SITE_PACKAGES_ZIP
+    interpreter = compiler_exe or (python_dir / "python.exe")
+    with tempfile.TemporaryDirectory() as scratch:
+        subprocess.run(
+            [
+                str(interpreter),
+                "-c",
+                _PACK_SITE_PACKAGES_SCRIPT,
+                str(site_dir),
+                str(zip_path),
+                scratch,
+                *targets,
+            ],
+            check=True,
+        )
+    _write_text(site_dir / _SITE_PACKAGES_PTH, f"{_SITE_PACKAGES_ZIP}\n")
+    _prune_packed_site_packages(site_dir, targets)
+    return zip_path
+
+
+def _packable_site_package_entries(site_dir: Path) -> list[str]:
+    entries: list[str] = []
+    for entry in sorted(site_dir.iterdir(), key=lambda p: p.name):
+        name = entry.name
+        if (
+            name in _KEEP_LOOSE_SITE_PACKAGES
+            or name.startswith(("_", "."))
+            or name.endswith((".dist-info", ".egg-info", ".pth"))
+        ):
+            continue
+        if entry.is_file():
+            if entry.suffix == ".py" and not _has_companion_data_dir(site_dir, entry.stem):
+                entries.append(name)
+        elif entry.is_dir() and _is_pure_python_tree(entry):
+            entries.append(name)
+    return entries
+
+
+def _has_companion_data_dir(site_dir: Path, stem: str) -> bool:
+    """Single-file wrappers like ``soundfile.py`` look up ``_<name>_data`` relative to ``__file__``."""
+    return (site_dir / f"_{stem}_data").is_dir()
+
+
+def _is_pure_python_tree(package_dir: Path) -> bool:
+    has_py = False
+    for root, dirs, files in os.walk(package_dir):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for filename in files:
+            path = Path(root) / filename
+            if path.suffix == ".py":
+                has_py = True
+            elif path.suffix not in _PURE_PYTHON_SUFFIXES and filename not in _PURE_PYTHON_NAMES:
+                return False
+    return has_py
+
+
+def _prune_packed_site_packages(site_dir: Path, targets: Iterable[str]) -> None:
+    pycache = site_dir / "__pycache__"
+    for name in targets:
+        target = site_dir / name
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.is_file():
+            target.unlink(missing_ok=True)
+            if pycache.is_dir():
+                for cached in pycache.glob(f"{target.stem}.*.pyc"):
+                    cached.unlink(missing_ok=True)
 
 
 def _prune_packed_stdlib_files(lib_dir: Path) -> None:
