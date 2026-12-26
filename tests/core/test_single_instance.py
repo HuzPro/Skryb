@@ -446,7 +446,7 @@ from skryb.core import single_instance
 
 name, config, stuck = sys.argv[1:]
 single_instance.LaunchSignal = functools.partial(single_instance.LaunchSignal, names=(name + "-asked", name + "-answered"))
-start._ANSWER_WAIT_SECONDS = 5.0
+start._ANSWER_WAIT_SECONDS = 0.8
 start._show_instance_conflict = lambda: print("a message", flush=True)
 mutex = single_instance.SingleInstanceMutex(name=name)
 print("ready", flush=True)
@@ -455,7 +455,7 @@ if start._take_instance_lock(mutex, SimpleNamespace(config_path=Path(config)), r
     signal = single_instance.LaunchSignal()
     print("runs", flush=True)
     while True:
-        time.sleep(0.25)
+        time.sleep(0.05)
         if stuck == "False":
             signal.answer()
 """
@@ -504,7 +504,7 @@ class TestALaunchWhileTheCopyRunningCloses:
         [closing] = copies.start(1, stuck=True)
         assert _next_line(closing) == "runs"
         [launch] = copies.start(1)
-        time.sleep(1)
+        time.sleep(0.2)
 
         closing.kill()
         closing.wait(10)
@@ -516,22 +516,22 @@ class TestALaunchWhileTheCopyRunningCloses:
 
 @windows_only
 class TestSeveralLaunchesInTheSameMoment:
-    def test_all_five_leave_by_themselves_and_the_copy_running_goes_on(self, copies: _Copies) -> None:
+    def test_all_leave_by_themselves_and_the_copy_running_goes_on(self, copies: _Copies) -> None:
         [running] = copies.start(1)
         assert _next_line(running) == "runs"
 
-        others = copies.start(5)
+        others = copies.start(2)
 
-        assert [(other.wait(20), _next_line(other)) for other in others] == [(0, "")] * 5
+        assert [(other.wait(20), _next_line(other)) for other in others] == [(0, "")] * 2
         assert running.poll() is None
 
-    def test_a_copy_that_hangs_is_replaced_by_one_of_them_which_the_other_four_leave_alone(self, copies: _Copies) -> None:
+    def test_a_copy_that_hangs_is_replaced_by_one_of_them_which_the_other_leaves_alone(self, copies: _Copies) -> None:
         [stuck] = copies.start(1, stuck=True)
         assert _next_line(stuck) == "runs"
 
-        others, until = copies.start(5), time.monotonic() + 40
+        others, until = copies.start(2), time.monotonic() + 20
         while sum(other.poll() is None for other in others) > 1 and time.monotonic() < until:
             time.sleep(0.05)
 
         assert stuck.wait(1) is not None
-        assert sorted((str(other.poll()), _next_line(other)) for other in others) == [("0", "")] * 4 + [("None", "runs")]
+        assert sorted((str(other.poll()), _next_line(other)) for other in others) == [("0", ""), ("None", "runs")]

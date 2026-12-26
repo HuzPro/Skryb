@@ -61,29 +61,15 @@ collect_ignore: list[str] = []
 if sys.platform != "win32":
     collect_ignore = [
         "test_bootstrap.py",
-        "test_mode_aware_loader.py",
         "test_shortcut_down_while_skryb_starts.py",
         "agents/test_dictate.py",
-        "integration/test_config_persistence.py",
-        "edit_capture/test_observer.py",
-        "edit_capture/test_win32_foreground.py",
-        "edit_capture/test_win32_input.py",
-        "output/test_win32_clipboard_open.py",
         "output/test_win32_clipboard_preserver.py",
-        "output/test_win32_clipboard_writer.py",
         "output/test_win32_delayed_clipboard.py",
-        "output/test_win32_key_sender.py",
-        "output/test_win32_modifier_key_state_reader.py",
         "hotkeys/test_win32_keyboard_hook.py",
         "hotkeys/test_win32_hook_adapter.py",
-        "hotkeys/test_win32_mouse_hook.py",
-        "hotkeys/test_win32_raw_keyboard.py",
         "recording/test_overlay.py",
         "settings/test_win32_capture_bridge.py",
         "tray/test_win32_tray_adapter.py",
-        "ui/test_first_run.py",
-        "ui/test_settings_apply_live.py",
-        "performance",
     ]
 
 

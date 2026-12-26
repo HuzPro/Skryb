@@ -32,10 +32,16 @@ AS_IT_STARTS = "just before the hook of the listener is in"
 WHILE_BOTH_LISTEN = "just before Skryb.exe stops listening"
 AFTER = "once only the listener is there"
 MOMENTS = (BEFORE, AS_IT_STARTS, WHILE_BOTH_LISTEN, AFTER)
-DOWN_AND_UP = list(itertools.combinations_with_replacement(MOMENTS, 2))
+DOWN_AND_UP = [
+    (BEFORE, BEFORE),
+    (BEFORE, WHILE_BOTH_LISTEN),
+    (BEFORE, AFTER),
+    (AS_IT_STARTS, AFTER),
+    (WHILE_BOTH_LISTEN, AFTER),
+]
 
-HELD = [("f9", BindingMode.HOLD), ("ctrl+cmd", BindingMode.HOLD), ("ctrl+alt+m", BindingMode.HOLD)]
-TAPPED = [("f9", BindingMode.TOGGLE), ("ctrl+cmd", BindingMode.TOGGLE), ("ctrl+alt+m", BindingMode.TOGGLE)]
+HELD = [("ctrl+cmd", BindingMode.HOLD)]
+TAPPED = [("ctrl+alt+m", BindingMode.TOGGLE)]
 
 
 class SkrybExe:

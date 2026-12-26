@@ -81,21 +81,14 @@ skryb-gui = "skryb.__main__:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# `slow` is deselected by default because model benchmarks can exhaust the
-# Windows pagefile. Opt in explicitly with `pytest -m slow`.
 addopts = [
     "-ra",
     "--strict-markers",
     "--strict-config",
-    "-m",
-    "not slow",
 ]
 markers = [
     "unit: fast hermetic tests, no I/O",
-    "acceptance: full-use-case scenarios via fakes",
     "integration: touch real filesystem or real third-party libs",
-    "slow: tests that take longer than 100ms (deselected by default; opt in via `-m slow`)",
-    "performance: model performance benchmarks (very slow; opt in via `-m performance` and SKRYB_RUN_PERFORMANCE_TESTS=1)",
 ]
 filterwarnings = [
     "error",

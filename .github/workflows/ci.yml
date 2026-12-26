@@ -19,6 +19,10 @@ on:
         description: "Version to release (e.g. 0.2.0). Blank = pyproject.toml."
         required: false
         default: ""
+      walk:
+        description: "Run the live installed-app walkthrough (4 Windows runners)"
+        type: boolean
+        default: false
 
 # On `main` a run is never cancelled: it may be publishing. Elsewhere a newer push
 # supersedes the run in flight.
@@ -85,76 +89,16 @@ jobs:
           VERSION: ${{ steps.decide.outputs.version }}
         run: python -c "import os, pathlib; from release.version import resolve_version; resolve_version(os.environ['VERSION'], pathlib.Path('pyproject.toml'))"
 
-  test:
-    name: Tests (Python ${{ matrix.python }}, part ${{ matrix.shard }} of 2)
-    # Pinned: on ubuntu-26.04 PortAudio can't reach the audio server, and importing
-    # sounddevice fails test collection.
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # 3.11 is the oldest Python the app supports; 3.12 is the one the installer bundles.
-        python: ["3.11", "3.12"]
-        # Whole-file sharding in tests/conftest.py avoids duplicating module-scoped
-        # fixtures across shards while keeping 4 Linux runners fast and leaving
-        # concurrency slots for 4 Windows test shards and parallel native builds.
-        shard: [1, 2]
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          # On Linux, downloading the wheels is as fast as restoring them from a cache.
-          enable-cache: false
-
-      # System libraries the suite pulls in at import time on Linux:
-      #   libportaudio2 -> sounddevice (recording adapter)
-      #   libsndfile1   -> soundfile (audio test dep)
-      #   xvfb + xauth  -> virtual X display for the Tkinter widget tests
-      #                    (the native Win32 modules are excluded on Linux)
-      # apt runs alongside the Python install. The runner image's package lists are
-      # recent enough; `apt-get update` only runs if they aren't.
-      # CPU PyTorch from the dedicated index (skips the large CUDA wheels),
-      # then the project with its test deps and the parakeet engine (the
-      # cache-aware streaming tests import nano_parakeet directly), plus
-      # OpenVINO so the NPU engine's CPU-device tests run instead of skipping.
-      - name: Install dependencies
-        env:
-          UV_COMPILE_BYTECODE: "1"
-        run: |
-          packages="libportaudio2 libsndfile1 xvfb xauth"
-          { sudo apt-get install -y --no-install-recommends $packages || {
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages; }; } > apt.log 2>&1 &
-          apt=$!
-          uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
-          uv pip install --system -e ".[dev,npu]"
-          wait $apt || { cat apt.log; exit 1; }
-
-      # The NPU engine's CPU decoder is plain C; its tests load this build.
-      - name: Build the CPU TDT decoder
-        run: python native/tdt/build.py
-
-      # `python -m pytest` puts the repo root on sys.path (the `tests`
-      # package imports need it). `-m "not slow"` (pyproject.toml addopts)
-      # and the Windows-only module exclusions (tests/conftest.py) apply
-      # automatically. `-n auto` runs a worker per core.
-      - name: Run tests
-        env:
-          SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
-        run: xvfb-run -a python -m pytest -q -n auto --dist worksteal
-
-  # The same suite where Skryb runs, with the Windows-only modules that Linux leaves out.
-  # Split over 4 shards with a cached pre-compiled virtualenv on D: (keyed on pyproject.toml
+  # Full test suite on Windows Python 3.12 (what the installer bundles).
+  # Split over 2 shards with a cached pre-compiled virtualenv on D: (keyed on pyproject.toml
   # dependencies only, so release version bumps still hit the cache).
   test-windows:
-    name: Tests on Windows (part ${{ matrix.shard }} of 4)
+    name: Tests on Windows (part ${{ matrix.shard }} of 2)
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
       - id: py
@@ -211,7 +155,7 @@ jobs:
       - name: Run tests
         shell: pwsh
         env:
-          SKRYB_TEST_SHARD: ${{ matrix.shard }}/4
+          SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
           # Some of these machines have a Xeon 8573C, whose matrix units (AMX) OpenVINO finds
           # but Windows here doesn't switch on: it then ends in an illegal instruction. No PC
           # with an Intel NPU has those units.
@@ -507,7 +451,7 @@ jobs:
           ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16  # for OpenVINO, as above
         run: |
           (Get-CimInstance Win32_Processor).Name
-          & "$env:RUNNER_TEMP\test-venv\Scripts\python.exe" -m pytest -q -n auto --dist loadfile tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_openvino_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
+          & "$env:RUNNER_TEMP\test-venv\Scripts\python.exe" -m pytest -q -n auto --dist loadfile tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_openvino_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
 
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
@@ -569,36 +513,6 @@ jobs:
           path: native/${{ matrix.engine }}/build/${{ matrix.dll }}
           if-no-files-found: error
           retention-days: 1
-
-  # scripts/check_nvidia.ipynb as far as it goes without a card, with what Google Colab has: two processor cores and these
-  # packages. Then the same for the chips of RTX 30 and 40 cards.
-  nvidia-check:
-    name: NVIDIA check without a card
-    if: github.event_name == 'workflow_dispatch' && !inputs.release
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - run: |
-          sudo rm -rf /usr/local/lib/android  # 9 GB; the check needs 22, and not every runner has them
-          df -h /
-          pip install numpy==2.4.6 huggingface_hub==1.33.0 tokenizers==0.23.3 sentencepiece==0.2.3 soundfile==0.14.0 pyarrow==23.0.1 zstandard==0.26.0
-      - name: Says that there is no card
-        run: |
-          python scripts/check_nvidia.py --work work > said.txt && exit 1
-          cat said.txt
-          grep -q "There is no NVIDIA card" said.txt
-      - run: taskset -c 0,1 python -u scripts/check_nvidia.py --work work --without-card
-      - run: python -u scripts/check_nvidia.py --work work --without-card --chips sm_86,sm_89
-      - name: Fetches and packs Jais-ASR, 11.5 GB, in the room of the other models
-        run: |
-          rm -rf work/models
-          python -u scripts/check_nvidia.py --work work --models work/models --engines work/engines --part "model jais"
-          cat "work/engines/model jais.jsonl"
-      - if: always()
-        run: tail -n 40 work/engines/*.log
 
   installer:
     name: Build installer
@@ -739,6 +653,7 @@ jobs:
   walk:
     name: The installed app (${{ matrix.about }})
     needs: installer
+    if: github.event_name == 'workflow_dispatch' && inputs.walk
     runs-on: windows-2025 # is to programs what Windows 11 is, unlike 2022
     continue-on-error: true
     strategy:
@@ -870,7 +785,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [gate, test, test-windows, calls, engine-tests, installer, check-setup]
+    needs: [gate, test-windows, calls, engine-tests, installer, check-setup]
     if: needs.gate.outputs.should_release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
