@@ -111,6 +111,7 @@ def settings_json(draft: SettingsDraft) -> Json:
         "question_marks": draft.question_marks,
         "capture_content": draft.capture_content,
         "capture_edits": draft.capture_edits,
+        "capture_profile": draft.capture_profile,
         "input_device": draft.input_device,
         "boost_quiet_speech": draft.boost_quiet_speech,
         "hotkey_bindings": [binding_json(binding) for binding in draft.hotkey_bindings],
@@ -162,6 +163,7 @@ def telemetry_settings_json(draft: SettingsDraft) -> Json:
         "question_marks": draft.question_marks,
         "capture_content": draft.capture_content,
         "capture_edits": draft.capture_edits,
+        "capture_profile": draft.capture_profile,
         "boost_quiet_speech": draft.boost_quiet_speech,
         "shortcuts": [binding_json(binding) for binding in draft.hotkey_bindings],
         "double_tap_locks_hold": draft.double_tap_locks_hold,
@@ -230,6 +232,11 @@ def draft_from_json(document: object, saved: SettingsDraft) -> SettingsDraft:
         question_marks=settings.flag("question_marks"),
         capture_content=settings.flag("capture_content"),
         capture_edits=settings.flag("capture_edits"),
+        capture_profile=(
+            settings.flag("capture_profile")
+            if isinstance(document, dict) and "capture_profile" in document
+            else saved.capture_profile
+        ),
         input_device=settings.text("input_device"),
         boost_quiet_speech=settings.flag("boost_quiet_speech"),
         hotkey_bindings=bindings_from_json(settings.items("hotkey_bindings")),

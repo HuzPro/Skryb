@@ -97,6 +97,48 @@ function UsageData() {
   );
 }
 
+/** Opt-in timing logs: per-step durations kept beside Skryb's other logs on this PC, with no dictated text. */
+function TimingData() {
+  const { settings, editSettings } = useStore();
+  const [error, setError] = useState("");
+  const draft = settings?.draft;
+  if (!draft) return null;
+  const openLogs = async () => {
+    setError("");
+    try {
+      await api.post("/api/logs/open");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  return (
+    <Section title="Timing data">
+      <Rows>
+        <Row
+          title="Record timing data"
+          description="Saves how long each step takes on this PC. Never saves what you say."
+        >
+          <Switch
+            aria-label="Record timing data"
+            checked={draft.capture_profile}
+            onCheckedChange={(capture_profile) => editSettings((current) => ({ ...current, capture_profile }))}
+          />
+        </Row>
+        <Row
+          title="Timing logs"
+          description="Saved beside Skryb's other logs on this PC."
+          error={error || undefined}
+        >
+          <Button variant="outline" data-track="open-timing-logs" onClick={() => void openLogs()}>
+            <FolderOpen />
+            Open folder
+          </Button>
+        </Row>
+      </Rows>
+    </Section>
+  );
+}
+
 const COLOURWAYS: { value: Colourway; label: string }[] = [
   { value: "green", label: "Skryb green" },
   { value: "terracotta", label: "Terracotta" },
@@ -275,7 +317,10 @@ export function SettingsPage() {
       <PageBody>
         {tabs}
         <TwoColumnGrid>
-          <UsageData />
+          <div>
+            <UsageData />
+            <TimingData />
+          </div>
           <AgentAccess />
         </TwoColumnGrid>
       </PageBody>

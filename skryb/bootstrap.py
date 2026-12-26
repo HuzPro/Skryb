@@ -55,10 +55,11 @@ from skryb.core.release_update import (
 )
 from skryb.core.self_update import SelfUpdate
 from skryb.core.single_instance import SecondLaunches
-from skryb.core.startup_log import milestone, process_started_at
+from skryb.core.startup_log import milestone, process_started_at, session_id
 from skryb.core.state_machine import AppState, AppStateMachine
 from skryb.core.stay_awake import SYSTEM, StayAwake, stay_awake_while_dictating
 from skryb.core.timestamps import utc_now
+from skryb.diagnostics.profiler import NULL_PROFILER, PROFILE_FILE_NAME, LatencyProfiler
 from skryb.diagnostics.session import SessionDiagnostics, content_recording_enabled
 from skryb.diagnostics.jsonl import JsonlWriter
 from skryb.downloads.archives import ArchivesJob
@@ -389,8 +390,10 @@ def _warm_ui_automation_quietly() -> None:
 def _warm_pill_quietly(config: JsonConfigAdapter) -> None:
     import contextlib
 
+    from skryb.core.screen_scaling import primary_monitor_scale
+
     with contextlib.suppress(Exception):
-        warm_pill_cache(load_pill_skin(config))
+        warm_pill_cache(load_pill_skin(config), primary_monitor_scale())
 
 
 def _cue_player(preferences: Callable[[], RecordingPreferences]) -> SoundDeviceCuePlayer | WinmmCuePlayer:
@@ -813,6 +816,7 @@ def _build_hotkey_listener(
     use_case: RecordAndTranscribeUseCase,
     actions: HotkeyActions,
     observer: KeyObserver = ignore_key_event,
+    profiler: LatencyProfiler = NULL_PROFILER,
 ) -> HotkeyListener:
     bindings = parse_bindings(config)
     _paste_memory.set_hotkeys(
@@ -829,7 +833,55 @@ def _build_hotkey_listener(
         cancel=functools.partial(_cancel_with_escape, use_case),
         listen_to_mouse=any(binding.uses_mouse() for binding in bindings),
         mask_menus=send_menu_mask,
+        copilot_acts_as_right_ctrl=copilot_key_acts_as_right_ctrl,
+        profiler=profiler,
     )
+
+
+def _profile_session_context(
+    config: JsonConfigAdapter,
+    hardware_detector: HardwareDetector,
+    diagnostics: Callable[[], SessionDiagnostics | None],
+) -> dict[str, object]:
+    from skryb.core.screen_scaling import primary_monitor_scale
+    from skryb.diagnostics.session import _os_label
+
+    cpu_physical: int | None = None
+    cpu_logical: int | None = os.cpu_count()
+    memory_gb: float | None = None
+    try:
+        import psutil
+
+        cpu_physical = psutil.cpu_count(logical=False)
+        cpu_logical = psutil.cpu_count(logical=True)
+        memory_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
+    except ImportError:
+        pass
+
+    hardware = hardware_detector.peek()
+    diag = diagnostics()
+    return {
+        "session_id": session_id(),
+        "app_version": app_version(),
+        "os": _os_label(),
+        "cpu_physical": cpu_physical,
+        "cpu_logical": cpu_logical,
+        "memory_gb": memory_gb,
+        "hardware_kind": hardware.kind if hardware is not None else "unprobed",
+        "hardware_name": hardware.device_name if hardware is not None else "",
+        "npu": hardware.npu if hardware is not None else None,
+        "has_npu": hardware.has_npu if hardware is not None else False,
+        "screen_scale": primary_monitor_scale(),
+        "model": diag.active_model if diag is not None else str(config.get("transcription.model_size", DEFAULT_MODEL)),
+        "engine": diag.active_engine if diag is not None else str(config.get("transcription.engine", "auto")),
+        "device": diag.active_device if diag is not None else str(config.get("transcription.device", "auto")),
+        "copilot_as_right_ctrl": copilot_key_acts_as_right_ctrl(),
+        "boost_quiet_speech": config.get("audio.boost_quiet_speech", True) is not False,
+        "shortcuts": [
+            {"keys": b.combo, "mode": b.mode.value, "action": b.action.value}
+            for b in parse_bindings(config)
+        ],
+    }
 
 
 def _describe_dictation_shortcuts(config: JsonConfigAdapter) -> str:
@@ -1743,9 +1795,18 @@ def build_app(
     milestone("build-app-audio")
 
     state_machine = AppStateMachine(event_bus, initial_state=AppState.LOADING)
-    diagnostics = SessionDiagnostics(
-        paths, config, registry, hardware_detector, defer_startup_io=True,
+    diagnostics_box: list[SessionDiagnostics] = []
+    profiler = LatencyProfiler(
+        paths.session_dir / PROFILE_FILE_NAME,
+        enabled=lambda: config.get("diagnostics.capture_profile", False) is True,
+        session_context=lambda: _profile_session_context(
+            config, hardware_detector, lambda: diagnostics_box[0] if diagnostics_box else None,
+        ),
     )
+    diagnostics = SessionDiagnostics(
+        paths, config, registry, hardware_detector, defer_startup_io=True, profiler=profiler,
+    )
+    diagnostics_box.append(diagnostics)
     atexit.register(diagnostics.dispose)
     log_caret_text_when(functools.partial(content_recording_enabled, config))
     edit_capture = _build_edit_capture(config, paths)
@@ -1869,6 +1930,7 @@ def build_app(
             tell=lambda message: gui_dispatcher.dispatch(lambda: notice.show(message, warning=True)),
             on_gui_thread=gui_dispatcher.dispatch,
         ),
+        profiler=profiler,
     )
 
     def toggle_meeting_from_shortcut() -> None:
@@ -1881,6 +1943,7 @@ def build_app(
     listener = _build_hotkey_listener(
         config, record_and_transcribe_use_case, hotkey_actions,
         _key_observer(edit_capture),
+        profiler=profiler,
     )
     overlay = RecordingOverlay(
         root=root,
@@ -1898,6 +1961,9 @@ def build_app(
         wanted=lambda: preferences().show_pill,
         model_loading=state_machine.is_loading,
         more_to_come=record_and_transcribe_use_case.has_more_to_write,
+        on_shown=lambda scale, prepare_ms, cold: profiler.record_pill_show(
+            scale=scale, prepare_ms=prepare_ms, cold=cold,
+        ),
     )
 
     active_engine_provider = _make_active_engine_provider(
@@ -1944,6 +2010,7 @@ def build_app(
             people_path=paths.people_path,
             rule_counts=rule_counts,
             caret_prefetcher=caret_prefetcher,
+            profiler=profiler,
         )
         if show_english(config):
             action_dispatcher.dispatch(translation.install)
@@ -2392,6 +2459,7 @@ def apply_settings(
     people_path: Path | None = None,
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
+    profiler: LatencyProfiler = NULL_PROFILER,
 ) -> None:
     """Apply settings changes that don't require a model hot-swap.
 
@@ -2429,5 +2497,6 @@ def apply_settings(
         new_listener = _build_hotkey_listener(
             config, use_case, hotkey_actions or _hotkey_actions(use_case),
             _key_observer(edit_capture),
+            profiler=profiler,
         )
         app.set_hotkey_listener(new_listener)

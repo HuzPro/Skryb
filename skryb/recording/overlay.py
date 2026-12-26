@@ -823,10 +823,13 @@ class RecordingOverlay:
         model_loading: Callable[[], bool] = _nothing_loads,
         wanted: Callable[[], bool] = _always,
         more_to_come: Callable[[], bool] = lambda: False,
+        on_shown: Callable[[float, float, bool], None] | None = None,
     ) -> None:
         self._root = root
         self._wanted = wanted
         self._more_to_come = more_to_come
+        self._on_shown = on_shown
+        self._shown_scales: set[float] = set()
         self._event_bus = event_bus
         self._dispatcher = dispatcher
         self._level_provider = level_provider
@@ -904,7 +907,9 @@ class RecordingOverlay:
 
     def show(self) -> None:
         """Grow the pill in for a new recording, or back out of the last one's fading away."""
-        if self._mode is Mode.CLOSED:
+        started = time.perf_counter() if self._on_shown is not None else 0.0
+        was_closed = self._mode is Mode.CLOSED
+        if was_closed:
             if not self._wanted():
                 return
             self._put_on_screen()
@@ -921,6 +926,10 @@ class RecordingOverlay:
         self._countdown = None
         self._retarget()
         self._start_loop()
+        if was_closed and self._on_shown is not None:
+            cold = self._scale not in self._shown_scales
+            self._shown_scales.add(self._scale)
+            self._on_shown(self._scale, (time.perf_counter() - started) * 1000.0, cold)
 
     def hide(self) -> None:
         """Shrink the pill away; the window hides once it has faded out."""

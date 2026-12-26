@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Sequence
 
 from skryb.core.events import SessionChange
 from skryb.core.exceptions import OutputError
+from skryb.diagnostics.profiler import NULL_PROFILER, LatencyProfiler
 from skryb.hotkeys import keys
 from skryb.hotkeys.listener import HotkeyListener
 from skryb.hotkeys.strategy import HotkeyStrategy
@@ -20,6 +21,8 @@ _logger = logging.getLogger(__name__)
 
 # Released on their own, these open the Start menu or the focused app's menu bar.
 _MENU_KEYS = frozenset({keys.VK_LMENU, keys.VK_RMENU, keys.VK_LWIN, keys.VK_RWIN})
+_VK_F23 = keys.VK_F1 + 22
+_COPILOT_CHORD = frozenset({keys.VK_LWIN, keys.VK_LSHIFT})
 
 # Keys that went down while the listener was paused and haven't come up yet, with when each last did. Over the
 # whole run of the app: every saved shortcut change builds a new listener.
@@ -34,6 +37,54 @@ def _never_cancels() -> bool:
 
 def _no_mask() -> None:
     return None
+
+
+class _CopilotRightCtrl:
+    """Keeps Right Ctrl held across the Copilot key's hardware F23 events when Windows swaps it.
+
+    Holding Copilot past the repeat delay auto-repeats F23 even after Windows swapped it to
+    Right Ctrl; without this, that F23 press clears Right Ctrl out of every ComboMatcher.
+    Fast chording can also land the second key between F23 down and Windows' injected Right Ctrl.
+    """
+
+    def __init__(self, acts_as_right_ctrl: Callable[[], bool]) -> None:
+        self._acts_as_right_ctrl = acts_as_right_ctrl
+        self._down: set[int] = set()
+        self._saw_swap_start = False
+        self._holding_rctrl = False
+
+    def reset(self) -> None:
+        self._down.clear()
+        self._saw_swap_start = False
+        self._holding_rctrl = False
+
+    def translate(self, is_key_down: bool, vk: int) -> int | None:
+        """The vk to hand to strategies, or None to leave strategies untouched (key still passes on)."""
+        if is_key_down:
+            self._down.add(vk)
+        else:
+            self._down.discard(vk)
+        if vk == keys.VK_RCONTROL:
+            if is_key_down and self._saw_swap_start:
+                self._holding_rctrl = True
+                self._saw_swap_start = False
+            elif not is_key_down:
+                self._holding_rctrl = False
+                self._saw_swap_start = False
+            return vk
+        if vk == _VK_F23 and is_key_down:
+            if _COPILOT_CHORD <= self._down:
+                self._saw_swap_start = True
+                if self._acts_as_right_ctrl():
+                    self._holding_rctrl = True
+                    self._saw_swap_start = False
+                    return keys.VK_RCONTROL
+            elif self._holding_rctrl:
+                return None
+            return vk
+        if is_key_down and vk not in _COPILOT_CHORD:
+            self._saw_swap_start = False
+        return vk
 
 
 class Win32HookAdapter(HotkeyListener):
@@ -64,18 +115,26 @@ class Win32HookAdapter(HotkeyListener):
         *,
         listen_to_mouse: bool = False,
         mask_menus: Callable[[], None] = _no_mask,
+        copilot_acts_as_right_ctrl: Callable[[], bool] = _never_cancels,
+        profiler: LatencyProfiler = NULL_PROFILER,
     ) -> None:
         self._strategies = tuple(strategies)
         self._cancel = cancel
         self._mask_menus = mask_menus
+        self._profiler = profiler
+        self._copilot = _CopilotRightCtrl(copilot_acts_as_right_ctrl)
         self._swallowing_escape = False
         self._swallowed: set[int] = set()
         self._held_menu_keys: set[int] = set()
         # Re-entrant: the next key can come while another program's hook still thinks about the mask key.
         self._lock = threading.RLock()
-        self._hook = Win32KeyboardHook(self._handle_key, observer, Win32RawKeyboard())
+        on_anomaly = self._on_hook_anomaly if profiler is not NULL_PROFILER else None
+        self._hook = Win32KeyboardHook(self._handle_key, observer, Win32RawKeyboard(), on_anomaly=on_anomaly)
         self._mouse_hook = Win32MouseHook(self._handle_key) if listen_to_mouse else None
         self._paused: bool = False
+
+    def _on_hook_anomaly(self, kind: str, details: dict[str, object]) -> None:
+        self._profiler.record_hotkey_anomaly(kind, **details)
 
     def start(self) -> None:
         self._hook.start()
@@ -91,6 +150,8 @@ class Win32HookAdapter(HotkeyListener):
 
     def pause(self) -> None:
         self._paused = True
+        with self._lock:
+            self._copilot.reset()
 
     def resume(self) -> None:
         self._paused = False
@@ -101,6 +162,9 @@ class Win32HookAdapter(HotkeyListener):
     def session_changed(self, change: SessionChange) -> None:
         """No key is heard behind the lock screen or asleep, and Windows may drop the hooks meanwhile."""
         leaving = change in (SessionChange.LOCKED, SessionChange.ASLEEP)
+        if leaving:
+            with self._lock:
+                self._copilot.reset()
         for hook in (self._hook, self._mouse_hook):
             if hook is None:
                 continue
@@ -122,9 +186,18 @@ class Win32HookAdapter(HotkeyListener):
             self._track_menu_key(is_key_down, vk)
             if vk == keys.VK_ESCAPE and self._handle_escape(is_key_down):
                 return True
-            key = keys.from_vk(vk, late_by)
+            effective_vk = self._copilot.translate(is_key_down, vk)
+            if effective_vk is None:
+                self._profiler.note_copilot_repeat_ignored()
+                return False
+            key = keys.from_vk(effective_vk, late_by)
             if is_key_down:
                 completed = [strategy.on_key_press(key) for strategy in self._strategies]
+                if any(completed):
+                    self._profiler.note_shortcut_triggered(late_by)
+                # Never swallow F23 when translated to Right Ctrl: Windows must still see F23 to inject its release.
+                if effective_vk != vk:
+                    return False
                 return self._swallow_down(vk, any(completed))
             for strategy in self._strategies:
                 strategy.on_key_release(key)

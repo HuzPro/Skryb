@@ -15,6 +15,7 @@ const settings: Settings = {
   question_marks: true,
   capture_content: true,
   capture_edits: false,
+  capture_profile: false,
   input_device: "Microphone (Blue Yeti)",
   boost_quiet_speech: true,
   hotkey_bindings: [{ keys: "ctrl+alt+m", mode: "toggle", action: "dictate" }],

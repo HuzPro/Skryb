@@ -31,6 +31,8 @@ class SettingsDraft:
     capture_content: bool = False
     # Read when Skryb starts, so switching it on waits for the next start; switching it off stops the writing at once.
     capture_edits: bool = False
+    # Read as each event happens, so turning it on or off applies at once with no restart.
+    capture_profile: bool = False
     # "" is the Windows default microphone. Both are read at the start of
     # every recording, so neither needs a rebuild to take effect.
     input_device: str = ""

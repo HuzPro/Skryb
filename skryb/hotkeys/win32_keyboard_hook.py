@@ -48,12 +48,14 @@ _LEFT_ONE = {VK_RSHIFT: VK_LSHIFT, VK_RCONTROL: VK_LCONTROL, VK_RMENU: VK_LMENU}
 
 # Until then Windows still waits for the hook: it goes on without it after 300 ms at the earliest.
 _LATE_MS = 250
+_PROFILE_LATE_HOOK_MS = 50
 _MINUTE_MS = 60_000
 _HOUR_MS = 60 * _MINUTE_MS
 
 _READY_TIMEOUT_SECONDS = 2.0
 _JOIN_TIMEOUT_SECONDS = 2.0
 _LOOK_EVERY_MS = 1000
+_THREAD_PRIORITY_HIGHEST = 2
 
 _ULONG_PTR = ctypes.c_size_t
 _LRESULT = ctypes.c_ssize_t
@@ -102,6 +104,10 @@ _user32.GetForegroundWindow.restype = _wt.HWND
 _kernel32.GetModuleHandleW.argtypes = [_wt.LPCWSTR]
 _kernel32.GetModuleHandleW.restype = _wt.HMODULE
 _kernel32.GetCurrentThreadId.restype = _wt.DWORD
+_kernel32.GetCurrentThread.argtypes = []
+_kernel32.GetCurrentThread.restype = _wt.HANDLE
+_kernel32.SetThreadPriority.argtypes = [_wt.HANDLE, ctypes.c_int]
+_kernel32.SetThreadPriority.restype = _wt.BOOL
 _kernel32.GetTickCount.restype = _wt.DWORD
 
 
@@ -157,8 +163,13 @@ class Win32LowLevelHook(ABC):
     _hook_type: int
     _device: str
 
-    def __init__(self, handler: KeyEventHandler) -> None:
+    def __init__(
+        self,
+        handler: KeyEventHandler,
+        on_anomaly: Callable[[str, dict[str, object]], None] | None = None,
+    ) -> None:
         self._handler = handler
+        self._on_anomaly = on_anomaly
         self._proc = _HOOKPROC(self._hook_proc)
         self._thread: threading.Thread | None = None
         self._thread_id: int = 0
@@ -218,6 +229,7 @@ class Win32LowLevelHook(ABC):
 
     def _run(self) -> None:
         self._thread_id = _kernel32.GetCurrentThreadId()
+        _kernel32.SetThreadPriority(_kernel32.GetCurrentThread(), _THREAD_PRIORITY_HIGHEST)
         if not self._install_hook_and_signal_ready():
             return
         try:
@@ -281,11 +293,20 @@ class Win32LowLevelHook(ABC):
         old = self._hook
         self._install_hook()
         dropped = not _user32.UnhookWindowsHookEx(old)
+        elevated = window_in_front_refuses_keys()
         _logger.info(
             "Put the %s hook back %s (%d so far). Dropped by Windows: %s. Administrator window in front: %s.",
             self._device, reason, next(_times_put_back),
-            "yes" if dropped else "no", "yes" if window_in_front_refuses_keys() else "no",
+            "yes" if dropped else "no", "yes" if elevated else "no",
         )
+        self._report_anomaly(
+            "hook_reinstalled",
+            device=self._device, reason=reason, dropped_by_windows=dropped, elevated_window=elevated,
+        )
+
+    def _report_anomaly(self, kind: str, **details: object) -> None:
+        if self._on_anomaly is not None:
+            self._on_anomaly(kind, details)
 
     def _let_go_of_keys_that_came_up_unheard(self) -> None:
         for vk in tuple(self._down):
@@ -360,8 +381,9 @@ class Win32KeyboardHook(Win32LowLevelHook):
         handler: KeyEventHandler,
         observer: KeyObserver = ignore_key_event,
         raw_keyboard: Win32RawKeyboard | None = None,
+        on_anomaly: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
-        super().__init__(handler)
+        super().__init__(handler, on_anomaly=on_anomaly)
         self._observer = observer
         self._raw_keyboard = raw_keyboard
         self._asked: list[_Asked] = []
@@ -435,6 +457,7 @@ class Win32KeyboardHook(Win32LowLevelHook):
             return
         vk, is_key_down, time = stroke
         late_by = _ms_since(time)
+        self._report_anomaly("raw_input_fallback", late_by_ms=late_by)
         self._hand_over(is_key_down, vk, late_by / 1000)
         no_longer_asked = late_by < _LATE_MS and not self._asked
         if no_longer_asked and self._watch.may_try_again():
@@ -467,6 +490,8 @@ class Win32KeyboardHook(Win32LowLevelHook):
     ) -> bool:
         windows_has_it_down = bool(_user32.GetAsyncKeyState(info.vkCode) & _DOWN_NOW)
         late_by = _ms_since(info.time)
+        if late_by >= _PROFILE_LATE_HOOK_MS:
+            self._report_anomaly("late_hook", late_by_ms=late_by)
         if is_key_down and late_by < _LATE_MS:  # once the answer is late, it is this very press that Windows has down
             (self._down_before.add if windows_has_it_down else self._down_before.discard)(info.vkCode)
         counts = self._counts(info.vkCode, is_key_down, info.time, by_hook=True)

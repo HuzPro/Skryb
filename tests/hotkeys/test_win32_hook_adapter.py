@@ -249,6 +249,53 @@ class TestTheCopilotKeySwappedForRightCtrl:
         ] * 2
         assert masks == []
 
+    def test_holding_copilot_past_repeat_delay_keeps_right_ctrl_held_for_quote(self):
+        calls = Calls()
+        adapter = _adapter(calls, _dictate("ctrl_r+quote"))
+        events = [
+            (True, keys.VK_LWIN), (True, keys.VK_LSHIFT), (True, _F23),
+            (False, keys.VK_LWIN), (False, keys.VK_LSHIFT), (False, _F23),
+            (True, keys.VK_RCONTROL),
+            *[(True, _F23)] * 30,
+            (True, _QUOTE), (False, _QUOTE),
+            *[(True, _F23)] * 30,
+            (True, _QUOTE), (False, _QUOTE),
+            (False, _F23), (False, keys.VK_RCONTROL), (False, keys.VK_LSHIFT), (False, keys.VK_LWIN),
+        ]
+
+        swallowed = [adapter._handle_key(is_down, vk) for is_down, vk in events]
+
+        assert calls.log == ["dictate on", "dictate on"]
+        assert [event for event, gone in zip(events, swallowed) if gone] == [
+            (True, _QUOTE), (False, _QUOTE),
+        ] * 2
+
+    def test_fast_chord_landing_quote_before_windows_finishes_swapping_copilot_still_fires(self):
+        calls = Calls()
+        masks: list[str] = []
+        adapter = _adapter(
+            calls,
+            _dictate("ctrl_r+quote"),
+            mask_menus=lambda: masks.append("mask"),
+            copilot_acts_as_right_ctrl=lambda: True,
+        )
+        events = [
+            (True, keys.VK_LWIN), (True, keys.VK_LSHIFT), (True, _F23),
+            (True, _QUOTE),
+            (False, keys.VK_LWIN), (False, keys.VK_LSHIFT), (False, _F23),
+            (True, keys.VK_RCONTROL),
+            (False, _QUOTE),
+            (False, _F23), (False, keys.VK_RCONTROL), (False, keys.VK_LSHIFT), (False, keys.VK_LWIN),
+        ]
+
+        swallowed = [adapter._handle_key(is_down, vk) for is_down, vk in events]
+
+        assert calls.log == ["dictate on"]
+        assert [event for event, gone in zip(events, swallowed) if gone] == [
+            (True, _QUOTE), (False, _QUOTE),
+        ]
+        assert masks == ["mask"]
+
     def test_the_raw_copilot_keys_never_match_because_windows_releases_them_at_once(self):
         calls = Calls()
         adapter = _adapter(calls, _dictate("cmd+shift+f23+quote"))

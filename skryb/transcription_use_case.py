@@ -44,6 +44,7 @@ from skryb.core.events import (
 )
 from skryb.core.exceptions import EngineSwapError, MicrophoneError, ModelReloadError
 from skryb.core.state_machine import AppState, AppStateMachine
+from skryb.diagnostics.profiler import NULL_PROFILER, LatencyProfiler
 from skryb.diagnostics.session import SessionDiagnostics
 from skryb.downloads.failure import graphics_driver_refused, in_words
 from skryb.output.clipboard_write_error import ClipboardWriteError
@@ -131,6 +132,74 @@ class _Opening:
         self.late = False
 
 
+class _DictationSpan:
+    """Per-stage millisecond timestamps for one dictation when opt-in profiling is active."""
+
+    def __init__(self, *, idle_before_seconds: float | None, hotkey_at: float, hotkey_late_ms: float, dispatched_at: float) -> None:
+        self.idle_before_seconds = idle_before_seconds
+        self.started_from_at = hotkey_at if hotkey_at > 0.0 else dispatched_at
+        self.start_hotkey_late_ms = hotkey_late_ms
+        self.start_dispatch_ms = max(0.0, (dispatched_at - hotkey_at) * 1000.0) if hotkey_at > 0.0 else 0.0
+        self.mic_open_ms = 0.0
+        self.mic_opened_at = 0.0
+        self.mic_first_sound_ms = 0.0
+        self.announce_ms = 0.0
+        self.total_start_ms = 0.0
+        self.stop_from_at = 0.0
+        self.stop_hotkey_late_ms = 0.0
+        self.stop_dispatch_ms = 0.0
+        self.close_mic_ms = 0.0
+        self.queue_wait_ms = 0.0
+        self.transcribe_ms = 0.0
+        self.engine_ms = 0.0
+        self.output_ms = 0.0
+        self.wait_typed_ms = 0.0
+        self.total_stop_to_typed_ms = 0.0
+        self.work_ahead: dict[str, object] | None = None
+
+    def to_record(
+        self,
+        *,
+        outcome: str,
+        model: str,
+        engine: str,
+        device: str,
+        audio_seconds: float,
+        word_count: int = 0,
+    ) -> dict[str, object]:
+        record: dict[str, object] = {
+            "outcome": outcome,
+            "model": model,
+            "engine": engine,
+            "device": device,
+            "audio_seconds": round(audio_seconds, 3),
+            "word_count": word_count,
+            "idle_before_seconds": None if self.idle_before_seconds is None else round(self.idle_before_seconds, 2),
+            "start": {
+                "hotkey_late_ms": round(self.start_hotkey_late_ms, 1),
+                "hotkey_to_dispatch_ms": round(self.start_dispatch_ms, 1),
+                "mic_open_ms": round(self.mic_open_ms, 1),
+                "mic_first_sound_ms": round(self.mic_first_sound_ms, 1),
+                "announce_ms": round(self.announce_ms, 1),
+                "total_start_ms": round(self.total_start_ms, 1),
+            },
+            "stop": {
+                "hotkey_late_ms": round(self.stop_hotkey_late_ms, 1),
+                "hotkey_to_dispatch_ms": round(self.stop_dispatch_ms, 1),
+                "close_mic_ms": round(self.close_mic_ms, 1),
+                "queue_wait_ms": round(self.queue_wait_ms, 1),
+                "transcribe_ms": round(self.transcribe_ms, 1),
+                "engine_ms": round(self.engine_ms, 1),
+                "output_ms": round(self.output_ms, 1),
+                "wait_typed_ms": round(self.wait_typed_ms, 1),
+                "total_stop_to_typed_ms": round(self.total_stop_to_typed_ms, 1),
+            },
+        }
+        if self.work_ahead is not None:
+            record["work_ahead"] = self.work_ahead
+        return record
+
+
 class RecordAndTranscribeUseCase:
 
     def __init__(
@@ -161,6 +230,7 @@ class RecordAndTranscribeUseCase:
         once_typed: Callable[[Callable[[], None]], None] = lambda action: action(),
         unfinished_recording: Callable[[], UnfinishedRecording] = UnfinishedRecording,
         lost_card: LostCard | None = None,
+        profiler: LatencyProfiler = NULL_PROFILER,
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -169,6 +239,9 @@ class RecordAndTranscribeUseCase:
         self._event_bus = event_bus
         self._dispatcher = action_dispatcher
         self._diagnostics = diagnostics
+        self._profiler = profiler
+        self._span: _DictationSpan | None = None
+        self._last_dictation_ended_at: float | None = None
         # Both limits are asked at every start, so a saved change applies to
         # the next recording.
         self._max_recording_seconds = max_recording_seconds
@@ -431,6 +504,11 @@ class RecordAndTranscribeUseCase:
         _logger.info(
             "Engine woken after an idle spell in %.2fs.", self._engine_used_at - started,
         )
+        self._profiler.record_engine_event(
+            "engine_wake",
+            seconds=round(self._engine_used_at - started, 3),
+            device=self._engine_device_name(),
+        )
 
     def retranscribe(
         self, recording: Path, on_done: Callable[[str | Exception], None],
@@ -484,6 +562,8 @@ class RecordAndTranscribeUseCase:
                 return
             self._cancel_cap_timer()
             self._paused = False
+            ahead = self._ahead
+            span, self._span = self._span, None
             self._stop_working_ahead()
             on_disk = self._on_disk
             try:
@@ -497,6 +577,10 @@ class RecordAndTranscribeUseCase:
                 )
                 return
             on_disk.end()
+            if span is not None:
+                if ahead is not None:
+                    span.work_ahead = ahead.profile_stats()
+                self._finish_span(span, outcome="cancelled", audio_seconds=audio.duration_seconds if audio is not None else 0.0)
             self._settle()
             self._event_bus.publish(
                 RecordingCancelledEvent(recoverable=self._keep_unfinished(audio, on_disk)),
@@ -551,6 +635,7 @@ class RecordAndTranscribeUseCase:
                 nothing_came()
 
     def _announce_recording(self) -> None:
+        announce_started = time.perf_counter()
         waited = time.monotonic() - self._opening.since
         self._opening = None
         self._state_machine.transition_to(AppState.RECORDING)
@@ -558,6 +643,11 @@ class RecordAndTranscribeUseCase:
         self._schedule_cap_timer()
         if not self._streaming_active:
             self._wake_engine_if_idle()
+        if self._span is not None:
+            now = time.perf_counter()
+            self._span.mic_first_sound_ms = max(0.0, (announce_started - self._span.mic_opened_at) * 1000.0) if self._span.mic_opened_at else waited * 1000.0
+            self._span.announce_ms = (now - announce_started) * 1000.0
+            self._span.total_start_ms = max(0.0, (now - self._span.started_from_at) * 1000.0)
         _logger.info(
             "%s started. The first sound came %.2fs after the microphone opened.",
             "Streaming" if self._streaming_active else "Recording", waited,
@@ -709,6 +799,15 @@ class RecordAndTranscribeUseCase:
         )
 
     def _start_recording(self) -> None:
+        dispatched_at = time.perf_counter()
+        hotkey_at, hotkey_late_ms = self._profiler.consume_shortcut_trigger()
+        idle_before = None if self._last_dictation_ended_at is None else max(0.0, dispatched_at - self._last_dictation_ended_at)
+        span = _DictationSpan(
+            idle_before_seconds=idle_before,
+            hotkey_at=hotkey_at,
+            hotkey_late_ms=hotkey_late_ms,
+            dispatched_at=dispatched_at,
+        )
         self._paused = False
         self._reset_cap()
         self._engine.recording_begins()
@@ -716,12 +815,17 @@ class RecordAndTranscribeUseCase:
         # the microphone opens, while deferring the heavy warmup pass until audio is flowing.
         self._needs_wake = self._should_wake_engine()
         self._engine_used_at = self._clock()
+        mic_open_started = time.perf_counter()
         try:
             self._open_microphone()
         except Exception as e:
             self._needs_wake = False
             self._report_no_recording(e)
             return
+        mic_opened_at = time.perf_counter()
+        span.mic_open_ms = (mic_opened_at - mic_open_started) * 1000.0
+        span.mic_opened_at = mic_opened_at
+        self._span = span
         self._opening = _Opening()
 
     def _report_no_recording(self, error: Exception) -> None:
@@ -925,13 +1029,21 @@ class RecordAndTranscribeUseCase:
             self._end_capture()
 
     def _stop_and_transcribe(self) -> None:
+        stop_dispatched_at = time.perf_counter()
+        stop_hotkey_at, stop_hotkey_late_ms = self._profiler.consume_shortcut_trigger()
         requested_at = datetime.now(UTC)
         ahead, on_disk = self._ahead, self._on_disk
+        span, self._span = self._span, None
+        if span is not None:
+            span.stop_from_at = stop_hotkey_at if stop_hotkey_at > 0.0 else stop_dispatched_at
+            span.stop_hotkey_late_ms = stop_hotkey_late_ms
+            span.stop_dispatch_ms = max(0.0, (stop_dispatched_at - stop_hotkey_at) * 1000.0) if stop_hotkey_at > 0.0 else 0.0
         self._cancel_cap_timer()
         self._paused = False
         self._event_bus.publish(RecordingStoppingEvent())
         if not self._unwritten:
             self._on_transcription_starting()
+        close_started = time.perf_counter()
         try:
             audio = self._close_microphone(ahead)
         except Exception as exc:
@@ -944,12 +1056,18 @@ class RecordAndTranscribeUseCase:
             return
         finally:
             on_disk.end()
+        if span is not None:
+            span.close_mic_ms = (time.perf_counter() - close_started) * 1000.0
         before, written = self._line_up()
         self._state_machine.transition_to(AppState.TRANSCRIBING)
         self._event_bus.publish(RecordingStoppedEvent())
         if self._audio_is_skippable(audio):
             on_disk.discard()
             self._stop_working_ahead()
+            if span is not None:
+                if ahead is not None:
+                    span.work_ahead = ahead.profile_stats()
+                self._finish_span(span, outcome="silent", audio_seconds=audio.duration_seconds if audio is not None else 0.0)
             self._end_text(written)
             self._dispatcher.dispatch(lambda: self._say_no_words_were_heard(audio, on_disk))
             return
@@ -968,7 +1086,7 @@ class RecordAndTranscribeUseCase:
         )
 
         def write_down() -> None:
-            self._do_transcription(audio, requested_at, ahead, before, written, on_disk)
+            self._do_transcription(audio, requested_at, ahead, before, written, on_disk, span)
             on_disk.discard()
 
         self._dispatcher.dispatch(write_down)
@@ -1007,11 +1125,16 @@ class RecordAndTranscribeUseCase:
     def _do_transcription(
         self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None,
         before: threading.Event | None, written: threading.Event, on_disk: UnfinishedRecording,
+        span: _DictationSpan | None = None,
     ) -> None:
         try:
-            result = self._transcribe_and_type(audio, requested_at, ahead, before, on_disk)
+            result = self._transcribe_and_type(audio, requested_at, ahead, before, on_disk, span)
         except Exception as exc:
             _logger.error("Transcription failed: %s", exc)
+            if span is not None:
+                if ahead is not None:
+                    span.work_ahead = ahead.profile_stats()
+                self._finish_span(span, outcome="failed", audio_seconds=audio.duration_seconds)
             restart = self._card_is_lost(exc) and self._lost_card.a_restart_helps()
             saved = (restart and on_disk.leave(_LAST_PIECE_SECONDS)) or self._diagnostics.transcription_finished(
                 audio, exc, requested_at, trace=self._untyped(on_disk),
@@ -1049,23 +1172,67 @@ class RecordAndTranscribeUseCase:
 
     def _transcribe_and_type(
         self, audio: AudioSegment, requested_at: datetime, ahead: WorkAhead | None, before: threading.Event | None,
-        on_disk: UnfinishedRecording,
+        on_disk: UnfinishedRecording, span: _DictationSpan | None = None,
     ) -> TranscriptionResult:
         if before is not None:
+            wait_started = time.perf_counter()
             before.wait()
+            if span is not None:
+                span.queue_wait_ms = (time.perf_counter() - wait_started) * 1000.0
             self._on_transcription_starting()  # only now does the text box hold what this one follows
+        transcribe_started = time.perf_counter()
         result = self._transcribe(audio) if ahead is None else ahead.text()
+        transcribe_ended = time.perf_counter()
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.
         output_started = time.monotonic()
+        output_perf_started = time.perf_counter()
         trace = self._deliver_transcribed_text(result, on_disk)
+        output_perf_ended = time.perf_counter()
         self._diagnostics.transcription_finished(
             audio, result, requested_at,
             output_seconds=time.monotonic() - output_started,
             trace=trace,
         )
+        wait_typed_started = time.perf_counter()
         self._wait_until_typed()
+        typed_at = time.perf_counter()
+        if span is not None:
+            span.transcribe_ms = (transcribe_ended - transcribe_started) * 1000.0
+            span.engine_ms = result.transcription_seconds * 1000.0
+            span.output_ms = (output_perf_ended - output_perf_started) * 1000.0
+            span.wait_typed_ms = (typed_at - wait_typed_started) * 1000.0
+            span.total_stop_to_typed_ms = max(0.0, (typed_at - span.stop_from_at) * 1000.0) if span.stop_from_at else 0.0
+            if ahead is not None:
+                span.work_ahead = ahead.profile_stats()
+            self._finish_span(
+                span,
+                outcome="empty" if result.is_empty else "completed",
+                audio_seconds=audio.duration_seconds,
+                word_count=len(result.text.split()),
+            )
+        else:
+            self._last_dictation_ended_at = typed_at
         return result
+
+    def _finish_span(self, span: _DictationSpan, *, outcome: str, audio_seconds: float, word_count: int = 0) -> None:
+        self._last_dictation_ended_at = time.perf_counter()
+        if not self._profiler.is_enabled():
+            return
+        self._profiler.record_dictation(
+            span.to_record(
+                outcome=outcome,
+                model=getattr(self._diagnostics, "active_model", ""),
+                engine=getattr(self._diagnostics, "active_engine", ""),
+                device=self._engine_device_name(),
+                audio_seconds=audio_seconds,
+                word_count=word_count,
+            )
+        )
+
+    def _engine_device_name(self) -> str:
+        device = getattr(self._engine, "encoder_device", None)
+        return str(device) if device else getattr(self._diagnostics, "active_device", "")
 
     def _wait_until_typed(self) -> None:
         typed = threading.Event()

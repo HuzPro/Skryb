@@ -40,7 +40,7 @@ _SETTINGS_KEYS = {
     "question_marks", "capture_content", "input_device", "boost_quiet_speech",
     "hotkey_bindings", "double_tap_locks_hold", "recording",
     "history_retention_days", "paste_method_overrides", "check_for_updates", "meetings", "theme", "appearance",
-    "colourways", "show_english", "telemetry", "capture_edits", "agents", "coach",
+    "colourways", "show_english", "telemetry", "capture_edits", "capture_profile", "agents", "coach",
     "reliable_paste", "keep_out_of_clipboard_history",
 }
 _RECORDING_KEYS = {
@@ -451,6 +451,23 @@ def test_settings_without_the_edit_capture_switch_are_refused_and_nothing_change
     del settings["capture_edits"]
     assert rig.call("PUT", "/api/settings", settings)[0] == 400
     assert rig.config.get("diagnostics.capture_edits", False) is False
+
+
+def test_timing_profile_starts_off_and_toggles_cleanly(rig: Rig) -> None:
+    settings = _settings(rig)
+    assert settings["capture_profile"] is False
+
+    assert rig.call("PUT", "/api/settings", {**settings, "capture_profile": True})[0] == 200
+    assert rig.config.get("diagnostics.capture_profile") is True
+    assert _settings(rig)["capture_profile"] is True
+
+    assert rig.call("PUT", "/api/settings", {**settings, "capture_profile": False})[0] == 200
+    assert rig.config.get("diagnostics.capture_profile") is False
+    assert _settings(rig)["capture_profile"] is False
+
+    for wrong in ("yes", 1, None):
+        status, body = rig.call("PUT", "/api/settings", {**settings, "capture_profile": wrong})
+        assert status == 400 and body["error"]
 
 
 def test_appearance_starts_following_windows_and_a_chosen_one_is_saved_and_comes_back(rig: Rig) -> None:

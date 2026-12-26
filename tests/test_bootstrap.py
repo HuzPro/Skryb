@@ -920,6 +920,7 @@ class TestApplySettings:
         mock_build_listener.assert_called_once_with(
             config, use_case, bootstrap._hotkey_actions(use_case),
             bootstrap._paste_memory.observe_key,
+            profiler=bootstrap.NULL_PROFILER,
         )
         app.set_hotkey_listener.assert_called_once_with(
             mock_build_listener.return_value

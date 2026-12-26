@@ -21,6 +21,7 @@ from skryb.core.startup_log import (
     process_uptime_seconds,
 )
 from skryb.diagnostics.jsonl import JsonlWriter
+from skryb.diagnostics.profiler import NULL_PROFILER, LatencyProfiler
 from skryb.downloads.failure import in_words
 from skryb.output.dictation_trace import TYPED_FIELD, DictationTrace
 from skryb.diagnostics.timing_estimate import (
@@ -110,11 +111,13 @@ class SessionDiagnostics:
         hardware_detector: HardwareDetector,
         *,
         defer_startup_io: bool = False,
+        profiler: LatencyProfiler = NULL_PROFILER,
     ) -> None:
         self._paths = paths
         self._config = config
         self._registry = registry
         self._hardware_detector = hardware_detector
+        self._profiler = profiler
         retain_sessions = config.get("diagnostics.retain_sessions", 50)
         self._retain_sessions = (
             retain_sessions
@@ -199,6 +202,14 @@ class SessionDiagnostics:
         """The device the engine last loaded on, or the configured one before that."""
         return self._active_device
 
+    @property
+    def active_model(self) -> str:
+        return self._active_model
+
+    @property
+    def active_engine(self) -> str:
+        return self._active_engine
+
     def engine_loaded(self, seconds: float, device: str) -> None:
         model, engine = self._model_context()
         self._active_model = model
@@ -214,6 +225,9 @@ class SessionDiagnostics:
                 "seconds": seconds,
                 "error": None,
             }
+        )
+        self._profiler.record_engine_event(
+            "engine_loaded", model=model, engine=engine, device=device, seconds=round(seconds, 3),
         )
 
     def engine_load_failed(
@@ -233,6 +247,9 @@ class SessionDiagnostics:
                 "seconds": seconds,
                 "error": str(error),
             }
+        )
+        self._profiler.record_engine_event(
+            "engine_load_failed", model=model, engine=engine, device=device, seconds=round(seconds, 3),
         )
 
     def transcription_finished(

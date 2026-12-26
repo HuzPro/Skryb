@@ -357,6 +357,7 @@ class SettingsService:
             colourways=load_colourways(self._config),
             show_english=self._config.get("translation.show_english", False) is True,
             capture_edits=self._config.get("diagnostics.capture_edits", False) is True,
+            capture_profile=self._config.get("diagnostics.capture_profile", False) is True,
             telemetry=self._config.get("telemetry.enabled", False) is True,
             agents_enabled=self._config.get("agents.enabled", False) is True,
             agents_dictation_history=self._config.get("agents.dictation_history", False) is True,
@@ -391,6 +392,7 @@ class SettingsService:
         colourway = active_colourway(self._config)
         self._config.set("diagnostics.capture_content", draft.capture_content)
         self._config.set("diagnostics.capture_edits", draft.capture_edits)
+        self._config.set("diagnostics.capture_profile", draft.capture_profile)
         if draft.capture_content:
             self._config.set("diagnostics.enabled", True)
         self._config.set("transcription.model_size", draft.model_size)

@@ -64,6 +64,8 @@ DEFAULT_CONFIG = {
         "capture_content": False,
         # What is typed into a window after a dictation lands in it, with that window's title; needs capture_content.
         "capture_edits": False,
+        # Opt-in timing spans (ms per stage, cache hits, hook delays) in profile.jsonl; never holds text or audio.
+        "capture_profile": False,
         "retain_sessions": 50,
         "directory": "",
     },
