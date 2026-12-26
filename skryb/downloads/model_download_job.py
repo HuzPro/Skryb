@@ -3,9 +3,10 @@ import logging
 import math
 import shutil
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Callable
 from typing import Protocol
 
 from skryb.core.text_file import delete_folder_patiently, delete_patiently
@@ -15,6 +16,8 @@ from skryb.downloads.hf_repo_resolver import ResolvedFile
 
 
 _logger = logging.getLogger(__name__)
+_SMALL_FILE_BYTES = 512 * 1024
+_MAX_CONCURRENT_SMALL_FILES = 4
 
 
 class ModelDownloadError(Exception):
@@ -111,48 +114,37 @@ class ModelDownloadJob:
         snapshot.mkdir(parents=True, exist_ok=True)
         self._check_room()
 
+        small: list[ResolvedFile] = []
+        large: list[ResolvedFile] = []
         for resolved in self.files:
-            if cancel_event.is_set():
-                raise ModelDownloadError("Cancelled")
-            if pause_event.is_set():
-                raise ModelDownloadError("Paused")
-            target = snapshot / resolved.filename
+            self._stop_if_asked(cancel_event, pause_event)
             # A download picked up again after a stop keeps the files it already finished, whole 5 GB shards included.
             if self._is_here(resolved):
                 self._on_file_progress(resolved.size, total, on_progress)
-                continue
-            self._fetched.append(target)
-            plan = FileDownloadPlan(
-                url=resolved.url,
-                target=target,
-                expected_size=resolved.size,
-            )
-            try:
-                self.file_downloader.download(
-                    plan=plan,
-                    on_progress=lambda n: self._on_file_progress(n, total, on_progress),
-                    cancel_event=cancel_event,
-                    pause_event=pause_event,
-                )
-            except Exception as exc:
-                if disk_is_full(exc):
-                    raise
-                raise ModelDownloadError(
-                    f"Failed to download {resolved.filename}: {exc}"
-                ) from exc
+            elif resolved.size < _SMALL_FILE_BYTES:
+                small.append(resolved)
+            else:
+                large.append(resolved)
+
+        if small:
+            self._download_small_files(small, snapshot, total, on_progress, cancel_event, pause_event)
+        for resolved in large:
+            self._download_one(resolved, snapshot, total, on_progress, cancel_event, pause_event)
 
         self._write_refs_main()
         self.post_install(snapshot)
 
     def discard(self) -> None:
         """Delete what this download, and any earlier try at it, brought. A model it found complete stays."""
+        with self._progress_lock:
+            fetched = list(self._fetched)
         if self.beside_another:
-            for target in self._fetched:
+            for target in fetched:
                 for path in (target, *target.parent.glob(f"{target.name}.part*")):
                     delete_patiently(path)
             return
         if self._is_finished():
-            if not self._fetched:
+            if not fetched:
                 return
             delete_patiently(self.refs_main)  # first, so that a half-deleted model never passes for a downloaded one
         delete_folder_patiently(self.snapshot_dir)
@@ -162,6 +154,91 @@ class ModelDownloadJob:
             with contextlib.suppress(OSError):
                 if not any(folder.iterdir()):  # Windows takes a link away however much is in the folder behind it
                     folder.rmdir()
+
+    def _download_small_files(
+        self,
+        small: list[ResolvedFile],
+        snapshot: Path,
+        total: int,
+        on_progress: Callable[[int, int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+    ) -> None:
+        if len(small) == 1:
+            self._download_one(small[0], snapshot, total, on_progress, cancel_event, pause_event)
+            return
+        workers = min(len(small), _MAX_CONCURRENT_SMALL_FILES)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(
+                    self._download_one, resolved, snapshot, total, on_progress, cancel_event, pause_event,
+                )
+                for resolved in small
+            ]
+            try:
+                self._wait_for_small_files(futures)
+            except BaseException:
+                self._cancel_pending(futures)
+                raise
+
+    def _download_one(
+        self,
+        resolved: ResolvedFile,
+        snapshot: Path,
+        total: int,
+        on_progress: Callable[[int, int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+    ) -> None:
+        self._stop_if_asked(cancel_event, pause_event)
+        target = snapshot / resolved.filename
+        with self._progress_lock:
+            self._fetched.append(target)
+        plan = FileDownloadPlan(
+            url=resolved.url,
+            target=target,
+            expected_size=resolved.size,
+        )
+        try:
+            self._fetch_file(plan, total, on_progress, cancel_event, pause_event)
+        except Exception as exc:
+            if disk_is_full(exc):
+                raise
+            raise ModelDownloadError(
+                f"Failed to download {resolved.filename}: {exc}"
+            ) from exc
+
+    def _fetch_file(
+        self,
+        plan: FileDownloadPlan,
+        total: int,
+        on_progress: Callable[[int, int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+    ) -> None:
+        self.file_downloader.download(
+            plan=plan,
+            on_progress=lambda n: self._on_file_progress(n, total, on_progress),
+            cancel_event=cancel_event,
+            pause_event=pause_event,
+        )
+
+    @staticmethod
+    def _stop_if_asked(cancel_event: threading.Event, pause_event: threading.Event) -> None:
+        if cancel_event.is_set():
+            raise ModelDownloadError("Cancelled")
+        if pause_event.is_set():
+            raise ModelDownloadError("Paused")
+
+    @staticmethod
+    def _wait_for_small_files(futures: list[Future[None]]) -> None:
+        for future in as_completed(futures):
+            future.result()
+
+    @staticmethod
+    def _cancel_pending(futures: list[Future[None]]) -> None:
+        for future in futures:
+            future.cancel()
 
     def _is_here(self, resolved: ResolvedFile) -> bool:
         target = self.snapshot_dir / resolved.filename
@@ -193,8 +270,7 @@ class ModelDownloadJob:
     ) -> None:
         with self._progress_lock:
             self._bytes_done += delta
-            done = self._bytes_done
-        on_progress(done, total)
+            on_progress(self._bytes_done, total)
 
     def _write_refs_main(self) -> None:
         self.refs_main.parent.mkdir(parents=True, exist_ok=True)

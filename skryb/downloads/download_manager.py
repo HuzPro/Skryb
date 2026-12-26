@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -84,7 +85,7 @@ class _ActiveJob:
     pause_event: threading.Event = field(default_factory=threading.Event)
     bytes_done: int = 0
     bytes_total: int = 0
-    speed_samples: list[tuple[float, int]] = field(default_factory=list)
+    speed_samples: deque[tuple[float, int]] = field(default_factory=deque)
     last_report: int = 0
     repeats: int = 0
     future: Future[None] | None = None
@@ -177,7 +178,7 @@ class DownloadManager:
                 return
             active.state = DownloadState.QUEUED  # or a second click would start it twice
             active.pause_event.clear()
-            active.speed_samples = []  # the pause would count as a slow line
+            active.speed_samples.clear()  # the pause would count as a slow line
         self._publish_state(active, DownloadState.QUEUED)
         with self._lock:
             active.future = self._pool.submit(self._run_job, active)
@@ -292,7 +293,7 @@ class DownloadManager:
 
     def _on_silence(self, active: _ActiveJob) -> None:
         with self._lock:
-            active.speed_samples = []  # the silence would count as a slow line
+            active.speed_samples.clear()  # the silence would count as a slow line
             done, total = active.bytes_done, active.bytes_total
         self._event_bus.publish(
             DownloadProgressEvent(job_id=active.job.job_id, bytes_done=done, bytes_total=total, silent=True)
@@ -302,15 +303,14 @@ class DownloadManager:
         with self._lock:
             now = time.monotonic()
             if done - active.bytes_done > _MOST_FROM_THE_LINE_AT_ONCE:
-                active.speed_samples = []
+                active.speed_samples.clear()
             active.bytes_done = done
             active.bytes_total = total
             if not active.speed_samples or now - active.speed_samples[-1][0] >= _SAMPLE_SECONDS:
                 active.speed_samples.append((now, done))
             cutoff = now - _SPEED_WINDOW_SECONDS
-            active.speed_samples = [
-                s for s in active.speed_samples if s[0] >= cutoff
-            ]
+            while active.speed_samples and active.speed_samples[0][0] < cutoff:
+                active.speed_samples.popleft()
             speed = _current_speed(active)
             eta = _current_eta(active)
 

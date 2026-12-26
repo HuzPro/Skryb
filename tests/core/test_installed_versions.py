@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -616,3 +617,97 @@ def test_skryb_exe_goes_by_the_same_names() -> None:
     # The folders it runs: nothing that leads anywhere else.
     allowed = re.search(r'strspn\(at, "([^"]+)"\)', source)
     assert allowed is not None and set("0123456789.python") <= set(allowed[1]) and not set("\\/:") & set(allowed[1])
+
+
+def test_have_the_disk_hold_flushes_nested_files_and_logs_per_file_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
+) -> None:
+    root = tmp_path / "version"
+    outside = tmp_path / "outside"
+    expected = {root / "top.dll", root / "Lib" / "pkg" / "mod.py", root / "Lib" / "broken.dll"}
+    for path in (*expected, outside / "linked.txt"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("data", encoding="utf-8")
+    _link(root / "linked_dir", outside)
+
+    flushed: set[Path] = set()
+    lock = threading.Lock()
+    fake_flush = object()
+    seen_flush_fns: set[int] = set()
+
+    def fake_write_out(path: Path | str, *, flush: object = None, io_status: object = None) -> None:
+        assert io_status is not None
+        with lock:
+            seen_flush_fns.add(id(flush))
+            flushed.add(Path(path))
+        if Path(path).name == "broken.dll":
+            raise OSError("disk busy")
+
+    monkeypatch.setattr(installed_versions.sys, "platform", "win32")
+    monkeypatch.setattr(installed_versions, "_nt_flush_buffers_ex", lambda: fake_flush)
+    monkeypatch.setattr(installed_versions, "_write_out", fake_write_out)
+
+    installed_versions._have_the_disk_hold(root)
+
+    assert flushed == expected
+    assert seen_flush_fns == {id(fake_flush)}
+    assert "A power cut could still empty" in app_caplog.text
+    assert "disk busy" in app_caplog.text
+
+
+def test_check_overlaps_disk_flush_with_runtime_imports_and_waits_for_flush(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    barrier = threading.Barrier(2, timeout=5)
+    flush_finished = threading.Event()
+
+    def fake_flush(_version: Path) -> None:
+        barrier.wait()
+        flush_finished.set()
+
+    def fake_verify(_version: Path) -> None:
+        barrier.wait()
+
+    monkeypatch.setattr(installed_versions, "_have_the_disk_hold", fake_flush)
+    monkeypatch.setattr(installed_versions, "_verify_runtime_imports", fake_verify)
+
+    installed_versions.check(tmp_path)
+
+    assert flush_finished.is_set()
+
+    flush_finished.clear()
+    barrier.reset()
+
+    def failing_verify(_version: Path) -> None:
+        barrier.wait()
+        raise RuntimeError("broken import")
+
+    monkeypatch.setattr(installed_versions, "_verify_runtime_imports", failing_verify)
+
+    with pytest.raises(RuntimeError, match="broken import"):
+        installed_versions.check(tmp_path)
+
+    assert flush_finished.is_set()
+
+
+def test_same_skips_reading_bytes_when_file_sizes_differ(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    short = tmp_path / "short.bin"
+    long = tmp_path / "long.bin"
+    same_size_diff = tmp_path / "same_size_diff.bin"
+    same_size_equal = tmp_path / "same_size_equal.bin"
+    short.write_bytes(b"abc")
+    long.write_bytes(b"abcdef")
+    same_size_diff.write_bytes(b"xyz")
+    same_size_equal.write_bytes(b"abc")
+
+    assert installed_versions._same(short, same_size_equal) is True
+    assert installed_versions._same(short, same_size_diff) is False
+    assert installed_versions._same(short, tmp_path / "missing.bin") is False
+    assert installed_versions._same(short, tmp_path) is False
+
+    def fail_if_read(_self: Path) -> bytes:
+        raise AssertionError("read_bytes should not run when file sizes differ")
+
+    monkeypatch.setattr(Path, "read_bytes", fail_if_read)
+
+    assert installed_versions._same(short, long) is False

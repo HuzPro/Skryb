@@ -123,8 +123,8 @@ const
   SYNCHRONIZE = $00100000;
   WAIT_TIMEOUT = $102;
   WaitForExitMilliseconds = 60000;
-  LookForHeldFilesTimes = 20;
-  BetweenLooksMilliseconds = 500;
+  LookForHeldFilesTimes = 200;
+  BetweenLooksMilliseconds = 50;
   WriteTimes = 100;
   BetweenWritesMilliseconds = 20;
   RM_SESSION_KEY_LENGTH = 32;
@@ -538,11 +538,12 @@ procedure PointShortcutsIn(Shell: Variant; const Folder: String; Deep: Boolean);
 var
   Found: TFindRec;
   ShellFolder: Variant;
+  HasShellFolder: Boolean;
 begin
   if not FindFirst(AddBackslash(Folder) + '*', Found) then
     Exit;
+  HasShellFolder := False;
   try
-    ShellFolder := Shell.NameSpace(Folder);
     repeat
       if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
       begin
@@ -552,7 +553,14 @@ begin
           PointShortcutsIn(Shell, AddBackslash(Folder) + Found.Name, True);
       end
       else if CompareText(ExtractFileExt(Found.Name), '.lnk') = 0 then
+      begin
+        if not HasShellFolder then
+        begin
+          ShellFolder := Shell.NameSpace(Folder);
+          HasShellFolder := True;
+        end;
         PointShortcutAtSkryb(ShellFolder, Folder, Found.Name);
+      end;
     until not FindNext(Found);
   finally
     FindClose(Found);
@@ -625,6 +633,14 @@ var
   AppDir, Command: String;
   ResultCode: Integer;
 begin
+  { On a fresh install no prior Skryb exists in the install folder. Windows holds
+    an exclusive image lock on python\Skryb.exe while any
+    Skryb.exe --settings-window runs, so when it can be replaced and no
+    pre-0.19 skryb-ui.exe is present, no old settings window can be running. }
+  if FirstInstall or (CanBeReplaced(ExpandConstant('{app}\python\{#AppName}.exe'))
+      and not FileExists(ExpandConstant('{app}\skryb-ui.exe'))
+      and not FileExists(ExpandConstant('{app}\python\skryb-ui.exe'))) then
+    Exit;
   AppDir := ExpandConstant('{app}') + '\';
   { PowerShell's single-quoted string doubles a quote inside it. }
   StringChangeEx(AppDir, #39, #39#39, True);

@@ -17,13 +17,18 @@ their scripts in it. So here only what is Skryb's is deleted, by name.
 """
 
 import contextlib
+import functools
+import itertools
 import logging
 import os
 import re
 import shutil
+import stat
 import sys
+import threading
 import time
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from skryb.core.text_file import put_on_disk, write_whole
@@ -67,6 +72,11 @@ _AMDS_COMPILER = "_rocm_sdk_core/lib/llvm"
 _TRIES, _SECONDS_BETWEEN_TRIES = 40, 0.25
 # A folder no start was ever meant to use is from a Setup that was ended. One that is still unpacking is younger.
 _FORGOTTEN_AFTER_SECONDS = 24 * 3600.0
+_FILE_APPEND_DATA = 0x4
+_FILE_SHARE_ALL = 0x7
+_OPEN_EXISTING = 3
+_FLUSH_FLAGS_NO_SYNC = 0x2
+_FLUSH_BATCH_SIZE = 64
 
 
 def program(name: str, version: Path = Path(sys.prefix)) -> Path:
@@ -91,8 +101,7 @@ def use_packages_of_035(version: Path = Path(sys.prefix)) -> None:
         sys.path.append(str(packages))
 
 
-def check(version: Path) -> None:
-    """Fail unless this Python can run all of Skryb, and have the disk hold it before anything starts it."""
+def _verify_runtime_imports(version: Path) -> None:
     import ctypes
     import tkinter
 
@@ -101,7 +110,16 @@ def check(version: Path) -> None:
     tkinter.Tcl()
     for library in (_HOST, _WINDOW):
         ctypes.CDLL(str(version / library))
-    _have_the_disk_hold(version)
+
+
+def check(version: Path) -> None:
+    """Fail unless this Python can run all of Skryb, and have the disk hold it before anything starts it."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        flush_future = pool.submit(_have_the_disk_hold, version)
+        try:
+            _verify_runtime_imports(version)
+        finally:
+            flush_future.result()
 
 
 def take_over(new: Path) -> None:
@@ -177,33 +195,97 @@ def tidy_up(keep: Collection[Path] = (), version: Path = Path(sys.prefix)) -> No
             _delete_035(app, keep)
 
 
+@functools.lru_cache(maxsize=1)
+def _nt_flush_buffers_ex() -> Callable[..., int]:
+    import ctypes
+
+    flush = ctypes.WinDLL("ntdll").NtFlushBuffersFileEx
+    flush.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+    return flush
+
+
+def _is_junction(entry: os.DirEntry[str]) -> bool:
+    is_junction = getattr(entry, "is_junction", None)
+    if is_junction is not None:
+        return bool(is_junction())
+    if sys.platform == "win32":
+        return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return False
+
+
+def _iter_files(folder: Path) -> Iterator[str]:
+    """Yield every file path under *folder* without following folder links."""
+    stack = [str(folder)]
+    while stack:
+        with os.scandir(stack.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    if not _is_junction(entry):
+                        stack.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    yield entry.path
+
+
+def _flush_file_or_warn(path: str, flush: Callable[..., int], io_status: object) -> None:
+    try:
+        _write_out(path, flush=flush, io_status=io_status)
+    except OSError as exc:
+        _logger.warning("A power cut could still empty %s: %s", path, exc)
+
+
+def _flush_worker(files: Iterator[str], next_batch_lock: threading.Lock, flush: Callable[..., int]) -> None:
+    import ctypes
+
+    io_status = (ctypes.c_void_p * 2)()
+    while True:
+        with next_batch_lock:
+            batch = list(itertools.islice(files, _FLUSH_BATCH_SIZE))
+        if not batch:
+            return
+        for path in batch:
+            _flush_file_or_warn(path, flush, io_status)
+
+
 def _have_the_disk_hold(folder: Path) -> None:
     """Without this a power cut soon after can leave files with only zeros in them.
 
     Windows writes out each file and leaves the drive's own memory for later: starts.txt asks for that, once for all.
     """
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not folder.is_dir():
         return
-    for path in folder.rglob("*"):
-        if path.is_file():
-            try:
-                _write_out(path)
-            except OSError as exc:
-                _logger.warning("A power cut could still empty %s: %s", path, exc)
+    flush = _nt_flush_buffers_ex()
+    files = _iter_files(folder)
+    next_batch_lock = threading.Lock()
+    workers = min(8, max(2, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_flush_worker, files, next_batch_lock, flush) for _ in range(workers)]
+        for future in futures:
+            future.result()
 
 
-def _write_out(path: Path) -> None:
+def _flush_open_handle(handle: int, flush: Callable[..., int], io_status: object) -> None:
+    if status := flush(handle, _FLUSH_FLAGS_NO_SYNC, None, 0, io_status):
+        raise OSError(f"Windows says {status & 0xFFFFFFFF:#x}")
+
+
+def _write_out(
+    path: Path | str,
+    *,
+    flush: Callable[..., int] | None = None,
+    io_status: object | None = None,
+) -> None:
     """Opened to append and not to write, which Windows refuses for the libraries this Python itself is running."""
     import _winapi
-    import ctypes
 
-    append, shared_with_all, that_exists, but_not_the_drive = 0x4, 0x7, 3, 0x2  # the last one is FLUSH_FLAGS_NO_SYNC
-    flush = ctypes.WinDLL("ntdll").NtFlushBuffersFileEx
-    flush.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
-    file = _winapi.CreateFile(str(path), append, shared_with_all, 0, that_exists, 0, 0)
+    if flush is None:
+        flush = _nt_flush_buffers_ex()
+    if io_status is None:
+        import ctypes
+
+        io_status = (ctypes.c_void_p * 2)()
+    file = _winapi.CreateFile(str(path), _FILE_APPEND_DATA, _FILE_SHARE_ALL, 0, _OPEN_EXISTING, 0, 0)
     try:
-        if status := flush(file, but_not_the_drive, None, 0, (ctypes.c_void_p * 2)()):
-            raise OSError(f"Windows says {status & 0xFFFFFFFF:#x}")
+        _flush_open_handle(file, flush, io_status)
     finally:
         _winapi.CloseHandle(file)
 
@@ -219,8 +301,21 @@ def _the_one_that_works(app: Path) -> str:
     return next(iter([*works, *listed]), "")
 
 
+def _stat_regular_file_size(path: Path) -> int | None:
+    info = path.stat()
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
+def _file_size(path: Path) -> int | None:
+    try:
+        return _stat_regular_file_size(path)
+    except OSError:
+        return None
+
+
 def _same(one: Path, other: Path) -> bool:
-    return one.is_file() and other.is_file() and one.read_bytes() == other.read_bytes()
+    one_size, other_size = _file_size(one), _file_size(other)
+    return one_size is not None and one_size == other_size and one.read_bytes() == other.read_bytes()
 
 
 def _read_starts(app: Path) -> list[str]:

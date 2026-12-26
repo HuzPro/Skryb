@@ -257,7 +257,7 @@ class TestDownloadManagerPauseResume:
 
         # Job that takes long enough to be paused mid-run
         class _HangingDownloader:
-            def __init__(self):
+            def __init__(self) -> None:
                 self.started = threading.Event()
 
             def download(self, plan, on_progress, cancel_event, pause_event):
@@ -278,7 +278,7 @@ class TestDownloadManagerPauseResume:
 
     def test_cancel_should_set_cancelled_state(self, tmp_path):
         class _HangingDownloader:
-            def __init__(self):
+            def __init__(self) -> None:
                 self.started = threading.Event()
 
             def download(self, plan, on_progress, cancel_event, pause_event):
@@ -561,3 +561,21 @@ class TestDownloadsPastTheLimitWaitTheirTurn:
             assert states == ["queued", "cancelled"]
         finally:
             manager.shutdown()
+
+
+def test_speed_samples_deque_evicts_expired_samples(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import deque
+
+    now = 100.0
+    monkeypatch.setattr(download_manager, "time", SimpleNamespace(monotonic=lambda: now))
+    manager = DownloadManager(event_bus=SimpleEventBus(), max_concurrent_downloads=1)
+    try:
+        active = download_manager._ActiveJob(job=_GatedJob("m", threading.Event(), []), bytes_total=10_000_000)
+        assert isinstance(active.speed_samples, deque)
+        for step in range(40):
+            now += 1.0
+            manager._on_bytes(active, (step + 1) * 100_000, 10_000_000)
+        assert active.speed_samples[0][0] >= now - download_manager._SPEED_WINDOW_SECONDS
+        assert len(active.speed_samples) <= int(download_manager._SPEED_WINDOW_SECONDS) + 1
+    finally:
+        manager.shutdown()

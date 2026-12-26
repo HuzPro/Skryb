@@ -1,6 +1,8 @@
+import errno
 import shutil
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -8,6 +10,7 @@ import pytest
 
 from skryb.downloads.hf_repo_resolver import ResolvedFile
 from skryb.downloads.model_download_job import (
+    _SMALL_FILE_BYTES,
     ModelDownloadJob,
     ModelDownloadError,
 )
@@ -113,9 +116,68 @@ class TestModelDownloadJobHappyPath:
         job.run(on_progress=lambda done, total: progress.append((done, total)),
                 cancel_event=threading.Event(), pause_event=threading.Event())
 
-        assert downloader.calls == ["u/2", "u/c"]
+        assert set(downloader.calls) == {"u/2", "u/c"}
         assert (snapshot / "model-00001-of-00002.safetensors").read_bytes() == b"SHARD1"
         assert progress[0] == (6, 15) and progress[-1] == (15, 15)
+
+    def test_small_files_download_concurrently_while_large_files_run_sequentially(self, tmp_path: Path) -> None:
+        small_names = ["config.json", "tokenizer.json", "vocab.txt"]
+        large_names = ["model-1.safetensors", "model-2.safetensors"]
+        resolved = [
+            *(ResolvedFile(filename=name, size=64, url=f"u/{name}") for name in small_names),
+            *(ResolvedFile(filename=name, size=_SMALL_FILE_BYTES, url=f"u/{name}") for name in large_names),
+        ]
+        small_barrier = threading.Barrier(len(small_names), timeout=5)
+        lock = threading.Lock()
+        active_large = 0
+        max_active_large = 0
+        large_order: list[str] = []
+
+        class _TrackingDownloader:
+            def download(self, plan, on_progress, cancel_event, pause_event) -> None:
+                nonlocal active_large, max_active_large
+                name = plan.target.name
+                plan.target.parent.mkdir(parents=True, exist_ok=True)
+                if name in small_names:
+                    small_barrier.wait()
+                    data = name.encode().ljust(plan.expected_size, b"s")
+                else:
+                    with lock:
+                        active_large += 1
+                        max_active_large = max(max_active_large, active_large)
+                        large_order.append(name)
+                    try:
+                        data = name.encode().ljust(plan.expected_size, b"L")
+                    finally:
+                        with lock:
+                            active_large -= 1
+                plan.target.write_bytes(data)
+                on_progress(len(data))
+
+        progress: list[tuple[int, int]] = []
+        job = ModelDownloadJob(
+            job_id="mixed",
+            repo_id="org/repo",
+            commit_sha="sha1",
+            files=resolved,
+            models_dir=tmp_path,
+            file_downloader=_TrackingDownloader(),
+        )
+
+        job.run(
+            on_progress=lambda done, total: progress.append((done, total)),
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert max_active_large == 1
+        assert large_order == large_names
+        done_values = [done for done, _ in progress]
+        assert done_values == sorted(done_values)
+        assert progress[-1] == (job.total_bytes, job.total_bytes)
+        snapshot = tmp_path / "models--org--repo" / "snapshots" / "sha1"
+        for item in resolved:
+            assert (snapshot / item.filename).stat().st_size == item.size
 
     def test_total_bytes_equals_sum_of_file_sizes(self, tmp_path):
         resolved = [
@@ -231,3 +293,28 @@ class TestModelDownloadJobErrors:
                 cancel_event=threading.Event(),
                 pause_event=threading.Event(),
             )
+
+    def test_should_propagate_disk_full_from_concurrent_small_file_downloads(self, tmp_path: Path) -> None:
+        resolved = [
+            ResolvedFile(filename="a.json", size=10, url="u/a"),
+            ResolvedFile(filename="b.json", size=10, url="u/b"),
+        ]
+        downloader = MagicMock()
+        downloader.download.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        job = ModelDownloadJob(
+            job_id="x",
+            repo_id="r",
+            commit_sha="s",
+            files=resolved,
+            models_dir=tmp_path,
+            file_downloader=downloader,
+        )
+
+        with pytest.raises(OSError) as exc_info:
+            job.run(
+                on_progress=lambda d, t: None,
+                cancel_event=threading.Event(),
+                pause_event=threading.Event(),
+            )
+
+        assert exc_info.value.errno == errno.ENOSPC

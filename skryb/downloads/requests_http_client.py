@@ -1,3 +1,4 @@
+import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Protocol
@@ -11,6 +12,24 @@ _STREAM_CHUNK_BYTES = 256 * 1024
 # even smaller parts than this slows a fast line down.
 _READ_BYTES = 64 * 1024
 _PASSED_ON_AFTER_SECONDS = 1.0
+_POOL_CONNECTIONS = 16
+_POOL_MAXSIZE = 32
+_REDIRECT_CACHE_TTL_SECONDS = 120.0
+_EXPIRED_REDIRECT_STATUSES = frozenset((401, 403, 404, 410))
+
+
+def _configure_session(session: object) -> None:
+    """Size a ``requests.Session`` connection pool for multi-chunk and parallel downloads."""
+    adapters = getattr(session, "adapters", None)
+    mount = getattr(session, "mount", None)
+    if not isinstance(adapters, Mapping) or not callable(mount):
+        return
+    from requests.adapters import HTTPAdapter
+
+    for scheme in ("https://", "http://"):
+        adapter = adapters.get(scheme)
+        if isinstance(adapter, HTTPAdapter) and getattr(adapter, "_pool_maxsize", 0) < _POOL_MAXSIZE:
+            mount(scheme, HTTPAdapter(pool_connections=_POOL_CONNECTIONS, pool_maxsize=_POOL_MAXSIZE))
 
 
 class _Response(Protocol):
@@ -37,12 +56,79 @@ class RequestsHttpClient:
 
     def __init__(self, session: _Session) -> None:
         self._session = session
+        self._session_configured = False
+        self._config_lock = threading.Lock()
+        self._redirect_cache: dict[str, tuple[str, float]] = {}
+        self._redirect_lock = threading.Lock()
+
+    def _ensure_session_configured(self) -> None:
+        if self._session_configured:
+            return
+        with self._config_lock:
+            if self._session_configured:
+                return
+            _configure_session(self._session)
+            self._session_configured = True
+
+    def _cached_url(self, url: str) -> str | None:
+        with self._redirect_lock:
+            entry = self._redirect_cache.get(url)
+            if entry is None:
+                return None
+            resolved_url, cached_at = entry
+            if time.monotonic() - cached_at > _REDIRECT_CACHE_TTL_SECONDS:
+                self._redirect_cache.pop(url, None)
+                return None
+            return resolved_url
+
+    def _store_redirect(self, url: str, resolved_url: str) -> None:
+        with self._redirect_lock:
+            self._redirect_cache[url] = (resolved_url, time.monotonic())
+
+    def _evict_redirect(self, url: str, cached_url: str) -> None:
+        with self._redirect_lock:
+            entry = self._redirect_cache.get(url)
+            if entry is not None and entry[0] == cached_url:
+                self._redirect_cache.pop(url, None)
+
+    def _fetch_get(self, url: str, *, headers: dict[str, str], stream: bool) -> _Response:
+        return self._session.get(
+            url, headers=headers, stream=stream, timeout=_REQUEST_TIMEOUT_SECONDS,
+        )
+
+    def _try_cached_get(
+        self, original_url: str, cached_url: str, *, headers: dict[str, str], stream: bool,
+    ) -> _Response | None:
+        try:
+            response = self._fetch_get(cached_url, headers=headers, stream=stream)
+        except Exception:
+            self._evict_redirect(original_url, cached_url)
+            return None
+        if response.status_code in _EXPIRED_REDIRECT_STATUSES:
+            response.close()
+            self._evict_redirect(original_url, cached_url)
+            return None
+        return response
+
+    def _get_with_redirect_fallback(
+        self, url: str, *, headers: dict[str, str], stream: bool,
+    ) -> _Response:
+        cached = self._cached_url(url)
+        if cached is not None:
+            response = self._try_cached_get(url, cached, headers=headers, stream=stream)
+            if response is not None:
+                return response
+        return self._fetch_get(url, headers=headers, stream=stream)
 
     def head(self, url: str) -> HeadResult:
+        self._ensure_session_configured()
         response = self._session.head(
             url, allow_redirects=True, timeout=_REQUEST_TIMEOUT_SECONDS
         )
         response.raise_for_status()
+        resolved_url = getattr(response, "url", None)
+        if isinstance(resolved_url, str) and resolved_url and resolved_url != url:
+            self._store_redirect(url, resolved_url)
         content_length = int(response.headers.get("Content-Length", "0"))
         return HeadResult(
             content_length=content_length,
@@ -51,11 +137,11 @@ class RequestsHttpClient:
         )
 
     def stream_range(self, url: str, start: int, end: int) -> Iterable[bytes]:
-        response = self._session.get(
+        self._ensure_session_configured()
+        response = self._get_with_redirect_fallback(
             url,
             headers={"Range": f"bytes={start}-{end}"},
             stream=True,
-            timeout=_REQUEST_TIMEOUT_SECONDS,
         )
         if response.status_code != 206:
             response.close()
@@ -66,9 +152,8 @@ class RequestsHttpClient:
         return _StreamingBody(response, _STREAM_CHUNK_BYTES)
 
     def get_full(self, url: str) -> bytes:
-        response = self._session.get(
-            url, headers={}, stream=False, timeout=_REQUEST_TIMEOUT_SECONDS
-        )
+        self._ensure_session_configured()
+        response = self._get_with_redirect_fallback(url, headers={}, stream=False)
         response.raise_for_status()
         return response.content
 
@@ -77,7 +162,9 @@ def chunked_downloader() -> ChunkedFileDownloader:
     """A file downloader on a ``requests`` session of its own."""
     import requests
 
-    return ChunkedFileDownloader(http=RequestsHttpClient(session=requests.Session()))
+    session = requests.Session()
+    _configure_session(session)
+    return ChunkedFileDownloader(http=RequestsHttpClient(session=session))
 
 
 class _StreamingBody:
@@ -88,14 +175,19 @@ class _StreamingBody:
         self._chunk_bytes = chunk_bytes
 
     def __iter__(self) -> Iterator[bytes]:
-        piece, began = bytearray(), time.monotonic()
+        parts: list[bytes] = []
+        buffered = 0
+        began = time.monotonic()
         for part in self._response.iter_content(chunk_size=_READ_BYTES):
-            piece += part
-            if len(piece) >= self._chunk_bytes or time.monotonic() - began >= _PASSED_ON_AFTER_SECONDS:
-                yield bytes(piece)
-                piece, began = bytearray(), time.monotonic()
-        if piece:
-            yield bytes(piece)
+            if not part:
+                continue
+            parts.append(part)
+            buffered += len(part)
+            if buffered >= self._chunk_bytes or time.monotonic() - began >= _PASSED_ON_AFTER_SECONDS:
+                yield parts[0] if len(parts) == 1 else b"".join(parts)
+                parts, buffered, began = [], 0, time.monotonic()
+        if parts:
+            yield parts[0] if len(parts) == 1 else b"".join(parts)
 
     def close(self) -> None:
         self._response.close()

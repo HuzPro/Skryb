@@ -321,3 +321,84 @@ def test_cancelling_one_of_two_downloads_of_the_same_files_keeps_what_the_other_
 
     cancelled.discard()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_large_zip_unpacks_in_parallel_with_nested_folders_leave_out_and_safe_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payloads = {
+        "pkg/bin/part1.dll": b"A" * 1_500_000 + b"END1",
+        "pkg/bin/part2.dll": b"B" * 1_500_000 + b"END2",
+        "pkg/data/sub/part3.bin": b"C" * 1_500_000 + b"END3",
+        "pkg/licences/größe.txt": "ß".encode(),
+        "skip/me/ignored.bin": b"X" * 100_000,
+        "../../outside.txt": b"escaped?",
+        "/abs/root.txt": b"rooted?",
+        "C:\\drive\\letter.txt": b"driven?",
+    }
+    archive_path = tmp_path / "big.whl"
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("pkg/empty_dir/", b"")
+        for name, content in payloads.items():
+            bundle.writestr(name, content)
+
+    def forbid_extractall(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("expected parallel extraction for >= 4 MiB zip")
+
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", forbid_extractall)
+
+    dest = tmp_path / "dest"
+    unpack(archive_path, dest, leave_out=("skip/me/",))
+
+    assert (dest / "pkg" / "bin" / "part1.dll").read_bytes() == payloads["pkg/bin/part1.dll"]
+    assert (dest / "pkg" / "bin" / "part2.dll").read_bytes() == payloads["pkg/bin/part2.dll"]
+    assert (dest / "pkg" / "data" / "sub" / "part3.bin").read_bytes() == payloads["pkg/data/sub/part3.bin"]
+    assert (dest / "pkg" / "licences" / "größe.txt").read_text(encoding="utf-8") == "ß"
+    assert (dest / "pkg" / "empty_dir").is_dir()
+    assert not (dest / "skip").exists()
+    assert not (tmp_path / "outside.txt").exists()
+    assert not (tmp_path.parent / "outside.txt").exists()
+    assert (dest / "outside.txt").read_bytes() == b"escaped?"
+    assert (dest / "abs" / "root.txt").read_bytes() == b"rooted?"
+    assert (dest / "drive" / "letter.txt").read_bytes() == b"driven?"
+
+
+def test_pipelined_unpack_overlaps_with_subsequent_archive_download(web: Web, tmp_path: Path) -> None:
+    unpack_started = threading.Event()
+    second_download_started = threading.Event()
+
+    def overlapping_unpack(archive: Path, folder: Path) -> None:
+        if archive.name == "server.zip":
+            unpack_started.set()
+            assert second_download_started.wait(5), "second archive did not download while first unpacked"
+        unpack(archive, folder)
+
+    def on_piece(name: str, piece: int) -> None:
+        if (name, piece) == ("libraries.zip", 0):
+            second_download_started.set()
+            assert unpack_started.wait(5), "first archive did not start unpacking while second downloaded"
+
+    web.before_piece = on_piece
+    run(job(web, tmp_path / "build", unpack=overlapping_unpack))
+
+    assert (tmp_path / "build" / "llama-server.exe").is_file()
+    assert (tmp_path / "build" / "ggml-vulkan.dll").is_file()
+
+
+def test_three_or_more_small_archives_fetch_concurrently(tmp_path: Path) -> None:
+    files = {
+        "a.zip": zipped({"llama-server.exe": b"A" * 3_000}),
+        "b.zip": zipped({"lib1.dll": b"B" * 3_000}),
+        "c.zip": zipped({"lib2.dll": b"C" * 3_000}),
+    }
+    web = Web(files)
+    barrier = threading.Barrier(len(files), timeout=5)
+    web.before_piece = lambda _name, piece: barrier.wait() if piece == 0 else None
+
+    seen = run(job(web, tmp_path / "build"))
+
+    assert set(web.fetched) == set(files)
+    assert seen == sorted(seen)
+    total = sum(len(data) for data in files.values())
+    assert seen[-1] == (total, total)
+    assert sorted(path.name for path in (tmp_path / "build").iterdir()) == ["lib1.dll", "lib2.dll", "llama-server.exe"]

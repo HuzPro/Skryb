@@ -26,9 +26,12 @@ _logger = logging.getLogger(__name__)
 
 # Connections at once.
 _DEFAULT_N_CHUNKS = 8
+# Below this size, splitting into multiple ranges and maintaining a sidecar costs more than one range request.
+_MIN_CHUNK_BYTES = 512 * 1024
 # A longer file gets more ranges than connections. They are handed out in file order, so a hard disk
 # writes, and later reads, the file nearly in one go.
 _CHUNK_BYTES = 32 * 1024 * 1024
+_WRITE_BUFFER_BYTES = 1024 * 1024
 # How often what has arrived is put on disk and recorded, which is all a power cut can lose. As often, a download that
 # waits for the server reports that nothing new has come.
 _CHECKPOINT_SECONDS = 2.0
@@ -95,72 +98,205 @@ class HttpClient(Protocol):
 
 
 @dataclass
+class _WorkerWriter:
+    """Per-worker buffered file handle so chunk threads write without contending on one lock."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    file: BinaryIO | None = None
+    position: int = -1
+    pending_chunks: set[int] = field(default_factory=set)
+
+    def write(self, part_path: Path, at: int, piece: bytes) -> None:
+        if self.file is None:
+            self.file = open(part_path, "r+b", buffering=_WRITE_BUFFER_BYTES)
+            self.position = -1
+        if self.position != at:
+            self.file.seek(at)
+        self.file.write(piece)
+        self.position = at + len(piece)
+
+    def flush(self) -> None:
+        if self.file is not None:
+            self.file.flush()
+
+    def close(self) -> bool:
+        if self.file is None:
+            return True
+        handle = self.file
+        self.file = None
+        self.position = -1
+        return self._close_handle(handle)
+
+    @staticmethod
+    def _close_handle(handle: BinaryIO) -> bool:
+        try:
+            handle.close()
+        except OSError:
+            return False
+        return True
+
+
 class _SharedDownloadState:
     """What the chunk workers share: the file they write into, and the record of what has arrived in it."""
 
-    sidecar: Sidecar
-    part_path: Path
-    on_progress: Callable[[int], None]
-    cancel_event: threading.Event
-    pause_event: threading.Event
-    closed: threading.Event = field(default_factory=threading.Event)
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    _file: BinaryIO | None = None
+    def __init__(
+        self,
+        sidecar: Sidecar,
+        part_path: Path,
+        on_progress: Callable[[int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+    ) -> None:
+        self._url = sidecar.url
+        self._etag = sidecar.etag
+        self._content_length = sidecar.content_length
+        self._chunk_ranges: tuple[ChunkState, ...] = sidecar.chunks
+        self._index_to_pos: dict[int, int] = {chunk.index: pos for pos, chunk in enumerate(sidecar.chunks)}
+        self._bytes_done: list[int] = [chunk.bytes_done for chunk in sidecar.chunks]
+        self._flushed_bytes: list[int] = [chunk.bytes_done for chunk in sidecar.chunks]
+        self._last_checkpoint_bytes: int = sum(self._bytes_done)
+        self.part_path = part_path
+        self.on_progress = on_progress
+        self.cancel_event = cancel_event
+        self.pause_event = pause_event
+        self.closed = threading.Event()
+        self.lock = threading.Lock()
+        self._writers: dict[int, _WorkerWriter] = {}
+
+    @property
+    def sidecar(self) -> Sidecar:
+        return self.snapshot()
+
+    def snapshot(self) -> Sidecar:
+        with self.lock:
+            return self._build_sidecar(self._bytes_done)
 
     def is_over(self) -> bool:
         return self.closed.is_set() or self.cancel_event.is_set() or self.pause_event.is_set()
 
     def take(self, index: int, piece: bytes) -> bool:
         """Write and count what comes next in a chunk. False once the download is over: then nothing gets in any more."""
-        with self.lock:
+        writer = self._writer_for_current_thread()
+        if writer is None:
+            return False
+        pos = self._index_to_pos[index]
+        chunk_start = self._chunk_ranges[pos].start
+        with writer.lock:
             if self.is_over():
                 return False
-            chunk = self._chunk(index)
-            try:
-                self._write(chunk.start + chunk.bytes_done, piece)
-            except OSError:
-                self._let_go_of_the_file()  # the next try opens it anew: its drive can be back by then
-                raise
-            self.sidecar = self.sidecar.with_chunk_progress(index=index, bytes_done=chunk.bytes_done + len(piece))
-            self.on_progress(len(piece))
-            return True
+            with self.lock:
+                at = chunk_start + self._bytes_done[pos]
+            self._write_piece(writer, at, piece)
+            with self.lock:
+                self._bytes_done[pos] += len(piece)
+                writer.pending_chunks.add(pos)
+        self.on_progress(len(piece))
+        return True
 
     def close(self) -> None:
         """For good, whereas the click on Pause is forgotten with the one on Resume."""
         with self.lock:
             self.closed.set()
-            self._let_go_of_the_file()
-
-    def _write(self, at: int, piece: bytes) -> None:
-        if self._file is None:
-            self._file = open(self.part_path, "r+b")
-        self._file.seek(at)
-        self._file.write(piece)
-        self._file.flush()
-
-    def _let_go_of_the_file(self) -> None:
-        if self._file is not None:
-            with contextlib.suppress(OSError):  # about a piece it couldn't write, which hasn't been counted
-                self._file.close()
-            self._file = None
+            writers = list(self._writers.values())
+        for writer in writers:
+            with writer.lock:
+                closed_cleanly = writer.close()
+                with self.lock:
+                    if closed_cleanly:
+                        for pos in writer.pending_chunks:
+                            self._flushed_bytes[pos] = self._bytes_done[pos]
+                    writer.pending_chunks.clear()
 
     def checkpoint(self, meta_path: Path) -> None:
         """Record what has arrived, once those bytes are on disk."""
         with self.lock:
-            arrived = self.sidecar
+            if sum(self._bytes_done) == self._last_checkpoint_bytes:
+                return
+            writers = list(self._writers.values())
+        self._flush_writers(writers)
+        with self.lock:
+            flushed_total = sum(self._flushed_bytes)
+            if flushed_total == self._last_checkpoint_bytes:
+                return
+            arrived = self._build_sidecar(self._flushed_bytes)
         with open(self.part_path, "r+b") as fd:
             os.fsync(fd.fileno())
+        if self._save_sidecar(arrived, meta_path):
+            with self.lock:
+                self._last_checkpoint_bytes = flushed_total
+
+    def chunk(self, index: int) -> ChunkState:
+        pos = self._index_to_pos[index]
+        base = self._chunk_ranges[pos]
+        with self.lock:
+            done = self._bytes_done[pos]
+        return ChunkState(index=base.index, start=base.start, end=base.end, bytes_done=done)
+
+    def _writer_for_current_thread(self) -> _WorkerWriter | None:
+        tid = threading.get_ident()
+        writer = self._writers.get(tid)
+        if writer is not None:
+            return writer
+        with self.lock:
+            if self.is_over():
+                return None
+            writer = self._writers.get(tid)
+            if writer is None:
+                writer = _WorkerWriter()
+                self._writers[tid] = writer
+            return writer
+
+    def _write_piece(self, writer: _WorkerWriter, at: int, piece: bytes) -> None:
+        try:
+            writer.write(self.part_path, at, piece)
+        except OSError:
+            closed_cleanly = writer.close()  # the next try opens it anew: its drive can be back by then
+            with self.lock:
+                if not closed_cleanly:
+                    for pos in writer.pending_chunks:
+                        self._bytes_done[pos] = self._flushed_bytes[pos]
+                writer.pending_chunks.clear()
+            raise
+
+    def _flush_writers(self, writers: Sequence[_WorkerWriter]) -> None:
+        for writer in writers:
+            with writer.lock:
+                self._flush_one_writer(writer)
+
+    def _flush_one_writer(self, writer: _WorkerWriter) -> None:
+        try:
+            writer.flush()
+        except OSError:
+            writer.close()
+            with self.lock:
+                for pos in writer.pending_chunks:
+                    self._bytes_done[pos] = self._flushed_bytes[pos]
+                writer.pending_chunks.clear()
+            return
+        with self.lock:
+            for pos in writer.pending_chunks:
+                self._flushed_bytes[pos] = self._bytes_done[pos]
+            writer.pending_chunks.clear()
+
+    def _save_sidecar(self, arrived: Sidecar, meta_path: Path) -> bool:
         try:
             arrived.save(meta_path)
         except OSError as exc:  # a virus scanner can have it open; the next one replaces it
             _logger.warning("The progress of %s wasn't recorded: %s", self.part_path.name, exc)
+            return False
+        return True
 
-    def chunk(self, index: int) -> ChunkState:
-        with self.lock:
-            return self._chunk(index)
-
-    def _chunk(self, index: int) -> ChunkState:
-        return next(c for c in self.sidecar.chunks if c.index == index)
+    def _build_sidecar(self, progress: Sequence[int]) -> Sidecar:
+        chunks = tuple(
+            ChunkState(index=chunk.index, start=chunk.start, end=chunk.end, bytes_done=done)
+            for chunk, done in zip(self._chunk_ranges, progress)
+        )
+        return Sidecar(
+            url=self._url,
+            etag=self._etag,
+            content_length=self._content_length,
+            chunks=chunks,
+        )
 
 
 def _pieces_of(target: Path) -> tuple[Path, Path]:
@@ -232,10 +368,15 @@ class ChunkedFileDownloader:
         http: HttpClient,
         n_chunks: int = _DEFAULT_N_CHUNKS,
         retry_delays: Sequence[float] = _RETRY_DELAYS_SECONDS,
+        min_chunk_bytes: int | None = None,
     ) -> None:
         self._http = http
         self._n_chunks = n_chunks
         self._retry_delays = tuple(retry_delays)
+        self._min_chunk_bytes = min_chunk_bytes
+
+    def _effective_min_chunk_bytes(self) -> int:
+        return _MIN_CHUNK_BYTES if self._min_chunk_bytes is None else self._min_chunk_bytes
 
     def download(
         self,
@@ -250,15 +391,34 @@ class ChunkedFileDownloader:
         head = self._answer(
             lambda: self._http.head(plan.url), plan.url, cancel_event, pause_event, meanwhile=lambda: on_progress(0),
         )
-        sidecar = self._load_or_create_sidecar(
-            meta_path=meta_path,
-            part_path=part_path,
-            plan=plan,
-            head=head,
-        )
-
         supports_ranges = (head.accept_ranges or "").lower() == "bytes"
-        if supports_ranges and len(sidecar.chunks) > 1:
+        existing = self._load_matching_sidecar(meta_path=meta_path, part_path=part_path, head=head)
+        effective_min = self._effective_min_chunk_bytes()
+
+        if (
+            supports_ranges
+            and 0 < head.content_length < effective_min
+            and (existing is None or len(existing.chunks) <= 1)
+        ):
+            self._wipe_partial(part_path=part_path, meta_path=meta_path)
+            self._download_small_ranged(
+                plan=plan,
+                total=head.content_length,
+                part_path=part_path,
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+                pause_event=pause_event,
+            )
+            self._finalize(plan, part_path, meta_path, functools.partial(_stop_if_asked, cancel_event, pause_event))
+            return
+
+        if existing is not None:
+            sidecar = existing
+        else:
+            self._wipe_partial(part_path=part_path, meta_path=meta_path)
+            sidecar = self._create_fresh_sidecar(meta_path=meta_path, plan=plan, head=head)
+
+        if supports_ranges and head.content_length > 0:
             final_sidecar = self._download_multi_chunk(
                 plan=plan,
                 part_path=part_path,
@@ -292,20 +452,32 @@ class ChunkedFileDownloader:
         over = threading.Event()
         pool = ThreadPoolExecutor(max_workers=1)
         try:
-            answer = pool.submit(self._retrying, call, url, over)
-            for _ in _each_checkpoint([answer], cancel_event, pause_event):
-                meanwhile()
-            return answer.result()
+            return self._await_answer(pool, call, url, over, cancel_event, pause_event, meanwhile)
         finally:
             over.set()
             pool.shutdown(wait=False)
+
+    def _await_answer(
+        self,
+        pool: ThreadPoolExecutor,
+        call: Callable[[], _T],
+        url: str,
+        over: threading.Event,
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+        meanwhile: Callable[[], None],
+    ) -> _T:
+        answer = pool.submit(self._retrying, call, url, over)
+        for _ in _each_checkpoint([answer], cancel_event, pause_event):
+            meanwhile()
+        return answer.result()
 
     def _retrying(self, call: Callable[[], _T], url: str, over: threading.Event) -> _T:
         for delay in self._retry_delays:
             try:
                 return call()
             except Exception as exc:
-                if over.is_set():
+                if over.is_set() or disk_is_full(exc) or isinstance(exc, FileDownloadError):
                     raise
                 _logger.warning("Request to %s failed, retrying in %ss: %s", url, delay, exc)
             if over.wait(delay):
@@ -316,25 +488,25 @@ class ChunkedFileDownloader:
     # Sidecar handling
     # ------------------------------------------------------------------
 
-    def _load_or_create_sidecar(
+    def _load_matching_sidecar(
         self,
         meta_path: Path,
         part_path: Path,
-        plan: FileDownloadPlan,
         head: HeadResult,
-    ) -> Sidecar:
-        if meta_path.exists() and part_path.exists():
-            try:
-                existing = Sidecar.load(meta_path)
-            except (SidecarCorruptError, SidecarVersionError):
-                existing = None
-            else:
-                if self._sidecar_matches_server(existing, head):
-                    return existing
-        # Nothing to resume, or not this file → wipe and start fresh
-        self._wipe_partial(part_path=part_path, meta_path=meta_path)
+    ) -> Sidecar | None:
+        if not (meta_path.exists() and part_path.exists()):
+            return None
+        existing = self._try_load_sidecar(meta_path)
+        if existing is not None and self._sidecar_matches_server(existing, head):
+            return existing
+        return None
 
-        return self._create_fresh_sidecar(meta_path=meta_path, plan=plan, head=head)
+    @staticmethod
+    def _try_load_sidecar(meta_path: Path) -> Sidecar | None:
+        try:
+            return Sidecar.load(meta_path)
+        except (SidecarCorruptError, SidecarVersionError):
+            return None
 
     @staticmethod
     def _sidecar_matches_server(sidecar: Sidecar, head: HeadResult) -> bool:
@@ -350,7 +522,12 @@ class ChunkedFileDownloader:
         total = head.content_length
         supports_ranges = (head.accept_ranges or "").lower() == "bytes"
         if supports_ranges and total > 0:
-            ranges = plan_chunks(total_size=total, n_chunks=max(self._n_chunks, total // _CHUNK_BYTES))
+            effective_min = self._effective_min_chunk_bytes()
+            if effective_min > 0:
+                n_chunks = max(min(self._n_chunks, max(1, total // effective_min)), total // _CHUNK_BYTES)
+            else:
+                n_chunks = max(self._n_chunks, total // _CHUNK_BYTES)
+            ranges = plan_chunks(total_size=total, n_chunks=n_chunks)
             chunks = [
                 ChunkState(index=r.index, start=r.start, end=r.end, bytes_done=0)
                 for r in ranges
@@ -365,6 +542,101 @@ class ChunkedFileDownloader:
         )
         sidecar.save(meta_path)
         return sidecar
+
+    # ------------------------------------------------------------------
+    # Small-file fast path (single ranged request, no sidecar)
+    # ------------------------------------------------------------------
+
+    def _download_small_ranged(
+        self,
+        plan: FileDownloadPlan,
+        total: int,
+        part_path: Path,
+        on_progress: Callable[[int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+    ) -> None:
+        if shutil.disk_usage(part_path.parent).free < total:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        reported = [0]
+        self._run_small_ranged_answer(
+            plan=plan,
+            total=total,
+            part_path=part_path,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            pause_event=pause_event,
+            reported=reported,
+        )
+
+    def _run_small_ranged_answer(
+        self,
+        plan: FileDownloadPlan,
+        total: int,
+        part_path: Path,
+        on_progress: Callable[[int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+        reported: list[int],
+    ) -> None:
+        try:
+            self._answer(
+                lambda: self._fetch_small_ranged(
+                    plan.url, total, part_path, on_progress, cancel_event, pause_event, reported,
+                ),
+                plan.url,
+                cancel_event,
+                pause_event,
+                meanwhile=lambda: on_progress(0),
+            )
+        except Exception as exc:
+            if isinstance(exc, FileDownloadError) or disk_is_full(exc):
+                raise
+            raise FileDownloadError(f"Download failed: {exc}") from exc
+
+    def _fetch_small_ranged(
+        self,
+        url: str,
+        total: int,
+        part_path: Path,
+        on_progress: Callable[[int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+        reported: list[int],
+    ) -> None:
+        _stop_if_asked(cancel_event, pause_event)
+        stream = self._http.stream_range(url, 0, total - 1)
+        try:
+            parts = self._collect_small_stream(stream, on_progress, cancel_event, pause_event, reported)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+        _stop_if_asked(cancel_event, pause_event)
+        with open(part_path, "wb", buffering=_WRITE_BUFFER_BYTES) as fd:
+            fd.writelines(parts)
+
+    @staticmethod
+    def _collect_small_stream(
+        stream: Iterable[bytes],
+        on_progress: Callable[[int], None],
+        cancel_event: threading.Event,
+        pause_event: threading.Event,
+        reported: list[int],
+    ) -> list[bytes]:
+        parts: list[bytes] = []
+        received = 0
+        for piece in stream:
+            _stop_if_asked(cancel_event, pause_event)
+            if not piece:
+                continue
+            parts.append(piece)
+            received += len(piece)
+            if received > reported[0]:
+                delta = received - reported[0]
+                reported[0] = received
+                on_progress(delta)
+        return parts
 
     @staticmethod
     def _wipe_partial(part_path: Path, meta_path: Path) -> None:

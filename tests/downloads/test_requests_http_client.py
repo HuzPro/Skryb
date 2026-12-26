@@ -3,16 +3,21 @@
 from types import SimpleNamespace
 
 import pytest
+import requests
+from requests.adapters import HTTPAdapter
 
 from skryb.downloads import requests_http_client
-from skryb.downloads.requests_http_client import RequestsHttpClient
+from skryb.downloads.requests_http_client import RequestsHttpClient, chunked_downloader
 
 
 class _FakeResponse:
-    def __init__(self, status_code=200, headers=None, content=b""):
+    def __init__(self, status_code=200, headers=None, content=b"", url=None) -> None:
         self.status_code = status_code
         self.headers = headers or {}
         self._content = content
+        if url is not None:
+            self.url = url
+        self.closed = False
 
     @property
     def content(self):
@@ -22,8 +27,12 @@ class _FakeResponse:
         if self.status_code >= 400:
             raise RuntimeError(f"HTTP {self.status_code}")
 
+    def iter_content(self, chunk_size=65536):
+        if self._content:
+            yield self._content
+
     def close(self):
-        pass
+        self.closed = True
 
     def __enter__(self):
         return self
@@ -33,7 +42,7 @@ class _FakeResponse:
 
 
 class _FakeSession:
-    def __init__(self):
+    def __init__(self) -> None:
         self.head_calls = []
         self.get_calls = []
         self.head_response = _FakeResponse(
@@ -138,3 +147,141 @@ class TestRequestsHttpClientStreamRange:
         assert b"".join(piece for _at, piece in came) == body
         assert max(later - earlier for earlier, later in zip(times, times[1:])) < longest_wait
         assert len(came) == pytest.approx(pieces, abs=1)
+
+
+class TestSessionPoolSizing:
+    def test_should_not_touch_lazy_session_in_init(self) -> None:
+        class _LazyGuard:
+            def __getattr__(self, name: str) -> object:
+                raise AssertionError(f"touched {name!r} eagerly in __init__")
+
+        client = RequestsHttpClient(session=_LazyGuard())  # type: ignore[arg-type]
+        assert client is not None
+
+    def test_should_upgrade_default_requests_session_pool_on_first_request(self) -> None:
+        session = requests.Session()
+        assert session.adapters["https://"]._pool_maxsize < 32
+        client = RequestsHttpClient(session=session)
+        # Still untouched before the first request.
+        assert session.adapters["https://"]._pool_maxsize < 32
+
+        session.head = lambda *_a, **_kw: _FakeResponse(  # type: ignore[method-assign]
+            status_code=200, headers={"Content-Length": "10"},
+        )
+        client.head("https://example.com/file")
+
+        assert session.adapters["https://"]._pool_maxsize >= 32
+        assert session.adapters["http://"]._pool_maxsize >= 32
+
+    def test_should_preserve_larger_pool_maxsize(self) -> None:
+        session = requests.Session()
+        session.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=64))
+        client = RequestsHttpClient(session=session)
+        session.head = lambda *_a, **_kw: _FakeResponse(  # type: ignore[method-assign]
+            status_code=200, headers={"Content-Length": "10"},
+        )
+
+        client.head("https://example.com/file")
+
+        assert session.adapters["https://"]._pool_maxsize == 64
+
+    def test_chunked_downloader_configures_session_pool_immediately(self) -> None:
+        downloader = chunked_downloader()
+        session = downloader._http._session  # type: ignore[attr-defined]
+        assert session.adapters["https://"]._pool_maxsize >= 32
+        assert session.adapters["http://"]._pool_maxsize >= 32
+
+
+class TestRedirectCaching:
+    def test_should_reuse_redirected_url_from_head_for_range_and_full_gets(self) -> None:
+        orig = "https://huggingface.co/org/repo/resolve/main/model.bin"
+        cdn = "https://cdn-lfs.example.com/signed-token-1"
+        session = _FakeSession()
+        session.head_response = _FakeResponse(
+            status_code=200,
+            headers={"Content-Length": "100", "Accept-Ranges": "bytes"},
+            url=cdn,
+        )
+        client = RequestsHttpClient(session=session)
+
+        client.head(orig)
+        body = b"".join(client.stream_range(orig, 0, 9))
+        session.get_response = _FakeResponse(status_code=200, content=b"FULL")
+        full = client.get_full(orig)
+
+        assert body == b"RANGE-DATA"
+        assert full == b"FULL"
+        assert [call[0] for call in session.get_calls] == [cdn, cdn]
+
+    @pytest.mark.parametrize("expired_status", [401, 403, 404, 410])
+    def test_should_evict_and_retry_original_url_when_cached_redirect_expires(self, expired_status: int) -> None:
+        orig = "https://huggingface.co/org/repo/resolve/main/model.bin"
+        cdn = "https://cdn-lfs.example.com/expired-token"
+        expired_resp = _FakeResponse(status_code=expired_status)
+        fresh_resp = _FakeResponse(status_code=206, content=b"FRESH")
+
+        class _ExpiringSession(_FakeSession):
+            def get(self, url, headers=None, stream=False, timeout=None):
+                self.get_calls.append((url, dict(headers or {}), stream))
+                return expired_resp if url == cdn else fresh_resp
+
+        session = _ExpiringSession()
+        session.head_response = _FakeResponse(
+            status_code=200,
+            headers={"Content-Length": "100", "Accept-Ranges": "bytes"},
+            url=cdn,
+        )
+        client = RequestsHttpClient(session=session)
+        client.head(orig)
+
+        first = b"".join(client.stream_range(orig, 0, 4))
+        second = b"".join(client.stream_range(orig, 5, 9))
+
+        assert first == b"FRESH"
+        assert second == b"FRESH"
+        assert expired_resp.closed is True
+        # First request tries cached CDN, fails, retries orig; second request goes straight to orig.
+        assert [call[0] for call in session.get_calls] == [cdn, orig, orig]
+
+    def test_should_evict_and_retry_original_url_when_cached_redirect_raises(self) -> None:
+        orig = "https://huggingface.co/org/repo/resolve/main/model.bin"
+        cdn = "https://cdn-lfs.example.com/unreachable"
+        fresh_resp = _FakeResponse(status_code=200, content=b"RECOVERED")
+
+        class _RaisingCdnSession(_FakeSession):
+            def get(self, url, headers=None, stream=False, timeout=None):
+                self.get_calls.append((url, dict(headers or {}), stream))
+                if url == cdn:
+                    raise ConnectionError("cdn refused")
+                return fresh_resp
+
+        session = _RaisingCdnSession()
+        session.head_response = _FakeResponse(
+            status_code=200,
+            headers={"Content-Length": "9", "Accept-Ranges": "bytes"},
+            url=cdn,
+        )
+        client = RequestsHttpClient(session=session)
+        client.head(orig)
+
+        assert client.get_full(orig) == b"RECOVERED"
+        assert [call[0] for call in session.get_calls] == [cdn, orig]
+
+    def test_should_expire_cached_redirect_after_ttl(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = 100.0
+        monkeypatch.setattr(requests_http_client, "time", SimpleNamespace(monotonic=lambda: now), raising=False)
+        orig = "https://huggingface.co/org/repo/resolve/main/model.bin"
+        cdn = "https://cdn-lfs.example.com/token"
+        session = _FakeSession()
+        session.head_response = _FakeResponse(
+            status_code=200,
+            headers={"Content-Length": "10", "Accept-Ranges": "bytes"},
+            url=cdn,
+        )
+        client = RequestsHttpClient(session=session)
+        client.head(orig)
+
+        now += requests_http_client._REDIRECT_CACHE_TTL_SECONDS + 1.0
+        b"".join(client.stream_range(orig, 0, 9))
+
+        assert [call[0] for call in session.get_calls] == [orig]

@@ -1168,25 +1168,46 @@ class TestAskingGitHub:
             def json(self) -> object:
                 return _github("0.7.0")
 
-        def get(url: str, **_kwargs: object) -> _Answer:
+        def get(_self: requests.Session, url: str, **_kwargs: object) -> _Answer:
             asked.append(url)
             return _Answer()
 
-        monkeypatch.setattr("requests.get", get)
+        monkeypatch.setattr("requests.Session.get", get)
 
         answer = release_update.fetch_latest_release("0.6.0")
 
         assert asked == ["https://github.com/HuzPro/Skryb/releases/latest/download/latest.json"]
         assert release_from_github(answer).version == "0.7.0"
 
+    def test_reuses_one_pooled_session_across_release_checks(self, monkeypatch):
+        sessions: list[requests.Session] = []
+
+        class _Answer:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> object:
+                return _github("0.7.0")
+
+        def get(session: requests.Session, _url: str, **_kwargs: object) -> _Answer:
+            sessions.append(session)
+            return _Answer()
+
+        monkeypatch.setattr("requests.Session.get", get)
+
+        release_update.fetch_latest_release("0.6.0")
+        release_update.fetch_latest_release("0.6.0")
+
+        assert len(sessions) == 2 and sessions[0] is sessions[1]
+
     def test_gives_up_on_a_github_that_does_not_answer_within_seconds(self, monkeypatch):
         timeouts: list[object] = []
 
-        def get(_url: str, **kwargs: object) -> object:
+        def get(_self: requests.Session, _url: str, **kwargs: object) -> object:
             timeouts.append(kwargs["timeout"])
             raise TimeoutError("timed out")
 
-        monkeypatch.setattr("requests.get", get)
+        monkeypatch.setattr("requests.Session.get", get)
 
         with pytest.raises(TimeoutError):
             release_update.fetch_latest_release("0.18.0")

@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from skryb.core.installed_versions import did_not_come_up
 from skryb.downloads.chunked_file_downloader import FileDownloadPlan
@@ -40,8 +40,8 @@ FIRST_CHECK_SECONDS = 15.0
 CHECK_EVERY_SECONDS = 3600.0
 # The installer is about 50 MB; anything far bigger is not one of ours.
 _MAX_INSTALLER_BYTES = 500 * 1024 * 1024
-_IDLE_POLL_SECONDS = 0.5
-_SETUP_POLL_SECONDS = 0.25
+_IDLE_POLL_SECONDS = 0.05
+_SETUP_POLL_SECONDS = 0.05
 # Setup's log of one update is about 1.5 MB, and nobody reads one from three updates ago.
 _LOGS_KEPT = 3
 _PENDING_FILE = "pending.json"
@@ -144,10 +144,22 @@ def sha256_of(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def fetch_latest_release(running_version: str) -> object:
-    import requests
+_SESSION_LOCK = threading.Lock()
+_SESSION: Any = None
 
-    response = requests.get(
+
+def _latest_release_session() -> Any:
+    global _SESSION
+    with _SESSION_LOCK:
+        if _SESSION is None:
+            import requests
+
+            _SESSION = requests.Session()
+        return _SESSION
+
+
+def fetch_latest_release(running_version: str) -> object:
+    response = _latest_release_session().get(
         LATEST_RELEASE_URL,
         headers={"User-Agent": f"skryb/{running_version}"},
         timeout=_FETCH_TIMEOUT,

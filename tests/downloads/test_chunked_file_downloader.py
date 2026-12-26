@@ -66,6 +66,13 @@ def _make_plan(tmp_path: Path, size: int = 4000) -> FileDownloadPlan:
     )
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_small_multi_chunk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the existing 1 KB-4 KB synthetic tests exercising multi-chunk logic."""
+    if request.cls is not TestSmallFileFastPathAndScaling:
+        monkeypatch.setattr(chunked_file_downloader, "_MIN_CHUNK_BYTES", 0)
+
+
 class TestChunkedFileDownloaderHappyPath:
     def test_should_write_full_file_with_multi_chunk(self, tmp_path):
         size = 4000
@@ -778,3 +785,176 @@ class TestChunkedFileDownloaderMidStreamError:
 
         assert (tmp_path / "file.bin").read_bytes() == body
         assert http.range_calls == [(start, start + 99) for start in range(0, size, 100)]
+
+
+class _SliceHttpClient:
+    """Serves arbitrary byte ranges straight from a payload buffer."""
+
+    def __init__(self, body: bytes, accept_ranges: str | None = "bytes", etag: str | None = '"e1"') -> None:
+        self._body = body
+        self._head = _HeadResult(content_length=len(body), etag=etag, accept_ranges=accept_ranges)
+        self.range_calls: list[tuple[int, int]] = []
+        self.full_calls: list[str] = []
+
+    def head(self, url: str) -> _HeadResult:
+        return self._head
+
+    def stream_range(self, url: str, start: int, end: int):
+        self.range_calls.append((start, end))
+        data = self._body[start : end + 1]
+        mid = max(len(data) // 2, 1)
+        yield data[:mid]
+        if mid < len(data):
+            yield data[mid:]
+
+    def get_full(self, url: str) -> bytes:
+        self.full_calls.append(url)
+        return self._body
+
+
+class TestSmallFileFastPathAndScaling:
+    @pytest.mark.parametrize("size", [25, 10 * 1024, 512 * 1024 - 1])
+    def test_small_files_use_single_stream_range_without_sidecar(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int,
+    ) -> None:
+        body = bytes(i % 251 for i in range(size))
+        http = _SliceHttpClient(body)
+        saves: list[Path] = []
+        monkeypatch.setattr(Sidecar, "save", lambda self, path: saves.append(path))
+        received: list[int] = []
+
+        ChunkedFileDownloader(http=http, n_chunks=8).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=received.append,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert (tmp_path / "file.bin").read_bytes() == body
+        assert http.range_calls == [(0, size - 1)]
+        assert http.full_calls == []
+        assert saves == []
+        assert sum(received) == size
+        assert not (tmp_path / "file.bin.part.meta").exists()
+
+    def test_small_file_retries_without_double_counting_progress(self, tmp_path: Path) -> None:
+        size = 4096
+        body = bytes(i % 251 for i in range(size))
+        attempts = 0
+
+        class _FlakySmallHttp(_SliceHttpClient):
+            def stream_range(self, url: str, start: int, end: int):
+                nonlocal attempts
+                attempts += 1
+                self.range_calls.append((start, end))
+                data = self._body[start : end + 1]
+                if attempts == 1:
+                    yield data[:1000]
+                    raise ConnectionResetError("dropped mid-file")
+                yield data[:2000]
+                yield data[2000:]
+
+        http = _FlakySmallHttp(body)
+        received: list[int] = []
+
+        ChunkedFileDownloader(http=http, n_chunks=8, retry_delays=(0.0,)).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=received.append,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert (tmp_path / "file.bin").read_bytes() == body
+        assert attempts == 2
+        assert sum(received) == size
+
+    def test_small_file_with_existing_multi_chunk_sidecar_still_resumes(self, tmp_path: Path) -> None:
+        size = 1000
+        body = b"R" * size
+        (tmp_path / "file.bin.part").write_bytes(body[:500] + b"\x00" * 500)
+        Sidecar(
+            url="https://example.com/file.bin",
+            etag='"e1"',
+            content_length=size,
+            chunks=[
+                ChunkState(index=0, start=0, end=499, bytes_done=500),
+                ChunkState(index=1, start=500, end=999, bytes_done=0),
+            ],
+        ).save(tmp_path / "file.bin.part.meta")
+        http = _SliceHttpClient(body)
+
+        ChunkedFileDownloader(http=http, n_chunks=8).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda _n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert http.range_calls == [(500, 999)]
+        assert (tmp_path / "file.bin").read_bytes() == body
+
+    @pytest.mark.parametrize(("size", "expected_chunks"), [
+        (700 * 1024, 1),
+        (1024 * 1024, 2),
+        (4 * 1024 * 1024, 8),
+    ])
+    def test_medium_files_scale_chunk_count_with_min_chunk_bytes(
+        self, tmp_path: Path, size: int, expected_chunks: int,
+    ) -> None:
+        body = bytes(i % 251 for i in range(size))
+        http = _SliceHttpClient(body)
+
+        ChunkedFileDownloader(http=http, n_chunks=8).download(
+            plan=_make_plan(tmp_path, size),
+            on_progress=lambda _n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+
+        assert (tmp_path / "file.bin").read_bytes() == body
+        assert len(http.range_calls) == expected_chunks
+        assert http.full_calls == []
+
+    def test_checkpoint_skips_redundant_sidecar_writes_when_no_bytes_arrived(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        part_path = tmp_path / "file.bin.part"
+        meta_path = tmp_path / "file.bin.part.meta"
+        part_path.write_bytes(b"\x00" * 100)
+        sidecar = Sidecar(
+            url="https://example.com/file.bin",
+            etag=None,
+            content_length=100,
+            chunks=[
+                ChunkState(index=0, start=0, end=49, bytes_done=0),
+                ChunkState(index=1, start=50, end=99, bytes_done=0),
+            ],
+        )
+        shared = chunked_file_downloader._SharedDownloadState(
+            sidecar=sidecar,
+            part_path=part_path,
+            on_progress=lambda _n: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+        saves: list[int] = []
+        orig_save = Sidecar.save
+
+        def _counting_save(self: Sidecar, path: Path) -> None:
+            saves.append(self.bytes_done)
+            orig_save(self, path)
+
+        monkeypatch.setattr(Sidecar, "save", _counting_save)
+
+        # No bytes arrived yet -> skipped.
+        shared.checkpoint(meta_path)
+        assert saves == []
+
+        # New bytes arrive -> saved once; second call with no new bytes -> skipped.
+        assert shared.take(0, b"A" * 20) is True
+        shared.checkpoint(meta_path)
+        shared.checkpoint(meta_path)
+        shared.close()
+
+        assert saves == [20]
+        assert part_path.read_bytes()[:20] == b"A" * 20
