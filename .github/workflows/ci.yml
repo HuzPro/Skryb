@@ -86,7 +86,7 @@ jobs:
         run: python -c "import os, pathlib; from release.version import resolve_version; resolve_version(os.environ['VERSION'], pathlib.Path('pyproject.toml'))"
 
   test:
-    name: Tests (Python ${{ matrix.python }}, part ${{ matrix.shard }} of 4)
+    name: Tests (Python ${{ matrix.python }}, part ${{ matrix.shard }} of 2)
     # Pinned: on ubuntu-26.04 PortAudio can't reach the audio server, and importing
     # sounddevice fails test collection.
     runs-on: ubuntu-24.04
@@ -95,9 +95,10 @@ jobs:
       matrix:
         # 3.11 is the oldest Python the app supports; 3.12 is the one the installer bundles.
         python: ["3.11", "3.12"]
-        # The suite is CPU-bound (about 6 CPU-minutes), so it is split over four
-        # runners of four cores each; tests/conftest.py picks this runner's quarter.
-        shard: [1, 2, 3, 4]
+        # Whole-file sharding in tests/conftest.py avoids duplicating module-scoped
+        # fixtures across shards while keeping 4 Linux runners fast and leaving
+        # concurrency slots for 4 Windows test shards and parallel native builds.
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -105,7 +106,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          # Downloading the wheels is as fast as restoring them from a cache.
+          # On Linux, downloading the wheels is as fast as restoring them from a cache.
           enable-cache: false
 
       # System libraries the suite pulls in at import time on Linux:
@@ -119,8 +120,6 @@ jobs:
       # then the project with its test deps and the parakeet engine (the
       # cache-aware streaming tests import nano_parakeet directly), plus
       # OpenVINO so the NPU engine's CPU-device tests run instead of skipping.
-      # uv resolves the same latest versions pip would, in seconds. It compiles the
-      # bytecode once here, as pip did, instead of in each of the four pytest workers.
       - name: Install dependencies
         env:
           UV_COMPILE_BYTECODE: "1"
@@ -143,41 +142,81 @@ jobs:
       # automatically. `-n auto` runs a worker per core.
       - name: Run tests
         env:
-          SKRYB_TEST_SHARD: ${{ matrix.shard }}/4
+          SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
         run: xvfb-run -a python -m pytest -q -n auto --dist worksteal
 
   # The same suite where Skryb runs, with the Windows-only modules that Linux leaves out.
+  # Split over 4 shards with a cached pre-compiled virtualenv on D: (keyed on pyproject.toml
+  # dependencies only, so release version bumps still hit the cache).
   test-windows:
-    name: Tests on Windows (part ${{ matrix.shard }} of 2)
+    name: Tests on Windows (part ${{ matrix.shard }} of 4)
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - id: py
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: false
-      - name: Install dependencies
-        env:
-          UV_COMPILE_BYTECODE: "1"
+
+      - id: keys
+        shell: pwsh
         run: |
-          uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
-          uv pip install --system -e ".[dev,npu]"
-      - name: Build the CPU TDT decoder
+          $deps = python -c "import hashlib, json, tomllib; p = tomllib.load(open('pyproject.toml','rb'))['project']; print(hashlib.sha256(json.dumps([p.get('dependencies',[]), p.get('optional-dependencies',{})], sort_keys=True).encode()).hexdigest()[:16])"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
+          "venv=venv-win-py${{ steps.py.outputs.python-version }}-$deps" >> $env:GITHUB_OUTPUT
+          "tdt=native-tdt-vs$vs-${{ hashFiles('native/tdt/**') }}" >> $env:GITHUB_OUTPUT
+
+      - id: venv
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/test-venv
+          key: ${{ steps.keys.outputs.venv }}
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          $venv = "$env:RUNNER_TEMP\test-venv"
+          $venvPy = "$venv\Scripts\python.exe"
+          if ("${{ steps.venv.outputs.cache-hit }}" -ne "true") {
+            $env:UV_COMPILE_BYTECODE = "1"
+            uv venv $venv --python (Get-Command python).Source
+            uv pip install --python $venvPy --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
+            uv pip install --python $venvPy "setuptools>=77.0" wheel -e ".[dev,npu]"
+          } else {
+            uv pip install --python $venvPy --no-deps --no-build-isolation -e .
+          }
+
+      - if: steps.venv.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/test-venv
+          key: ${{ steps.keys.outputs.venv }}
+
+      - id: tdt
+        uses: actions/cache/restore@v4
+        with:
+          path: native/tdt/build/tdt_cpu.dll
+          key: ${{ steps.keys.outputs.tdt }}
+      - if: steps.tdt.outputs.cache-hit != 'true'
+        name: Build the CPU TDT decoder
         run: python native/tdt/build.py
+
       - name: Run tests
+        shell: pwsh
         env:
-          SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
+          SKRYB_TEST_SHARD: ${{ matrix.shard }}/4
           # Some of these machines have a Xeon 8573C, whose matrix units (AMX) OpenVINO finds
           # but Windows here doesn't switch on: it then ends in an illegal instruction. No PC
           # with an Intel NPU has those units.
           ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
-        run: python -m pytest -q -n auto --dist worksteal
+        run: '& "$env:RUNNER_TEMP\test-venv\Scripts\python.exe" -m pytest -q -n auto --dist worksteal'
 
   # Whether every call and hook fits what it calls, also where the tests have a stand-in for
   # one of the two: pyright reads the code as if on Windows. Its version is pinned because
@@ -190,8 +229,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: pyright-npm-1.1.414
       # So that calls into them are checked too.
-      - run: pip install -q numpy requests pillow pytest huggingface_hub
+      - run: uv pip install --system numpy requests pillow pytest huggingface_hub
       # Pyright exits with 1 whatever it finds; the next step decides what counts.
       - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release scripts > pyright.json || true
       - run: python scripts/check_calls.py pyright.json
@@ -226,7 +272,8 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
       # The compiled dependencies (the crates in Cargo.lock), so only the window's
-      # own crate is compiled; with fat LTO that alone takes 65 to 110 s here.
+      # own crate is compiled; with fat LTO that alone takes ~60 s here when building
+      # only skryb_ui.dll (skipping the unused skryb-ui.exe saves ~2 minutes).
       # Cargo's home goes on D:, the runner's local disk: unpacking the crates there
       # takes a third of the time it takes on C:.
       - if: steps.exe.outputs.cache-hit != 'true'
@@ -247,7 +294,7 @@ jobs:
       - if: steps.exe.outputs.cache-hit != 'true'
         name: Build settings window
         shell: pwsh
-        run: ./scripts/build_ui.ps1
+        run: ./scripts/build_ui.ps1 -DllOnly
       # Before the window is kept for later runs, which then skip all of this.
       - if: steps.exe.outputs.cache-hit != 'true'
         name: Run the window's tests
@@ -274,18 +321,85 @@ jobs:
           retention-days: 1
 
   # The native engines (qasr.dll for Qwen3-ASR, npk.dll for Parakeet, nd.dll for
-  # the meeting diarizer; AMD's RX 5000 to 9000 series), rebuilt only when their sources or the
-  # compilers changed. AMD's rocm-sdk-core wheel carries hipcc, clang and the HIP
-  # headers; the runner's Visual Studio supplies the C runtime headers. Compiling
-  # needs no GPU. (rocm-sdk-devel isn't needed: the DLLs come out the same without it.)
-  # Also the engines for PCs without a GPU (native/cpu, plain C, the same clang), and the
-  # CPU decoder they share with the NPU engine (tdt_cpu.dll), plain C built with MSVC.
+  # the meeting diarizer; AMD's RX 5000 to 9000 series), one engine per runner and
+  # keyed on that engine's exact sources so editing one doesn't rebuild the others.
+  # AMD's rocm-sdk-core wheel carries hipcc, clang and the HIP headers; the runner's
+  # Visual Studio supplies the C runtime headers. Compiling needs no GPU.
   rocm:
-    name: Native engines (AMD) and CPU decoder
+    name: Native engine for AMD (${{ matrix.engine }})
     # Pinned, not windows-latest: Visual Studio 2026's C++ library made <cmath>
     # constexpr, and ROCm 7.2.1's HIP compiler then rejects its own GPU math
     # overloads ("__device__ function cannot overload __host__ __device__").
     # Visual Studio 2022 predates that change.
+    runs-on: windows-2022
+    env:
+      ROCM_VERSION: "7.2.1"
+    strategy:
+      matrix:
+        include:
+          - engine: engine
+            dll: qasr.dll
+            dir: native/engine/**
+          - engine: parakeet
+            dll: npk.dll
+            dir: native/parakeet/**
+          - engine: diar
+            dll: nd.dll
+            dir: native/diar/**
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - id: key
+        shell: pwsh
+        env:
+          SRC_HASH: ${{ matrix.engine == 'engine' && hashFiles('native/engine/**') || hashFiles(matrix.dir, 'native/engine/amd_archs.sh', 'native/engine/kernels.hip', 'native/engine/kernels.h', 'native/engine/gpu.h', 'native/engine/stream_load.h', 'native/engine/tile.h') }}
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
+          "key=native-rocm$env:ROCM_VERSION-${{ matrix.engine }}-vs$vs-$env:SRC_HASH" >> $env:GITHUB_OUTPUT
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: native/${{ matrix.engine }}/build/${{ matrix.dll }}
+          key: ${{ steps.key.outputs.key }}
+      # The 645 MB wheel as AMD's server sent it, kept so a rebuild doesn't fetch it again.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: rocm-wheel
+          key: rocm-sdk-core-${{ env.ROCM_VERSION }}-win_amd64
+      # Unpacked on D:, the runner's local disk, which is faster than C: for 1.8 GB of files.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Install the ROCm SDK
+        shell: bash
+        run: |
+          ls rocm-wheel/rocm_sdk_core-$ROCM_VERSION-*.whl 2>/dev/null || python -m pip download --no-deps --find-links https://repo.radeon.com/rocm/windows/rocm-rel-$ROCM_VERSION/ rocm-sdk-core==$ROCM_VERSION -d rocm-wheel
+          python -m pip install --no-deps --no-compile --target "$RUNNER_TEMP/rocm-sdk" rocm-wheel/rocm_sdk_core-$ROCM_VERSION-*.whl
+          echo "HIPCC=$(cygpath -m "$RUNNER_TEMP")/rocm-sdk/_rocm_sdk_core/bin/hipcc.exe" >> "$GITHUB_ENV"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build native engine for AMD
+        shell: bash
+        env:
+          SKIP_BENCH: "1"
+        run: bash native/${{ matrix.engine }}/build.sh
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/${{ matrix.engine }}/build/${{ matrix.dll }}
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocm-${{ matrix.engine }}
+          path: native/${{ matrix.engine }}/build/${{ matrix.dll }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # The engines for PCs without a GPU (native/cpu, plain C, ROCm's clang) and the CPU
+  # decoder they share with the NPU engine (tdt_cpu.dll, plain C, MSVC). Independent of
+  # GPU engine builds so processor engine tests never wait on HIP compiles.
+  native-cpu:
+    name: Processor engines and CPU decoder
     runs-on: windows-2022
     env:
       ROCM_VERSION: "7.2.1"
@@ -298,48 +412,33 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
-          "rocm=native-rocm$env:ROCM_VERSION-vs$vs-${{ hashFiles('native/engine/**', 'native/parakeet/**', 'native/diar/**', 'native/cpu/**') }}" >> $env:GITHUB_OUTPUT
+          "cpu=native-cpu-rocm$env:ROCM_VERSION-vs$vs-${{ hashFiles('native/cpu/**', 'native/tdt/build.py') }}" >> $env:GITHUB_OUTPUT
           "tdt=native-tdt-vs$vs-${{ hashFiles('native/tdt/**') }}" >> $env:GITHUB_OUTPUT
-      - id: rocm
+      - id: cpu
         uses: actions/cache/restore@v4
         with:
-          path: |
-            native/engine/build/qasr.dll
-            native/parakeet/build/npk.dll
-            native/diar/build/nd.dll
-            native/cpu/build/*.dll
-          key: ${{ steps.key.outputs.rocm }}
-      # The 645 MB wheel as AMD's server sent it, kept so a rebuild doesn't fetch it again.
-      - if: steps.rocm.outputs.cache-hit != 'true'
+          path: native/cpu/build/*.dll
+          key: ${{ steps.key.outputs.cpu }}
+      - if: steps.cpu.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: rocm-wheel
           key: rocm-sdk-core-${{ env.ROCM_VERSION }}-win_amd64
-      - if: steps.rocm.outputs.cache-hit != 'true'
+      - if: steps.cpu.outputs.cache-hit != 'true'
         name: Install the ROCm SDK
         shell: bash
         run: |
           ls rocm-wheel/rocm_sdk_core-$ROCM_VERSION-*.whl 2>/dev/null || python -m pip download --no-deps --find-links https://repo.radeon.com/rocm/windows/rocm-rel-$ROCM_VERSION/ rocm-sdk-core==$ROCM_VERSION -d rocm-wheel
-          python -m pip install --no-deps rocm-wheel/rocm_sdk_core-$ROCM_VERSION-*.whl
-      # The three engines build independently, so at the same time.
-      - if: steps.rocm.outputs.cache-hit != 'true'
-        name: Build native engines
-        shell: bash
-        run: |
-          pids=()
-          for engine in engine parakeet diar; do bash native/$engine/build.sh > $engine.log 2>&1 & pids+=($!); done
-          for pid in "${pids[@]}"; do wait $pid || { cat engine.log parakeet.log diar.log; exit 1; }; done
-          tail -n 1 engine.log parakeet.log diar.log
-          python native/cpu/build.py
-      - if: steps.rocm.outputs.cache-hit != 'true'
+          python -m pip install --no-deps --no-compile --target "$RUNNER_TEMP/rocm-sdk" rocm-wheel/rocm_sdk_core-$ROCM_VERSION-*.whl
+          echo "ROCM_SDK_DIR=$(cygpath -m "$RUNNER_TEMP")/rocm-sdk" >> "$GITHUB_ENV"
+      - if: steps.cpu.outputs.cache-hit != 'true'
+        name: Build processor engines
+        run: python native/cpu/build.py
+      - if: steps.cpu.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: |
-            native/engine/build/qasr.dll
-            native/parakeet/build/npk.dll
-            native/diar/build/nd.dll
-            native/cpu/build/*.dll
-          key: ${{ steps.key.outputs.rocm }}
+          path: native/cpu/build/*.dll
+          key: ${{ steps.key.outputs.cpu }}
       - id: tdt
         uses: actions/cache/restore@v4
         with:
@@ -355,11 +454,8 @@ jobs:
           key: ${{ steps.key.outputs.tdt }}
       - uses: actions/upload-artifact@v4
         with:
-          name: rocm
+          name: native-cpu
           path: |
-            native/engine/build/qasr.dll
-            native/parakeet/build/npk.dll
-            native/diar/build/nd.dll
             native/cpu/build/*.dll
             native/tdt/build/tdt_cpu.dll
           if-no-files-found: error
@@ -368,11 +464,12 @@ jobs:
   # What the Linux tests skip: the processor engines and the CPU decoder that go into the installer, on a real processor.
   engine-tests:
     name: Tests of the processor engines (Windows)
-    needs: rocm
+    needs: native-cpu
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - id: py
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -380,18 +477,37 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@v4
         with:
-          name: rocm
+          name: native-cpu
           path: native
-      - name: Install dependencies
+      - id: keys
+        shell: pwsh
         run: |
-          uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
-          uv pip install --system -e ".[dev,npu]"
+          $deps = python -c "import hashlib, json, tomllib; p = tomllib.load(open('pyproject.toml','rb'))['project']; print(hashlib.sha256(json.dumps([p.get('dependencies',[]), p.get('optional-dependencies',{})], sort_keys=True).encode()).hexdigest()[:16])"
+          "venv=venv-win-py${{ steps.py.outputs.python-version }}-$deps" >> $env:GITHUB_OUTPUT
+      - id: venv
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/test-venv
+          key: ${{ steps.keys.outputs.venv }}
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          $venv = "$env:RUNNER_TEMP\test-venv"
+          $venvPy = "$venv\Scripts\python.exe"
+          if ("${{ steps.venv.outputs.cache-hit }}" -ne "true") {
+            uv venv $venv --python (Get-Command python).Source
+            uv pip install --python $venvPy --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
+            uv pip install --python $venvPy "setuptools>=77.0" wheel -e ".[dev,npu]"
+          } else {
+            uv pip install --python $venvPy --no-deps --no-build-isolation -e .
+          }
       - name: Run tests
+        shell: pwsh
         env:
           ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16  # for OpenVINO, as above
         run: |
           (Get-CimInstance Win32_Processor).Name
-          python -m pytest -q tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_openvino_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
+          & "$env:RUNNER_TEMP\test-venv\Scripts\python.exe" -m pytest -q -n auto --dist loadfile tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_openvino_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_whole_file.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
 
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
@@ -404,10 +520,13 @@ jobs:
         include:
           - engine: engine
             dll: qasr_cuda.dll
+            dir: native/engine/**
           - engine: parakeet
             dll: npk_cuda.dll
+            dir: native/parakeet/**
           - engine: diar
             dll: nd_cuda.dll
+            dir: native/diar/**
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -415,19 +534,28 @@ jobs:
           python-version: "3.12"
       - id: key
         shell: pwsh
+        env:
+          SRC_HASH: ${{ matrix.engine == 'engine' && hashFiles('native/engine/**', 'native/cuda/**') || hashFiles(matrix.dir, 'native/engine/kernels.hip', 'native/engine/kernels.h', 'native/engine/gpu.h', 'native/engine/stream_load.h', 'native/engine/tile.h', 'native/cuda/**') }}
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
-          "key=native-cuda-${{ matrix.engine }}-vs$vs-${{ hashFiles('native/engine/**', 'native/parakeet/**', 'native/diar/**', 'native/cuda/**') }}" >> $env:GITHUB_OUTPUT
+          "key=native-cuda-${{ matrix.engine }}-vs$vs-$env:SRC_HASH" >> $env:GITHUB_OUTPUT
       - id: cache
         uses: actions/cache/restore@v4
         with:
           path: native/${{ matrix.engine }}/build/${{ matrix.dll }}
           key: ${{ steps.key.outputs.key }}
       - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cuda-toolkit
+          key: cuda-toolkit-win-${{ hashFiles('native/cuda/fetch_toolkit.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
         name: Build native engine for NVIDIA
         shell: bash
         run: |
-          python native/cuda/fetch_toolkit.py
+          toolkit="$RUNNER_TEMP/cuda-toolkit"
+          python native/cuda/fetch_toolkit.py "$toolkit"
+          export CUDA_PATH="$toolkit"
           # nvlink sometimes can't read its own temp file on the runner (v0.14.0's first run); a second try passes.
           python native/cuda/build.py ${{ matrix.engine }} || python native/cuda/build.py ${{ matrix.engine }}
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -474,21 +602,39 @@ jobs:
 
   installer:
     name: Build installer
-    needs: [ui, rocm, cuda]
+    needs: [ui, rocm, native-cpu, cuda]
     runs-on: windows-2022
+    env:
+      CPYTHON: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
+      CPYTHON_SHA256: 51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
       - uses: actions/download-artifact@v4
         with:
           name: ui
           path: ui/src-tauri/target/release
       - uses: actions/download-artifact@v4
         with:
-          name: rocm
+          name: native-cpu
           path: native
+      - uses: actions/download-artifact@v4
+        with:
+          name: rocm-engine
+          path: native/engine/build
+      - uses: actions/download-artifact@v4
+        with:
+          name: rocm-parakeet
+          path: native/parakeet/build
+      - uses: actions/download-artifact@v4
+        with:
+          name: rocm-diar
+          path: native/diar/build
       - uses: actions/download-artifact@v4
         with:
           name: cuda-engine
@@ -509,52 +655,77 @@ jobs:
 
       # Bundle a relocatable CPython 3.12 (python-build-standalone). AMD's
       # Windows ROCm wheels are cp312-only, so the bundled runtime is 3.12.
-      # One fixed build, checked against its SHA-256, so nothing changes in a
-      # release that nobody has tried. Move to a newer one for its security
-      # fixes. "stripped" is the build without debug symbols.
+      # One fixed build, always checked against its SHA-256 (even on cache hit),
+      # so nothing changes in a release that nobody has tried.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cpython-cache
+          key: cpython-${{ env.CPYTHON_SHA256 }}
       - name: Fetch standalone CPython 3.12
         id: cpython
         shell: pwsh
-        env:
-          CPYTHON: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
-          CPYTHON_SHA256: 51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da
         run: |
-          Invoke-WebRequest -Uri $env:CPYTHON -OutFile cpython.tar.gz
-          $digest = (Get-FileHash cpython.tar.gz -Algorithm SHA256).Hash
+          $cache = "$env:RUNNER_TEMP\cpython-cache"
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $archive = Join-Path $cache "cpython.tar.gz"
+          if (-not (Test-Path $archive)) {
+            Invoke-WebRequest -Uri $env:CPYTHON -OutFile $archive
+          }
+          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash
           if ($digest -ne $env:CPYTHON_SHA256) { throw "CPython's SHA-256 is $digest, not the one expected." }
-          New-Item -ItemType Directory -Force -Path cpython | Out-Null
-          tar -xzf cpython.tar.gz -C cpython
+          $dest = "$env:RUNNER_TEMP\cpython"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          tar -xzf $archive -C $dest
           # The archive extracts to a top-level `python/` directory.
-          "dir=$(Resolve-Path cpython\python)" >> $env:GITHUB_OUTPUT
+          "dir=$(Resolve-Path "$dest\python")" >> $env:GITHUB_OUTPUT
 
-      # The version comes from pyproject.toml, which the gate holds a release to.
-      - name: Build installer
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/installer-wheels
+          key: installer-wheels-win-${{ hashFiles('installer/packages.txt') }}
+
+      # Stages the real version once, clones only the version-specific files for 99.0.0
+      # (used by check-setup and walk's update test), and compiles both installers in parallel.
+      - name: Build installers
         shell: pwsh
-        run: python build_installer.py --python-dir "${{ steps.cpython.outputs.dir }}"
+        run: python build_installer.py --python-dir "${{ steps.cpython.outputs.dir }}" --wheel-cache "${{ runner.temp }}\installer-wheels" --also-version 99.0.0
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: Skryb-Setup
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            !dist/Skryb-Setup-99.0.0.exe
           if-no-files-found: error
 
-      # The same Skryb with a higher number, for the walk below to update to.
-      - name: Build it once more, as version 99.0.0
-        shell: pwsh
-        run: |
-          (Get-Content pyproject.toml -Raw) -replace '(?m)^version = ".*?"', 'version = "99.0.0"' | Set-Content pyproject.toml -NoNewline
-          python build_installer.py --python-dir "${{ steps.cpython.outputs.dir }}"
-      - uses: actions/upload-artifact@v4
+      - name: Upload newer installer artifact
+        uses: actions/upload-artifact@v4
         with:
           name: Skryb-Setup-newer
           path: dist/Skryb-Setup-99.0.0.exe
           if-no-files-found: error
           retention-days: 1
 
-      # People keep other things beside Skryb, and nothing but Skryb may ever go.
+  # People keep other things beside Skryb, and nothing but Skryb may ever go.
+  # Runs in parallel with walk so walk starts right after installer finishes,
+  # while still gating publish.
+  check-setup:
+    name: Install, update and uninstall check
+    needs: installer
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Skryb-Setup*
+          path: dist
+          merge-multiple: true
       - name: Install, update and uninstall it among other things
-        timeout-minutes: 10
         run: python scripts/check_setup.py dist
 
   # That installer, walked through as a person would on a new PC, with nothing replaced: the
@@ -574,36 +745,65 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - about: dictating
-            parts: 2_dictating 12_shortcut 9_another_model 7_damaged_settings 8_quit_and_uninstall
-          - about: settings and update
-            parts: 3_pages_and_switches 4_history_and_words 6_update
+          - about: shortcuts and model
+            parts: 12_shortcut 9_another_model
+            skip_stall: "1"
+            cache_group: dictation
+            save_cache: true
+            needs_newer: false
+          - about: history and update
+            parts: 7_damaged_settings 4_history_and_words 6_update
+            skip_stall: ""
+            cache_group: dictation
+            save_cache: false
+            needs_newer: true
           - about: meetings
             parts: 10_lost_card 11_second_start 5_meetings
+            skip_stall: "1"
+            cache_group: meetings
+            save_cache: true
+            needs_newer: false
+          - about: dictating and switches
+            parts: 3_pages_and_switches 2_dictating 8_quit_and_uninstall
+            skip_stall: "1"
+            cache_group: dictation
+            save_cache: false
+            needs_newer: false
     env:
       PYTHONUTF8: "1"
+      CABLE: https://download.vb-audio.com/Download_CABLE/HiFiCableAsioBridgeSetup_v1007.zip
+      CABLE_SHA256: 3ecf204bfd8579d36bb918f9856eb1eaddd49c75146f5e8a8f59dcb8375ae89a
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -q sounddevice==0.5.6 numpy==2.5.5 pillow==13.0.0 playwright==1.66.1 pycaw==20260927 trustme==1.2.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv pip install --system sounddevice==0.5.6 numpy==2.5.5 pillow==13.0.0 playwright==1.66.1 pycaw==20260927 trustme==1.2.1
 
       # Two of VB-Audio's sound cables: what is played into the first comes out of Skryb's
       # microphone, and the second is the loudspeaker.
       - name: A microphone
         uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # 2026-11-30
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cable-cache
+          key: hificable-${{ env.CABLE_SHA256 }}
       - name: A loudspeaker and a screen of the usual size
         shell: pwsh
         timeout-minutes: 3 # its setup waits for ever when Windows has a question
-        env:
-          CABLE: https://download.vb-audio.com/Download_CABLE/HiFiCableAsioBridgeSetup_v1007.zip
-          CABLE_SHA256: 3ecf204bfd8579d36bb918f9856eb1eaddd49c75146f5e8a8f59dcb8375ae89a
         run: |
-          Invoke-WebRequest $env:CABLE -OutFile cable.zip
-          $digest = (Get-FileHash cable.zip -Algorithm SHA256).Hash
+          $cache = "$env:RUNNER_TEMP\cable-cache"
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $zip = Join-Path $cache "cable.zip"
+          if (-not (Test-Path $zip)) {
+            Invoke-WebRequest $env:CABLE -OutFile $zip
+          }
+          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash
           if ($digest -ne $env:CABLE_SHA256) { throw "The cable's SHA-256 is $digest, not the one expected." }
-          Expand-Archive cable.zip cable
+          Expand-Archive $zip cable
           # Signed with the same certificate as the first one, which Windows would ask about.
           certutil -addstore TrustedPublisher (Get-ChildItem "$env:RUNNER_WORKSPACE\..\_actions\LABSN" -Recurse -Filter vbcable.cer).FullName
           Start-Process (Get-ChildItem cable -Filter *.exe).FullName '-i -h' -Wait
@@ -626,16 +826,24 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~\AppData\Roaming\Skryb\models\models--*\snapshots\*\[!.]*
-          key: walk-${{ matrix.about == 'meetings' && 'meetings' || 'dictation' }}-${{ hashFiles('skryb/transcription/model_info.py', 'skryb/meetings/models.py') }}
+          key: walk-${{ matrix.cache_group }}-${{ hashFiles('skryb/transcription/model_info.py', 'skryb/meetings/models.py') }}
           lookup-only: ${{ steps.hugging-face.outputs.silent == 'False' }}
 
-      - uses: actions/download-artifact@v4
+      - if: matrix.needs_newer
+        uses: actions/download-artifact@v4
         with:
           pattern: Skryb-Setup*
           path: walk-out/setup
+      - if: matrix.needs_newer == false
+        uses: actions/download-artifact@v4
+        with:
+          name: Skryb-Setup
+          path: walk-out/setup/Skryb-Setup
       - name: Walk
         shell: pwsh
-        timeout-minutes: 15 # five to eight as a rule
+        timeout-minutes: 15 # four to six as a rule
+        env:
+          WALK_SKIP_STALL_CHECK: ${{ matrix.skip_stall }}
         run: |
           python tests/walk/1_first_start.py
           if ($LASTEXITCODE) { exit 1 }
@@ -647,7 +855,7 @@ jobs:
           exit $red
       # Only main keeps any, as each branch would take 4 GB of its own, out of the 10 GB that
       # GitHub gives a repository. And turning every switch fetches a model for translating, too.
-      - if: github.ref == 'refs/heads/main' && matrix.about != 'settings and update' && steps.kept.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && matrix.save_cache && steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~\AppData\Roaming\Skryb\models\models--*\snapshots\*\[!.]*
@@ -662,7 +870,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [gate, test, test-windows, calls, engine-tests, installer]
+    needs: [gate, test, test-windows, calls, engine-tests, installer, check-setup]
     if: needs.gate.outputs.should_release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
