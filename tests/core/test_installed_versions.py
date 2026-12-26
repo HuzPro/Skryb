@@ -296,9 +296,9 @@ def test_an_import_finds_what_035_has_after_everything_the_new_version_came_with
 
 
 def test_035_stays_whole_while_an_agent_still_talks_to_it_and_the_log_says_so(
-    app: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    app: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level("INFO")
+    app_caplog.set_level("INFO")
     python = _skryb_035(app)
     version = _unpacked(app, "0.36.0")
     take_over(version)
@@ -311,7 +311,7 @@ def test_035_stays_whole_while_an_agent_still_talks_to_it_and_the_log_says_so(
     tidy_up(version=version)
 
     assert _files(python) == before
-    assert f"An older Skryb in {python} is still in use" in caplog.text
+    assert f"An older Skryb in {python} is still in use" in app_caplog.text
 
 
 def test_the_next_update_goes_back_to_the_version_that_works_and_then_deletes_it(app: Path) -> None:

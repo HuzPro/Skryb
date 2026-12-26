@@ -94,13 +94,13 @@ def test_the_child_gets_the_model_device_and_loopback_port_but_its_key_only_in_i
 
 
 def test_a_child_that_exits_while_loading_is_reported_and_the_end_of_its_log_goes_to_skrybs(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path, app_caplog: pytest.LogCaptureFixture,
 ) -> None:
     llama, _bound = server(tmp_path, Starts(Child(41, exits_with=1)), healthy=False)
     with pytest.raises(ServerError) as failed:
         llama.endpoint()
     assert str(failed.value) == f"The translation model stopped while it was loading. {IN_THE_LOGS}"
-    assert "Its last line: model loading" in caplog.text
+    assert "Its last line: model loading" in app_caplog.text
 
 
 def test_a_child_windows_refuses_to_run_is_reported_like_any_other_failed_start(tmp_path: Path) -> None:

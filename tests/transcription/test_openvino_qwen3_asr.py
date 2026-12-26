@@ -598,7 +598,7 @@ def test_compiled_files_an_older_version_left_are_deleted_even_when_read_only(mo
     assert not any(blob.parent.exists() for blob in old)
 
 
-def test_a_drafter_changes_no_word_of_the_transcript_even_when_it_is_wrong_or_fails(engine, caplog) -> None:
+def test_a_drafter_changes_no_word_of_the_transcript_even_when_it_is_wrong_or_fails(engine, app_caplog) -> None:
     clip = AudioSegment(_speechlike(6.0, seed=11), 16000)
     plain = engine.transcribe(clip).text
 
@@ -608,11 +608,11 @@ def test_a_drafter_changes_no_word_of_the_transcript_even_when_it_is_wrong_or_fa
     texts = []
     for drafter in (lambda audio: plain, lambda audio: "w1 w2 w3 w4 w5", lambda audio: "", failing):
         engine.drafter = drafter
-        with caplog.at_level(logging.WARNING):
+        with app_caplog.at_level(logging.WARNING):
             texts.append(engine.transcribe(clip).text)
 
     assert texts == [plain] * 4
-    assert "draft transcript failed" in caplog.text
+    assert "draft transcript failed" in app_caplog.text
 
 
 class _SmallEngine(TranscriptionEngine):
@@ -729,7 +729,7 @@ def test_the_smaller_engine_loads_with_the_first_english_clip_after_starting_in_
     _eventually(lambda: qwen.drafter is not None)
 
 
-def test_a_smaller_engine_that_cannot_load_leaves_dictation_as_it_was(engine_with_npu, caplog) -> None:
+def test_a_smaller_engine_that_cannot_load_leaves_dictation_as_it_was(engine_with_npu, app_caplog) -> None:
     small = _SmallEngine()
 
     def broken() -> None:
@@ -738,9 +738,9 @@ def test_a_smaller_engine_that_cannot_load_leaves_dictation_as_it_was(engine_wit
 
     small.load_model = broken
     qwen, _ = engine_with_npu(draft_engine=small)
-    with caplog.at_level(logging.WARNING):
+    with app_caplog.at_level(logging.WARNING):
         qwen.load_model()
-        _eventually(lambda: "writes token by token" in caplog.text)
+        _eventually(lambda: "writes token by token" in app_caplog.text)
 
     assert qwen.transcribe(AudioSegment(_speechlike(3.0, seed=2), 16000)).text and qwen.drafter is None
 

@@ -319,14 +319,14 @@ def test_packing_a_new_download_does_not_count_as_loading(tmp_path: Path, card: 
     assert adapter.is_resting()
 
 
-def test_on_nvidia_it_looks_for_the_nvidia_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+def test_on_nvidia_it_looks_for_the_nvidia_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setenv("QASR_CUDA_DLL", str(tmp_path / "missing.dll"))
     adapter = NativeCohereAdapter(tmp_path, cuda=True)
 
-    with caplog.at_level(logging.WARNING), pytest.raises(GpuEngineError, match="native/cuda/build.py for NVIDIA"):
+    with app_caplog.at_level(logging.WARNING), pytest.raises(GpuEngineError, match="native/cuda/build.py for NVIDIA"):
         adapter.load_model()
 
-    assert "qasr_cuda.dll" in caplog.text
+    assert "qasr_cuda.dll" in app_caplog.text
 
 
 def _lines(*seconds: float) -> list[AudioSegment]:
