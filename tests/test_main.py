@@ -470,7 +470,7 @@ def test_pytorch_is_kept_off_a_card_that_crashed_its_driver_for_the_whole_run(mo
     for variable in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
         monkeypatch.setenv(variable, "0")
 
-    assert replace(_hardware_without_pytorch(FakeConfig()), npu=None) == crashed
+    assert replace(_hardware_without_pytorch(FakeConfig()), npu=None, has_npu=False) == crashed
     assert (os.environ["CUDA_VISIBLE_DEVICES"], os.environ["HIP_VISIBLE_DEVICES"]) == ("-1,skryb", "-1,skryb")
 
 

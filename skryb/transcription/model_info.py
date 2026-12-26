@@ -156,10 +156,12 @@ CPU_DEFAULT_MODEL = "phonon-2.5-english"
 
 _COHERE_ENGINES: tuple[EngineId, ...] = ("native_cohere", "cpu_cohere", "openvino_cohere")
 _COHERE_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType({"native_cohere": 100, "cpu_cohere": 95, "openvino_cohere": 50})
+_COHERE_NPU_ENGINE_PRIORITIES: Mapping[EngineId, int] = MappingProxyType({"openvino_cohere": 110})
 
 # Cohere Transcribe 2.0 in its two sizes, on this repo's own engines for graphics cards (native/engine/cohere.hip) and processors
-# (native/cpu/ct_cpu.c). Pinned because the packer's tensor layout is written against these checkpoints, and Skryb.exe opens the packed
-# files by these names before Python is up (native/host/skryb_host.c).
+# (native/cpu/ct_cpu.c), and with the encoder on an Intel NPU through OpenVINO (openvino_cohere_adapter). Pinned because the
+# packer's tensor layout is written against these checkpoints, and Skryb.exe opens the packed files by these names before Python
+# is up (native/host/skryb_host.c).
 COHERE_MODELS: dict[str, ModelInfo] = {
     COHERE: ModelInfo(
         name=COHERE,
@@ -171,8 +173,9 @@ COHERE_MODELS: dict[str, ModelInfo] = {
         revision="e7a14c47621a0b2f905fe22e42f601ac0e218201",
         compatible_engines=_COHERE_ENGINES,
         engine_priorities=_COHERE_ENGINE_PRIORITIES,
+        npu_engine_priorities=_COHERE_NPU_ENGINE_PRIORITIES,
         tier="Large",
-        needs="a graphics card with 3 GB free. Only the processor and 3 GB of free memory works too but is slower",
+        needs="a graphics card with 3 GB free, an Intel NPU, or only the processor and 3 GB of free memory",
         languages=OFFERED_LANGUAGES,
     ),
     COHERE_NANO: ModelInfo(
@@ -185,8 +188,9 @@ COHERE_MODELS: dict[str, ModelInfo] = {
         revision="d99838e261282b5198596c33d7a106ca66230ff0",
         compatible_engines=_COHERE_ENGINES,
         engine_priorities=_COHERE_ENGINE_PRIORITIES,
+        npu_engine_priorities=_COHERE_NPU_ENGINE_PRIORITIES,
         tier="Medium",
-        needs="a graphics card with 1 GB free, or only the processor and 1 GB of free memory",
+        needs="a graphics card with 1 GB free, an Intel NPU, or only the processor and 1 GB of free memory",
         languages=OFFERED_LANGUAGES,
     ),
 }

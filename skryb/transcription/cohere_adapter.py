@@ -25,7 +25,7 @@ from skryb.transcription.engine import TranscriptionEngine
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.qwen3_asr_adapter import fold_loops, new_token_budget
 from skryb.transcription.result import TranscriptionResult
-from skryb.transcription.work_ahead import TextSoFar
+from skryb.transcription.work_ahead import TextSoFar, audio_part_key
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -150,16 +150,17 @@ class CohereAdapter(TranscriptionEngine):
         for at, part in enumerate(parts, first):
             if so_far.drop.value:
                 return
-            # It can change in loudness as a whole, so one sample in 100 shows whether it is still the same.
-            known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
+            known = (*audio_part_key(at, part), self._writer.names, clean)
             if known not in so_far.finished:
-                drop = so_far.drop if part is parts[-1] else ctypes.c_int(0)
-                written = self._written(part, language, clean, so_far.guesses.get(at, []), drop)
+                so_far.cache_misses += 1
+                written = self._written(part, language, clean, so_far.guesses.get(at, []), so_far.drop)
                 so_far.guesses[at] = list(written.draft) or so_far.guesses.get(at, [])
-                if drop.value:
+                if so_far.drop.value:
                     yield written
                     return
                 so_far.finished[known] = written
+            else:
+                so_far.cache_hits += 1
             yield so_far.finished[known]
             language = so_far.finished[known].language or language
 

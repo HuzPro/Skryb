@@ -81,3 +81,38 @@ def test_a_later_part_is_probably_in_the_language_of_the_one_before_it() -> None
     listener.transcribe(_spoken(60))
 
     assert listener.told == ["en", "de", "de"]
+
+
+def test_finished_parts_stay_cached_when_uniform_gain_changes() -> None:
+    listener, so_far = _Listener(), TextSoFar()
+    clip = _spoken(70)
+
+    first = listener.transcribe(clip, so_far).text
+    assert listener.read == [31, 31, 8, 10, 10]
+    listener.read.clear()
+
+    # Uniformly scaling the recording (as boost_quiet_speech does when a louder syllable arrives) reuses every finished part.
+    scaled = AudioSegment(clip.data * np.float32(0.85), _RATE)
+    second = listener.transcribe(scaled, so_far).text
+
+    assert second == first
+    assert listener.read == []
+
+
+def test_dropping_mid_multi_part_cancels_the_first_part_and_does_not_cache_it() -> None:
+    class _DroppingListener(_Listener):
+        def __init__(self) -> None:
+            super().__init__()
+            self.saw_drop: list[bool] = []
+
+        def _written(self, samples: np.ndarray, language: str | None, clean: bool, draft: list[int], drop: object) -> Written:
+            self.saw_drop.append(drop is so_far.drop)
+            so_far.drop.value = 1
+            return Written([])
+
+    listener, so_far = _DroppingListener(), TextSoFar()
+
+    listener.transcribe(_spoken(70), so_far)
+
+    assert listener.saw_drop == [True]
+    assert so_far.finished == {}

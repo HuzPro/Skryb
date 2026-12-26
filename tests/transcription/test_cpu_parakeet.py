@@ -528,7 +528,7 @@ def test_a_model_that_is_let_go_keeps_neither_its_encoder_nor_its_word_picker() 
     assert engine._encoder is None and engine._decoder is None
 
 
-def test_while_someone_talks_on_only_the_last_part_is_read_again_and_only_that_one_can_be_cut_short() -> None:
+def test_while_someone_talks_on_only_the_last_part_is_read_again_and_any_part_can_be_cut_short() -> None:
     engine, so_far = CpuParakeetAdapter(Path("not read")), TextSoFar()
     read: list[tuple[float, bool]] = []
 
@@ -546,9 +546,10 @@ def test_while_someone_talks_on_only_the_last_part_is_read_again_and_only_that_o
         return engine.transcribe(AudioSegment(speech[:seconds * 16_000] * np.float32(louder), 16_000), so_far).text
 
     assert (hear(20), read) == ("Ngozi", [(20.0, True)])
-    assert (hear(40), read) == ("Ngozi Ngozi", [(28.1, False), (11.9, True)])
-    assert (hear(70), read) == ("Ngozi Ngozi Ngozi", [(28.0, False), (13.9, True)])
-    assert (hear(70, louder=1.5), read) == ("Ngozi Ngozi Ngozi", [(28.1, False), (28.0, False), (13.9, True)])
+    assert (hear(40), read) == ("Ngozi Ngozi", [(28.1, True), (11.9, True)])
+    assert (hear(70), read) == ("Ngozi Ngozi Ngozi", [(28.0, True), (13.9, True)])
+    # A uniform boost gain change leaves finished earlier parts cached; only the growing last part runs.
+    assert (hear(70, louder=1.5), read) == ("Ngozi Ngozi Ngozi", [(13.9, True)])
     so_far.drop.value = 1
     assert (hear(70), read) == ("", [])
 

@@ -24,9 +24,7 @@ from skryb.transcription.openvino_graph import Safetensors
 from skryb.transcription.openvino_parakeet_adapter import split_at_pauses
 from skryb.transcription.parakeet_pack import decoding_half
 from skryb.transcription.result import TranscriptionResult
-
-if TYPE_CHECKING:
-    from skryb.transcription.work_ahead import TextSoFar
+from skryb.transcription.work_ahead import TextSoFar, audio_part_key
 
 _FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
 _SAMPLE_RATE = 16_000
@@ -90,17 +88,23 @@ class CpuParakeetAdapter(TranscriptionEngine):
         )
 
     def _read_on(self, parts: list[np.ndarray], so_far: "TextSoFar") -> Iterator[str]:
-        """Only the last part still grows. Those before it are needed in any case, so each is read once and to its end."""
-        for part in parts:
+        """Only the last part still grows. Earlier ones stay cached across uniform gain changes, and any part drops promptly."""
+        for at, part in enumerate(parts):
             if so_far.drop.value:
                 return
             if part is parts[-1]:
+                so_far.cache_misses += 1
                 yield self._transcribe_part(part, so_far.drop)
                 return
-            # It can change in loudness as a whole, so one sample in 100 shows whether it is still the same.
-            known = (part.size, hash(part[::100].tobytes()), self._decoder.names)
+            known = (*audio_part_key(at, part), self._decoder.names)
             if known not in so_far.finished:
-                so_far.finished[known] = self._transcribe_part(part)
+                so_far.cache_misses += 1
+                text = self._transcribe_part(part, so_far.drop)
+                if so_far.drop.value:
+                    return
+                so_far.finished[known] = text
+            else:
+                so_far.cache_hits += 1
             yield so_far.finished[known]
 
     def _transcribe_part(self, samples: np.ndarray, drop: ctypes.c_int | None = None) -> str:

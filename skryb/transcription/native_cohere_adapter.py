@@ -23,7 +23,7 @@ from skryb.transcription.native_gpu_engine import NativeGpuEngine
 from skryb.transcription.native_qwen3_asr_adapter import _open_library
 from skryb.transcription.qwen3_asr_prompt import ExpectedLine
 from skryb.transcription.result import TranscriptionResult
-from skryb.transcription.work_ahead import TextSoFar
+from skryb.transcription.work_ahead import TextSoFar, audio_part_key
 
 _ERROR_BUFFER_BYTES = 1024
 # The processor's engine reads the one with 8 bits, too, so a PC that uses both has it once.
@@ -144,11 +144,17 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
             part0 = parts[0]
             if so_far.drop.value:
                 return
-            known0 = (part0.size, hash(part0[::100].tobytes()), self._writer.names, clean)
+            known0 = (*audio_part_key(first, part0), self._writer.names, clean)
             if known0 not in so_far.finished:
-                written0 = self._written(part0, language, clean, so_far.guesses.get(first, []), ctypes.c_int(0))
+                so_far.cache_misses += 1
+                written0 = self._written(part0, language, clean, so_far.guesses.get(first, []), so_far.drop)
                 so_far.guesses[first] = list(written0.draft) or so_far.guesses.get(first, [])
+                if so_far.drop.value:
+                    yield written0
+                    return
                 so_far.finished[known0] = written0
+            else:
+                so_far.cache_hits += 1
             yield so_far.finished[known0]
             language = so_far.finished[known0].language or language
             start = 1
@@ -157,8 +163,8 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
             yield from super()._read_on(remaining, language, clean, so_far, first + start)
             return
         uncached = []
-        for part in remaining:
-            known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
+        for at, part in enumerate(remaining, first + start):
+            known = (*audio_part_key(at, part), self._writer.names, clean)
             if known not in so_far.finished and 0 < part.size <= LONGEST and part.dtype == np.float32:
                 uncached.append((AudioSegment(part, 16_000), None, language))
         if len(uncached) < 2:
@@ -170,14 +176,17 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
             for at, part in enumerate(remaining, first + start):
                 if so_far.drop.value:
                     return
-                known = (part.size, hash(part[::100].tobytes()), self._writer.names, clean)
+                known = (*audio_part_key(at, part), self._writer.names, clean)
                 if known not in so_far.finished:
+                    so_far.cache_misses += 1
                     written = self._written(part, language, clean, so_far.guesses.get(at, []), so_far.drop)
                     so_far.guesses[at] = list(written.draft) or so_far.guesses.get(at, [])
                     if so_far.drop.value:
                         yield written
                         return
                     so_far.finished[known] = written
+                else:
+                    so_far.cache_hits += 1
                 yield so_far.finished[known]
                 new_lang = so_far.finished[known].language or language
                 if new_lang != batch_language and self._expected:
@@ -196,7 +205,7 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
             uncached = []
             for around, at in cuts:
                 lang = written[~at].language
-                known = (around.size, hash(around[::100].tobytes()), self._writer.names, clean)
+                known = (*audio_part_key(at, around), self._writer.names, clean)
                 if known not in so_far.finished and 0 < around.size <= LONGEST and around.dtype == np.float32:
                     uncached.append((AudioSegment(around, 16_000), None, lang))
             if len(uncached) >= 2:

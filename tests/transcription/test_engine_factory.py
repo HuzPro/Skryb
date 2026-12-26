@@ -407,10 +407,9 @@ class TestCohereTranscribe:
         (_OLD_CARD, ["Processor"]),
         (_NO_CARD, ["Processor"]),
         (_ANOTHER_NPU, ["Processor"]),
-        # Nobody has tried it on a real one, so it is there to be picked and never picks itself.
-        (_CORE_5_320, ["Processor", "NPU (not tried yet)"]),
+        (_CORE_5_320, ["NPU", "Processor"]),
     ])
-    def test_it_runs_on_a_card_or_the_processor_and_on_the_one_npu_only_when_that_is_picked(
+    def test_it_runs_on_a_card_or_the_processor_and_prefers_the_npu_where_verified(
         self, hardware: HardwareProfile, runs_on: list[str], model: str,
     ) -> None:
         from skryb.transcription.engine_selector import rank_engines

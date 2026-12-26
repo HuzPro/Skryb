@@ -45,6 +45,25 @@ class TextSoFar:
         self.drop = ctypes.c_int(0)  # 1: the run under way ends at its next step, and its text is only a guess
         self.guesses: dict[int, list[int]] = {}  # per piece of a long recording, the tokens it last came out as
         self.finished: dict[object, Any] = {}  # what a piece read to the end came out as, by what it holds
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+
+def audio_part_key(at: int, part: "np.ndarray") -> tuple[int, int, int, int]:
+    """Scale-invariant fingerprint of one audio slice, so a boost gain shift doesn't invalidate cached parts.
+
+    Log-mel features normalize each band by mean and standard deviation, so scaling an audible slice uniformly
+    produces the same transcript; only a shift into or out of digital silence changes the log floor.
+    """
+    import numpy as np
+
+    sampled = part[::100]
+    if not sampled.size:
+        return at, 0, 0, 0
+    audible = 1 if float(np.abs(sampled).max()) >= 1e-4 else 0
+    signs = hash(np.packbits(sampled > 0).tobytes())
+    slopes = hash(np.packbits(sampled[1:] > sampled[:-1]).tobytes()) if sampled.size > 1 else 0
+    return at, part.size, audible, signs ^ slopes
 
 
 def _as_recorded(audio: AudioSegment) -> AudioSegment:
@@ -63,9 +82,12 @@ class _Heard:
         self._loudest: np.ndarray | None = None
         self._samples: np.ndarray | None = None
         self._blocks = self._size = 0  # how much of the recording is in there
+        self.peak_resets = 0
 
     def until(self, end: int, blocks: "list[np.ndarray]", loudest: "np.ndarray") -> AudioSegment:
         if loudest is not self._loudest:
+            if self._loudest is not None:
+                self.peak_resets += 1
             self._loudest, self._blocks, self._size = loudest, 0, 0
         self._make_room_for(sum(block.size for block in blocks[self._blocks:]))
         while new := blocks[self._blocks:self._blocks + _BLOCKS_AT_ONCE]:
@@ -117,6 +139,13 @@ class WorkAhead:
         self._read, self._result = 0, None  # samples the latest run was given, and its text once it is there
         self._end: int | None = None  # samples to keep, known once the stop key has come
         self._paused = False
+        self._runs = 0
+        self._dropped_runs = 0
+        self._total_run_ms = 0.0
+        self._max_run_ms = 0.0
+        self._reused_final = False
+        self._join_ms = 0.0
+        self._final_transcribe_ms = 0.0
         self._thread = threading.Thread(target=self._work, daemon=True, name="work-ahead")
 
     def start(self) -> None:
@@ -167,11 +196,34 @@ class WorkAhead:
 
     def text(self) -> "TranscriptionResult":
         """The text of what *cut* returns: from the run that read exactly that, else from a run made now."""
+        join_started = time.perf_counter()
         self._thread.join()
+        self._join_ms = (time.perf_counter() - join_started) * 1000.0
         if self._result is not None and self._read == self._end:
+            self._reused_final = True
+            self._final_transcribe_ms = 0.0
             return self._result
+        self._reused_final = False
         self._so_far.drop.value = 0
-        return self._transcribe(self._audio.until(self._end, self._blocks, self._loudest), self._so_far)
+        started = time.perf_counter()
+        result = self._transcribe(self._audio.until(self._end, self._blocks, self._loudest), self._so_far)
+        self._final_transcribe_ms = (time.perf_counter() - started) * 1000.0
+        return result
+
+    def profile_stats(self) -> dict[str, object]:
+        """Timing and cache summary of this work-ahead run for opt-in profiling."""
+        return {
+            "runs": self._runs,
+            "dropped_runs": self._dropped_runs,
+            "total_run_ms": round(self._total_run_ms, 1),
+            "max_run_ms": round(self._max_run_ms, 1),
+            "peak_resets": self._audio.peak_resets,
+            "cache_hits": self._so_far.cache_hits,
+            "cache_misses": self._so_far.cache_misses,
+            "reused_final": self._reused_final,
+            "join_ms": round(self._join_ms, 1),
+            "final_transcribe_ms": round(self._final_transcribe_ms, 1),
+        }
 
     def cancel(self, wait: bool = False) -> None:
         """The text is not needed. The run under way ends at its next step; *wait* for that before the engine goes."""
@@ -202,12 +254,20 @@ class WorkAhead:
     def _work(self) -> None:
         while (recording := self._next_to_read()) is not None:
             started_at = time.perf_counter()
+            self._runs += 1
             try:
                 self._result = self._transcribe(self._audio.until(*recording), self._so_far)
             except Exception:  # noqa: BLE001 - the recording is read again after the stop key
                 _logger.warning("Working ahead failed; the text is worked out after the stop key.", exc_info=True)
                 return
-            self._rest(time.perf_counter() - started_at)
+            elapsed = time.perf_counter() - started_at
+            elapsed_ms = elapsed * 1000.0
+            self._total_run_ms += elapsed_ms
+            if elapsed_ms > self._max_run_ms:
+                self._max_run_ms = elapsed_ms
+            if self._so_far.drop.value:
+                self._dropped_runs += 1
+            self._rest(elapsed)
 
     def _rest(self, seconds: float) -> None:
         """As long as the run took, so even a slow card is free half the time. The stop key ends it."""

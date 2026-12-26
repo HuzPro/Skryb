@@ -180,6 +180,8 @@ class NpuCohereEngine(CohereEngine):
         if not rows or (drop is not None and drop.value):
             return 0
         x = layers(x[:rows])
+        if drop is not None and drop.value:
+            return 0
         return self._lib.ct_finish(self.handle, x, rows, None if out is None else out.ctypes.data)
 
     def _leave_the_npu(self, failure: RuntimeError) -> None:
