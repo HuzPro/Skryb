@@ -314,6 +314,38 @@ class TestSaveEdgeCases:
 
         assert "Could not open clipboard" in log_capture.text
 
+    def test_skips_synthesized_cf_dib_when_cf_dibv5_is_present(
+        self, fake_clipboard: _FakeWin32Clipboard,
+    ) -> None:
+        fake_clipboard.contents = {
+            8: b"synthesized-dib",
+            17: b"full-dibv5-screenshot",
+            13: b"caption",
+        }
+        preserver = Win32ClipboardPreserver(InstantSleeper())
+
+        preserver.save()
+        fake_clipboard.contents = {}
+        preserver.restore()
+
+        assert 8 not in fake_clipboard.asked_for
+        assert fake_clipboard.contents == {
+            17: b"full-dibv5-screenshot",
+            13: b"caption",
+        }
+
+    def test_preserves_cf_dib_when_cf_dibv5_is_absent(
+        self, fake_clipboard: _FakeWin32Clipboard,
+    ) -> None:
+        fake_clipboard.contents = {8: b"only-dib"}
+        preserver = Win32ClipboardPreserver(InstantSleeper())
+
+        preserver.save()
+        fake_clipboard.contents = {}
+        preserver.restore()
+
+        assert fake_clipboard.contents == {8: b"only-dib"}
+
 
 class TestRestoreEdgeCases:
     def test_should_be_a_noop_when_save_was_never_called(

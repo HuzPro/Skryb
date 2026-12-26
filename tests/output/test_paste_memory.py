@@ -695,3 +695,34 @@ class TestCaretContextPrefetcher:
 
         assert context().before == "Pack the lantern "
         assert waits == ["in the background"]
+
+    def test_keeps_prefetched_context_across_long_transcriptions_while_window_and_caret_stay_put(
+        self, memory, desktop,
+    ) -> None:
+        now = [100.0]
+        stale_read = threading.Event()
+        responses = iter([
+            CaretContext("Prefetched ", "", ""),
+            CaretContext("Stale ", "", ""),
+            CaretContext("Expired fallback ", "", ""),
+        ])
+
+        def read() -> CaretContext:
+            value = next(responses)
+            if value.before == "Stale ":
+                stale_read.set()
+            return value
+
+        prefetcher = CaretContextPrefetcher(
+            read, lambda: desktop.window, memory.moves, clock=lambda: now[0],
+        )
+        context = read_or_remember(read, memory, lambda: None, prefetcher=prefetcher)
+
+        prefetcher.start()
+        now[0] += 15.0
+        assert context().before == "Prefetched "
+
+        prefetcher.start()
+        assert stale_read.wait(timeout=2.0)
+        now[0] += 61.0
+        assert context().before == "Expired fallback "
