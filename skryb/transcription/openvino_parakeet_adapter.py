@@ -64,20 +64,19 @@ _HOP_SAMPLES = _SAMPLE_RATE // _FRAMES_PER_SECOND
 _PROBE_FRAMES = 101
 _N_MELS = 128
 # The fixed lengths, in feature frames (10 ms each). The encoder subsamples 8x, and a length that comes
-# out at a multiple of 64 encoder frames fills the NPU's matrix units: on a Core 5 320 a pass takes 42 and
-# 101 ms for these 10.2 and 20.5 s, 17-26% less than at round seconds. Each length takes about 0.45 GB of NPU
-# memory and a compile on the first start, so there are only two: 69% of logged dictations fit in 10 s, and longer
-# audio is cut at a pause into pieces of at most 20 s. On 20 clips of 20-46 s those got 1 word in 1,058 more wrong
-# than pieces of 30 s; pieces of 10 s got 13 more.
-BUCKET_FRAMES = (1024, 2048)
-# Up first, since most dictations fit it.
+# out at a multiple of 64 encoder frames fills the NPU's matrix units: on a Core 5 320 a whole-graph pass
+# takes 23, 47 and 100 ms for these 5.1, 10.2 and 20.5 s. Half of all dictations fit in 5 s, 69% in 10 s,
+# and longer audio is cut at a pause into pieces of at most 20 s.
+BUCKET_FRAMES = (512, 1024, 2048)
+# Up first, since most dictations fit it; 5 s and 20 s follow behind it.
 FIRST_BUCKET_FRAMES = 1024
-# On a Core 5 320 a prepared model's first length is up in 0.3-0.5 s, so one not up by now is compiling.
+# On a Core 5 320 a prepared model's first length is up in 0.3-0.7 s, so one not up by now is compiling.
 NPU_STARTUP_SECONDS = 1.0
-# Folded, the NPU plugin compiles one of the encoder's 24 equal layers instead of all of them: 4 s against 23 where it
-# was timed, for passes that take up to a fifth longer. An NPU that won't run it like that gets the whole graph.
-_FOLDED = {"NPU_USE_NPUW": "YES", "NPUW_FOLD": "YES"}
+# Whole-graph compilation keeps int8 weights on the NPU and runs 5-12x faster with near-zero CPU time
+# (23/47/100 ms vs 269 ms folded on a Core 5 320). Folded with dynamic quantization (92 ms, 8.5 s compile)
+# stays as the fallback for an NPU that refuses the whole graph.
 _WHOLE: dict[str, str] = {}
+_FOLDED = {"NPU_USE_NPUW": "YES", "NPUW_FOLD": "YES", "NPUW_DQ": "YES", "NPUW_DQ_FULL": "YES"}
 _PAUSE_SEARCH_SECONDS = 5
 _PAUSE_WINDOW_SAMPLES = _SAMPLE_RATE // 10
 _IR_DIRECTORY_NAME = ".openvino"
@@ -293,14 +292,35 @@ class OpenVinoParakeetAdapter(TranscriptionEngine):
         return True
 
     def _add_other_lengths(self, encoder: "CompiledEncoder", core: object, model: object, ir_path: Path) -> None:
-        for frames in self._lengths:
-            if frames == FIRST_BUCKET_FRAMES or self._disposed:
-                continue
-            try:
-                encoder.add(frames, compile_length(core, model, ir_path, encoder.asked, frames, encoder.way))
-            except RuntimeError as refusal:
-                # The first length keeps working; longer audio is cut to fit it.
-                _logger.warning("The %s could not run the %d-frame length: %s", encoder.asked, frames, refusal)
+        remaining = [frames for frames in self._lengths if frames != FIRST_BUCKET_FRAMES]
+        if not remaining or self._disposed:
+            return
+        all_cached = all(compared_before(_options(ir_path, encoder.asked, frames, encoder.way)[1]) for frames in remaining)
+        if all_cached and len(remaining) > 1:
+            with ThreadPoolExecutor(min(2, len(remaining))) as pool:
+                futures = [(frames, pool.submit(self._try_compile_length, core, model, ir_path, encoder, frames))
+                           for frames in remaining]
+                for frames, future in futures:
+                    compiled = future.result()
+                    if compiled is not None and not self._disposed:
+                        encoder.add(frames, compiled)
+            return
+        for frames in remaining:
+            if self._disposed:
+                return
+            compiled = self._try_compile_length(core, model, ir_path, encoder, frames)
+            if compiled is not None:
+                encoder.add(frames, compiled)
+
+    def _try_compile_length(
+        self, core: object, model: object, ir_path: Path, encoder: "CompiledEncoder", frames: int,
+    ) -> object | None:
+        try:
+            return compile_length(core, model, ir_path, encoder.asked, frames, encoder.way)
+        except RuntimeError as refusal:
+            # The first length keeps working; longer audio is cut to fit it.
+            _logger.warning("The %s could not run the %d-frame length: %s", encoder.asked, frames, refusal)
+            return None
 
     def _go_live(self, npu: "_NpuParakeet", *, every_length: bool) -> None:
         """Hand dictation to *npu*; a stand-in keeps it until every length is up."""
@@ -403,6 +423,8 @@ class CompiledEncoder:
 
     def __init__(self, compiled_by_frames: dict[int, object], asked: str = NPU, way: dict[str, str] = _WHOLE) -> None:
         self._compiled_by_frames = compiled_by_frames
+        self._requests: dict[int, object] = {}
+        self._last_frames: dict[int, int] = {}
         self.asked, self.way = asked, way
         # OpenVINO's own account of where the graph runs, not just the device it was asked for. The NPU
         # plugin answers "NPU"; the CPU and GPU plugins answer a list.
@@ -432,11 +454,32 @@ class CompiledEncoder:
         """Encoder frames for ``[1, 128, T]`` features, padding dropped."""
         frames = features.shape[-1]
         size, compiled = self._compiled_for(frames)
+        if size > 0 and hasattr(compiled, "create_infer_request"):
+            return self._infer_fixed(size, compiled, features, frames)
         padded = np.zeros((1, _N_MELS, size), np.float32)
         padded[..., :frames] = features
         result = compiled([padded, np.array([frames], np.int64)])
         encoded, length = result[0], int(result[1][0])
         return encoded[0, :length]
+
+    def _infer_fixed(self, size: int, compiled: object, features: np.ndarray, frames: int) -> np.ndarray:
+        """Reuse one InferRequest per bucket and write directly into its input tensor."""
+        request = self._requests.get(size)
+        if request is None:
+            request = compiled.create_infer_request()
+            request.get_input_tensor(0).data.fill(0.0)
+            self._requests[size] = request
+            self._last_frames[size] = 0
+        buf = request.get_input_tensor(0).data
+        buf[0, :, :frames] = features[0]
+        prev = self._last_frames[size]
+        if prev > frames:
+            buf[0, :, frames:prev] = 0.0
+        self._last_frames[size] = frames
+        request.get_input_tensor(1).data[0] = frames
+        request.infer()
+        length = int(request.get_output_tensor(1).data[0])
+        return request.get_output_tensor(0).data[0, :length].copy()
 
     def _compiled_for(self, frames: int) -> tuple[int, object]:
         compiled_by_frames = self._compiled_by_frames
@@ -494,9 +537,9 @@ def _tries(core: object, ir_path: Path, npu_problem: str | None) -> Iterator[tup
     Graphics are looked for only once the NPU won't do, because that takes loading OpenVINO's part for them.
     """
     if npu_problem is None:
-        # What an earlier start settled on goes first, so a refused way isn't tried again on every start.
+        # Whole-graph runs 5-12x faster on Intel NPU; what an earlier start settled on goes first so a refused way isn't retried.
         settled = lambda way: compared_before(_options(ir_path, NPU, FIRST_BUCKET_FRAMES, way)[1])
-        yield from ((NPU, way) for way in sorted((_FOLDED, _WHOLE), key=settled, reverse=True))
+        yield from ((NPU, way) for way in sorted((_WHOLE, _FOLDED), key=settled, reverse=True))
     cards, built_in = intel_graphics(core)
     yield from ((device, _WHOLE) for device in cards + built_in)
 

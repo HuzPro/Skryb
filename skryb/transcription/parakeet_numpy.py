@@ -43,10 +43,10 @@ def log_mel_features(samples: np.ndarray) -> np.ndarray:
     x = np.concatenate([x[:1], x[1:] - _PREEMPHASIS * x[:-1]])
     x = np.pad(x, _N_FFT // 2, mode="reflect")
     frames = 1 + (len(x) - _N_FFT) // _HOP
-    starts = np.arange(frames)[:, None] * _HOP + np.arange(_N_FFT)[None, :]
-    spectrum = np.fft.rfft(x[starts] * _window(), axis=1)
-    power = (spectrum.real ** 2 + spectrum.imag ** 2).astype(np.float32)
-    log_mel = np.log(power @ _filterbank().T + _LOG_GUARD)
+    windowed = np.lib.stride_tricks.sliding_window_view(x, _N_FFT)[::_HOP][:frames]
+    spectrum = np.fft.rfft(windowed * _window(), axis=1)
+    power = (spectrum.real * spectrum.real + spectrum.imag * spectrum.imag).astype(np.float32)
+    log_mel = np.log(power @ _filterbank_T() + _LOG_GUARD)
     mean = log_mel.mean(axis=0)
     std = np.sqrt(((log_mel - mean) ** 2).sum(axis=0) / (frames - 1))
     return ((log_mel - mean) / (std + 1e-5)).T[None].astype(np.float32)
@@ -73,6 +73,11 @@ def _filterbank() -> np.ndarray:
     up = slopes[:, 2:] / gaps[1:]
     filters = np.maximum(0, np.minimum(down, up)) * (2.0 / (hz_points[2:] - hz_points[:-2]))
     return filters.T.astype(np.float32)
+
+
+@cache
+def _filterbank_T() -> np.ndarray:
+    return np.ascontiguousarray(_filterbank().T)
 
 
 _SLANEY_LINEAR_HZ = 200.0 / 3

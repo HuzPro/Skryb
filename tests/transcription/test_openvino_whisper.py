@@ -105,3 +105,34 @@ def test_generating_never_writes_a_suppressed_token_nor_starts_with_a_blank_or_t
         assert not set(tokens) & set(_SUPPRESSED)
         assert len(tokens) <= 448 - len(prompt) - 1
         assert not tokens or tokens[0] not in _BEGIN_SUPPRESSED
+    whisper.dispose()
+
+
+def test_score_last_row_only_matches_full_decoder_last_row(snapshot, reference) -> None:
+    from skryb.transcription.openvino_graph import opset
+    from skryb.transcription.openvino_whisper import score_last_row_only
+
+    config = json.loads((snapshot / "config.json").read_text())
+    weights = Safetensors(snapshot / "model.safetensors")
+    mel = log_mel_spectrogram(AudioSegment(_speechlike(3.0, 5), 16000))[None]
+    cross = _compiled(build_encoder(openvino, weights, config)).infer_new_request({"mel": mel})
+    full_model = build_decoder(openvino, weights, config)
+    trimmed_model = build_decoder(openvino, weights, config)
+    score_last_row_only(opset(openvino), trimmed_model)
+    full_req = _compiled(full_model).create_infer_request()
+    trim_req = _compiled(trimmed_model).create_infer_request()
+    for req in (full_req, trim_req):
+        for output, value in cross.items():
+            req.set_tensor(output.get_any_name(), openvino.Tensor(np.ascontiguousarray(value)))
+        req.reset_state()
+    embedding = reference.model.decoder.embed_tokens.weight.detach().numpy()
+    prompt = embedding[np.array([1, 2, 3, 4])][None]
+    pos = np.arange(4, dtype=np.int64)[None]
+    for req in (full_req, trim_req):
+        req.set_tensor("inputs_embeds", openvino.Tensor(prompt))
+        req.set_tensor("position_ids", openvino.Tensor(pos))
+        req.infer()
+    full_logits = full_req.get_tensor("logits").data
+    trim_logits = trim_req.get_tensor("logits").data
+    assert full_logits.shape == (1, 4, _VOCAB) and trim_logits.shape == (1, 1, _VOCAB)
+    np.testing.assert_allclose(trim_logits[0, 0], full_logits[0, -1], atol=1e-4)

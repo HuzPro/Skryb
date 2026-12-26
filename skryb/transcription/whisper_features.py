@@ -213,10 +213,10 @@ def log_mel_spectrogram(audio: AudioSegment) -> np.ndarray:
 def log_mel_features(samples: np.ndarray) -> np.ndarray:
     """``(128, len // 160)`` float32 log-mel of 16 kHz *samples*, unpadded: Qwen3-ASR's front end too."""
     magnitudes = _power_spectrogram(samples)
-    mel_power = _mel_filter_bank() @ magnitudes
-    log_mel = np.log10(np.clip(mel_power, _MEL_POWER_FLOOR, None))
-    log_mel = np.maximum(log_mel, log_mel.max() - _LOG_DYNAMIC_RANGE)
-    return ((log_mel + _LOG_SHIFT) / _LOG_SHIFT).astype(np.float32)
+    mel_power = (magnitudes @ _mel_filter_bank_T()).T
+    log_mel = np.log10(np.maximum(mel_power, np.float32(_MEL_POWER_FLOOR)))
+    log_mel = np.maximum(log_mel, log_mel.max() - np.float32(_LOG_DYNAMIC_RANGE))
+    return ((log_mel + np.float32(_LOG_SHIFT)) * np.float32(1.0 / _LOG_SHIFT)).astype(np.float32)
 
 
 def _padded_to_window(samples: np.ndarray) -> np.ndarray:
@@ -225,17 +225,22 @@ def _padded_to_window(samples: np.ndarray) -> np.ndarray:
 
 
 def _power_spectrogram(samples: np.ndarray) -> np.ndarray:
-    """Windowed power spectra, ``(201, len // 160)``, one column per hop."""
-    centred = np.pad(samples, _N_FFT // 2, mode="reflect")
+    """Windowed power spectra, ``(len // 160, 201)`` float32, one row per hop."""
+    centred = np.pad(np.asarray(samples, dtype=np.float32), _N_FFT // 2, mode="reflect")
     frames = np.lib.stride_tricks.sliding_window_view(centred, _N_FFT)
     frames = frames[::_HOP_LENGTH][:samples.size // _HOP_LENGTH]
     spectra = np.fft.rfft(frames * _hann_window(), axis=-1)
-    return np.abs(spectra).T ** 2
+    return (spectra.real * spectra.real + spectra.imag * spectra.imag).astype(np.float32)
 
 
 @lru_cache(maxsize=1)
 def _hann_window() -> np.ndarray:
-    return np.hanning(_N_FFT + 1)[:-1]
+    return np.hanning(_N_FFT + 1)[:-1].astype(np.float32)
+
+
+@lru_cache(maxsize=1)
+def _mel_filter_bank_T() -> np.ndarray:
+    return np.ascontiguousarray(_mel_filter_bank().T, dtype=np.float32)
 
 
 @lru_cache(maxsize=1)
