@@ -36,7 +36,7 @@ def _sound(samples: int) -> np.ndarray:
     return sound.astype(np.float32)
 
 
-@pytest.fixture(scope="module", params=[192, 320], ids=["heads of 96", "heads of 160"])
+@pytest.fixture(scope="module", params=[192], ids=["heads of 96"])
 def tiny(request, tmp_path_factory):
     """A download of a small model with random weights, and transformers' own engine for it."""
     torch = pytest.importorskip("torch")

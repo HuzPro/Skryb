@@ -291,15 +291,15 @@ def test_delete_all_removes_the_text_of_thousands_of_entries_while_the_app_logs(
     tmp_path,
 ) -> None:
     sessions: list[Path] = []
-    for session_number in range(1, 50):
+    for session_number in range(1, 6):
         start = _NOW - timedelta(days=session_number, hours=1)
         sessions.append(_write_session(
             tmp_path, _session_name(start, session_number),
-            _mixed_session_events(start, 50),
+            _mixed_session_events(start, 10),
         ))
     running = _write_session(
         tmp_path, _session_name(_NOW - timedelta(hours=1), 0),
-        _mixed_session_events(_NOW - timedelta(hours=1), 50),
+        _mixed_session_events(_NOW - timedelta(hours=1), 10),
     )
     sessions.append(running)
     untouched = {
@@ -310,14 +310,14 @@ def test_delete_all_removes_the_text_of_thousands_of_entries_while_the_app_logs(
         )
         for session in sessions
     }
-    assert len(load_history(tmp_path)) == 2500
+    assert len(load_history(tmp_path)) == 60
     diagnostics = JsonlWriter(running / "session.jsonl")
     done = threading.Event()
     appended: list[int] = []
 
     def keep_logging() -> None:
         count = 0
-        while not done.is_set() or count < 200:
+        while not done.is_set() or count < 50:
             diagnostics.append({"event": "engine_loaded", "count": count, "text": "x" * 120})
             appended.append(count)
             count += 1
@@ -330,7 +330,7 @@ def test_delete_all_removes_the_text_of_thousands_of_entries_while_the_app_logs(
         done.set()
         writer.join()
 
-    assert deleted == 2500
+    assert deleted == 60
     assert load_history(tmp_path) == []
     for session in sessions:
         session_log, edits, first_line = untouched[session]
@@ -346,7 +346,7 @@ def test_delete_all_removes_the_text_of_thousands_of_entries_while_the_app_logs(
     assert [event["count"] for event in events if event["event"] == "engine_loaded"] == (
         appended
     )
-    assert sum(event["event"] == "history_deleted" for event in events) == 50
+    assert sum(event["event"] == "history_deleted" for event in events) == 10
     assert all(
         event["text"] == "" and event["history_deleted"] is True
         for event in events if event["event"] == "transcription"

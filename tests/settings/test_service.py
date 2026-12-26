@@ -11,7 +11,8 @@ from tests.fakes.hardware import FakeHardwareDetector
 from tests.fakes.installs import gpu_install_registry
 from tests.fakes.licensing import AllowAllLicensePolicy
 from tests.fakes.locked_files import lock
-from tests.settings.fakes import FakeConfig, FakeModelManager
+from tests.fakes.config import FakeConfig
+from tests.fakes.model_manager import FakeModelManager
 from skryb.core.config import ConfigurationStore
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.events import (
