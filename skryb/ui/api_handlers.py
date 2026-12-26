@@ -699,11 +699,19 @@ class CoreApi:
     # -- models, engines, hardware --------------------------------------------------
 
     def _list_models(self, _request: ApiRequest) -> ApiResponse:
+        if isinstance(self._service, SettingsService):
+            raw_views = self._service.list_all_models()
+        else:
+            raw_views = [
+                view
+                for mode in TranscriptionMode
+                for view in self._service.list_models(mode)
+            ]
+        only_if_here = {view.name: self._service.only_if_here(view.name) for view in raw_views}
         views = {
             view.name: view
-            for mode in TranscriptionMode
-            for view in self._service.list_models(mode)
-            if self._is_offered(view)
+            for view in raw_views
+            if self._is_offered(view, only_if_here[view.name])
         }
         if self._first_run:
             # Setup lists this computer's default first (Phonon-2 without a GPU).
@@ -727,18 +735,19 @@ class CoreApi:
                 "tier": ALL_MODELS[view.name].tier or None,
                 "needs": (ALL_MODELS[view.name].needs or None) if self._service.runs_well(view.name) else None,
                 "languages": ALL_MODELS[view.name].languages,
-                "only_if_here": self._service.only_if_here(view.name),
+                "only_if_here": only_if_here[view.name],
                 "needed_for_meetings": self._meetings is not None and self._meetings.needs(view.name),
                 "download": self._hub.download_of(view.name),
             }
             for view in views.values()
         ])
 
-    def _is_offered(self, view: ModelView) -> bool:
+    def _is_offered(self, view: ModelView, only_if_here: bool | None = None) -> bool:
         """A model that only who has it still sees is listed while it downloads, too, as Arabic meetings can ask for it, and where a
         part of it is here or what it runs on is gone."""
+        hidden_unless_here = self._service.only_if_here(view.name) if only_if_here is None else only_if_here
         return (
-            view.installed or not self._service.only_if_here(view.name) or self._hub.download_of(view.name) is not None
+            view.installed or not hidden_unless_here or self._hub.download_of(view.name) is not None
             or (self._models_dir is not None and is_downloaded(ALL_MODELS[view.name], self._models_dir))
         )
 

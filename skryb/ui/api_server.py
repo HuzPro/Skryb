@@ -196,6 +196,8 @@ class _Server(ThreadingHTTPServer):
 class _RequestHandler(BaseHTTPRequestHandler):
     server: _Server
     protocol_version = "HTTP/1.1"
+    # Avoid 40 ms loopback Nagle + delayed-ACK stalls on small JSON API replies.
+    disable_nagle_algorithm = True
 
     def do_GET(self) -> None:
         self._serve("GET")

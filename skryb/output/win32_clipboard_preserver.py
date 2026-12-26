@@ -47,6 +47,8 @@ _HGLOBAL_BACKED_STANDARD_FORMATS: frozenset[int] = frozenset({
     16,  # CF_LOCALE
     17,  # CF_DIBV5
 })
+_CF_DIB = 8
+_CF_DIBV5 = 17
 _REGISTERED_FORMAT_MIN = 0xC000
 
 
@@ -169,18 +171,28 @@ class Win32ClipboardPreserver(ClipboardPreserver):
         if not _try_open_clipboard("save", self._sleeper):
             return
         try:
-            for fmt in _iter_clipboard_formats():
-                if not _is_hglobal_backed(fmt):
-                    _logger.debug(
-                        "Skipping non-HGLOBAL clipboard format %d "
-                        "(unsafe for raw GlobalSize/_string_at).", fmt,
-                    )
-                    continue
-                data = _read_format_bytes(fmt)
-                if data is not None:
-                    snapshot.append((fmt, data))
+            self._capture_formats(snapshot)
         finally:
             _user32.CloseClipboard()
+
+    @staticmethod
+    def _capture_formats(snapshot: list[tuple[int, bytes]]) -> None:
+        formats = list(_iter_clipboard_formats())
+        # Windows synthesizes CF_DIB (8) and CF_BITMAP (2) automatically from CF_DIBV5 (17);
+        # skipping the duplicate avoids copying a 15+ MB screenshot twice on every dictation.
+        skip_synthesized_dib = _CF_DIBV5 in formats
+        for fmt in formats:
+            if skip_synthesized_dib and fmt == _CF_DIB:
+                continue
+            if not _is_hglobal_backed(fmt):
+                _logger.debug(
+                    "Skipping non-HGLOBAL clipboard format %d "
+                    "(unsafe for raw GlobalSize/_string_at).", fmt,
+                )
+                continue
+            data = _read_format_bytes(fmt)
+            if data is not None:
+                snapshot.append((fmt, data))
 
     def mark_as_ours(self) -> None:
         self._ours = _user32.GetClipboardSequenceNumber()

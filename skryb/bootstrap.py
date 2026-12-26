@@ -163,7 +163,7 @@ from skryb.recording.input_devices import SYSTEM_DEFAULT, Microphones, stop_play
 from skryb.recording.microphone_notices import MicrophoneNotices
 from skryb.recording.microphone_trouble import is_muted_in_windows
 from skryb.recording.notice import Notice
-from skryb.recording.overlay import RecordingOverlay
+from skryb.recording.overlay import RecordingOverlay, warm_pill_cache
 from skryb.recording.preferences import (
     RecordingPreferences,
     active_colourway,
@@ -177,6 +177,7 @@ from skryb.recording.recovery_notices import RecoveryNotices
 from skryb.recording.pill import Mode as PillMode
 from skryb.recording.sounddevice_adapter import SoundDeviceAdapter
 from skryb.recording.sounddevice_cue_player import SoundDeviceCuePlayer
+from skryb.recording.winmm_cue_player import WinmmCuePlayer
 from skryb.recording.speech_level import (
     boost_quiet_speech,
     is_silent_or_accidental_tap,
@@ -383,6 +384,26 @@ def _warm_ui_automation_quietly() -> None:
         from skryb.output.win32_caret_context import _uia
 
         _uia()
+
+
+def _warm_pill_quietly(config: JsonConfigAdapter) -> None:
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        warm_pill_cache(load_pill_skin(config))
+
+
+def _cue_player(preferences: Callable[[], RecordingPreferences]) -> SoundDeviceCuePlayer | WinmmCuePlayer:
+    if sys.platform == "win32":
+        return WinmmCuePlayer(
+            enabled=lambda: preferences().cues_enabled,
+            volume=lambda: preferences().cue_volume,
+        )
+    return SoundDeviceCuePlayer(
+        enabled=lambda: preferences().cues_enabled,
+        volume=lambda: preferences().cue_volume,
+        async_playback=True,
+    )
 
 
 def _ignore_delivery(text: str) -> None:
@@ -1715,11 +1736,7 @@ def build_app(
     # bus retains the subscriptions, so the beepers outlive this function
     # without an explicit reference.
     preferences = functools.partial(RecordingPreferences.from_config, config)
-    cue_player = SoundDeviceCuePlayer(
-        enabled=lambda: preferences().cues_enabled,
-        volume=lambda: preferences().cue_volume,
-        async_playback=True,
-    )
+    cue_player = _cue_player(preferences)
     cue_player.warm_in_background()
     CueBeeper(event_bus, cue_player)
     EngineReadyBeeper(event_bus, cue_player)
@@ -2213,7 +2230,7 @@ def build_app(
         ),
         download_manager=download_manager,
         owned_disposables=tuple(
-            item for item in (meetings, coach, overlay, notice, ducking, history_pruner, updater, translation, app_address)
+            item for item in (recorder, meetings, coach, overlay, notice, ducking, history_pruner, updater, translation, app_address)
             if item is not None
         ),
     )
@@ -2281,6 +2298,8 @@ def build_app(
         functools.partial(_tidy_up_later, config, paths.models_dir, hardware_detector, registry),
         hardware_files.model_has_loaded,
         _warm_dictation_libraries_in_background,
+        recorder.warm_in_background,
+        lambda: action_dispatcher.dispatch(functools.partial(_warm_pill_quietly, config)),
         _app_icon_painter(config),
         keep_tray_icon_shown_in_background,
         microphones.names_and_labels,  # the tray menu shows the full names last read

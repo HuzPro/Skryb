@@ -540,6 +540,34 @@ class TestWakeAfterIdle:
 
         engine.transcribe.assert_called_once()
 
+    def test_wake_runs_after_microphone_delivers_sound_not_before(self) -> None:
+        clock = _Clock()
+        use_case, recorder, engine = _build_waking_use_case(clock)
+        order: list[str] = []
+        recorder.start_recording.side_effect = lambda **_kwargs: order.append("mic_open")
+
+        def wait_for_sound(_seconds: float) -> bool:
+            order.append("first_sound")
+            return True
+
+        recorder.wait_for_sound.side_effect = wait_for_sound
+        engine.warmup.side_effect = lambda: order.append("warmup")
+        clock.now += 61
+
+        use_case.on_hotkey_activated()
+
+        assert order == ["mic_open", "first_sound", "warmup"]
+
+    def test_wake_does_not_run_if_recording_ends_before_first_sound(self) -> None:
+        clock = _Clock()
+        use_case, recorder, engine = _build_waking_use_case(clock)
+        recorder.wait_for_sound.return_value = False
+        clock.now += 61
+
+        use_case.on_hotkey_activated()
+
+        engine.warmup.assert_not_called()
+
 
 class TestLoadingStateBehaviour:
     """While the engine is loading on a background thread, the use case

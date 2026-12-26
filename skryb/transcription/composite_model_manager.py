@@ -37,17 +37,19 @@ class CompositeModelManager(ModelManager):
         active_engine_provider: ActiveEngineProvider,
     ) -> None:
         self._by_engine: dict[EngineId, ModelManager] = dict(by_engine)
+        # Several engines share one underlying manager; deduplicating avoids repeating per-model checks.
+        self._unique_children: tuple[ModelManager, ...] = tuple(dict.fromkeys(self._by_engine.values()))
         self._active_engine_provider = active_engine_provider
 
     def list_models(self) -> list[ModelInfo]:
         seen: dict[str, ModelInfo] = {}
-        for child in self._by_engine.values():
+        for child in self._unique_children:
             for info in child.list_models():
                 seen.setdefault(info.name, info)
         return list(seen.values())
 
     def has_model(self, name: str) -> bool:
-        return any(child.has_model(name) for child in self._by_engine.values())
+        return any(child.has_model(name) for child in self._unique_children)
 
     def is_installed(self, name: str) -> bool:
         return self._installed_check_for(name)
@@ -60,7 +62,7 @@ class CompositeModelManager(ModelManager):
         # confusion and the "last model not auto-loaded on startup" report.
         return any(
             child.is_installed(name)
-            for child in self._by_engine.values()
+            for child in self._unique_children
             if child.has_model(name)
         )
 

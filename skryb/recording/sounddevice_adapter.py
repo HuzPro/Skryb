@@ -10,11 +10,15 @@ from skryb.core.exceptions import AudioRecorderError
 from skryb.recording.audio_segment import AudioSegment, without_broken_samples
 from skryb.recording.input_devices import (
     SYSTEM_DEFAULT,
-    close_stream,
+    close_tracked_stream,
     connected_preferred_microphone,
     input_device_index,
     microphones_changed,
+    open_stream,
+    pause_stream,
+    portaudio_generation,
     refresh_portaudio,
+    restart_stream,
     start_stream,
 )
 from skryb.recording.microphone_trouble import microphone_error
@@ -26,6 +30,8 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 sd: object | None = None
+# 32 ms at 16 kHz: halves first-block latency against 1024 without stressing driver buffers.
+_BLOCKSIZE = 512
 
 
 def _sounddevice() -> object:
@@ -86,6 +92,9 @@ class SoundDeviceAdapter(AudioRecorder):
         self._sleeper = sleeper
         self._reported_missing: str | None = None
         self._stream: sd.InputStream | None = None
+        self._stream_device: int | None = None
+        self._stream_generation: int = -1
+        self._has_stream_key: bool = False
         self._chunks: list[np.ndarray] = []
         self._is_recording: bool = False
         self._paused = False
@@ -99,6 +108,32 @@ class SoundDeviceAdapter(AudioRecorder):
         # What the last recording opened; SYSTEM_DEFAULT for Windows' default.
         self.device_name = SYSTEM_DEFAULT
 
+    def warm_in_background(self) -> None:
+        """Open the idle microphone stream on a daemon thread so the first dictation skips cold init."""
+        threading.Thread(target=self._warm_safely, daemon=True, name="mic-prewarm").start()
+
+    def _warm_safely(self) -> None:
+        try:
+            self._warm_stream()
+        except Exception:  # noqa: BLE001 - pre-opening must never surface an error or break startup
+            _logger.debug("Pre-opening the microphone stream failed.", exc_info=True)
+
+    def _warm_stream(self) -> None:
+        with self._lock:
+            if self._is_recording or self._stream is not None:
+                return
+            if self._devices_changed():
+                self._refresh_devices()
+            name = self._microphone_to_use()
+            device = None if name == SYSTEM_DEFAULT else self._device_index(name)
+            import numpy as np
+
+            self._np = np
+            self._stream = open_stream(lambda: self._create_stream(device))
+            self._stream_device = device
+            self._stream_generation = portaudio_generation()
+            self._has_stream_key = True
+
     def start_recording(
         self, on_frame: Callable[[np.ndarray], None] | None = None,
     ) -> None:
@@ -111,18 +146,28 @@ class SoundDeviceAdapter(AudioRecorder):
             self._on_frame = on_frame
             self._heard = threading.Event()
             if self._devices_changed():
+                self._close_cached_stream()
                 self._refresh_devices()
             name = self._microphone_to_use()
             import numpy as np
 
             self._np = np
-            self._stream = self._open_by_name(name)
-            if self._stream is None:
-                self._stream = self._open_default()
-                self._report_missing(name)
-                name = SYSTEM_DEFAULT
             self._is_recording = True
-            self.device_name = name
+            try:
+                self.device_name = self._start_target_stream(name)
+            except Exception:
+                self._is_recording = False
+                self._on_frame = None
+                raise
+
+    def _start_target_stream(self, name: str) -> str:
+        stream = self._open_by_name(name)
+        if stream is not None:
+            self._stream = stream
+            return name
+        self._stream = self._open_default()
+        self._report_missing(name)
+        return SYSTEM_DEFAULT
 
     def _microphone_to_use(self) -> str:
         try:
@@ -138,7 +183,7 @@ class SoundDeviceAdapter(AudioRecorder):
             return None
         try:
             device = self._device_index(name)
-            stream = None if device is None else self._open(device)
+            stream = None if device is None else self._start_or_open(device)
         except _sounddevice().PortAudioError:
             _logger.warning("Opening microphone %r failed.", name, exc_info=True)
             return None
@@ -154,22 +199,64 @@ class SoundDeviceAdapter(AudioRecorder):
 
     def _open_default_twice(self) -> sd.InputStream:
         try:
-            return self._open(None)
+            return self._start_or_open(None)
         except _sounddevice().PortAudioError:
             _logger.warning("Opening the default microphone failed, so trying once more.", exc_info=True)
+            self._close_cached_stream()
             self._refresh_devices()
             return self._open(None)
 
-    def _open(self, device: int | None) -> sd.InputStream:
+    def _start_or_open(self, device: int | None) -> sd.InputStream:
+        reused = self._reuse_stream(device)
+        if reused is not None:
+            return reused
+        self._close_cached_stream()
+        return self._open(device)
+
+    def _reuse_stream(self, device: int | None) -> sd.InputStream | None:
+        if (
+            self._stream is None
+            or not self._has_stream_key
+            or self._stream_device != device
+            or self._stream_generation != portaudio_generation()
+        ):
+            return None
+        if self._try_restart_cached_stream():
+            return self._stream
+        self._stream = None
+        self._has_stream_key = False
+        return None
+
+    def _try_restart_cached_stream(self) -> bool:
+        try:
+            return restart_stream(self._stream, recording=True)
+        except _sounddevice().PortAudioError:
+            _logger.debug("Reusing the open microphone stream failed; reopening.", exc_info=True)
+            return False
+
+    def _close_cached_stream(self) -> None:
+        stream, self._stream = self._stream, None
+        self._has_stream_key = False
+        if stream is not None:
+            close_tracked_stream(stream)
+
+    def _create_stream(self, device: int | None) -> sd.InputStream:
         sd_mod = _sounddevice()
-        return start_stream(lambda: sd_mod.InputStream(
+        return sd_mod.InputStream(
             samplerate=self._sample_rate,
             device=device,
             channels=1,
             dtype="float32",
-            blocksize=1024,
+            blocksize=_BLOCKSIZE,
             callback=self._audio_callback,
-        ), recording=True)
+        )
+
+    def _open(self, device: int | None) -> sd.InputStream:
+        stream = start_stream(lambda: self._create_stream(device), recording=True)
+        self._stream_device = device
+        self._stream_generation = portaudio_generation()
+        self._has_stream_key = True
+        return stream
 
     def _report_missing(self, name: str) -> None:
         if name == SYSTEM_DEFAULT or self._reported_missing == name:
@@ -190,10 +277,11 @@ class SoundDeviceAdapter(AudioRecorder):
         with self._lock:
             if not self._is_recording:
                 return None
-            close_stream(self._stream)
-            self._stream = None
             self._is_recording = False
             self._on_frame = None
+            if self._stream is not None and not pause_stream(self._stream):
+                self._stream = None
+                self._has_stream_key = False
             chunks = self._chunks
             self._chunks = []
             self.current_rms = 0.0
@@ -218,12 +306,9 @@ class SoundDeviceAdapter(AudioRecorder):
     def dispose(self) -> None:
         with self._lock:
             self._on_frame = None
-            if self._is_recording:
-                self._stream.stop()
-                self._stream.close()
-                self._stream = None
-                self._is_recording = False
-                self._chunks = []
+            self._is_recording = False
+            self._close_cached_stream()
+            self._chunks = []
             self.current_rms = 0.0
 
     def _audio_callback(
@@ -233,6 +318,8 @@ class SoundDeviceAdapter(AudioRecorder):
         time_info: object,
         status: sd.CallbackFlags,
     ) -> None:
+        if not self._is_recording:
+            return
         self.blocks += 1
         self._heard.set()
         # sounddevice delivers (frames, channels); for our mono stream that

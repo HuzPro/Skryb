@@ -207,7 +207,9 @@ class PasteMemory:
         )
 
 
-_PREFETCH_MAX_AGE_SECONDS = 5.0
+# Window switches, keypresses and mouse clicks already invalidate immediately via hwnd and moves.
+# Keeping a still-valid prefetch for 60 s covers long dictations on NPU/CPU laptops without a redundant UIA stall.
+_PREFETCH_MAX_AGE_SECONDS = 60.0
 # Long enough for a box that had to be read twice.
 _PREFETCH_WAIT_SECONDS = 0.15
 

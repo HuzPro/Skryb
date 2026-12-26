@@ -630,3 +630,47 @@ class TestWhatReachesTheLog:
 
         assert "'Dear Zoë, my PIN is '" in line
         assert "4471" in line
+
+
+class TestThreadLocalAutomationCache:
+    def test_reuses_client_on_same_thread_and_resets_after_failure(self, monkeypatch) -> None:
+        import sys
+        import types
+
+        created: list[object] = []
+
+        class _FakeClient:
+            def __init__(self) -> None:
+                self.ConnectionTimeout = 0
+                self.TransactionTimeout = 0
+                self.fail = False
+
+            def GetFocusedElement(self):  # noqa: N802
+                if self.fail:
+                    raise OSError("COM disconnected")
+                raise OSError("unused")
+
+        def create_object(*_args, **_kwargs):
+            client = _FakeClient()
+            created.append(client)
+            return client
+
+        fake_client_mod = types.SimpleNamespace(CreateObject=create_object)
+        fake_comtypes = types.SimpleNamespace(CoInitializeEx=lambda: None, client=fake_client_mod)
+        monkeypatch.setitem(sys.modules, "comtypes", fake_comtypes)
+        monkeypatch.setitem(sys.modules, "comtypes.client", fake_client_mod)
+        monkeypatch.setattr(module, "_uia", lambda: types.SimpleNamespace(IUIAutomation2=object()))
+        module._reset_automation()
+        try:
+            first = module._automation()
+            second = module._automation()
+            assert first is second
+            assert len(created) == 1
+
+            first.fail = True
+            assert module.read_ui_automation_context() == NO_CONTEXT
+            third = module._automation()
+            assert third is not first
+            assert len(created) == 2
+        finally:
+            module._reset_automation()

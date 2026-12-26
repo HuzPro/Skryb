@@ -5,6 +5,7 @@ asking for the context can never disturb what the user is typing into.
 """
 
 import logging
+import threading
 from functools import cache
 from types import ModuleType
 from typing import Protocol
@@ -132,6 +133,7 @@ def read_ui_automation_context() -> CaretContext:
     try:
         return _context_from(_automation())
     except Exception:
+        _reset_automation()
         _logger.debug("Reading the caret context failed.", exc_info=True)
         return NO_CONTEXT
 
@@ -152,6 +154,7 @@ def text_field_focused(*, in_skryb: bool = False) -> bool:
     try:
         return focused_element_takes_text(in_skryb=in_skryb)
     except Exception:
+        _reset_automation()
         _logger.debug("UI Automation could not describe the focus.", exc_info=True)
         return True
 
@@ -244,6 +247,7 @@ def caret_context_of_hwnd(hwnd: int) -> CaretContext:
     try:
         return _context_of(_automation().ElementFromHandle(hwnd))
     except Exception:
+        _reset_automation()
         _logger.debug("Reading the caret context of %s failed.", hwnd, exc_info=True)
         return NO_CONTEXT
 
@@ -454,12 +458,18 @@ def _clamp_to_document(adjacent: _TextRange, edge: int, document: _TextRange) ->
         adjacent.MoveEndpointByRange(edge, document, end)
 
 
-def _automation() -> _Automation:
-    """A fresh UI Automation client on the calling thread.
+_thread_automation = threading.local()
 
-    Built per call because each caret read runs on its own short-lived
-    thread, and a COM object belongs to the apartment that created it.
-    """
+
+def _reset_automation() -> None:
+    _thread_automation.client = None
+
+
+def _automation() -> _Automation:
+    """A per-thread UI Automation client, reused across calls on the same apartment thread."""
+    cached = getattr(_thread_automation, "client", None)
+    if cached is not None:
+        return cached
     import comtypes
     import comtypes.client
 
@@ -469,6 +479,7 @@ def _automation() -> _Automation:
     )
     automation.ConnectionTimeout = _ANSWER_LIMIT_MILLISECONDS
     automation.TransactionTimeout = _ANSWER_LIMIT_MILLISECONDS
+    _thread_automation.client = automation
     return automation
 
 

@@ -204,6 +204,24 @@ class SettingsService:
             for info in infos
         ]
 
+    def list_all_models(self) -> list[ModelView]:
+        """List every batch- or streaming-capable model runnable here in a single catalogue scan.
+
+        Batch models come first, followed by streaming-only models, preserving the catalogue order.
+        """
+        known = {info.name: info for info in self._model_manager.list_models()}
+        ordered = [known[name] for name in ALL_MODELS if name in known and self._can_run_here(known[name])]
+        batch = [info for info in ordered if self._is_batch_model(info)]
+        batch_names = {info.name for info in batch}
+        streaming_only = [
+            info for info in ordered
+            if info.name not in batch_names and self._is_streaming_model(info)
+        ]
+        return [
+            ModelView.from_info(info, installed=self._install_cache.is_installed(info.name))
+            for info in (*batch, *streaming_only)
+        ]
+
     def transcription_mode(self) -> TranscriptionMode:
         return TranscriptionMode.migrate(self._config.get("transcription.mode"))
 
