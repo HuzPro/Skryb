@@ -6,8 +6,10 @@ need a specific pre-programmed state should configure the fake inside
 the test body so the setup is visible.
 """
 
+from collections import Counter
 import logging
 import os
+from pathlib import Path
 import sys
 
 # Mirror ``skryb.__main__._apply_torch_env_overrides``: the ROCm
@@ -199,14 +201,41 @@ def app_caplog(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
         logger.removeHandler(caplog.handler)
 
 
+def _relative_posix_path(path: Path, root: Path) -> str:
+    return path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
+
+
+def _files_for_shard(items: list[pytest.Item], root: Path, number: int, count: int) -> set[Path]:
+    """Assign whole test files to shards by descending size so module fixtures run in one shard."""
+    counts = Counter(item.path for item in items)
+    ordered = sorted(
+        counts.items(),
+        key=lambda pair: (-pair[1], _relative_posix_path(pair[0], root)),
+    )
+    loads = [0] * count
+    kept: set[Path] = set()
+    for path, size in ordered:
+        target = min(range(count), key=lambda index: (loads[index], index))
+        loads[target] += size
+        if target == number - 1:
+            kept.add(path)
+    return kept
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """With SKRYB_TEST_SHARD="K/N", run only every Nth test from the Kth: CI splits the suite over N runners."""
+    """With SKRYB_TEST_SHARD="K/N", keep whole test files assigned to shard K of N."""
     shard = os.environ.get("SKRYB_TEST_SHARD")
     if not shard:
         return
     number, count = (int(part) for part in shard.split("/"))
-    config.hook.pytest_deselected(items=[item for index, item in enumerate(items) if index % count != number - 1])
-    items[:] = [item for index, item in enumerate(items) if index % count == number - 1]
+    if not (1 <= number <= count):
+        raise ValueError(f"SKRYB_TEST_SHARD must be K/N with 1 <= K <= N, got {shard!r}")
+    kept = _files_for_shard(items, config.rootpath, number, count)
+    deselected = [item for item in items if item.path not in kept]
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+    items[:] = [item for item in items if item.path in kept]
 
 
 _captured_exit_status = 0

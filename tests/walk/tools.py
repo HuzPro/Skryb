@@ -3,6 +3,7 @@
 The walk is for a machine that is thrown away afterwards: it types, clicks and changes the registry.
 """
 
+import atexit
 import ctypes
 import datetime
 import difflib
@@ -368,13 +369,60 @@ def click(x: float, y: float, right: bool = False) -> None:
 
 DAVID, ZIRA = "Microsoft David Desktop", "Microsoft Zira Desktop"
 _SPEAK = """
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
 $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$voice.SelectVoice($env:WALK_WHO)
-$voice.SetOutputToWaveFile($env:WALK_FILE, (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, 'Sixteen', 'Mono')))
-$voice.Speak($env:WALK_WORDS)
+$format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, 'Sixteen', 'Mono')
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $job = $line | ConvertFrom-Json
+    $voice.SelectVoice($job.who)
+    $voice.SetOutputToWaveFile($job.file, $format)
+    $voice.Speak($job.words)
+    $voice.SetOutputToNull()
+    [Console]::Out.WriteLine('OK')
+    [Console]::Out.Flush()
+}
 $voice.Dispose()
 """
+_speaker_process: subprocess.Popen[str] | None = None
+
+
+def _finish_speaker(process: subprocess.Popen[str]) -> None:
+    if process.stdin is not None:
+        process.stdin.close()
+    process.wait(timeout=5)
+
+
+def _close_speaker() -> None:
+    global _speaker_process
+    process, _speaker_process = _speaker_process, None
+    if process is None:
+        return
+    try:
+        _finish_speaker(process)
+    except (OSError, subprocess.TimeoutExpired):
+        process.kill()
+        process.wait(timeout=5)
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
+
+
+def _speaker() -> subprocess.Popen[str]:
+    global _speaker_process
+    if _speaker_process is None or _speaker_process.poll() is not None:
+        _speaker_process = subprocess.Popen(
+            ["powershell", "-NoProfile", "-Command", _SPEAK],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="ascii",
+        )
+    return _speaker_process
+
+
+atexit.register(_close_speaker)
 
 
 def voice(words: str, who: str = ZIRA) -> Path:
@@ -382,7 +430,15 @@ def voice(words: str, who: str = ZIRA) -> Path:
     file = SOUNDS / f"{hashlib.md5((who + words).encode()).hexdigest()}.wav"
     if not file.exists():
         file.parent.mkdir(exist_ok=True)
-        _powershell(_SPEAK, WALK_WHO=who, WALK_FILE=str(file), WALK_WORDS=words)
+        process = _speaker()
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps({"who": who, "file": str(file), "words": words}, ensure_ascii=True) + "\n")
+        process.stdin.flush()
+        if process.stdout.readline().strip() != "OK":
+            error = process.stderr.read().strip() if process.stderr is not None else ""
+            _close_speaker()
+            file.unlink(missing_ok=True)
+            raise RuntimeError(f"Windows speech synthesis failed: {error or 'speaker exited unexpectedly'}")
     return file
 
 
@@ -609,18 +665,29 @@ def icon_picture() -> bytes:
     return ImageGrab.grab((int(x) - 10, int(y) - 10, int(x) + 10, int(y) + 10)).tobytes()
 
 
+def _read_registry_value(key: winreg.HKEYType, name: str) -> Any:
+    return winreg.QueryValueEx(key, name)[0]
+
+
+def _registry_value(key: winreg.HKEYType, name: str) -> Any:
+    try:
+        return _read_registry_value(key, name)
+    except OSError:
+        return None
+
+
 def put_the_icon_on_the_taskbar() -> None:
     """As if it had been dragged out from behind the arrow, where Windows puts every new icon."""
+    changed = False
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\NotifyIconSettings") as icons:
         for n in range(winreg.QueryInfoKey(icons)[0]):
             with winreg.OpenKey(icons, winreg.EnumKey(icons, n), 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as one:
-                try:
-                    its_program = winreg.QueryValueEx(one, "ExecutablePath")[0]
-                except OSError:
-                    continue
-                if its_program.endswith("Skryb.exe"):
+                its_program = _registry_value(one, "ExecutablePath")
+                if isinstance(its_program, str) and its_program.endswith("Skryb.exe") and _registry_value(one, "IsPromoted") != 1:
                     winreg.SetValueEx(one, "IsPromoted", 0, winreg.REG_DWORD, 1)
-    time.sleep(1.5)
+                    changed = True
+    if changed:
+        time.sleep(1.5)
 
 
 def start_skryb() -> None:

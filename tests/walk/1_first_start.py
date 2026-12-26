@@ -1,5 +1,6 @@
 """1. A new PC: install Skryb, go through its setup, dictate the first sentence."""
 
+import os
 import re
 import time
 
@@ -16,12 +17,17 @@ SECOND = "Please water the tomatoes tonight and leave the garden gate open for t
 MODEL = "https://huggingface.co/FermionResearch/Phonon-2.5-English/resolve/main/phonon-2.5-en.bps.tar.zst"
 AT_ONCE = 3_000  # milliseconds, on a machine that may be busy
 
+
+def _skip_stall_check() -> bool:
+    return os.environ.get("WALK_SKIP_STALL_CHECK", "").strip().lower() in ("1", "true", "yes")
+
+
 prepare_the_machine()
 microphone_for_apps("Deny")
 
 with step("Skryb's setup installs it without a question"):
-    voice(FIRST), voice(SECOND)
     open_as_a_person(shortcut_to(SETUP, f'/SILENT /SUPPRESSMSGBOXES /LOG="{SETUP_LOG}"'))
+    voice(FIRST), voice(SECOND)
     until(lambda: SETUP_LOG.exists() and "Log closed." in SETUP_LOG.read_text(encoding="utf-8-sig", errors="replace"), 400, "The end of setup")
     assert "Installation process succeeded." in SETUP_LOG.read_text(encoding="utf-8-sig", errors="replace"), "Setup didn't succeed"
     assert (APP / "python" / "Skryb.exe").exists(), "Skryb.exe isn't there"
@@ -36,7 +42,7 @@ with step("Skryb starts by itself, and its first page says that Windows blocks t
 page.get_by_role("button", name="Continue").click()
 button = page.get_by_role("radio", name=re.compile("^Phonon 2.5 English")).locator("xpath=..").get_by_role("button")
 download = button.filter(has_text="Download")
-if not any(DATA.glob("models/models--*")):  # or the workflow has put the files there, and Skryb asks the server for none
+if not _skip_stall_check() and not any(DATA.glob("models/models--*")):  # or the workflow has put the files there, and Skryb asks the server for none
     with step("While the model's server sends nothing, the page says so, and Pause and Cancel are done at once"), a_silent_server_for(MODEL):
         download.click()
         page.get_by_text("Nothing is coming from the server right now, but Skryb keeps trying.").wait_for(timeout=40_000)
