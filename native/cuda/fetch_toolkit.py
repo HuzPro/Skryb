@@ -6,6 +6,7 @@ into one toolkit root (bin, include, lib, nvvm). No installer, no admin rights, 
     python native/cuda/fetch_toolkit.py [dest]    # dest defaults to native/cuda/build/toolkit
 """
 
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -44,6 +45,13 @@ def unpack(archive: bytes, dest: Path) -> None:
                 files.extract(member, dest, filter="data")
 
 
+def _fetch_component(name: str, entry: dict[str, str]) -> bytes:
+    data = fetch(ROOT + entry["relative_path"])
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise SystemExit(f"{name}: sha256 mismatch")
+    return data
+
+
 def main() -> None:
     dest = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "build" / "toolkit"
     windows = sys.platform == "win32"
@@ -51,13 +59,16 @@ def main() -> None:
         print(f"CUDA {VERSION} already at {dest}")
         return
     manifest = json.loads(fetch(f"{ROOT}redistrib_{VERSION}.json"))
+    platform = "windows-x86_64" if windows else "linux-x86_64"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(COMPONENTS)) as pool:
+        downloads = {
+            name: pool.submit(_fetch_component, name, manifest[name][platform])
+            for name in COMPONENTS
+        }
+        archives = {name: downloads[name].result() for name in COMPONENTS}
     for name in COMPONENTS:
-        entry = manifest[name]["windows-x86_64" if windows else "linux-x86_64"]
-        data = fetch(ROOT + entry["relative_path"])
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-            raise SystemExit(f"{name}: sha256 mismatch")
-        unpack(data, dest)
-        print(f"{name} {manifest[name]['version']}")
+        unpack(archives.pop(name), dest)
+        print(f"{name} {manifest[name]['version']}", flush=True)
     print(f"CUDA {VERSION} at {dest}")
 
 
