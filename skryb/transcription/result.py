@@ -42,6 +42,8 @@ class TranscriptionResult:
     # How likely the model found the text, as the average of the logs, and from how many pieces of it. Of none where it doesn't say.
     log_chance: float = 0.0
     pieces: int = 0
+    # Ranked single-word alternatives from the decoder when re-dictating over a short selection.
+    alternatives: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "text", in_known_letters(self.text))

@@ -257,6 +257,19 @@ class CaretContextPrefetcher:
                 future=self._pool.submit(self._read_safely),
             )
 
+    def peek(self, current_hwnd: int | None = None, timeout: float = 0.05) -> CaretContext | None:
+        """Read the in-flight prefetched context without clearing it, so a later ``consume`` still reuses it."""
+        with self._lock:
+            pending = self._pending
+        if pending is None:
+            return None
+        hwnd = self._foreground() if current_hwnd is None else current_hwnd
+        if hwnd == 0 or hwnd != pending.hwnd or self._moves() != pending.moves:
+            return None
+        if self._clock() - pending.started_at > _PREFETCH_MAX_AGE_SECONDS:
+            return None
+        return self._await_prefetched(pending, timeout=timeout)
+
     def consume(self, current_hwnd: int | None = None) -> CaretContext | None:
         with self._lock:
             pending = self._pending
@@ -270,9 +283,11 @@ class CaretContextPrefetcher:
             return None
         return self._await_prefetched(pending)
 
-    def _await_prefetched(self, pending: _PrefetchedContext) -> CaretContext | None:
+    def _await_prefetched(
+        self, pending: _PrefetchedContext, *, timeout: float = _PREFETCH_WAIT_SECONDS,
+    ) -> CaretContext | None:
         try:
-            return pending.future.result(timeout=_PREFETCH_WAIT_SECONDS)
+            return pending.future.result(timeout=timeout)
         except (FutureTimeoutError, Exception):
             return None
 

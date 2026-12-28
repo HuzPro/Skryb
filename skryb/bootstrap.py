@@ -129,6 +129,7 @@ from skryb.output.text_filter_decorator import (
 )
 from skryb.output.rule_counts import RuleCounts
 from skryb.output.text_pipeline import PipelineMode, build_pipeline
+from skryb.output.word_alternatives import RepickMemory
 from skryb.output.win32_caret_context import (
     read_caret_context,
     text_field_focused,
@@ -511,6 +512,11 @@ def _into_password_box() -> bool:
     return _paste_memory.in_password_box
 
 
+def _has_short_selection(caret_prefetcher: CaretContextPrefetcher) -> bool:
+    context = caret_prefetcher.peek()
+    return context is not None and context is not PASSWORD_BOX and len(context.selected.strip().split()) == 1
+
+
 def _build_output(
     mode: OutputMode,
     gui_dispatcher: GuiThreadDispatcher,
@@ -522,6 +528,7 @@ def _build_output(
     people_path: Path | None = None,
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
+    repick_memory: RepickMemory | None = None,
 ) -> TextOutputHandler:
     # Everything below waits on the GUI thread, so it waits with that thread's
     # events going: a plain sleep there froze the pill mid-animation on every
@@ -637,6 +644,8 @@ def _build_output(
                 if people_path is not None
                 else _ignore_correction
             ),
+            repick_memory=repick_memory,
+            window_hwnd=foreground_hwnd,
         ),
     )
 
@@ -1868,6 +1877,7 @@ def build_app(
     caret_prefetcher = CaretContextPrefetcher(
         read_twice(read_caret_context, _wait_to_reread_caret), foreground_hwnd, _paste_memory.moves,
     )
+    repick_memory = RepickMemory()
     output = _build_output(
         output_mode, gui_dispatcher, paths.dictionary_path,
         pipeline_mode, paths.models_dir,
@@ -1876,6 +1886,7 @@ def build_app(
         people_path=paths.people_path,
         rule_counts=rule_counts,
         caret_prefetcher=caret_prefetcher,
+        repick_memory=repick_memory,
     )
     milestone("build-app-output")
     action_dispatcher: ActionDispatcher = ThreadedActionDispatcher()
@@ -1911,6 +1922,7 @@ def build_app(
         clean_up=functools.partial(_clean_up_with_current_rules, paths),
         make_room=kept_urdu.let_go,
         on_transcription_starting=caret_prefetcher.start,
+        has_short_selection=functools.partial(_has_short_selection, caret_prefetcher),
         is_silent=is_silent_or_accidental_tap,
         into_password_box=_into_password_box,
         once_typed=gui_dispatcher.dispatch,
@@ -2010,6 +2022,7 @@ def build_app(
             people_path=paths.people_path,
             rule_counts=rule_counts,
             caret_prefetcher=caret_prefetcher,
+            repick_memory=repick_memory,
             profiler=profiler,
         )
         if show_english(config):
@@ -2459,6 +2472,7 @@ def apply_settings(
     people_path: Path | None = None,
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
+    repick_memory: RepickMemory | None = None,
     profiler: LatencyProfiler = NULL_PROFILER,
 ) -> None:
     """Apply settings changes that don't require a model hot-swap.
@@ -2470,11 +2484,11 @@ def apply_settings(
     if changes.output_changed:
         output_mode = _resolve_output_mode(config)
         pipeline_mode = _resolve_pipeline_mode(config)
-        extra_kwargs = (
-            {"caret_prefetcher": caret_prefetcher}
-            if caret_prefetcher is not None
-            else {}
-        )
+        extra_kwargs: dict[str, object] = {}
+        if caret_prefetcher is not None:
+            extra_kwargs["caret_prefetcher"] = caret_prefetcher
+        if repick_memory is not None:
+            extra_kwargs["repick_memory"] = repick_memory
         use_case.set_output(
             _build_output(
                 output_mode, gui_dispatcher, dictionary_path,

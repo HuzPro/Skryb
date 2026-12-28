@@ -23,13 +23,18 @@ class DictationTrace:
     secret: bool = False
     # What the engine says it is written in.
     language: str | None = None
+    # Ranked single-word alternatives the engine produced for a short re-dictation.
+    alternatives: tuple[str, ...] = ()
 
 
 _local = threading.local()
 
 
-def begin_trace(language: str | None = None) -> DictationTrace:
-    trace = DictationTrace(language=language)
+def begin_trace(
+    language: str | None = None,
+    alternatives: tuple[str, ...] = (),
+) -> DictationTrace:
+    trace = DictationTrace(language=language, alternatives=alternatives)
     _local.trace = trace
     return trace
 

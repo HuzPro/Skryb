@@ -13,6 +13,7 @@ from skryb.output.caret_context import (
     fit_to_context,
     text_follows_on_the_line,
 )
+from skryb.output.dictation_trace import current_trace
 from skryb.output.dictionary_config import (
     DictionaryConfig,
     DictionaryRule,
@@ -25,6 +26,7 @@ from skryb.output.punctuation_stage import (
     PunctuationStage,
     create_punctuation_backend,
 )
+from skryb.output.word_alternatives import RepickMemory, repick_word
 from skryb.people.repick import Repick, correction_pair, keep_written_case, repick
 from skryb.people.terms import Term, people_rules
 
@@ -343,6 +345,10 @@ def _no_target_app() -> str:
     return ""
 
 
+def _no_window_hwnd() -> int:
+    return 0
+
+
 # A few words said into a browser or Skryb's own window are a search, an
 # address or a form entry far more often than a sentence: Huz deleted the
 # full stop from 9 of 20 such dictations in Zen, and almost never in chat
@@ -503,12 +509,30 @@ def _caret_stage(
     on_correction: Callable[[str, str], None] = _ignore_correction,
     target_app: Callable[[], str] = _no_target_app,
     texting: frozenset[str] = frozenset(),
+    repick_memory: RepickMemory | None = None,
+    window_hwnd: Callable[[], int] = _no_window_hwnd,
 ) -> Callable[[str], str]:
+    memory = repick_memory if repick_memory is not None else RepickMemory()
+
     def fit(text: str) -> str:
         context = caret_context()
         picked = repick(text, context.selected, terms) if terms and context.selected.strip() else None
         if picked is None:
             swapped = join_texting_words(swap(text), texting)
+            trace = current_trace()
+            is_english = trace is None or trace.language in (None, "", "en")
+            if context.selected.strip() and is_english and swapped.strip() == text.strip():
+                alt_text = repick_word(
+                    swapped,
+                    context,
+                    alternatives=trace.alternatives if trace is not None else (),
+                    memory=memory,
+                    hwnd=window_hwnd(),
+                    secret=bool(trace and trace.secret),
+                )
+                if alt_text is not None:
+                    fitted = fit_to_context(alt_text, context)
+                    return drop_search_entry_stop(fitted, target_app(), context)
             protected = (
                 preserve_case + _swapped_leading_capital(text, swapped)
                 + _name_after_texting_word(swapped, texting, context.before)
@@ -557,6 +581,8 @@ class TextPipeline:
         on_repick: Callable[[Repick], None] = _ignore_repick,
         on_fired: FiredRules = _ignore_fired,
         on_correction: Callable[[str, str], None] = _ignore_correction,
+        repick_memory: RepickMemory | None = None,
+        window_hwnd: Callable[[], int] = _no_window_hwnd,
     ) -> "TextPipeline":
         options = config.options.in_effect()
         stages: list[Callable[[str], str] | _InEnglish] = []
@@ -585,6 +611,8 @@ class TextPipeline:
             caret_context, _RuleStage(config.rules + people_rules(terms), on_fired).apply, terms, on_repick,
             options.numbers, _preserve_case_phrases(config.rules, terms), on_correction, target_app,
             texting_words(config.rules) if options.texting_shortcuts else frozenset(),
+            repick_memory=repick_memory,
+            window_hwnd=window_hwnd,
         ))
         return cls(tuple(stages))
 
@@ -656,11 +684,15 @@ def build_pipeline(
     on_repick: Callable[[Repick], None] = _ignore_repick,
     on_fired: FiredRules = _ignore_fired,
     on_correction: Callable[[str, str], None] = _ignore_correction,
+    repick_memory: RepickMemory | None = None,
+    window_hwnd: Callable[[], int] = _no_window_hwnd,
 ) -> TextPipeline:
     if mode is PipelineMode.STREAMING:
         return TextPipeline.for_streaming(config, terms, on_fired)
     return TextPipeline.for_batch(
         config, punctuation_backend, models_dir, caret_context, target_app, terms, on_repick, on_fired, on_correction,
+        repick_memory=repick_memory,
+        window_hwnd=window_hwnd,
     )
 
 

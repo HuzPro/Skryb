@@ -489,3 +489,38 @@ def test_a_name_that_is_none_or_too_long_or_nothing_like_what_was_said_changes_n
     writer.listen_for([name])
 
     assert writer.write(_Engine().read, prompt, 40).tokens == _one_by_one(prompt, 40)
+
+
+def test_single_word_alternatives_rank_multi_token_words_discount_eos_and_filter_noise() -> None:
+    pieces = [
+        *_CONTROL,
+        "▁", "▁Two", "▁To", "o", "▁2", "▁T", "wo", ",", "▁uh", ".", "日本", "▁TWO",
+    ]
+    end = pieces.index("<|endoftext|>")
+    writer = CohereWriter(pieces)
+
+    def model(tokens: list[int]) -> np.ndarray:
+        scores = np.full(len(pieces), -50.0, np.float32)
+        seq = "".join(pieces[t] for t in tokens[6:])
+        table = {
+            "": {"▁Two": 0.70, "▁2": 0.15, "▁To": 0.08, "▁TWO": 0.05, "日本": 0.02},
+            "▁Two": {".": 0.90, ",": 0.10},
+            "▁Two.": {"<|endoftext|>": 1.0},
+            "▁Two,": {"▁uh": 1.0},
+            "▁2": {"<|endoftext|>": 1.0},
+            # "To" takes a heavy EOS penalty (-3.0) compared to "Too" (-0.1), yet both remain reachable.
+            "▁To": {"o": 0.95, "<|endoftext|>": 0.05},
+            "▁Too": {".": 0.90, "<|endoftext|>": 0.10},
+            "▁Too.": {"<|endoftext|>": 1.0},
+            "▁TWO": {"<|endoftext|>": 1.0},
+            "日本": {"<|endoftext|>": 1.0},
+        }
+        for piece, prob in table.get(seq, {pieces[end]: 1.0}).items():
+            scores[pieces.index(piece)] = np.log(prob)
+        return scores
+
+    engine = _Engine(model)
+    alts = writer.single_word_alternatives(engine.read, writer.prompt("en", False), limit=5)
+
+    assert alts == ("Two", "2", "Too", "To")
+

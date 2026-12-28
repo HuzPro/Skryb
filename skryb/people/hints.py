@@ -56,7 +56,9 @@ class LanguageTranscriber(Protocol):
 class _ReadsOn(Protocol):
     """An engine that takes no hint and ``works_ahead``: it goes on from what it made of the recording so far."""
 
-    def transcribe(self, audio: AudioSegment, so_far: TextSoFar) -> TranscriptionResult: ...
+    def transcribe(
+        self, audio: AudioSegment, so_far: TextSoFar | None = None, *, alternatives: bool = False,
+    ) -> TranscriptionResult: ...
 
 
 def with_names(terms: Sequence[Term], names: Iterable[str]) -> list[Term]:
@@ -116,13 +118,17 @@ def _hint_for(audio: AudioSegment, hint: str | None) -> str | None:
 
 def transcribe_with_terms(
     engine: TranscriptionEngine, audio: AudioSegment, terms: Sequence[Term], language: str,
-    so_far: TextSoFar | None = None,
+    so_far: TextSoFar | None = None, *, alternatives: bool = False,
 ) -> TranscriptionResult:
     """One dictation, with the list handed to whichever engine can use it, and *so_far* while it is still being made."""
     if isinstance(engine, PromptedTranscriber):
         # In a language it isn't held to it finds out by itself which one it is.
         return transcribe_with_hint(engine, audio, hint_text(terms), language if language in LANGUAGE_NAMES else None, so_far)
     _tell(engine, terms, language)
+    if alternatives and getattr(engine, "supports_alternatives", False) is True:
+        if so_far is None:
+            return cast(_ReadsOn, engine).transcribe(audio, alternatives=True)
+        return cast(_ReadsOn, engine).transcribe(audio, so_far, alternatives=True)
     return engine.transcribe(audio) if so_far is None else cast(_ReadsOn, engine).transcribe(audio, so_far)
 
 

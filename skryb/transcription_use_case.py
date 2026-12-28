@@ -6,6 +6,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -124,6 +125,13 @@ def _nothing_in_the_way() -> None:
     return None
 
 
+def _no_short_selection() -> bool:
+    return False
+
+
+_ALTERNATIVES_MAX_SECONDS = 3.0
+
+
 class _Opening:
     """A microphone Windows has opened that hasn't sent a block of sound yet."""
 
@@ -231,6 +239,7 @@ class RecordAndTranscribeUseCase:
         unfinished_recording: Callable[[], UnfinishedRecording] = UnfinishedRecording,
         lost_card: LostCard | None = None,
         profiler: LatencyProfiler = NULL_PROFILER,
+        has_short_selection: Callable[[], bool] = _no_short_selection,
     ) -> None:
         self._recorder = recorder
         self._engine = engine
@@ -320,6 +329,7 @@ class RecordAndTranscribeUseCase:
         # never typed, so it takes them from here.
         self._clean_up = clean_up
         self._on_transcription_starting = on_transcription_starting
+        self._has_short_selection = has_short_selection
         self._is_silent = is_silent
         event_bus.subscribe(StateChangedEvent, self._on_state_changed)
         event_bus.subscribe(MicrophoneStoppedEvent, self._on_microphone_stopped)
@@ -1182,6 +1192,7 @@ class RecordAndTranscribeUseCase:
             self._on_transcription_starting()  # only now does the text box hold what this one follows
         transcribe_started = time.perf_counter()
         result = self._transcribe(audio) if ahead is None else ahead.text()
+        result = self._maybe_add_alternatives(audio, result)
         transcribe_ended = time.perf_counter()
         # The output stage runs the text pipeline on this thread; timing it
         # apart keeps the transcription estimate about transcribing alone.
@@ -1257,11 +1268,35 @@ class RecordAndTranscribeUseCase:
         if self._state_machine.state is not state:
             self._state_machine.transition_to(state)
 
+    def _maybe_add_alternatives(self, audio: AudioSegment, result: TranscriptionResult) -> TranscriptionResult:
+        if not self._wants_word_alternatives(audio, result):
+            return result
+        try:
+            alternatives = self._fetch_alternatives(audio, result.language)
+        except Exception:  # noqa: BLE001 - alternatives are best-effort; never drop the transcript
+            _logger.debug("Fetching single-word alternatives failed.", exc_info=True)
+            return result
+        return replace(result, alternatives=alternatives) if alternatives else result
+
+    def _wants_word_alternatives(self, audio: AudioSegment, result: TranscriptionResult) -> bool:
+        if result.alternatives or result.is_empty or result.language != "en":
+            return False
+        if audio.duration_seconds > _ALTERNATIVES_MAX_SECONDS or len(result.text.strip().split()) != 1:
+            return False
+        if getattr(self._engine, "supports_alternatives", False) is not True:
+            return False
+        return self._has_short_selection()
+
+    def _fetch_alternatives(self, audio: AudioSegment, language: str) -> tuple[str, ...]:
+        prepared = self._prepare_audio(audio)
+        with self._engine_in_use():
+            return self._engine.alternatives_for(prepared, language)  # type: ignore[attr-defined]
+
     def _deliver_transcribed_text(self, result: TranscriptionResult, on_disk: UnfinishedRecording) -> DictationTrace | None:
         if result.is_empty:
             return self._untyped(on_disk)
         _logger.debug("output.output: calling")
-        begin_trace(result.language).secret = on_disk.was_secret(wait=False)
+        begin_trace(result.language, result.alternatives).secret = on_disk.was_secret(wait=False)
         try:
             self._output.output(result.text)
         except ClipboardWriteError as exc:

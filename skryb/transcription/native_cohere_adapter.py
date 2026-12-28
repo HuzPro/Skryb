@@ -113,9 +113,15 @@ class NativeCohereAdapter(NativeGpuEngine, CohereAdapter):
         self.load_seconds = time.perf_counter() - started_at if early is None else early.load_ms / 1000
         return engine
 
-    def transcribe(self, audio: AudioSegment, so_far: TextSoFar | None = None, clean: bool = False) -> TranscriptionResult:
+    def transcribe(
+        self, audio: AudioSegment, so_far: TextSoFar | None = None, clean: bool = False, *, alternatives: bool = False,
+    ) -> TranscriptionResult:
         self._come_back()
-        return super().transcribe(audio, so_far, clean)
+        return super().transcribe(audio, so_far, clean, alternatives=alternatives)
+
+    def alternatives_for(self, audio: AudioSegment, language: str = "en", clean: bool = False) -> tuple[str, ...]:
+        self._come_back()
+        return super().alternatives_for(audio, language, clean)
 
     def expect(self, lines: Sequence[ExpectedLine]) -> None:
         """The lines ``transcribe`` is called for next, which are written beside the first of them, with the names given last.

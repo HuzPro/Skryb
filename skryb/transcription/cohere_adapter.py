@@ -34,6 +34,7 @@ _FLOATS = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
 _INTS = np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")
 _SAMPLE_RATE = 16_000
 LONGEST = 35 * _SAMPLE_RATE  # more is read in parts
+_ALTERNATIVES_MAX_SAMPLES = 3 * _SAMPLE_RATE
 _WITHOUT_SPACES = ("ja", "zh")
 _LOUD = 0.5
 
@@ -81,11 +82,13 @@ class CohereAdapter(TranscriptionEngine):
     """What the processor's engine and the graphics card's have in common."""
 
     works_ahead = True
+    supports_alternatives = True
 
     def __init__(self, snapshot: Path, language: str | None = None) -> None:
         self._snapshot, self._language = snapshot, language
         self._engine: CohereEngine | None = None
         self._writer: CohereWriter | None = None
+        self._last_listened: tuple[object, ...] | None = None
 
     def _open_packed(self, file_name: str, open_engine: Callable[[Path], CohereEngine], bits: int = 8) -> None:
         """Loads the model from *file_name* beside the download, which is packed first where it isn't there or damaged."""
@@ -114,9 +117,11 @@ class CohereAdapter(TranscriptionEngine):
         """The one that is probably spoken next. It writes in another where it is sure to hear that."""
         self._language = language
 
-    def transcribe(self, audio: AudioSegment, so_far: TextSoFar | None = None, clean: bool = False) -> TranscriptionResult:
+    def transcribe(
+        self, audio: AudioSegment, so_far: TextSoFar | None = None, clean: bool = False, *, alternatives: bool = False,
+    ) -> TranscriptionResult:
         """*so_far* comes with a recording that is still being made and read again and again: the same text, sooner. *clean* leaves out
-        ums and false starts."""
+        ums and false starts. *alternatives* asks for ranked single-word options on a short single-word clip."""
         if self._engine is None:
             raise TranscriptionError("The model isn't loaded. Pick one on the Model page.")
         started_at = time.monotonic()
@@ -128,11 +133,50 @@ class CohereAdapter(TranscriptionEngine):
         language = next((part.language for part in written if part.language), self._language or "en")
         between = "" if language in _WITHOUT_SPACES else " "
         whole = written[0] if len(written) == 1 else Written([])  # a doubt is about one part, and another model does no better with all
+        final_text = fold_loops(between.join(filter(None, texts)))
+        options = self._single_word_alternatives(parts, final_text, language, clean, so_far.drop) if alternatives else ()
         return TranscriptionResult(
-            text=fold_loops(between.join(filter(None, texts))), language=language, language_probability=whole.language_chance,
+            text=final_text, language=language, language_probability=whole.language_chance,
             transcription_seconds=time.monotonic() - started_at,
             unsure=whole.unsure, log_chance=whole.log_chance, pieces=whole.steps,
+            alternatives=options,
         )
+
+    def alternatives_for(self, audio: AudioSegment, language: str = "en", clean: bool = False) -> tuple[str, ...]:
+        """Ranked single-word options for a short clip, reusing the last encoder pass when it matches."""
+        if self._engine is None or self._writer is None:
+            return ()
+        parts = split_at_pauses(audio.data, LONGEST)
+        if len(parts) != 1 or parts[0].size > _ALTERNATIVES_MAX_SAMPLES or language != "en":
+            return ()
+        samples = parts[0]
+        key = audio_part_key(0, samples)
+        if self._last_listened != key:
+            if not self._engine.listen(samples, ctypes.c_int(0)):
+                return ()
+            self._last_listened = key
+        prompt = self._writer.prompt(language, clean)
+        return self._writer.single_word_alternatives(self._engine.read, prompt)
+
+    def _single_word_alternatives(
+        self, parts: list[np.ndarray], text: str, language: str, clean: bool, drop: ctypes.c_int,
+    ) -> tuple[str, ...]:
+        if (
+            language != "en"
+            or len(parts) != 1
+            or parts[0].size > _ALTERNATIVES_MAX_SAMPLES
+            or not _is_short_single_word(text)
+            or drop.value
+        ):
+            return ()
+        samples = parts[0]
+        key = audio_part_key(0, samples)
+        if self._last_listened != key:
+            if not self._engine.listen(samples, drop):
+                return ()
+            self._last_listened = key
+        prompt = self._writer.prompt(language, clean)
+        return self._writer.single_word_alternatives(self._engine.read, prompt, dropped=lambda: bool(drop.value))
 
     def _texts(self, written: "Iterable[Written]") -> list[str]:
         return [self._writer.text(part.tokens) for part in written]
@@ -165,8 +209,10 @@ class CohereAdapter(TranscriptionEngine):
             language = so_far.finished[known].language or language
 
     def _written(self, samples: np.ndarray, language: str | None, clean: bool, draft: list[int], drop: ctypes.c_int) -> Written:
+        self._last_listened = None
         if not self._engine.listen(samples, drop):
             return Written([])
+        self._last_listened = audio_part_key(0, samples)
         prompt, budget, voice = self._what_the_writer_is_told(samples, language, clean)
         return self._writer.write(self._engine.read, prompt, budget, draft, lambda: bool(drop.value), voice)
 
@@ -183,9 +229,15 @@ class CohereAdapter(TranscriptionEngine):
         self._close()
 
     def _close(self) -> None:
+        self._last_listened = None
         engine, self._engine = self._engine, None
         if engine is not None:
             engine.close()
+
+
+def _is_short_single_word(text: str) -> bool:
+    stripped = text.strip(" \t\r\n.,;:!?\"'()[]{}-。\u2026")
+    return bool(stripped) and len(stripped) <= 30 and len(stripped.split()) == 1 and stripped.isascii()
 
 
 def _chances_of_a_voice(samples: np.ndarray) -> np.ndarray:

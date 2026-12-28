@@ -52,6 +52,18 @@ _CONTROL = re.compile(r"<\|.*\|>|<unk>|<pad>")
 _LANGUAGE = re.compile(r"<\|([a-z]{2}|unklang)\|>")
 _RAW_BYTE = re.compile(r"<0x([0-9A-F]{2})>")
 _WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]|[\w'\u2019-]+")  # Japanese and Chinese have no spaces, so each letter counts
+_ALT_EDGES = " \t\r\n.,;:!?\"'()[]{}-。\u2026"
+_ALT_WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'\u2019-]*$")
+_ALT_FIRST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'\u2019-]*$")
+_ALT_CONT = re.compile(r"^[A-Za-z0-9'\u2019-]+$")
+_ALT_PUNCT = frozenset({".", "?", "!", "..."})
+_ALT_BEAM_WIDTH = 12
+_ALT_MAX_TOKENS = 6
+_ALT_TOP_EXPAND = 8
+# A real standalone word's EOS penalty can reach ~-4 (e.g. "To"), while a cut-off subword fragment is far lower.
+_ALT_MIN_EOS_DELTA = -5.5
+_ALT_EOS_WEIGHT = 0.25
+_ALT_MAX_GAP = 14.0
 
 _logger = logging.getLogger(__name__)
 
@@ -102,6 +114,7 @@ class CohereWriter:
         self._comma = self._tokens.get(",")
         self._hesitations = {token for piece, token in self._spoken.items() if _HESITATION.fullmatch(piece)}
         self._goes_on = {token for piece, token in self._spoken.items() if piece[:1].isalpha() and piece not in _ENDINGS}
+        self._single_word_masks: tuple[np.ndarray, np.ndarray, frozenset[int]] | None = None
 
     def prompt(self, language: str | None, clean: bool) -> list[int]:
         """*clean* leaves out ums, false starts and "you know". Without a language the model works it out."""
@@ -279,6 +292,124 @@ class CohereWriter:
         lately = written[-len(best) - _NOT_AGAIN_WITHIN:]
         return [] if any(lately[at:at + len(best)] == best for at in range(len(lately))) else best
 
+    def single_word_alternatives(
+        self,
+        read: Read,
+        prompt: list[int],
+        *,
+        limit: int = 8,
+        beam_width: int = _ALT_BEAM_WIDTH,
+        max_tokens: int = _ALT_MAX_TOKENS,
+        dropped: Callable[[], bool] = lambda: False,
+    ) -> tuple[str, ...]:
+        """Ranked single-word spellings the model considers for the already-listened clip.
+
+        Masks out multi-word phrases, fillers, non-ASCII scripts and ALL-CAPS gibberish, and discounts
+        the standalone-sentence EOS penalty so clause-incomplete words stay reachable.
+        """
+        if dropped() or limit <= 0:
+            return ()
+        first_mask, cont_mask, punct_ids = self._word_beam_masks()
+        lp0 = _log_softmax(read(prompt, 0, 1)[0])
+        masked0 = np.where(first_mask, lp0, -np.inf)
+        plen = len(prompt)
+        # (sort_score, word_score, tokens, ended_punct, punct_lp)
+        beams: list[tuple[float, float, list[int], bool, float]] = []
+        finished: list[tuple[float, float, list[int]]] = []  # (ranked_score, word_score, tokens)
+
+        for token in np.argsort(-masked0)[:beam_width * 2]:
+            score = float(masked0[int(token)])
+            if not math.isfinite(score):
+                break
+            beams.append((score, score, [int(token)], False, 0.0))
+            if len(beams) == beam_width:
+                break
+
+        for _ in range(1, max_tokens):
+            if not beams or dropped():
+                break
+            next_beams: list[tuple[float, float, list[int], bool, float]] = []
+            for _sort_score, word_score, tokens, ended_punct, punct_lp in beams:
+                if dropped():
+                    break
+                lp = _log_softmax(read(tokens, plen, 1)[0])
+                if ended_punct:
+                    terminal_delta = punct_lp + float(lp[self._end])
+                    if terminal_delta >= _ALT_MIN_EOS_DELTA:
+                        finished.append((word_score + _ALT_EOS_WEIGHT * terminal_delta, word_score, tokens))
+                    continue
+                masked = np.where(cont_mask, lp, -np.inf)
+                best_punct: tuple[float, int] | None = None
+                for token in np.argsort(-masked)[:_ALT_TOP_EXPAND]:
+                    tid = int(token)
+                    step_lp = float(masked[tid])
+                    if not math.isfinite(step_lp):
+                        break
+                    if tid == self._end:
+                        if step_lp >= _ALT_MIN_EOS_DELTA:
+                            finished.append((word_score + _ALT_EOS_WEIGHT * step_lp, word_score, tokens))
+                    elif tid in punct_ids:
+                        if step_lp >= _ALT_MIN_EOS_DELTA and (best_punct is None or step_lp > best_punct[0]):
+                            best_punct = (step_lp, tid)
+                    else:
+                        new_word_score = word_score + step_lp
+                        next_beams.append((new_word_score, new_word_score, [*tokens, tid], False, 0.0))
+                if best_punct is not None:
+                    p_lp, p_tid = best_punct
+                    next_beams.append((word_score + _ALT_EOS_WEIGHT * p_lp, word_score, [*tokens, p_tid], True, p_lp))
+            next_beams.sort(key=lambda item: -item[0])
+            beams = next_beams[:beam_width]
+
+        finished.sort(key=lambda item: -item[0])
+        if not finished:
+            return ()
+        best_word_score = max(item[1] for item in finished)
+        seen: set[str] = set()
+        results: list[str] = []
+        for _ranked, word_score, tokens in finished:
+            if word_score < best_word_score - _ALT_MAX_GAP:
+                continue
+            cleaned = self.text(tokens).strip(_ALT_EDGES)
+            key = cleaned.casefold()
+            if not key or key in seen or not _ALT_WORD.fullmatch(cleaned):
+                continue
+            seen.add(key)
+            results.append(cleaned)
+            if len(results) >= limit:
+                break
+        return tuple(results)
+
+    def _word_beam_masks(self) -> tuple[np.ndarray, np.ndarray, frozenset[int]]:
+        if self._single_word_masks is not None:
+            return self._single_word_masks
+        vocab = len(self._bytes)
+        first = np.zeros(vocab, dtype=bool)
+        cont = np.zeros(vocab, dtype=bool)
+        punct: set[int] = set()
+        no_words = set(self._no_words)
+        for tid, raw in enumerate(self._bytes):
+            if tid == self._end:
+                cont[tid] = True
+                continue
+            if tid in no_words:
+                continue
+            piece = raw.decode("utf-8", "replace")
+            if piece in _ALT_PUNCT:
+                cont[tid] = True
+                punct.add(tid)
+                continue
+            if not piece.isascii():
+                continue
+            stripped = piece.lstrip(" ")
+            if not stripped or (len(stripped) >= 3 and stripped.isupper()):
+                continue
+            if piece.startswith(" ") and _ALT_FIRST.fullmatch(stripped):
+                first[tid] = True
+            elif not piece.startswith(" ") and _ALT_CONT.fullmatch(piece):
+                cont[tid] = True
+        self._single_word_masks = (first, cont, frozenset(punct))
+        return self._single_word_masks
+
     def _cut(self, text: str) -> list[int]:
         """The tokenizer's own pieces, the ones the model learned to write a name in: the two neighbours that make the piece with the
         lowest number are joined, again and again. A letter that is in no piece, like the "ø" of "Søren", is spelled in its bytes."""
@@ -292,6 +423,11 @@ class CohereWriter:
 
 def _log_chance(scores: np.ndarray, token: int) -> float:
     return float(scores[token] - scores.max()) - math.log(np.exp(scores - scores.max()).sum())
+
+
+def _log_softmax(scores: np.ndarray) -> np.ndarray:
+    shifted = scores - float(scores.max())
+    return shifted - math.log(float(np.exp(shifted).sum()))
 
 
 def _as_bytes(piece: str) -> bytes:
