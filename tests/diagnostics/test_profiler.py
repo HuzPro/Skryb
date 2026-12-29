@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 
+from skryb.bootstrap import _profile_session_context
 from skryb.core.action_dispatcher import ActionDispatcher
 from skryb.core.event_bus import SimpleEventBus
 from skryb.core.state_machine import AppState, AppStateMachine
@@ -159,3 +160,9 @@ def test_profiler_creates_missing_session_directory_on_first_write(tmp_path: Pat
     events = _read_lines(path)
     assert [e["event"] for e in events] == ["profile_session", "pill_show"]
     assert events[1]["scale"] == 1.5
+
+
+def test_the_first_line_describes_this_pc() -> None:
+    described = _profile_session_context(MagicMock(), MagicMock(), lambda: None)
+
+    assert described["cpu_logical"]
