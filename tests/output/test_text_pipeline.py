@@ -1205,6 +1205,67 @@ class TestNumbersSaidInHalves:
         assert typed.count("Naïve café, 1440 p at 9:30.") == 2000
 
 
+class TestLabelsAndLoneNumbers:
+    @pytest.mark.parametrize(("spoken", "typed"), [
+        ("One A.", "1A. "),
+        ("two b", "2b"),
+        ("Do one a and two a and three a and stuff.", "Do 1a and 2a and 3a and stuff. "),
+        ("Let's go with two B.", "Let's go with 2B. "),
+        ("Pick option one a, please.", "Pick option 1a, please. "),
+    ])
+    def test_the_number_and_letter_of_an_item_are_typed_together(self, spoken: str, typed: str) -> None:
+        assert _numbers_then_rules(spoken) == typed
+
+    @pytest.mark.parametrize("spoken", [
+        "I take one a day",
+        "I only need one a",
+        "Which one I want",
+        "How should one A M own an email",
+        "Ask one or two A. M. s to try it",
+        "Give me one a, a big one",
+        "She bought one T shirt",
+        "one of them and two others",
+    ])
+    def test_a_number_before_an_ordinary_word_stays_a_word(self, spoken: str) -> None:
+        assert _numbers_then_rules(spoken) == spoken
+
+    def test_labels_stay_words_when_number_formatting_is_off(self) -> None:
+        assert _batch("One A and two B") == "One A and two B"
+
+    @pytest.mark.parametrize(("before", "spoken", "typed"), [
+        ("1A. ", "to a", "2A"),
+        ("1a\n", "To a.", "2a "),
+        ("2A, ", "to b", "2B"),
+        ("3b ", "For B.", "4b. "),
+        ("7A. ", "to a", "To a"),
+        ("I gave it ", "to a", "to a"),
+        ("", "to a", "to a"),
+    ])
+    def test_a_misheard_number_is_mended_only_where_it_is_the_next_label(self, before: str, spoken: str, typed: str) -> None:
+        assert _numbers_then_rules(spoken, CaretContext(before, "", "")) == typed
+
+    @pytest.mark.parametrize(("before", "after", "typed"), [
+        ("", "", "2. "),
+        ("Which one?\n", "", "2. "),
+        ("I want ", " of them", "two"),
+        ("I want ", "", "two. "),
+    ])
+    def test_a_small_number_said_alone_is_digits_unless_it_goes_into_a_sentence(
+        self, before: str, after: str, typed: str,
+    ) -> None:
+        assert _numbers_then_rules("Two.", CaretContext(before, "", after)) == typed
+
+    @pytest.mark.parametrize(("selected", "after", "spoken", "typed"), [
+        ("To ", "a", "Two.", "2 "),
+        ("Five ", "b.", "One.", "1 "),
+        ("to ", "apples.", "Two.", "two "),
+    ])
+    def test_a_number_said_over_the_first_word_of_a_label_is_digits(
+        self, selected: str, after: str, spoken: str, typed: str,
+    ) -> None:
+        assert _numbers_then_rules(spoken, CaretContext("I have ", selected, after)) == typed
+
+
 class TestSpokenVersionNumbers:
     @pytest.mark.parametrize(("spoken", "typed"), [
         ("Version zero point three point one or something.", "Version 0.3.1 or something. "),

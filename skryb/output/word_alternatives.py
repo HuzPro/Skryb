@@ -50,6 +50,11 @@ _DIGIT_TO_WORD: dict[str, str] = {
     "80": "eighty", "90": "ninety", "100": "hundred",
 }
 _WORD_TO_DIGIT: dict[str, str] = {word: digit for digit, word in _DIGIT_TO_WORD.items()}
+# A letter that ends a label, like the "A" of "1A", and what may stand after it. "I" is a word and "O" a spoken zero.
+LABEL_LETTER = r"[A-HJ-NP-Za-hj-np-z](?![\w'’-])"
+LABEL_END = r"(?!\.[ ]?\w\b)(?!,[ ]*an?\b)(?=[ \t]*(?:$|[\r\n.,;:!?)])|[ ]+(?:and|or|through|versus|vs)\b)"
+_LABEL_LETTER_NEXT = re.compile(rf"[ \t]*{LABEL_LETTER}{LABEL_END}")
+_DIGIT_IN_A_LABEL_BONUS = 10.0
 _PRONOUN_I = frozenset({"i", "i'm", "i'll", "i've", "i'd"})
 
 
@@ -254,6 +259,11 @@ class RepickMemory:
             self._chain = None
 
 
+def label_letter_follows(context: CaretContext) -> bool:
+    """Whether the selection is the number of a label, as in "[To] a" or "[One] B, two B"."""
+    return _LABEL_LETTER_NEXT.match(context.after) is not None
+
+
 def repick_word(
     text: str,
     context: CaretContext,
@@ -263,8 +273,11 @@ def repick_word(
     hwnd: int = 0,
     lexicon: WordAlternativesLexicon | None = None,
     secret: bool = False,
+    numbers: bool = False,
 ) -> str | None:
     """Return *text* with the next alternative word when re-dictating over a single-word selection.
+
+    With *numbers*, the number of a label ("2a") is tried as digits first.
 
     Returns ``None`` when the user dictated a different word (normal replacement)
     or when no alternative exists.
@@ -333,10 +346,14 @@ def repick_word(
     if wrapped and any(cand == root_word for cand, _ in untried):
         picked = root_word
     else:
-        picked = max(
-            untried,
-            key=lambda item: (item[1] + lex.context_score(context.before, item[0], context.after), item[1]),
-        )[0]
+        in_label = numbers and label_letter_follows(context)
+
+        def fit(item: tuple[str, float]) -> tuple[float, float]:
+            word, bonus = item
+            digit_bonus = _DIGIT_IN_A_LABEL_BONUS if in_label and word.isdigit() else 0.0
+            return bonus + digit_bonus + lex.context_score(context.before, word, context.after), bonus
+
+        picked = max(untried, key=fit)[0]
 
     if memory is not None and not secret:
         next_tried = [picked] if wrapped else [*tried_before, picked]

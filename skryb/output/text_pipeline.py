@@ -26,7 +26,7 @@ from skryb.output.punctuation_stage import (
     PunctuationStage,
     create_punctuation_backend,
 )
-from skryb.output.word_alternatives import RepickMemory, repick_word
+from skryb.output.word_alternatives import LABEL_END, LABEL_LETTER, RepickMemory, label_letter_follows, repick_word
 from skryb.people.repick import Repick, correction_pair, keep_written_case, repick
 from skryb.people.terms import Term, people_rules
 
@@ -247,6 +247,19 @@ _DIGITS_IN_A_VERSION = re.compile(
     rf"(?<=\b(?:dot) )(?:zero|{_UNIT_WORDS})(?: (?:zero|{_UNIT_WORDS}))+(?= (?:dot|point)\b)"
     rf"|(?<=\bpoint )(?:zero|{_UNIT_WORDS})(?: (?:zero|{_UNIT_WORDS}))+(?= (?:dot|point)\b)", re.IGNORECASE,
 )
+# "one A" and "two b": the number and letter of an item, typed "1A" and "2b".
+_LABEL = re.compile(
+    rf"(?<![\w.'’-])(?P<number>\d{{1,2}}|{_TWO_DIGITS}|zero|{_UNIT_WORDS})[ ]+(?P<letter>{LABEL_LETTER}){LABEL_END}", re.IGNORECASE,
+)
+_LABEL_WORD_BEFORE = re.compile(
+    r"\b(?:number|item|option|step|line|row|part|task|rule|section|page|chapter|question|point|phase|figure|table|unit|room)[ ]+$",
+    re.IGNORECASE,
+)
+_LABEL_AT_END = re.compile(r"(?<![\w.])(?P<number>\d{1,2})(?P<letter>[A-Za-z])[.,;:)]*\s*$")
+_MISHEARD_LABEL = re.compile(rf"(?P<number>to|too|for|ate)[ ]+(?P<letter>{LABEL_LETTER})(?P<end>[.,!?]?\s*)", re.IGNORECASE)
+_SOUNDS_LIKE_A_NUMBER = {"to": 2, "too": 2, "for": 4, "ate": 8}
+_SMALL_NUMBER = re.compile(r"(?:zero|one|two)[.!]?\s*", re.IGNORECASE)
+_ENDED_BEFORE = re.compile(r"(?:^|[\r\n]|[.!?:)])[ \t]*$")
 # Spans shielded from alpha2digit so idioms, plural quantities, and large scale words keep
 # readable prose form instead of expanding into bare zero strings ("1.7 1000000000", "100 of emails").
 _PROTECTED_NUMBER_SPANS = re.compile(
@@ -521,6 +534,8 @@ def _caret_stage(
             swapped = join_texting_words(swap(text), texting)
             trace = current_trace()
             is_english = trace is None or trace.language in (None, "", "en")
+            if numbers and is_english and swapped.strip() == text.strip():
+                text = swapped = _number_on_its_own(_next_label(swapped, context), context)
             if context.selected.strip() and is_english and swapped.strip() == text.strip():
                 alt_text = repick_word(
                     swapped,
@@ -529,6 +544,7 @@ def _caret_stage(
                     memory=memory,
                     hwnd=window_hwnd(),
                     secret=bool(trace and trace.secret),
+                    numbers=numbers,
                 )
                 if alt_text is not None:
                     fitted = fit_to_context(alt_text, context)
@@ -539,7 +555,9 @@ def _caret_stage(
             )
             fitted = fit_to_context(swapped, context, preserve_case=protected)
             # Only here is the selection known, so the numbers stage before this leaves zero to two as words.
-            if numbers and _WRITTEN_NUMBER.fullmatch(context.selected.strip()):
+            if numbers and context.selected.strip() and (
+                _WRITTEN_NUMBER.fullmatch(context.selected.strip()) or is_english and label_letter_follows(context)
+            ):
                 fitted = _number_over_a_number(fitted)
             fitted = drop_texting_stop(fitted, texting, context)
             fitted = drop_search_entry_stop(fitted, target_app(), context)
@@ -896,6 +914,7 @@ def add_trailing_sentence_space(text: str) -> str:
 
 
 def format_numbers(text: str) -> str:
+    text = _join_labels(text)
     # Stretches between shielded idioms/scale words are read apart so alpha2digit never mangles them.
     pieces = _PROTECTED_NUMBER_SPANS.split(text)
     converted = "".join(
@@ -905,6 +924,45 @@ def format_numbers(text: str) -> str:
     converted = _PERCENT_PATTERN.sub(r"\1%", converted)
     converted = _DOLLARS_AND_CENTS_PATTERN.sub(_format_dollars_and_cents, converted)
     return _DOLLARS_PATTERN.sub(r"$\1", converted)
+
+
+def _join_labels(text: str) -> str:
+    """"One A." as "1A.", and "one a and two a" as "1a and 2a".
+
+    A small "a" after a number can also be a sentence cut short ("I need one a"), so small letters need more to
+    go on: two labels or more, a word like "option" before it, or nothing else said.
+    """
+    labels = [found for found in _LABEL.finditer(text) if not _NUMBER_WORD_BEFORE.search(text[:found.start()])]
+    several = len(labels) > 1
+    for found in reversed(labels):
+        alone = not text[:found.start()].strip() and not text[found.end():].strip(_STRAY_MARKS + "\r\n")
+        if several or alone or found["letter"].isupper() or _LABEL_WORD_BEFORE.search(text[:found.start()]):
+            text = f"{text[:found.start()]}{_digits_of(found['number'])}{found['letter']}{text[found.end():]}"
+    return text
+
+
+def _next_label(text: str, context: CaretContext) -> str:
+    """"To a" said right after "1A" as "2A": the model hears the word, and only the list at the caret tells it is a number."""
+    said, last = _MISHEARD_LABEL.fullmatch(text), _LABEL_AT_END.search(context.before)
+    if said is None or last is None:
+        return text
+    number, letter = _SOUNDS_LIKE_A_NUMBER[said["number"].casefold()], said["letter"].casefold()
+    steps = number - int(last["number"]), ord(letter) - ord(last["letter"].casefold())
+    if steps not in ((1, 0), (0, 1)):
+        return text
+    return f"{number}{letter.upper() if last['letter'].isupper() else letter}{said['end']}"
+
+
+def _number_on_its_own(text: str, context: CaretContext) -> str:
+    """"Two." as "2." where it is all that was said and it isn't put into a sentence."""
+    if (
+        context.selected.strip()
+        or not _SMALL_NUMBER.fullmatch(text)
+        or not _ENDED_BEFORE.search(context.before)
+        or text_follows_on_the_line(context)
+    ):
+        return text
+    return _number_over_a_number(text)
 
 
 def _format_number_piece(piece: str) -> str:
@@ -998,8 +1056,8 @@ def _format_dotted_number(match: re.Match[str]) -> str:
 def _number_over_a_number(text: str) -> str:
     """A number said over a selected number, as digits however small: "two" over "3" types 2.
 
-    Anywhere else zero, one and two said on their own stay words, as
-    alpha2digit leaves them, so "one of them" and "one dot com" read as prose.
+    Inside a sentence zero, one and two stay words, as alpha2digit leaves
+    them, so "one of them" and "one dot com" read as prose.
     """
     from text_to_num import alpha2digit
 
