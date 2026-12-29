@@ -321,23 +321,17 @@ class TestAShortcutPressedWhileSkrybWasStillBooting:
         assert app._use_case.on_hotkey_activated.call_count == starts
         app._use_case.on_hotkey_deactivated.assert_not_called()
 
-    def test_is_the_listeners_when_still_down_before_it_starts_and_comes_up_there_when_let_go_meanwhile(self, monkeypatch):
-        ctrl, win = 0xA2, 0x5B
-        monkeypatch.setattr(host_bridge, "early_held_shortcut", lambda: (ctrl, win))
-        monkeypatch.setattr(host_bridge, "early_key_is_down", lambda vk: vk == win)
-        monkeypatch.setattr(
-            host_bridge, "handoff_early_hotkey", lambda: EarlyHotkeyHandoff(True, 1, 0, False),
-        )
+    def test_the_listener_takes_the_keys_over_before_the_host_ends(self, monkeypatch):
         icon = MagicMock()
         icon.run.side_effect = lambda setup: setup(icon)
         app = _build_app(tray_factory=lambda **_kwargs: icon)
+        step_by_step = app._hotkey_listener
+        step_by_step.host_ends.return_value = EarlyHotkeyHandoff(True, 0, 0, False)
+        monkeypatch.setattr(host_bridge, "handoff_early_hotkey", step_by_step.host_ends)
 
         app.run()
 
-        assert app._hotkey_listener.mock_calls == [
-            call.heard_elsewhere(True, (ctrl, win)), call.start(), call.heard_elsewhere(False, [ctrl]),
-        ]
-        app._use_case.on_hotkey_activated.assert_not_called()
+        assert step_by_step.mock_calls == [call.start(host_bridge.handoff_early_keys), call.host_ends()]
 
 
 class TestChangingTheModel:

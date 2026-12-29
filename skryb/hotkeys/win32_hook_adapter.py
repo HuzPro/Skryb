@@ -136,8 +136,8 @@ class Win32HookAdapter(HotkeyListener):
     def _on_hook_anomaly(self, kind: str, details: dict[str, object]) -> None:
         self._profiler.record_hotkey_anomaly(kind, **details)
 
-    def start(self) -> None:
-        self._hook.start()
+    def start(self, take_over: Callable[[], Iterable[int]] = tuple) -> None:
+        self._hook.start(take_over)
         if self._mouse_hook is not None:
             self._mouse_hook.start()
 

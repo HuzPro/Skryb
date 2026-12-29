@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from skryb.core.events import SessionChange
 
@@ -7,8 +7,11 @@ from skryb.core.events import SessionChange
 class HotkeyListener(ABC):
 
     @abstractmethod
-    def start(self) -> None:
-        pass
+    def start(self, take_over: Callable[[], Iterable[int]] = tuple) -> None:
+        """``take_over`` ends another hook and gives the keys that are down.
+
+        By then every key comes here, and none is decided on before it is back.
+        """
 
     @abstractmethod
     def stop(self) -> None:

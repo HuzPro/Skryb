@@ -426,7 +426,7 @@ class Settings:
     """Where a shortcut is recorded. Skryb's own code does that here, only without its threads."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, listener: Listener) -> None:
-        monkeypatch.setattr(wkh.Win32LowLevelHook, "start", lambda hook: hook._install_hook())
+        monkeypatch.setattr(wkh.Win32LowLevelHook, "start", lambda hook, _take_over=tuple: hook._install_hook())
         monkeypatch.setattr(wkh.Win32LowLevelHook, "stop", lambda hook: hook._uninstall_hook())
         monkeypatch.setattr(win32_hook_adapter, "_pressed_while_paused", {})
         self.app = SystemTrayApp(MagicMock(), MagicMock(), MagicMock(), listener.adapter, MagicMock())

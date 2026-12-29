@@ -64,10 +64,12 @@ static const wchar_t *beside_this_dll(const wchar_t *name)
 #define REPLACE_WAIT_MS 30000
 #define ANSWER_WAIT_MS 20000
 #define ASK_AGAIN_MS 500
+#define HANDOFF_WAIT_MS 250 /* Windows goes on without a hook that takes 300 ms to answer */
 
 #define WM_EARLY_TRAY (WM_APP + 1)
 #define WM_HANDOFF_TRAY (WM_APP + 2)
 #define WM_HANDOFF_ALL (WM_APP + 3)
+#define WM_HANDOFF_KEYS (WM_APP + 4)
 #define ID_EARLY_STATUS 1
 #define ID_EARLY_QUIT 2
 #define IDI_TRAY_LOADING_DARK 2
@@ -635,6 +637,14 @@ static LRESULT CALLBACK early_kbd_hook_proc(int code, WPARAM wparam, LPARAM lpar
     return CallNextHookEx(g_early_hook, code, wparam, lparam);
 }
 
+static void take_early_hook_out(void)
+{
+    if (g_early_hook) {
+        UnhookWindowsHookEx(g_early_hook);
+        g_early_hook = NULL;
+    }
+}
+
 static void delete_early_tray_icon(void)
 {
     if (g_early_tray_added) {
@@ -687,12 +697,13 @@ static LRESULT CALLBACK early_tray_wndproc(HWND hwnd, UINT msg, WPARAM wparam, L
             SetEvent(g_tray_handoff_done);
         return 0;
     }
+    if (msg == WM_HANDOFF_KEYS) {
+        take_early_hook_out();
+        return 0;
+    }
     if (msg == WM_HANDOFF_ALL) {
         delete_early_tray_icon();
-        if (g_early_hook) {
-            UnhookWindowsHookEx(g_early_hook);
-            g_early_hook = NULL;
-        }
+        take_early_hook_out();
         DestroyWindow(hwnd);
         g_early_hwnd = NULL;
         PostQuitMessage(0);
@@ -769,10 +780,7 @@ static DWORD WINAPI early_ui_thread_proc(LPVOID unused)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (g_early_hook) {
-        UnhookWindowsHookEx(g_early_hook);
-        g_early_hook = NULL;
-    }
+    take_early_hook_out();
     delete_early_tray_icon();
     return 0;
 }
@@ -1034,30 +1042,40 @@ HOST_EXPORT void skryb_host_handoff_tray(void)
     }
 }
 
-/* The keys of the dictation shortcut that is down and began a dictation, for Python's listener to know before it starts.
- * The one the early hook keeps from other programs comes last, so that Python goes on with the same one. Returns how many. */
-HOST_EXPORT int skryb_host_held_shortcut(int *out_vks)
+/* Python's hook is in, and decides on no key until this returns. The early one goes out, after the key it may still be asked
+ * about, so each key is heard by one of the two and by one only. Gives the keys of a dictation shortcut that are down: of one that
+ * began a dictation, which is Python's to begin then, or else of the one with the most, for the next key to complete. The one
+ * kept from other programs comes last, so that Python goes on with the same one. Returns how many. */
+HOST_EXPORT int skryb_host_handoff_keys(int *out_vks)
 {
-    int b, k, kept_back, count;
+    const EarlyBinding *pressed = NULL;
+    DWORD_PTR unused;
+    int b, k, kept_back, most = 0, count = 0;
+
+    if (!g_early_hwnd || !SendMessageTimeoutW(g_early_hwnd, WM_HANDOFF_KEYS, 0, 0, SMTO_BLOCK, HANDOFF_WAIT_MS, &unused))
+        return 0;
     for (b = 0; b < g_binding_count; b++) {
         const EarlyBinding *bind = &g_bindings[b];
-        if (!bind->active)
-            continue;
-        count = 0;
-        for (kept_back = 0; kept_back <= 1; kept_back++)
-            for (k = 0; k < bind->count && count < bind->count; k++)
-                if (g_held_vk[bind->vks[k]] && g_swallowed_vk[bind->vks[k]] == kept_back)
-                    out_vks[count++] = bind->vks[k];
-        if (count == bind->count)
-            return count;
+        int all, down = 0;
+        for (k = 0; k < bind->count; k++)
+            down += g_held_vk[bind->vks[k]];
+        all = down == bind->count;
+        if (all && !bind->active)
+            return 0; /* down since before Skryb, or pressed once more to end it: from here on it only repeats */
+        if (all || down > most) {
+            most = down;
+            pressed = bind;
+        }
+        if (all) {
+            InterlockedExchange(&g_early_activations, 0);
+            break;
+        }
     }
-    return 0;
-}
-
-/* Whether a key is down, as far as the early hook heard. */
-HOST_EXPORT int skryb_host_key_is_down(int vk)
-{
-    return vk > 0 && vk < 256 && g_held_vk[vk];
+    for (kept_back = 0; pressed && kept_back <= 1; kept_back++)
+        for (k = 0; k < pressed->count; k++)
+            if (g_held_vk[pressed->vks[k]] && g_swallowed_vk[pressed->vks[k]] == kept_back)
+                out_vks[count++] = pressed->vks[k];
+    return count;
 }
 
 HOST_EXPORT int skryb_host_handoff_hotkey(int *out_activations, int *out_deactivations, int *out_open_settings)

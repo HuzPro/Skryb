@@ -5,8 +5,8 @@ import time
 from collections.abc import Callable
 
 from tools import (
-    ALT, CTRL, DICTATE, ESC, MIDDLE_BUTTON, InFront, assert_same_words, close_the_window, go_to, held, held_up, log, notepad, open_skryb, press, save_settings, say,
-    step, text_in, type_fast, unasked, until, user32, voice, wait_for_log,
+    ALT, CTRL, DICTATE, ESC, MIDDLE_BUTTON, START_MENU, InFront, assert_same_words, close_the_window, go_to, held, held_up, icon, log, notepad,
+    open_as_a_person, open_skryb, press, quit_skryb, save_settings, say, step, text_in, type_fast, unasked, until, user32, voice, wait_for_log,
 )
 
 HOLD, NEW, F9 = (CTRL, ALT, ord("J")), (CTRL, ALT, ord("U")), 0x78
@@ -68,6 +68,15 @@ def when_unasked(do: Callable[[], None]) -> Callable[[], None]:
             do()
             time.sleep(0.5)
     return do_it
+
+
+def start_skryb_in_the_middle_of_a_tap() -> None:
+    open_as_a_person(next(START_MENU.rglob("Skryb.lnk")))
+    until(lambda: user32.FindWindowW("SkrybEarlyTray", None), 20, "The first sign of Skryb")
+    with held(CTRL, ALT):
+        until(icon, 20, "Skryb's icon by the clock")
+        time.sleep(1)
+        press(ord("M"))
 
 
 def change_the_shortcut(row: int, *keys: int, hold: bool = False) -> None:
@@ -212,4 +221,9 @@ with step("The first shortcut is back, and works as before, also while Skryb is 
     change_the_shortcut(0, *DICTATE)
     assert ord("M") not in dictated(tapped(*DICTATE), tapped(*DICTATE))
     dictated(while_held_up(0.5, tapped(*DICTATE)), while_held_up(0.5, tapped(*DICTATE)))
+
+with step("Ctrl and Alt go down while Skryb still starts, and M once it is there: the tap counts, and the next one ends it"):
+    quit_skryb()
+    front.come_back()
+    assert ord("M") not in dictated(start_skryb_in_the_middle_of_a_tap, tapped(*DICTATE))
 front.close()

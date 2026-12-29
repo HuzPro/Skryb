@@ -4,6 +4,7 @@ Skryb.exe listens alone while everything else still loads, and hands over once t
 No hook is put into Windows here: ``Desk`` passes each key on the way Windows does.
 """
 
+import functools
 import itertools
 from collections.abc import Callable
 from unittest.mock import MagicMock
@@ -21,7 +22,7 @@ from skryb.hotkeys.keys import VK_LCONTROL
 from skryb.hotkeys.toggle_strategy import ToggleStrategy
 from skryb.hotkeys.win32_hook_adapter import Win32HookAdapter
 from skryb.hotkeys import win32_keyboard_hook
-from skryb.hotkeys.win32_keyboard_hook import Win32LowLevelHook
+from skryb.hotkeys.win32_keyboard_hook import Win32KeyboardHook, Win32LowLevelHook
 from skryb.transcription_use_case import RecordAndTranscribeUseCase
 from skryb.tray.app import SystemTrayApp
 from tests.fakes import FakeAudioRecorder, FakeTranscriptionEngine, InlineActionDispatcher
@@ -29,19 +30,23 @@ from tests.fakes.hotkeys import FakeClock, FakeTimers
 
 BEFORE = "while only Skryb.exe listens"
 AS_IT_STARTS = "just before the hook of the listener is in"
-WHILE_BOTH_LISTEN = "just before Skryb.exe stops listening"
+AS_IT_TAKES_OVER = "just before Skryb.exe stops listening"
 AFTER = "once only the listener is there"
-MOMENTS = (BEFORE, AS_IT_STARTS, WHILE_BOTH_LISTEN, AFTER)
+MOMENTS = (BEFORE, AS_IT_STARTS, AS_IT_TAKES_OVER, AFTER)
 DOWN_AND_UP = [
     (BEFORE, BEFORE),
-    (BEFORE, WHILE_BOTH_LISTEN),
+    (BEFORE, AS_IT_TAKES_OVER),
     (BEFORE, AFTER),
     (AS_IT_STARTS, AFTER),
-    (WHILE_BOTH_LISTEN, AFTER),
+    (AS_IT_TAKES_OVER, AFTER),
 ]
 
 HELD = [("ctrl+cmd", BindingMode.HOLD)]
 TAPPED = [("ctrl+alt+m", BindingMode.TOGGLE)]
+IN_PARTS = [
+    pytest.param(combo, mode, downs, id=f"{combo} to {mode.value}: {', '.join(downs)}")
+    for combo, mode in HELD + TAPPED for downs in itertools.combinations_with_replacement(MOMENTS, combo.count("+") + 1)
+]
 
 
 class SkrybExe:
@@ -84,19 +89,19 @@ class SkrybExe:
     def skryb_host_handoff_tray(self) -> None:
         pass
 
-    def skryb_host_held_shortcut(self, vks) -> int:
-        if not self._active or not self._down.issuperset(self._vks):
-            return 0
-        for at, vk in enumerate(sorted(self._vks, key=lambda vk: vk in self._swallowed)):
-            vks[at] = vk
-        return len(self._vks)
-
-    def skryb_host_key_is_down(self, vk: int) -> int:
-        return vk in self._down
-
-    def skryb_host_handoff_hotkey(self, presses, ends, open_settings) -> int:
+    def skryb_host_handoff_keys(self, vks) -> int:
         self.last_words()
         self.listens = False
+        down = sorted(self._down.intersection(self._vks), key=lambda vk: (vk in self._swallowed, self._vks.index(vk)))
+        if len(down) == len(self._vks):
+            if not self._active:
+                return 0
+            self._presses = 0
+        for at, vk in enumerate(down):
+            vks[at] = vk
+        return len(down)
+
+    def skryb_host_handoff_hotkey(self, presses, ends, open_settings) -> int:
         self._ends += self._holds and self._active
         self._active = False
         presses._obj.value, ends._obj.value, open_settings._obj.value = self._presses, self._ends, 0
@@ -115,9 +120,12 @@ class Desk:
         self.window_saw: list[tuple[bool, int]] = [(True, vk) for vk in self.vks[:already_down]]
         self.meanwhile: dict[str, list[Callable[[], None]]] = {moment: [] for moment in MOMENTS}
         self.exe = SkrybExe(binding, self.keys_stuck_in_the_window())
-        self.exe.last_words = lambda: self._now(WHILE_BOTH_LISTEN)
+        self.exe.last_words = lambda: self._now(AS_IT_TAKES_OVER)
         monkeypatch.setattr(host_bridge, "_host_module", lambda: self.exe)
-        monkeypatch.setattr(Win32LowLevelHook, "start", lambda _hook: self._hook_goes_in())
+        monkeypatch.setattr(Win32LowLevelHook, "start", lambda hook, take_over: hook._run(take_over))
+        monkeypatch.setattr(Win32LowLevelHook, "_install_hook", lambda _hook: self._hook_goes_in())
+        monkeypatch.setattr(Win32LowLevelHook, "_uninstall_hook", lambda _hook: None)
+        monkeypatch.setattr(Win32KeyboardHook, "_pump", lambda _hook: self._listener_looks_for_messages())
         # Windows only knows of the keys that no hook kept from it.
         monkeypatch.setattr(
             win32_keyboard_hook._user32, "GetAsyncKeyState",
@@ -138,6 +146,7 @@ class Desk:
         strategy.set_callbacks(skryb.on_hotkey_activated, skryb.on_hotkey_deactivated)
         self.listener = Win32HookAdapter([strategy])
         self.listens = False
+        self.waiting: list[tuple[bool, int]] | None = None
         icon = MagicMock()
         icon.run.side_effect = lambda setup: setup(icon)
         self.app = SystemTrayApp(
@@ -155,6 +164,9 @@ class Desk:
 
     def key(self, is_down: bool, vk: int) -> None:
         """The newest hook hears a key first, and the window only gets what no hook keeps."""
+        if self.waiting is not None:
+            self.waiting.append((is_down, vk))
+            return
         event = win32_keyboard_hook._KBDLLHOOKSTRUCT(vkCode=vk, time=win32_keyboard_hook._kernel32.GetTickCount())
         if self.listens and self.listener._hook._handle_then_observe(is_down, event):
             return
@@ -170,6 +182,13 @@ class Desk:
         """Windows repeats the last key for as long as it is down."""
         for _ in range(3):
             self.key(True, self.vks[-1])
+
+    def press_in_parts(self, downs: tuple[str, ...]) -> None:
+        """Each key goes down at its own one of the MOMENTS, and repeats until the next one does."""
+        for moment in MOMENTS:
+            down = [vk for vk, its_moment in zip(self.vks, downs, strict=True) if MOMENTS.index(its_moment) <= MOMENTS.index(moment)]
+            goes_down = down[len(down) - downs.count(moment):]
+            self.meanwhile[moment] = [functools.partial(self.key, True, vk) for vk in goes_down + down[-1:] * 3]
 
     def let_go(self, vks: list[int]) -> None:
         self.hold_on()
@@ -193,7 +212,13 @@ class Desk:
 
     def _hook_goes_in(self) -> None:
         self._now(AS_IT_STARTS)
-        self.listens = True
+        self.listens, self.waiting = True, []
+
+    def _listener_looks_for_messages(self) -> None:
+        """Until then Windows waits with every key for the newest hook."""
+        waited, self.waiting = self.waiting, None
+        for is_down, vk in waited:
+            self.key(is_down, vk)
 
     def _now(self, moment: str) -> None:
         for happens in self.meanwhile[moment]:
@@ -214,7 +239,7 @@ def test_a_held_shortcut_never_records_on_after_it_is_let_go(monkeypatch, state,
     desk.start_skryb_with_the_shortcut_down(down, up, first_up)
 
     assert not desk.microphone.is_recording()
-    assert desk.microphone.start_calls <= (0 if up == BEFORE else 1)
+    assert desk.microphone.start_calls == (0 if up in (BEFORE, AS_IT_STARTS) else 1)
 
 
 @pytest.mark.parametrize(("combo", "mode"), HELD, ids=str)
@@ -232,6 +257,65 @@ def test_a_shortcut_still_held_when_the_listener_is_up_records_until_it_is_let_g
 
     assert not desk.microphone.is_recording()
     assert desk.microphone.start_calls == 1
+
+
+@pytest.mark.parametrize(("combo", "mode", "downs"), IN_PARTS)
+def test_a_press_counts_once_whatever_happens_between_two_of_its_keys(monkeypatch, state, combo, mode, downs) -> None:
+    desk = Desk(monkeypatch, combo, mode, state)
+    desk.press_in_parts(downs)
+
+    desk.start_skryb()
+
+    assert desk.microphone.is_recording()
+    assert desk.microphone.start_calls == 1
+
+    desk.let_go(desk.vks)
+
+    assert desk.microphone.is_recording() == (mode is BindingMode.TOGGLE)
+    assert desk.microphone.start_calls == 1
+    assert (True, desk.vks[-1]) not in desk.window_saw
+    assert desk.keys_stuck_in_the_window() == set()
+
+
+@pytest.mark.parametrize("up", MOMENTS)
+@pytest.mark.parametrize(("combo", "mode"), [one for one in HELD + TAPPED if one[0] != "f9"], ids=str)
+def test_the_other_keys_begin_nothing_once_the_first_one_has_come_up_again(monkeypatch, combo, mode, up) -> None:
+    desk = Desk(monkeypatch, combo, mode)
+    ctrl, *others = desk.vks
+    desk.key(True, ctrl)
+    desk.meanwhile[up].append(lambda: desk.key(False, ctrl))
+
+    desk.start_skryb()
+    for vk in others:
+        desk.key(True, vk)
+
+    assert desk.microphone.start_calls == 0
+
+
+@pytest.mark.parametrize("combo", ["ctrl+cmd", "ctrl+alt+m"])
+def test_a_second_tap_begins_nothing_though_its_keys_are_still_down_when_the_listener_takes_over(monkeypatch, combo) -> None:
+    desk = Desk(monkeypatch, combo, BindingMode.TOGGLE)
+    desk.press()
+    desk.let_go(desk.vks)
+    desk.press()
+    desk.meanwhile = dict.fromkeys(MOMENTS, [desk.hold_on])
+
+    desk.start_skryb()
+
+    assert desk.microphone.start_calls == 0
+
+
+@pytest.mark.parametrize("second_tap", MOMENTS)
+def test_ctrl_and_alt_may_stay_down_from_one_tap_to_the_next(monkeypatch, second_tap) -> None:
+    desk = Desk(monkeypatch, "ctrl+alt+m", BindingMode.TOGGLE)
+    desk.press()
+    desk.let_go(desk.vks[-1:])
+    desk.meanwhile[second_tap].append(lambda: (desk.key(True, desk.vks[-1]), desk.let_go(desk.vks[-1:])))
+
+    desk.start_skryb()
+
+    assert not desk.microphone.is_recording()
+    assert desk.microphone.start_calls == (0 if second_tap in (BEFORE, AS_IT_STARTS) else 1)
 
 
 @pytest.mark.parametrize("up", MOMENTS)
@@ -324,15 +408,16 @@ def test_a_shortcut_that_was_down_before_skryb_exe_is_let_go_in_windows_too(monk
     assert desk.microphone.start_calls == 0
 
 
-@pytest.mark.parametrize("up", MOMENTS)
-def test_ctrl_may_have_gone_down_before_skryb_exe_and_win_after_it(monkeypatch, up) -> None:
-    desk = Desk(monkeypatch, "ctrl+cmd", BindingMode.HOLD, already_down=1)
+@pytest.mark.parametrize(("down", "up"), DOWN_AND_UP)
+@pytest.mark.parametrize("combo", ["ctrl+cmd", "ctrl+alt+m"])
+def test_all_but_the_last_key_may_have_gone_down_before_skryb_exe(monkeypatch, combo, down, up) -> None:
+    desk = Desk(monkeypatch, combo, BindingMode.HOLD, already_down=combo.count("+"))
     desk.press = lambda: desk.key(True, desk.vks[-1])
 
-    desk.start_skryb_with_the_shortcut_down(BEFORE, up)
+    desk.start_skryb_with_the_shortcut_down(down, up)
 
     assert not desk.microphone.is_recording()
-    assert desk.microphone.start_calls == (0 if up == BEFORE else 1)
+    assert desk.microphone.start_calls == (0 if up in (BEFORE, AS_IT_STARTS) else 1)
     assert desk.keys_stuck_in_the_window() == set()
 
 

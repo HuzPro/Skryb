@@ -214,7 +214,7 @@ class SystemTrayApp:
         self._hotkey_listener.resume()
 
     def _on_setup(self, icon: TrayIcon) -> None:
-        from skryb.core.host_bridge import early_held_shortcut, handoff_early_hotkey, handoff_early_tray
+        from skryb.core.host_bridge import handoff_early_hotkey, handoff_early_keys, handoff_early_tray
         from skryb.core.startup_log import milestone
 
         handoff_early_tray()
@@ -223,24 +223,17 @@ class SystemTrayApp:
         if self._meeting_recording:
             icon.set_meeting_recording(True)
         self._replay_engine_outcome(icon)
-        # A dictation shortcut that is down starts its recording here. The listener has to know its keys
-        # before its hook is in: they repeat all the time, and it is the one to hear them come up.
-        held = early_held_shortcut()
-        self._hotkey_listener.heard_elsewhere(True, held)
-        self._hotkey_listener.start()
-        self._replay_early_host_input(handoff_early_hotkey(), held)
+        # The shortcut may be on its way down in this very moment. Its keys go from the C host to the listener
+        # in one step, so that the press counts, and once. One that is down as a whole starts its recording here.
+        self._hotkey_listener.start(handoff_early_keys)
+        self._replay_early_host_input(handoff_early_hotkey())
 
-    def _replay_early_host_input(self, handoff: object, held: tuple[int, ...]) -> None:
-        from skryb.core.host_bridge import early_key_is_down
-
+    def _replay_early_host_input(self, handoff: object) -> None:
         activations = getattr(handoff, "dictate_activations", 0)
         deactivations = getattr(handoff, "dictate_deactivations", 0)
-        if held:
-            # Only the C host heard what came up before the hook was in.
-            self._hotkey_listener.heard_elsewhere(False, [vk for vk in held if not early_key_is_down(vk)])
         # A dictation shortcut pressed while Skryb was still booting starts a recording now,
         # unless it was let go, or pressed again, before anybody could listen.
-        elif activations > deactivations:
+        if activations > deactivations:
             self._use_case.on_hotkey_activated()
         if getattr(handoff, "open_settings_requested", False):
             self._handle_settings_clicked()

@@ -181,12 +181,12 @@ class Win32LowLevelHook(ABC):
         # The keys the handler was told are down.
         self._down: set[int] = set()
 
-    def start(self) -> None:
+    def start(self, take_over: Callable[[], Iterable[int]] = tuple) -> None:
         if self._thread is not None:
             return
         self._ready.clear()
         self._start_error = None
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(take_over,), daemon=True)
         self._thread.start()
         self._ready.wait(timeout=_READY_TIMEOUT_SECONDS)
         self._raise_if_start_failed()
@@ -227,27 +227,32 @@ class Win32LowLevelHook(ABC):
         for vk in tuple(self._down):
             self._hand_over(False, vk)
 
-    def _run(self) -> None:
+    def _run(self, take_over: Callable[[], Iterable[int]]) -> None:
         self._thread_id = _kernel32.GetCurrentThreadId()
         _kernel32.SetThreadPriority(_kernel32.GetCurrentThread(), _THREAD_PRIORITY_HIGHEST)
-        if not self._install_hook_and_signal_ready():
+        if not self._install_hook_and_signal_ready(take_over):
             return
         try:
             self._pump()
         finally:
             self._uninstall_hook()
 
-    def _install_hook_and_signal_ready(self) -> bool:
+    def _install_hook_and_signal_ready(self, take_over: Callable[[], Iterable[int]]) -> bool:
         # Publish readiness in a finally so a failed install still releases
         # ``start``; the stored error is then re-raised there.
         try:
-            self._install_hook()
+            self._install_hook_and_take_over(take_over)
             return True
         except Exception as exc:  # surfaced to start() via _start_error
             self._start_error = exc
             return False
         finally:
             self._ready.set()
+
+    def _install_hook_and_take_over(self, take_over: Callable[[], Iterable[int]]) -> None:
+        self._install_hook()
+        # Windows waits with the next key until this thread looks for messages.
+        self.heard_elsewhere(True, take_over())
 
     def _install_hook(self) -> None:
         hook = _user32.SetWindowsHookExW(

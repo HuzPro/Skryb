@@ -16,7 +16,7 @@ class FakeHotkeyListener(HotkeyListener):
         self.heard: list[tuple[bool, tuple[int, ...]]] = []
         self.session_changes: list[SessionChange] = []
 
-    def start(self) -> None:
+    def start(self, take_over: Callable[[], Iterable[int]] = tuple) -> None:
         self.start_calls += 1
 
     def stop(self) -> None:
