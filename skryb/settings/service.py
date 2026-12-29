@@ -42,7 +42,7 @@ from skryb.output.dictionary_config import (
     with_missing_rules,
 )
 from skryb.output.output_mode import OutputMode
-from skryb.output.paste_method import paste_method_overrides
+from skryb.output.paste_method import paste_method_overrides, waits_for_slow_apps
 from skryb.people.terms import joined, people_to_edit, term_json, terms_from_json, update_people, with_terms
 from skryb.recording.pill import DEFAULT_PILL_POSITION
 from skryb.recording.preferences import (
@@ -348,7 +348,7 @@ class SettingsService:
                     ).items(),
                 )
             ),
-            reliable_paste=self._config.get("output.reliable_paste", False) is True,
+            reliable_paste=waits_for_slow_apps(self._config),
             keep_out_of_clipboard_history=(
                 self._config.get("output.keep_out_of_clipboard_history", False) is True
             ),
@@ -402,7 +402,7 @@ class SettingsService:
         self._config.set("hotkey.bindings", bindings_to_config(draft.hotkey_bindings))
         self._config.set("hotkey.double_tap_locks_hold", draft.double_tap_locks_hold)
         self._config.set("output.mode", draft.output_mode.value)
-        self._config.set("output.reliable_paste", draft.reliable_paste)
+        self._config.set("output.wait_for_slow_apps", draft.reliable_paste)
         self._config.set("output.keep_out_of_clipboard_history", draft.keep_out_of_clipboard_history)
         self._config.set("audio.input_device", draft.input_device)
         self._config.set("audio.boost_quiet_speech", draft.boost_quiet_speech)

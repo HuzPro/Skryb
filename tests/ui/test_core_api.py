@@ -387,34 +387,33 @@ def test_show_english_starts_off_and_switched_on_is_saved_and_comes_back_on(rig:
     assert _settings(rig)["show_english"] is True
 
 
-@pytest.mark.parametrize("switch", ["reliable_paste", "keep_out_of_clipboard_history"])
-def test_each_clipboard_switch_starts_off_is_saved_on_and_goes_off_again(rig: Rig, switch: str) -> None:
+@pytest.mark.parametrize(("switch", "starts_on"), [("reliable_paste", True), ("keep_out_of_clipboard_history", False)])
+def test_waiting_for_slow_apps_starts_on_the_other_clipboard_switch_off_and_both_stay_as_chosen(
+    rig: Rig, switch: str, starts_on: bool,
+) -> None:
     settings = _settings(rig)
-    assert settings[switch] is False
+    assert settings[switch] is starts_on
 
-    assert rig.call("PUT", "/api/settings", {**settings, switch: True})[0] == 200
-    assert rig.config.get(f"output.{switch}") is True
-    assert _settings(rig)[switch] is True
-
-    assert rig.call("PUT", "/api/settings", {**settings, switch: False})[0] == 200
-    assert rig.config.get(f"output.{switch}") is False
+    for chosen in (not starts_on, starts_on):
+        assert rig.call("PUT", "/api/settings", {**settings, switch: chosen})[0] == 200
+        assert _settings(rig)[switch] is chosen
 
 
 @pytest.mark.parametrize("switch", ["reliable_paste", "keep_out_of_clipboard_history"])
-def test_a_clipboard_switch_that_is_not_true_or_false_is_refused_and_stays_off(rig: Rig, switch: str) -> None:
+def test_a_clipboard_switch_that_is_not_true_or_false_is_refused_and_stays_as_it_was(rig: Rig, switch: str) -> None:
     settings = _settings(rig)
     for wrong in ("yes", 1, None):
         assert rig.call("PUT", "/api/settings", {**settings, switch: wrong})[0] == 400
 
-    assert rig.config.get(f"output.{switch}", False) is False
+    assert _settings(rig)[switch] is settings[switch]
 
 
-def test_a_config_file_from_before_the_clipboard_switches_reads_both_as_off(rig: Rig) -> None:
+def test_a_config_file_from_before_the_clipboard_switches_only_waits_for_slow_apps(rig: Rig) -> None:
     rig.config.set("output", {"mode": "direct_paste", "paste_method_overrides": {"notepad.exe": "shift_insert"}})
 
     settings = _settings(rig)
 
-    assert settings["reliable_paste"] is False
+    assert settings["reliable_paste"] is True
     assert settings["keep_out_of_clipboard_history"] is False
 
 

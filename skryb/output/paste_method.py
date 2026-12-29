@@ -1,5 +1,7 @@
 from enum import Enum
 
+from skryb.core.config import ConfigurationStore
+
 
 class PasteMethod(Enum):
     """How the text is put into the target app once it is on the clipboard."""
@@ -63,6 +65,10 @@ def with_rule_to_paste_in(process: str, configured_overrides: object) -> dict[st
     rules = paste_method_overrides(configured_overrides)
     rules[normalized_process_name(process)] = PasteMethod.CTRL_V
     return {name: method.value for name, method in rules.items()}
+
+
+def waits_for_slow_apps(config: ConfigurationStore) -> bool:
+    return config.get("output.wait_for_slow_apps", True) is not False
 
 
 def utf16_chunks(text: str, max_units: int = TYPE_CHUNK_UNITS) -> list[list[int]]:

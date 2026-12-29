@@ -253,7 +253,7 @@ def _default_settings():
         "telemetry": False,
         "capture_edits": False,
         "capture_profile": False,
-        "reliable_paste": False,
+        "reliable_paste": True,
         "keep_out_of_clipboard_history": False,
         "theme": "default",
         "appearance": "system",

@@ -121,6 +121,7 @@ from skryb.output.paste_method import (
     PasteMethod,
     paste_method_for,
     paste_rule_for,
+    waits_for_slow_apps,
     with_rule_to_paste_in,
 )
 from skryb.output.text_filter_decorator import (
@@ -1869,7 +1870,7 @@ def build_app(
         on_failed=functools.partial(_publish_delivery_failure, event_bus),
         on_clipboard_failed=lambda error: notice.show(in_words(error), warning=True),
         on_pasted=lambda: event_bus.publish(TextPastedEvent()),
-        reliable_paste=lambda: config.get("output.reliable_paste", False) is True,
+        reliable_paste=functools.partial(waits_for_slow_apps, config),
         keep_out_of_clipboard_history=(
             lambda: config.get("output.keep_out_of_clipboard_history", False) is True
         ),

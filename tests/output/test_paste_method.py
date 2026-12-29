@@ -1,11 +1,16 @@
+import json
+from pathlib import Path
+
 import pytest
 
+from skryb.core.json_config_adapter import JsonConfigAdapter
 from skryb.output.paste_method import (
     PasteMethod,
     normalized_process_name,
     paste_method_for,
     paste_rule_for,
     utf16_chunks,
+    waits_for_slow_apps,
     with_rule_to_paste_in,
 )
 
@@ -74,6 +79,24 @@ def test_process_names_are_stored_the_way_windows_reports_them(
     typed: str, stored: str,
 ) -> None:
     assert normalized_process_name(typed) == stored
+
+
+@pytest.mark.parametrize(("stored", "waits"), [
+    ({}, True),
+    ({"reliable_paste": False}, True),  # written by every Skryb from when that was the default
+    ({"reliable_paste": True}, True),
+    ({"reliable_paste": False, "wait_for_slow_apps": False}, False),
+    ({"wait_for_slow_apps": None}, True),
+])
+def test_skryb_waits_for_slow_apps_unless_someone_has_switched_it_off(
+    tmp_path: Path, stored: dict[str, object], waits: bool,
+) -> None:
+    file = tmp_path / "config.json"
+    file.write_text(json.dumps({"output": {"mode": "direct_paste", **stored}}), encoding="utf-8")
+    config = JsonConfigAdapter(file)
+    config.load()
+
+    assert waits_for_slow_apps(config) is waits
 
 
 def test_typing_splits_five_thousand_characters_into_batches_without_breaking_emoji(

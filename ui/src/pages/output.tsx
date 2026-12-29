@@ -118,7 +118,7 @@ export function OutputPage() {
         <Rows>
           <Row
             title="Wait for slow apps"
-            description="Gives your clipboard back only once the app has taken the text. Experimental."
+            description="Gives your clipboard back only once the app has taken the text."
           >
             <Switch
               aria-label="Wait for slow apps"
