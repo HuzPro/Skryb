@@ -33,6 +33,7 @@ from skryb.core.events import (
     EngineLoadFailedEvent,
     EngineLoadStartedEvent,
     MicrophoneMissingEvent,
+    RecordingStartedEvent,
     SessionChange,
     SessionChangedEvent,
     StateChangedEvent,
@@ -146,6 +147,7 @@ from skryb.output.win32_key_sender import (
     send_menu_mask,
     window_in_front_refuses_keys,
 )
+from skryb.output.win32_last_text_box import BackInTheTextBox, LastTextBox
 from skryb.output.win32_modifier_key_state_reader import (
     Win32ModifierKeyStateReader,
 )
@@ -530,6 +532,7 @@ def _build_output(
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
     repick_memory: RepickMemory | None = None,
+    last_text_box: LastTextBox | None = None,
 ) -> TextOutputHandler:
     # Everything below waits on the GUI thread, so it waits with that thread's
     # events going: a plain sleep there froze the pill mid-animation on every
@@ -619,7 +622,7 @@ def _build_output(
         if dictionary_path is not None
         else DictionaryConfig()
     )
-    return TextFilterDecorator(
+    typed_for_the_box = TextFilterDecorator(
         inner=gui_output,
         pipeline=build_pipeline(
             dictionary,
@@ -649,6 +652,14 @@ def _build_output(
             window_hwnd=foreground_hwnd,
         ),
     )
+    if last_text_box is None or hooks is None or mode is OutputMode.CLIPBOARD_ONLY or pipeline_mode is PipelineMode.STREAMING:
+        return typed_for_the_box
+    return BackInTheTextBox(
+        typed_for_the_box, last_text_box,
+        # An app with a paste rule may take text anywhere, and one above Skryb takes no keys.
+        wanted=lambda: not hooks.has_paste_rule() and not window_in_front_refuses_keys(),
+        on_moved=caret_prefetcher.forget if caret_prefetcher is not None else _nothing_was_read,
+    )
 
 
 def _clean_up_with_current_rules(paths: AppPaths, text: str, language: str | None = None) -> str:
@@ -662,6 +673,10 @@ def _clean_up_with_current_rules(paths: AppPaths, text: str, language: str | Non
         models_dir=paths.models_dir, terms=load_terms(paths.people_path),
     )
     return pipeline.process(text, language)
+
+
+def _nothing_was_read() -> None:
+    return None
 
 
 def _ignore_repick(_picked: Repick) -> None:
@@ -1879,6 +1894,13 @@ def build_app(
         read_twice(read_caret_context, _wait_to_reread_caret), foreground_hwnd, _paste_memory.moves,
     )
     repick_memory = RepickMemory()
+    last_text_box = LastTextBox(foreground_hwnd, Win32KeySender().send_escape)
+    event_bus.subscribe(RecordingStartedEvent, lambda _event: last_text_box.look(patiently=True))
+
+    def read_the_box_ahead() -> None:
+        caret_prefetcher.start()
+        last_text_box.look()
+
     output = _build_output(
         output_mode, gui_dispatcher, paths.dictionary_path,
         pipeline_mode, paths.models_dir,
@@ -1888,6 +1910,7 @@ def build_app(
         rule_counts=rule_counts,
         caret_prefetcher=caret_prefetcher,
         repick_memory=repick_memory,
+        last_text_box=last_text_box,
     )
     milestone("build-app-output")
     action_dispatcher: ActionDispatcher = ThreadedActionDispatcher()
@@ -1922,7 +1945,7 @@ def build_app(
         language=functools.partial(_dictation_language, config),
         clean_up=functools.partial(_clean_up_with_current_rules, paths),
         make_room=kept_urdu.let_go,
-        on_transcription_starting=caret_prefetcher.start,
+        on_transcription_starting=read_the_box_ahead,
         has_short_selection=functools.partial(_has_short_selection, caret_prefetcher),
         is_silent=is_silent_or_accidental_tap,
         into_password_box=_into_password_box,
@@ -2024,6 +2047,7 @@ def build_app(
             rule_counts=rule_counts,
             caret_prefetcher=caret_prefetcher,
             repick_memory=repick_memory,
+            last_text_box=last_text_box,
             profiler=profiler,
         )
         if show_english(config):
@@ -2474,6 +2498,7 @@ def apply_settings(
     rule_counts: RuleCounts | None = None,
     caret_prefetcher: CaretContextPrefetcher | None = None,
     repick_memory: RepickMemory | None = None,
+    last_text_box: LastTextBox | None = None,
     profiler: LatencyProfiler = NULL_PROFILER,
 ) -> None:
     """Apply settings changes that don't require a model hot-swap.
@@ -2490,6 +2515,8 @@ def apply_settings(
             extra_kwargs["caret_prefetcher"] = caret_prefetcher
         if repick_memory is not None:
             extra_kwargs["repick_memory"] = repick_memory
+        if last_text_box is not None:
+            extra_kwargs["last_text_box"] = last_text_box
         use_case.set_output(
             _build_output(
                 output_mode, gui_dispatcher, dictionary_path,

@@ -65,6 +65,7 @@ class _TextRange(Protocol):
     def MoveEndpointByUnit(  # noqa: N802 (COM name)
         self, endpoint: int, unit: int, count: int,
     ) -> int: ...
+    def Select(self) -> None: ...  # noqa: N802 (COM name)
 
 
 class _TextRangeArray(Protocol):
@@ -93,19 +94,38 @@ class _Element(Protocol):
     @property
     def CurrentClassName(self) -> str: ...  # noqa: N802 (COM name)
     @property
+    def CurrentAutomationId(self) -> str: ...  # noqa: N802 (COM name)
+    @property
     def CurrentFrameworkId(self) -> str: ...  # noqa: N802 (COM name)
     @property
     def CurrentNativeWindowHandle(self) -> int | None: ...  # noqa: N802 (COM name)
+    @property
+    def CurrentHasKeyboardFocus(self) -> int: ...  # noqa: N802 (COM name)
+    @property
+    def CurrentIsKeyboardFocusable(self) -> int: ...  # noqa: N802 (COM name)
+    @property
+    def CurrentIsEnabled(self) -> int: ...  # noqa: N802 (COM name)
+    @property
+    def CurrentIsOffscreen(self) -> int: ...  # noqa: N802 (COM name)
+    def SetFocus(self) -> None: ...  # noqa: N802 (COM name)
     def GetCurrentPattern(  # noqa: N802 (COM name)
         self, pattern_id: int,
     ) -> _PatternHandle: ...
     def FindFirst(self, scope: int, condition: object) -> "_Element | None": ...  # noqa: N802 (COM name)
+    def FindAll(self, scope: int, condition: object) -> "_ElementArray": ...  # noqa: N802 (COM name)
+
+
+class _ElementArray(Protocol):
+    @property
+    def Length(self) -> int: ...  # noqa: N802 (COM name)
+    def GetElement(self, index: int) -> _Element: ...  # noqa: N802 (COM name)
 
 
 class _Automation(Protocol):
     def GetFocusedElement(self) -> _Element: ...  # noqa: N802 (COM name)
     def ElementFromHandle(self, hwnd: int) -> _Element: ...  # noqa: N802 (COM name)
     def CreatePropertyCondition(self, property_id: int, value: object) -> object: ...  # noqa: N802 (COM name)
+    def CreateAndCondition(self, one: object, other: object) -> object: ...  # noqa: N802 (COM name)
 
 
 def read_caret_context() -> CaretContext:
@@ -260,39 +280,68 @@ def _context_of(element: _Element) -> CaretContext:
     if element.CurrentIsPassword:
         _logger.debug("No caret context: the focused element is a password field.")
         return PASSWORD_BOX
-    uia = _uia()
-    handle = element.GetCurrentPattern(uia.UIA_TextPatternId)
-    if not handle:
+    pattern = _text_pattern_of(element)
+    if pattern is None:
         _logger.debug("No caret context: the focused element has no text pattern.")
         return NO_CONTEXT
-    pattern = handle.QueryInterface(uia.IUIAutomationTextPattern)
     ranges = pattern.GetSelection()
     if ranges.Length == 0:
         _logger.debug("No caret context: the text pattern reports no selection.")
         return NO_CONTEXT
-    selection = ranges.GetElement(0)
     document = pattern.DocumentRange
-    if _rests_at_the_end_of(selection, document):
-        _logger.debug("The caret reads as just past the field's end; reading it as the end of the field.")
-        selection = _end_of(document)
-    elif not _lies_within(selection, document):
-        if not _overlaps(selection, document):
-            _logger.debug(
-                "No caret context: the selection lies outside the field (%s).",
-                _edges_described(selection, document),
-            )
-            return SELECTION_OUTSIDE_FIELD
-        _logger.debug("The selection runs past the field's edge; reading the part inside it.")
-        selection = _clamped_to(selection, document)
-    context = CaretContext(
-        before=_text_before(selection, document),
-        selected=selection.GetText(_ALL_TEXT),
-        after=_adjacent_text(
-            selection, document, uia.TextPatternRangeEndpoint_End,
-        ),
-    )
+    selection = _part_inside(ranges.GetElement(0), document)
+    if selection is None:
+        return SELECTION_OUTSIDE_FIELD
+    context = _context_around(selection, document)
     _logger.debug("Caret context: %s", caret_log_line(context))
     return context
+
+
+def selection_of(element: _Element) -> _TextRange | None:
+    """What is selected in *element*, or its bare caret; ``None`` when it names neither."""
+    pattern = _text_pattern_of(element)
+    ranges = pattern.GetSelection() if pattern is not None else None
+    if pattern is None or ranges is None or ranges.Length == 0:
+        return None
+    return _part_inside(ranges.GetElement(0), pattern.DocumentRange)
+
+
+def context_at(selection: _TextRange | None, element: _Element) -> CaretContext | None:
+    """The text of *element* around *selection*, wherever its caret is now."""
+    pattern = _text_pattern_of(element)
+    return None if selection is None or pattern is None else _context_around(selection, pattern.DocumentRange)
+
+
+def end_of_the_text(element: _Element) -> _TextRange | None:
+    pattern = _text_pattern_of(element)
+    return None if pattern is None else _end_of(pattern.DocumentRange)
+
+
+def _text_pattern_of(element: _Element) -> _TextPattern | None:
+    uia = _uia()
+    handle = element.GetCurrentPattern(uia.UIA_TextPatternId)
+    return handle.QueryInterface(uia.IUIAutomationTextPattern) if handle else None
+
+
+def _part_inside(selection: _TextRange, document: _TextRange) -> _TextRange | None:
+    if _rests_at_the_end_of(selection, document):
+        _logger.debug("The caret reads as just past the field's end; reading it as the end of the field.")
+        return _end_of(document)
+    if _lies_within(selection, document):
+        return selection
+    if _overlaps(selection, document):
+        _logger.debug("The selection runs past the field's edge; reading the part inside it.")
+        return _clamped_to(selection, document)
+    _logger.debug("No caret context: the selection lies outside the field (%s).", _edges_described(selection, document))
+    return None
+
+
+def _context_around(selection: _TextRange, document: _TextRange) -> CaretContext:
+    return CaretContext(
+        before=_text_before(selection, document),
+        selected=selection.GetText(_ALL_TEXT),
+        after=_adjacent_text(selection, document, _uia().TextPatternRangeEndpoint_End),
+    )
 
 
 def _lies_within(selection: _TextRange, document: _TextRange) -> bool:

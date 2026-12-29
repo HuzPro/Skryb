@@ -27,6 +27,7 @@ _VK_TAB = 0x09
 _VK_RETURN = 0x0D
 _VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
+_VK_ESCAPE = 0x1B
 _VK_INSERT = 0x2D
 _VK_V = 0x56
 # Reserved to mean "no key": apps ignore it, yet it still counts as a key
@@ -127,6 +128,9 @@ class Win32KeySender:
     def send_backspaces(self, count: int) -> None:
         if count > 0:
             _send_backspaces(count)
+
+    def send_escape(self) -> None:
+        _send_bare(_pressed_together((_VK_ESCAPE,)), "escape")
 
 
 def window_in_front_refuses_keys() -> bool:

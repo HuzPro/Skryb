@@ -39,6 +39,10 @@ _CLASS_NAME_BUFFER_CHARS = 256
 _EDIT_CLASS_MARKER = "EDIT"
 _RICH_EDIT_CLASS_MARKER = "RICHEDIT"
 
+_GUI_INMENUMODE = 0x0004
+_GUI_POPUPMENUMODE = 0x0010
+_GA_ROOT = 2
+
 _NO_WPARAM = 0
 _NO_LPARAM = 0
 
@@ -141,6 +145,21 @@ def foreground_has_caret() -> bool:
     return bool(_foreground_gui_thread_info().hwndCaret)
 
 
+def menu_is_open() -> bool:
+    """Whether the app in front has a menu open that takes the keys before any text box does.
+
+    A menu of Windows' own says so. A browser's or a WPF app's is a window beside the app's that holds the mouse.
+    """
+    try:
+        info = _foreground_gui_thread_info()
+    except OSError:
+        return False
+    if info.flags & (_GUI_INMENUMODE | _GUI_POPUPMENUMODE):
+        return True
+    holds_the_mouse = _user32().GetAncestor(info.hwndCapture, _GA_ROOT) if info.hwndCapture else None
+    return bool(holds_the_mouse) and holds_the_mouse != _user32().GetForegroundWindow()
+
+
 def _focused_hwnd() -> int:
     """The control with the keyboard focus, not just the foreground window.
 
@@ -233,6 +252,8 @@ def _user32() -> ctypes.CDLL:
         ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int,
     ]
     user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.GetAncestor.restype = ctypes.c_void_p
     user32.GetDesktopWindow.argtypes = []
     user32.GetDesktopWindow.restype = ctypes.c_void_p
     user32.FindWindowExW.argtypes = [

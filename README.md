@@ -45,7 +45,8 @@ prints in your bug report.
 - **Types into any app.** Use as many shortcuts as you like, with letters,
   numbers, F keys or mouse buttons 3 to 5. Press one to start and stop, or hold
   it while you talk. Double-tap a hold shortcut to keep recording with your hands
-  free. What you had copied is still on the clipboard afterwards.
+  free. What you had copied is still on the clipboard afterwards. If a stray
+  click takes the cursor out of the text box, Skryb puts it back first.
 - **Three sizes of model.** Small is Phonon-2.5 (164 MB, English only). Medium is
   Cohere Transcribe 2.0 Nano (0.9 GB) and Large Cohere Transcribe 2.0 (4.3 GB),
   both in 14 languages. Parakeet Ultra knows 25, and Qwen3-ASR also Urdu and

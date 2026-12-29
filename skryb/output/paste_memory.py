@@ -257,6 +257,11 @@ class CaretContextPrefetcher:
                 future=self._pool.submit(self._read_safely),
             )
 
+    def forget(self) -> None:
+        """The focus went to another box, so what was read is of no use."""
+        with self._lock:
+            self._pending = None
+
     def peek(self, current_hwnd: int | None = None, timeout: float = 0.05) -> CaretContext | None:
         """Read the in-flight prefetched context without clearing it, so a later ``consume`` still reuses it."""
         with self._lock:
