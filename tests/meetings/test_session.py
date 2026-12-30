@@ -162,6 +162,15 @@ def test_every_clip_is_handed_the_people_and_terms_list(tmp_path: Path) -> None:
     assert models.told == [["Northwind", "BRIGHTLINE"]] * 2
 
 
+def test_a_heard_as_spelling_is_written_the_entrys_way(tmp_path: Path) -> None:
+    update_people(tmp_path / "people.json", lambda people: replace(people, terms=(Term("NORTHWYND", heard_as=("north wind",)),)))
+    them = np.concatenate([voice(0, 3), silence(1)])
+
+    session, _events = _run(tmp_path, FakeCapture(them), FakeModels(["Is North Wind ready? By the way, northwinds."]), record_microphone=False)
+
+    assert [e.text for e in session.transcript.entries] == ["Is NORTHWYND ready? By the way, northwinds."]
+
+
 def test_when_speech_to_text_fails_the_audio_is_still_saved_and_the_window_is_told(tmp_path: Path) -> None:
     models = FakeModels(fails=RuntimeError("HIP out of memory. Tried to allocate 20.00 MiB."))
 

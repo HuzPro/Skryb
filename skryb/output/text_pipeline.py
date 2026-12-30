@@ -1073,6 +1073,11 @@ def _digits_of(part: str) -> str:
     return str(text2num(part.casefold().replace("-", " "), "en"))
 
 
+def swap_heard_as(text: str, terms: Sequence[Term]) -> str:
+    """*text* with each entry's heard-as spellings written the entry's way; the dictionary's own rules are left out."""
+    return _RuleStage(people_rules(terms)).apply(text)
+
+
 class _RuleStage:
     def __init__(
         self,

@@ -19,6 +19,7 @@ from skryb.meetings.capture import RATE
 from skryb.meetings.models import Labeller
 from skryb.meetings.segmenter import Segment, Segmenter
 from skryb.meetings.transcript import Publish, Transcript, terms_here
+from skryb.output.text_pipeline import swap_heard_as
 from skryb.people.terms import Term
 
 _READ_SECONDS = 0.1
@@ -132,7 +133,7 @@ class LineWriter:
         track, segment, audio = self._waiting[0]
         self._models.expect([audio for _, _, audio in itertools.islice(self._waiting, 1, 1 + ahead)])
         terms = terms_here(self._people, dict(self._transcript.names))
-        self._transcript.add(track, segment, self._models.transcribe(audio, terms))
+        self._transcript.add(track, segment, swap_heard_as(self._models.transcribe(audio, terms), terms))
         self._waiting.popleft()
         return segment
 
