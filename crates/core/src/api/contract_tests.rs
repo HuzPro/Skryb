@@ -412,9 +412,11 @@ fn meeting_rename_deferred_while_recording_and_immediate_when_saved_and_delete_t
         .current_dir(&open_in_it)
         .creation_flags(0x0800_0000) // no window
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    // It holds the folder once it has greeted, not yet when it was started.
+    BufReader::new(terminal.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
     let at = format!("/api/meetings/{}/name", encode_segment("2026-11-18 17-00 Sprint Planning"));
     let refused = rig.post(&at, json!({"name": "Retro"}));
     drop(terminal.stdin.take());

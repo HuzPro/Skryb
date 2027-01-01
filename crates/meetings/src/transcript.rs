@@ -287,8 +287,12 @@ pub(crate) struct TestHooks {
     pub remove_journal: Option<RemoveJournalHook>,
 }
 
-/// Every transcript at work or kept. A second one for the same meeting would write over the changes of the first.
-static IN_USE: Mutex<Vec<Weak<TranscriptInner>>> = Mutex::new(Vec::new());
+/// Every transcript at work or kept, by where its folder is. A second one for the same meeting would write over the
+/// changes of the first.
+static IN_USE: Mutex<Vec<(Place, Weak<TranscriptInner>)>> = Mutex::new(Vec::new());
+
+/// Where a transcript's folder is, for who looks for it: looking must not keep the transcripts of other meetings alive.
+type Place = Arc<Mutex<PathBuf>>;
 
 struct TranscriptState {
     folder: PathBuf,
@@ -310,6 +314,7 @@ struct TranscriptState {
 
 struct TranscriptInner {
     publish: Publish,
+    place: Place,
     state: Mutex<TranscriptState>,
 }
 
@@ -333,6 +338,7 @@ impl Transcript {
     }
 
     fn make(folder: PathBuf, started: MeetingDateTime, publish: Publish, running: bool) -> Self {
+        let place = Arc::new(Mutex::new(folder.clone()));
         let state = TranscriptState {
             folder,
             started,
@@ -349,20 +355,25 @@ impl Transcript {
             #[cfg(test)]
             hooks: TestHooks::default(),
         };
-        Self { inner: Arc::new(TranscriptInner { publish, state: Mutex::new(state) }) }
+        Self { inner: Arc::new(TranscriptInner { publish, place, state: Mutex::new(state) }) }
     }
 
     /// The transcript in use for the meeting in `folder`, if there is one.
     pub fn in_use(folder: &Path) -> Option<Self> {
-        let in_use: Vec<_> =
-            IN_USE.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().filter_map(Weak::upgrade).collect();
-        in_use.into_iter().map(|inner| Self { inner }).find(|transcript| same_file(&transcript.folder(), folder))
+        let in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let lies_there = |place: &Place| same_file(&place.lock().unwrap_or_else(|e| e.into_inner()), folder);
+        in_use
+            .iter()
+            .rev()
+            .filter(|(place, inner)| inner.strong_count() > 0 && lies_there(place))
+            .find_map(|(_, inner)| inner.upgrade())
+            .map(|inner| Self { inner })
     }
 
     fn put_in_use(self) -> Self {
         let mut in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        in_use.retain(|other| other.strong_count() > 0);
-        in_use.push(Arc::downgrade(&self.inner));
+        in_use.retain(|(_, other)| other.strong_count() > 0);
+        in_use.push((Arc::clone(&self.inner.place), Arc::downgrade(&self.inner)));
         self
     }
 
@@ -395,8 +406,10 @@ impl Transcript {
     /// Lets `rename` move the folder while nothing is written, and goes on in the new one.
     pub(crate) fn follow(&self, rename: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<PathBuf> {
         let mut state = self.lock();
+        let mut place = self.inner.place.lock().unwrap_or_else(|e| e.into_inner());
         let renamed = rename()?;
         state.folder.clone_from(&renamed);
+        place.clone_from(&renamed);
         Ok(renamed)
     }
 
