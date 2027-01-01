@@ -8,7 +8,6 @@ export const queryClient = new QueryClient({
 
 /** History fetches 100 entries per page; older pages load lazily as the list is scrolled. */
 export const HISTORY_PAGE = 100;
-export const HISTORY_MAX_PAGES = 10;
 
 /** What the pages read from the core; the shell fetches each once, the events keep them current. */
 export const queries = {
@@ -49,7 +48,6 @@ export const queries = {
     infiniteQueryOptions({
       queryKey: ["history", "list", search],
       initialPageParam: 0,
-      maxPages: HISTORY_MAX_PAGES,
       queryFn: ({ pageParam }) =>
         api.get<HistoryEntry[]>(`/api/history?query=${encodeURIComponent(search)}&limit=${HISTORY_PAGE}&offset=${pageParam}`),
       getNextPageParam: (lastPage, _allPages, lastOffset) => (lastPage.length < HISTORY_PAGE ? undefined : lastOffset + lastPage.length),
