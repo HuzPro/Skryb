@@ -12,7 +12,8 @@ use crate::load_mark::LoadMark;
 
 use crate::marks::{self, Mark};
 use crate::qasr::{Begun, Engine, Library};
-use crate::speech_engine::LONG_LOAD_SECONDS;
+use crate::qwen_lines::{Expected, line_key};
+use crate::speech_engine::{ExpectedLine, LONG_LOAD_SECONDS};
 use crate::tokens::Tokens;
 use crate::{Result, Transcript, long_audio, prompt, roman_urdu};
 
@@ -125,6 +126,7 @@ pub fn audio_fingerprint<T: Hash>(sound: &[f32], extra: &T) -> u64 {
 struct State {
     engine: Option<Engine>,
     load_seconds: f64,
+    expected: Expected,
 }
 
 pub struct Qwen {
@@ -157,7 +159,7 @@ impl Qwen {
             packed,
             question_threshold: question_marks.then_some(marks::QUESTION_THRESHOLD),
             load_mark: None,
-            state: Mutex::new(State { engine: Some(engine), load_seconds }),
+            state: Mutex::new(State { engine: Some(engine), load_seconds, expected: Expected::default() }),
             tokens,
         })
     }
@@ -209,21 +211,39 @@ impl Qwen {
         let started = Instant::now();
         let prompt = self.prompt(context, language)?;
         let mut state = self.awake()?;
-        let engine = state.engine.as_mut().expect("awake() leaves the model loaded");
+        let State { engine, expected, .. } = &mut *state;
+        let engine = engine.as_mut().expect("awake() leaves the model loaded");
+        let key = line_key(samples, &prompt);
+        if expected.has(key) {
+            let finished =
+                |engine: &Engine, text, language: Option<&str>| self.finished(engine, text, language, started);
+            if let Some(done) = expected.write(engine, key, &so_far.drop, finished)? {
+                return Ok(Transcript { seconds: started.elapsed().as_secs_f64(), ..done });
+            }
+            if so_far.is_dropped() {
+                return Ok(Transcript::default());
+            }
+        }
         let recording = Recording { pieces: long_audio::pieces(samples), prompt, language, so_far };
-        let parts = self.read_parts(engine, &recording)?;
+        // The engine has one set of places, which the lines of a file keep until they have ended.
+        let parts = self.read_parts(engine, &recording, expected.is_empty())?;
         let (read, around) = parts.split_at(recording.pieces.len());
         Ok(assemble_transcript(read, around, language, started.elapsed().as_secs_f64()))
     }
 
     /// What every part came out as, up to where the recording was dropped. Parts nobody has read yet are read side by
     /// side when there are several. One that is being spoken goes by itself, as what it was a moment ago makes it quick.
-    fn read_parts(&self, engine: &mut Engine, recording: &Recording) -> Result<Vec<Option<Transcript>>> {
+    fn read_parts(
+        &self,
+        engine: &mut Engine,
+        recording: &Recording,
+        has_places: bool,
+    ) -> Result<Vec<Option<Transcript>>> {
         let mut read = vec![None; 2 * recording.pieces.len() - 1];
         for (at, read) in read.iter_mut().enumerate() {
             *read = recording.known(at, &recording.sound(at));
         }
-        if read.iter().take(recording.pieces.len()).filter(|part| part.is_none()).count() > 1 {
+        if has_places && read.iter().take(recording.pieces.len()).filter(|part| part.is_none()).count() > 1 {
             self.read_side_by_side(engine, recording, &mut read)?;
         }
         for at in 0..read.len() {
@@ -318,7 +338,9 @@ impl Qwen {
         if state.engine.is_none() {
             let _mark = self.load_mark.as_ref().map(|m| m.loading());
             let (engine, load_seconds) = load(self.library, &self.packed).map_err(crate::EngineError::as_reload)?;
-            *state = State { engine: Some(engine), load_seconds };
+            state.engine = Some(engine);
+            state.load_seconds = load_seconds;
+            state.expected.begin_anew();
         }
         Ok(state)
     }
@@ -359,6 +381,25 @@ impl crate::speech_engine::SpeechEngine for Qwen {
 
     fn lines_ahead(&self) -> usize {
         15
+    }
+
+    fn expect_lines(&self, lines: &[ExpectedLine]) {
+        let mut next = Vec::with_capacity(lines.len());
+        for line in lines {
+            let language = line.language.as_deref().filter(|code| prompt::language_name(code).is_some());
+            match self.prompt(line.context.as_deref(), language) {
+                Ok(prompt) => next.push((line.samples.as_slice(), prompt, language)),
+                Err(error) => return log::warn!("The lines ahead are written one by one: {error}"),
+            }
+        }
+        let mut state = self.lock();
+        let State { engine, expected, .. } = &mut *state;
+        expected.replace(next);
+        if lines.is_empty()
+            && let Some(engine) = engine
+        {
+            engine.free_lines();
+        }
     }
 
     fn device_info(&self) -> crate::speech_engine::DeviceInfo {
@@ -456,7 +497,97 @@ fn assemble_transcript(
 
 #[cfg(test)]
 mod tests {
+    use crate::SAMPLE_RATE;
+    use crate::qasr::stand_in;
+    use crate::speech_engine::{SpeechEngine, TranscribeOptions};
+
     use super::*;
+
+    const TOKENIZER: &str = r#"{"version": "1.0", "added_tokens": [], "normalizer": null, "post_processor": null,
+        "pre_tokenizer": {"type": "Whitespace"}, "decoder": null,
+        "model": {"type": "WordLevel", "vocab": {"?": 0, "system": 1}, "unk_token": "?"}}"#;
+
+    /// Qwen with a model that isn't there, and how many samples that was given at a time.
+    fn with_stand_in(name: &str, side_by_side: bool) -> (Qwen, stand_in::Heard) {
+        let folder = std::env::temp_dir().join(format!("skryb-qwen-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("tokenizer.json"), TOKENIZER).unwrap();
+        let heard = stand_in::Heard::default();
+        let engine = Some(stand_in::engine(&heard, side_by_side));
+        let qwen = Qwen {
+            library: stand_in::library(),
+            packed: PathBuf::new(),
+            question_threshold: None,
+            load_mark: None,
+            state: Mutex::new(State { engine, load_seconds: 0.0, expected: Expected::default() }),
+            tokens: Tokens::new(folder.join("tokenizer.json"), None),
+        };
+        Qwen::warm_prompt(&qwen, None, Some("en")).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        (qwen, heard)
+    }
+
+    fn lines(count: usize) -> Vec<ExpectedLine> {
+        let line = |at: usize| ExpectedLine {
+            samples: vec![0.1; (at + 1) * SAMPLE_RATE],
+            context: None,
+            language: Some("en".into()),
+        };
+        (0..count).map(line).collect()
+    }
+
+    fn read(qwen: &Qwen, line: &ExpectedLine) -> String {
+        let options = TranscribeOptions { language: line.language.as_deref(), ..Default::default() };
+        SpeechEngine::transcribe(qwen, &line.samples, &options).unwrap().text
+    }
+
+    #[test]
+    fn the_lines_of_a_file_are_written_beside_each_other() {
+        let (qwen, heard) = with_stand_in("lines", true);
+        let lines = lines(stand_in::PLACES + 4);
+        for at in 0..lines.len() {
+            qwen.expect_lines(&lines[at..]);
+            assert_eq!(read(&qwen, &lines[at]), at.to_string(), "each gets its own text");
+        }
+        assert!(heard.lock().unwrap().is_empty(), "none is read by itself");
+        qwen.expect_lines(&[]);
+        assert_eq!(read(&qwen, &lines[0]), "heard", "nobody expects it any more");
+    }
+
+    #[test]
+    fn a_line_goes_by_itself_where_the_card_has_no_room_for_several() {
+        let (qwen, heard) = with_stand_in("alone", false);
+        let lines = lines(3);
+        qwen.expect_lines(&lines);
+        assert_eq!(read(&qwen, &lines[0]), "heard");
+        assert_eq!(*heard.lock().unwrap(), [SAMPLE_RATE]);
+    }
+
+    #[test]
+    fn a_long_dictation_between_the_lines_of_a_file_leaves_them_their_places() {
+        let (qwen, heard) = with_stand_in("between", true);
+        let lines = lines(4);
+        qwen.expect_lines(&lines);
+        assert_eq!(read(&qwen, &lines[0]), "0");
+        let dictation = vec![0.2; 80 * SAMPLE_RATE];
+        let options = TranscribeOptions { language: Some("en"), ..Default::default() };
+        assert_eq!(SpeechEngine::transcribe(&qwen, &dictation, &options).unwrap().text, "heard heard heard");
+        assert_eq!(heard.lock().unwrap().iter().sum::<usize>(), dictation.len());
+        assert_eq!(read(&qwen, &lines[3]), "3");
+    }
+
+    #[test]
+    fn a_waiting_dictation_ends_the_line_under_way() {
+        let (qwen, heard) = with_stand_in("dropped", true);
+        let lines = lines(3);
+        qwen.expect_lines(&lines);
+        let so_far = SoFar::default();
+        so_far.set_dropped(true);
+        let options = TranscribeOptions { language: Some("en"), so_far: Some(&so_far), ..Default::default() };
+        assert_eq!(SpeechEngine::transcribe(&qwen, &lines[0].samples, &options).unwrap().text, "");
+        assert!(heard.lock().unwrap().is_empty());
+        assert_eq!(read(&qwen, &lines[0]), "0", "it is written once its turn comes again");
+    }
 
     #[test]
     fn assemble_transcript_preserves_detected_language_when_requested_language_is_none() {

@@ -453,6 +453,56 @@ impl Engine {
         Lines { engine: self }
     }
 
+    /// Begins a line beside those under way. It stays there between calls, until it has ended or [`Self::free_lines`].
+    pub fn begin_line(&mut self, number: usize, samples: &[f32], prefix: &[i32], suffix: &[i32]) -> Result<Begun> {
+        let mut error = [0_u8; ERROR_BYTES];
+        let answer = unsafe {
+            (self.calls.line_begin)(
+                self.handle,
+                number as c_int,
+                samples.as_ptr(),
+                length_of(samples)?,
+                prefix.as_ptr(),
+                length_of(prefix)?,
+                suffix.as_ptr(),
+                length_of(suffix)?,
+                error.as_mut_ptr().cast(),
+                ERROR_BYTES as c_int,
+            )
+        };
+        match answer {
+            1 => Ok(Begun::Beside),
+            0 => Ok(Begun::Full),
+            ALONE => Ok(Begun::Alone),
+            _ => Err(stopped(&error)),
+        }
+    }
+
+    /// Writes on until a line ends: its number, and its text unless it has to be transcribed by itself after all.
+    /// `None` once no line is left or `stop` isn't 0. The marks are those of that line until the next call.
+    pub fn next_line(&mut self, stop: &AtomicI32) -> Result<Option<(usize, Option<String>)>> {
+        let mut number: c_int = -1;
+        let length = unsafe {
+            (self.calls.line_next)(
+                self.handle,
+                stop.as_ptr(),
+                &mut number,
+                self.text.as_mut_ptr().cast(),
+                TEXT_BYTES as c_int,
+            )
+        };
+        match usize::try_from(number) {
+            Ok(number) if length == ALONE => Ok(Some((number, None))),
+            Ok(number) => Ok(Some((number, Some(self.written(length)?)))),
+            Err(_) => self.written(length).map(|_| None),
+        }
+    }
+
+    /// Gives the lines' memory on the card back, whether they have ended or not.
+    pub fn free_lines(&mut self) {
+        unsafe { (self.calls.lines_free)(self.handle) }
+    }
+
     /// JSON about the full stops of the last text.
     pub fn punctuation_marks(&self) -> &[u8] {
         self.told(self.calls.marks)
@@ -491,55 +541,17 @@ pub struct Lines<'a> {
 
 impl Lines<'_> {
     pub fn begin(&mut self, number: usize, samples: &[f32], prefix: &[i32], suffix: &[i32]) -> Result<Begun> {
-        let mut error = [0_u8; ERROR_BYTES];
-        let engine = &mut *self.engine;
-        let answer = unsafe {
-            (engine.calls.line_begin)(
-                engine.handle,
-                number as c_int,
-                samples.as_ptr(),
-                length_of(samples)?,
-                prefix.as_ptr(),
-                length_of(prefix)?,
-                suffix.as_ptr(),
-                length_of(suffix)?,
-                error.as_mut_ptr().cast(),
-                ERROR_BYTES as c_int,
-            )
-        };
-        match answer {
-            1 => Ok(Begun::Beside),
-            0 => Ok(Begun::Full),
-            ALONE => Ok(Begun::Alone),
-            _ => Err(stopped(&error)),
-        }
+        self.engine.begin_line(number, samples, prefix, suffix)
     }
 
-    /// Writes on until a line ends: its number, and its text unless it has to be transcribed by itself after all.
-    /// `None` once no line is left or `stop` isn't 0. The marks are those of that line until the next call.
     pub fn next(&mut self, stop: &AtomicI32) -> Result<Option<(usize, Option<String>)>> {
-        let engine = &mut *self.engine;
-        let mut number: c_int = -1;
-        let length = unsafe {
-            (engine.calls.line_next)(
-                engine.handle,
-                stop.as_ptr(),
-                &mut number,
-                engine.text.as_mut_ptr().cast(),
-                TEXT_BYTES as c_int,
-            )
-        };
-        match usize::try_from(number) {
-            Ok(number) if length == ALONE => Ok(Some((number, None))),
-            Ok(number) => Ok(Some((number, Some(engine.written(length)?)))),
-            Err(_) => engine.written(length).map(|_| None),
-        }
+        self.engine.next_line(stop)
     }
 }
 
 impl Drop for Lines<'_> {
     fn drop(&mut self) {
-        unsafe { (self.engine.calls.lines_free)(self.engine.handle) }
+        self.engine.free_lines();
     }
 }
 
@@ -582,7 +594,18 @@ pub(crate) mod stand_in {
     /// One that says the same of everything it is given. With `side_by_side` it can write lines beside each other, each
     /// of which says its number, and ends the newest first.
     pub fn engine(heard: &Heard, side_by_side: bool) -> Engine {
-        let calls = Calls {
+        BEGUN.with_borrow_mut(Vec::clear);
+        let calls = calls(side_by_side);
+        Engine { calls, handle: Arc::into_raw(Arc::clone(heard)).cast_mut().cast(), text: vec![0; TEXT_BYTES] }
+    }
+
+    /// One that can't load a model.
+    pub fn library() -> Library {
+        Library { calls: calls(true), module: HMODULE::default() }
+    }
+
+    fn calls(side_by_side: bool) -> Calls {
+        Calls {
             load: nothing_to_load,
             has_room_for: None,
             free,
@@ -592,8 +615,7 @@ pub(crate) mod stand_in {
             lines_free,
             marks: nothing_told,
             stats: nothing_told,
-        };
-        Engine { calls, handle: Arc::into_raw(Arc::clone(heard)).cast_mut().cast(), text: vec![0; TEXT_BYTES] }
+        }
     }
 
     unsafe extern "C" fn nothing_to_load(_: *const c_char, _: *mut c_char, _: c_int) -> *mut c_void {
@@ -687,7 +709,9 @@ pub(crate) mod stand_in {
         said.len() as c_int
     }
 
-    unsafe extern "C" fn lines_free(_: *mut c_void) {}
+    unsafe extern "C" fn lines_free(_: *mut c_void) {
+        BEGUN.with_borrow_mut(Vec::clear);
+    }
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ pub mod phonon_weights;
 pub mod prompt;
 pub mod qasr;
 pub mod qwen;
+mod qwen_lines;
 pub mod result;
 pub mod roman_urdu;
 pub mod safetensors;
