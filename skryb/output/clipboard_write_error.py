@@ -1,2 +1,0 @@
-class ClipboardWriteError(Exception):
-    pass

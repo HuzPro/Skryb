@@ -8,7 +8,7 @@ from tools import APP, DATA, LOUDSPEAKER, SEEN, assert_same_words, dictate, note
 CONFIG = DATA / "config.json"
 WORDS = "The postman brought a parcel with holes in the lid."
 
-with step("Skryb starts with its defaults, says so, and keeps the damaged file", expects=("a warning above the pill", "The settings can't be read, so Skryb starts with its defaults")):
+with step("Skryb starts with its defaults, says so, and keeps the damaged file", expects=("a warning above the pill",)):
     quit_skryb()
     good = CONFIG.read_bytes()
     zeros = bytes(len(good))

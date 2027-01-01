@@ -1,26 +1,18 @@
 """6. "Restart and update", from a GitHub that this machine plays itself, while a dictation is being written. And two that go wrong."""
 
-import functools
-import http.server
 import os
-import shutil
-import ssl
 import subprocess
-import sys
-import threading
 import time
 from pathlib import Path
 
-import trustme
-
 from tools import (
-    APP, DATA, DICTATE, OUT, assert_same_words, assert_settings_are, close_the_window, dictate, go_to, icon, log, notepad, open_skryb, press, processes,
-    put_the_icon_on_the_taskbar, quit_skryb, say, settings, start_skryb, step, text_that_lands, until, voice, wait_for_log, window,
+    DATA, DICTATE, LOG_READY, LOG_STARTS, OUT, assert_same_words, assert_settings_are, close_the_window, dictate, go_to, icon, its_folder, log, notepad,
+    open_skryb, play_github, press, processes, put_the_icon_on_the_taskbar, quit_skryb, say, settings, start_skryb, step, text_that_lands, until, voice,
+    wait_for_log, window,
 )
 
 NEWER = next(OUT.glob("setup/Skryb-Setup-newer/*.exe"))
 VERSION = NEWER.stem.rpartition("-")[2]
-HOSTS = Path(os.environ["WINDIR"]) / "System32/drivers/etc/hosts"
 SPOKEN = (
     "The old lighthouse has a new keeper, and she has asked us to help with the painting. We start on Monday with the railing, then we do the door and the window "
     "frames, and on Friday we carry the big lamp up the stairs. Whoever is afraid of heights can make sandwiches in the kitchen. There are blankets in the "
@@ -30,33 +22,6 @@ SPOKEN = (
 AFTERWARDS = "The village bakery is closed until the new oven arrives."
 PROGRESS = Path(os.environ["LOCALAPPDATA"]) / "Skryb/updates/install-progress.json"
 IN_THE_WINDOWS_OWN_FOLDER = Path(os.environ["LOCALAPPDATA"]) / "com.skryb.ui" / "put there before the update"
-
-
-def play_github() -> None:
-    """This machine answers for github.com, with one release: the newer setup."""
-    site = OUT.with_name("walk-github")
-    release = site / "HuzPro/Skryb/releases/download" / f"v{VERSION}"
-    latest = site / "HuzPro/Skryb/releases/latest/download"
-    release.mkdir(parents=True)
-    latest.mkdir(parents=True)
-    shutil.copy(NEWER, release)
-    subprocess.run([sys.executable, "-m", "release.latest_manifest", VERSION, str(release)], check=True)  # as the release itself does
-    shutil.move(release / "latest.json", latest)
-
-    authority = trustme.CA()
-    everyone_else = next(APP.glob("*/Lib/site-packages/certifi/cacert.pem")).read_bytes()
-    trusted = site / "trusted.pem"
-    trusted.write_bytes(everyone_else + authority.cert_pem.bytes())
-    subprocess.run(["setx", "REQUESTS_CA_BUNDLE", str(trusted)], check=True, capture_output=True)
-    with HOSTS.open("a") as file:
-        file.write("\n127.0.0.1 github.com\n")
-    subprocess.run(["ipconfig", "/flushdns"], check=True, capture_output=True)
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(site)))
-    secured = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    authority.issue_cert("github.com").configure_cert(secured)
-    server.socket = secured.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 def setup_waits_for_skryb() -> bool:
@@ -74,7 +39,7 @@ voice(SPOKEN), voice(AFTERWARDS)
 
 with step(f"Skryb finds version {VERSION}, downloads it and offers it"):
     quit_skryb()
-    play_github()
+    play_github(NEWER)
     start_skryb()
     open_skryb()
     page = go_to("Settings")
@@ -109,15 +74,16 @@ with step("“Restart and update” waits for the dictation that is just being w
     assert_same_words(text_that_lands(box, 60), SPOKEN)
 
 with step("It closes, installs and is back by itself"):
-    wait_for_log("session-start", before, 240)
-    wait_for_log("Engine ready.", before, 60)
+    started = wait_for_log(LOG_STARTS, before, 240)
+    wait_for_log(LOG_READY, before, 60)
     until(icon, 10, "Skryb's icon by the clock")
-    assert any(APP.glob(f"*/Lib/site-packages/skryb-{VERSION}.dist-info")), f"Skryb {VERSION} isn't what is installed"
+    # The setup that was ended has left half of a folder of that name, so this one has taken another.
+    assert its_folder().name == f"{VERSION}.2" and started.endswith(f"version={VERSION}"), f"Skryb {VERSION} isn't what has come up: {started}"
 
 with step("If the new version can't start, I have the one before, Settings says so and it isn't offered again", expects=("couldn't start on this PC",)):
     put_the_icon_on_the_taskbar()
-    updated = APP / (APP / "starts.txt").read_text(encoding="utf-8").split()[0]
-    skryb, away = updated / "Lib/site-packages/skryb", updated / "Lib/site-packages/skryb is away"
+    updated = its_folder()
+    skryb, away = updated / "skryb_host.dll", updated / "skryb_host is away"
     quit_skryb()
     (updated / "works").unlink()  # what it wrote when it came up
     skryb.rename(away)

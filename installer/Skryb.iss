@@ -1,19 +1,17 @@
 ; Inno Setup script for Skryb.
 ;
-; Compiled by release/installer.py via ISCC with these /D defines:
+; scripts/build_installer.ps1 compiles it with these /D defines:
 ;   AppVersion  - the release version (display, tag, Add/Remove Programs)
-;   PayloadDir  - staged payload: one whole version of Skryb with a Python of
-;                 its own (version\), and the launcher (bin\)
+;   PayloadDir  - what it ships: one whole version of Skryb (version\), and the
+;                 `skryb` command (bin\)
 ;   NeededMB    - the room that takes on the disk
-;   LeftUpTo035, PythonUpTo035 - what older setups put into {app} and what is
-;                 in the Python they brought, for the uninstaller
 ;
 ; Setup brings all of Skryb and downloads nothing. It unpacks the new version
 ; into a folder of its own, {app}\<version>, and changes no file of a Skryb
-; that is already there. When the new one has shown that it can read all of
-; itself, it takes over. skryb/core/installed_versions.py does that, and says
-; why a Skryb that starts is left whenever the PC goes off. A launcher on the
-; user's PATH makes `skryb` runnable from any terminal.
+; that is already there. When the new one has shown that it can run, it takes
+; over. crates/update/src/installed_versions.rs does that, and says why a
+; Skryb that starts is left whenever the PC goes off. A command on the user's
+; PATH makes `skryb` runnable from any terminal.
 ;
 ; It installs per user, so neither a first install nor an in-app update
 ; asks for admin rights. An in-app update runs this very silently with
@@ -30,7 +28,7 @@
   #define PayloadDir "..\build\installer-payload"
 #endif
 #ifndef NeededMB
-  #define NeededMB "300"
+  #define NeededMB "150"
 #endif
 #ifndef Compression
   #define Compression "lzma2/max"
@@ -40,6 +38,10 @@
 #endif
 
 #define AppName "Skryb"
+; What setups up to 0.35 left in {app}, and what is in the Python they brought:
+; LEFT_BY_SETUPS_UP_TO_035 and PYTHON_UP_TO_035 in installed_versions.rs.
+#define LeftUpTo035 "wheels\is-*.tmp,requirements\is-*.tmp,tools\release\is-*.tmp,python\Scripts\*.exe,python\Scripts\.empty,python\Scripts,wheels\skryb-*.whl,wheels,requirements\requirements-amd.txt,requirements\requirements-cpu.txt,requirements\requirements-nvidia.txt,requirements\requirements-all.txt,requirements\requirements.txt,requirements,installed.ini,LICENSE.txt,NOTICE.txt,THIRD-PARTY-NOTICES.txt,tools\release\__pycache__\*.cpython-312.pyc,tools\release\__pycache__,tools\release\__init__.py,tools\release\startup_file.py,tools\release\notices.py,tools\release,tools"
+#define PythonUpTo035 "python\DLLs,python\Lib,python\include,python\libs,python\share,python\tcl,python\LICENSE.txt,python\python.exe,python\python.pdb,python\python3.dll,python\python3.pdb,python\python312.dll,python\python312.pdb,python\python312.zip,python\pythonw.exe,python\pythonw.pdb,python\vcruntime140.dll,python\vcruntime140_1.dll"
 
 [Setup]
 AppId={{9187E2EA-14AD-4006-88AB-4E230B8FF89C}
@@ -67,9 +69,6 @@ ChangesEnvironment=yes
 OutputBaseFilename={#AppName}-Setup-{#AppVersion}
 ; Every version brings its own list of what to remove, and [UninstallDelete] takes the rest.
 UninstallLogMode=overwrite
-; The exact time of each file: skryb\modules.bin is only used while every source has the one it was made from.
-TimeStampsInUTC=yes
-TimeStampRounding=0
 Compression={#Compression}
 SolidCompression={#SolidCompression}
 ; The 64-bit compressor in its own process: the same output, about a fifth faster to build.
@@ -119,6 +118,9 @@ Type: files; Name: "{app}\skryb.ico"
 Type: files; Name: "{app}\skryb.ico.tmp"
 Type: dirifempty; Name: "{app}\bin"
 Type: dirifempty; Name: "{app}"
+; What `skryb --create-shortcut` and `skryb --enable-autostart` make.
+Type: files; Name: "{userprograms}\{#AppName}.lnk"
+Type: files; Name: "{userstartup}\{#AppName}.lnk"
 ; What WebView2 keeps for the window. It means nothing to a later install, unlike the settings, the History and the models.
 Type: filesandordirs; Name: "{localappdata}\com.skryb.ui"
 
@@ -320,14 +322,13 @@ begin
   Result := VersionDir;
 end;
 
-{ The new version's own Python does what is left, isolated from any other
-  Python on this PC. }
+{ The new version does what is left itself. }
 function NewVersionCan(const Step: String): Boolean;
 var
   ResultCode: Integer;
 begin
-  Result := Exec(VersionDir + '\python.exe', '-I -m skryb.core.installed_versions ' + Step, VersionDir,
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  Result := Exec(VersionDir + '\skryb-check.exe', Step, VersionDir, SW_HIDE, ewWaitUntilTerminated, ResultCode)
+    and (ResultCode = 0);
   Log(Format('%s: %d', [Step, ResultCode]));
 end;
 
@@ -860,7 +861,7 @@ begin
       Result := False;
 end;
 
-{ By name, as tidy_up in skryb/core/installed_versions.py. }
+{ By name, as tidy_up in crates/update/src/installed_versions.rs. }
 procedure DeleteSkryb();
 var
   App: String;

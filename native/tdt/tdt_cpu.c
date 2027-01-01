@@ -1091,10 +1091,8 @@ EXPORT int tdt_set_names(void* handle, int count, const int* first, const int* a
 /* How many listed names the last tdt_decode wrote where the model alone would have written something else. */
 EXPORT int tdt_names_heard(void* handle) { return ((Tdt*)handle)->heard; }
 
-/* Token ids for *frames* joint-projected encoder frames (frames x HIDDEN), at most *capacity* of them; the
-   count written, or -1 when *capacity* ran out. 3 * frames * MAX_SYMBOLS_PER_FRAME always suffices: a name may write
-   as many as the model does at the frame it begins on and at the one it ends on. One call at a time per decoder. */
-EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, int capacity) {
+static int decode_impl(void* handle, const float* enc, int frames, int* tokens,
+                       int* start_frames, int* end_frames, int capacity) {
     Tdt* m = (Tdt*)handle;
     State* committed = (State*)calloc(1, 2 * sizeof(State) + 2 * sizeof(Spelled));
     if (!committed) return -1;
@@ -1124,7 +1122,12 @@ EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, i
                     free(committed);
                     return -1;
                 }
-                memcpy(tokens + count, tried->tokens, sizeof(int) * tried->count);
+                const int end_t = tried->t > t ? tried->t : (t + 1 < frames ? t + 1 : frames);
+                for (int k = 0; k < tried->count; k++) {
+                    tokens[count + k] = tried->tokens[k];
+                    if (start_frames) start_frames[count + k] = t;
+                    if (end_frames) end_frames[count + k] = end_t;
+                }
                 count += tried->count, t = tried->t, m->heard++;
                 *candidate = tried->state;
                 memcpy(pred, tried->pred, sizeof(pred));
@@ -1137,7 +1140,11 @@ EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, i
                     free(committed);
                     return -1;
                 }
-                tokens[count++] = token;
+                const int end_t = t + (skip > 0 ? skip : 1);
+                tokens[count] = token;
+                if (start_frames) start_frames[count] = t;
+                if (end_frames) end_frames[count] = end_t < frames ? end_t : frames;
+                count++;
                 *committed = *candidate;
                 step(m, token, committed, pred, candidate);
                 have_scores = 0, window = FIRST_WINDOW;
@@ -1150,4 +1157,17 @@ EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, i
     }
     free(committed);
     return count;
+}
+
+/* Token ids for *frames* joint-projected encoder frames (frames x HIDDEN), at most *capacity* of them; the
+   count written, or -1 when *capacity* ran out. 3 * frames * MAX_SYMBOLS_PER_FRAME always suffices: a name may write
+   as many as the model does at the frame it begins on and at the one it ends on. One call at a time per decoder. */
+EXPORT int tdt_decode(void* handle, const float* enc, int frames, int* tokens, int capacity) {
+    return decode_impl(handle, enc, frames, tokens, NULL, NULL, capacity);
+}
+
+/* Like tdt_decode, also writing each emitted token's inclusive start_frame and exclusive end_frame (80 ms frames). */
+EXPORT int tdt_decode_timed(void* handle, const float* enc, int frames, int* tokens,
+                            int* start_frames, int* end_frames, int capacity) {
+    return decode_impl(handle, enc, frames, tokens, start_frames, end_frames, capacity);
 }

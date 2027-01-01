@@ -5,7 +5,7 @@ import re
 import time
 
 from tools import (
-    APP, CTRL, DATA, DICTATE, OUT, WIN, a_silent_server_for, assert_same_words, dictate, held, icon, key, log, look_for_errors_in_the_window, microphone_for_apps,
+    APP, CTRL, DATA, DICTATE, LOG_READY, OUT, WIN, a_silent_server_for, assert_same_words, dictate, held, icon, key, log, look_for_errors_in_the_window, microphone_for_apps,
     notepad, open_as_a_person, prepare_the_machine, press, put_the_icon_on_the_taskbar, say, shortcut_to, step, text_that_lands, until, user32, voice, wait_for_log,
     window, window_is_gone,
 )
@@ -93,7 +93,7 @@ with step("Setup finishes: the window closes, and Skryb is ready by the clock"):
     look_for_errors_in_the_window()
     page.get_by_role("button", name="Finish").click()
     window_is_gone()
-    wait_for_log("Engine ready.", before)
+    wait_for_log(LOG_READY, before)
     until(icon, 10, "Skryb's icon by the clock")
     put_the_icon_on_the_taskbar()
 

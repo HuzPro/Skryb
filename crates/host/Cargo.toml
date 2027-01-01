@@ -1,0 +1,27 @@
+[package]
+name = "skryb-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "skryb_host"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[[bin]]
+name = "skryb-check"
+path = "src/main.rs"
+test = false
+
+[features]
+# For trying it where there is no microphone.
+stand-in = ["skryb-app/stand-in"]
+
+[dependencies]
+skryb-app.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true

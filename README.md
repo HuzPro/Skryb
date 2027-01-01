@@ -14,7 +14,7 @@ the computer.
 
 Get `Skryb-Setup-<version>.exe` from the
 [latest release](https://github.com/HuzPro/Skryb/releases/latest) and run it.
-It's about 50 MB and the same file for every PC. It installs for your Windows
+It's about 20 MB and the same file for every PC. It installs for your Windows
 account only, so it never asks for admin rights.
 
 Windows may say it "protected your PC", because the installer isn't signed yet.
@@ -23,6 +23,9 @@ Click **More info**, then **Run anyway**.
 Skryb looks for a new version every hour and downloads it in the background.
 When one is ready, click **Restart and update** in Settings. You can turn this
 off there too.
+
+Skryb is a Windows program written in Rust, with engines of its own for the speech
+models. Up to 0.42 it was written in Python.
 
 You need 64-bit Windows 11, or Windows 10 with Microsoft Edge WebView2, which
 most Windows 10 PCs already have. A graphics card makes Skryb faster, but you
@@ -62,9 +65,8 @@ prints in your bug report.
   who said what, and keeps the recording next to the text. It reads audio and
   video files too, and the voice notes people send you on WhatsApp and Telegram.
   Copy the text, or save it as a text file, Markdown or subtitles.
-- **Text while you talk (experimental).** This needs an NVIDIA RTX or GTX 16
-  card, or an AMD RX 7000 or 9000. Only Parakeet Ultra and Nemotron Streaming can
-  do it.
+- **Text while you talk (experimental).** Parakeet Ultra can do it on a graphics
+  card, and Nemotron Streaming, which knows only English, on any PC.
 - **Stays out of the way.** There's an icon by the clock, and a small pill on the
   screen while you dictate.
 

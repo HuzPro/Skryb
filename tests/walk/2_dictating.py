@@ -3,7 +3,7 @@
 import time
 
 from tools import (
-    CTRL, DICTATE, ESC, WIN, assert_same_words, choose_by_the_clock, clipboard, close_the_window, go_to, held, log, notepad, open_skryb, press, put_on_the_clipboard,
+    CTRL, DICTATE, ESC, LOG_CALLED_OFF, WIN, assert_same_words, choose_by_the_clock, clipboard, close_the_window, go_to, held, log, notepad, open_skryb, press, put_on_the_clipboard,
     save_settings, say, step, text_in, text_that_lands, until, voice, wait_for_log,
 )
 
@@ -65,7 +65,7 @@ with step("Esc calls a recording off, and nothing is written"):
     time.sleep(0.6)
     say(CALLED_OFF)
     press(ESC)
-    wait_for_log("Recording cancelled.", before, 5)
+    wait_for_log(LOG_CALLED_OFF, before, 5)
     time.sleep(3)
     assert not text_in(box), f"Notepad has “{text_in(box)}”"
 

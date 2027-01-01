@@ -1,6 +1,6 @@
 [package]
 name = "skryb-ui"
-version = "0.1.0"
+version = "0.43.0"
 description = "Skryb settings and history window"
 edition = "2021"
 publish = false

@@ -1,0 +1,43 @@
+[package]
+name = "skryb-listen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+claxon = "0.4"
+crc32fast = "1"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+lewton = { version = "0.10", default-features = false }
+log.workspace = true
+ogg = "0.9"
+rayon = "1"
+rusty-opus = "1.2"
+serde.workspace = true
+serde_json.workspace = true
+skryb-place.workspace = true
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

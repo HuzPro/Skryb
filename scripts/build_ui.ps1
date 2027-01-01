@@ -1,42 +1,28 @@
-# Builds the UI shell (Tauri + WebView2) in ui\ and prints where the exe landed.
-# The app finds it there on its own; set SKRYB_UI_EXE to use another build.
-# Beside it goes skryb_ui.dll, the same window as an installed Skryb.exe loads it.
-# Pass -DllOnly to skip skryb-ui.exe and build only skryb_ui.dll.
+# Builds Skryb's window (Tauri + WebView2) in ui\ and prints where it landed: skryb-ui.exe, which a checkout of Skryb
+# finds there on its own, or with -DllOnly skryb_ui.dll, the same window as an installed Skryb.exe loads it.
 param([switch]$DllOnly)
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-$ui = Resolve-Path (Join-Path $PSScriptRoot "..\ui")
-Push-Location $ui
+$Ui = (Resolve-Path (Join-Path $PSScriptRoot "..\ui")).Path
+$Manifest = Join-Path $Ui "src-tauri\Cargo.toml"
+[string[]]$What = if ($DllOnly) { "--lib" } else { "--bin", "skryb-ui" }
+$File = if ($DllOnly) { "skryb_ui.dll" } else { "skryb-ui.exe" }
+Push-Location $Ui
 try {
-    pnpm install --frozen-lockfile
+    # Out-Host: only the path is this script's answer.
+    pnpm install --frozen-lockfile | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "pnpm install failed with exit code $LASTEXITCODE." }
-    if ($DllOnly) {
-        pnpm build
-        if ($LASTEXITCODE -ne 0) { throw "pnpm build failed with exit code $LASTEXITCODE." }
-    }
-    else {
-        pnpm tauri build
-        if ($LASTEXITCODE -ne 0) { throw "pnpm tauri build failed with exit code $LASTEXITCODE." }
-    }
-    # tauri build asks cargo for the exe only, which leaves the DLL among the intermediate files.
-    cargo build --release --lib --features custom-protocol --manifest-path src-tauri\Cargo.toml
-    if ($LASTEXITCODE -ne 0) { throw "cargo build of skryb_ui.dll failed with exit code $LASTEXITCODE." }
+    pnpm build | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "pnpm build failed with exit code $LASTEXITCODE." }
+    cargo build --release --locked @What --features custom-protocol --manifest-path $Manifest | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "cargo build of $File failed with exit code $LASTEXITCODE." }
+    $about = cargo metadata --no-deps --format-version 1 --manifest-path $Manifest | ConvertFrom-Json
 }
 finally {
     Pop-Location
 }
-
-$exe = Join-Path $ui "src-tauri\target\release\skryb-ui.exe"
-$dll = Join-Path $ui "src-tauri\target\release\skryb_ui.dll"
-$expected = if ($DllOnly) { @($dll) } else { @($exe, $dll) }
-foreach ($built in $expected) {
-    if (-not (Test-Path $built)) { throw "The build finished but $built is missing." }
-}
-if ($DllOnly) {
-    Write-Output $dll
-}
-else {
-    Write-Output $exe
-}
+$Built = Join-Path $about.target_directory "release\$File"
+if (-not (Test-Path $Built -PathType Leaf)) { throw "The build finished but $Built is missing." }
+Write-Output ([IO.Path]::GetFullPath($Built))

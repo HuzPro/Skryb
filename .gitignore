@@ -1,55 +1,22 @@
+# Builds
+/target/
+/build/
+/dist/
+/ui/node_modules/
+/ui/dist/
+/ui/src-tauri/target/
+/ui/src-tauri/gen/
+/native/*/build/
+/walk-out/
+/walk-github/
+
+# Where this PC keeps its builds
+/.cargo/local.toml
+
+# Python, for the scripts
 __pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-dist/
-build/
-.eggs/
-*.egg
-.pytest_cache/
-.tmp/
-pytest-temp/
-.coverage
-htmlcov/
 .venv/
-venv/
-env/
-config.json
-# Generated per build into the bundle; never committed at the repo root.
-THIRD-PARTY-NOTICES.txt
-# Standalone CPython fetched for local installer builds.
-/cpython/
-/_cpython/
-/*.tar.gz
-*.ggml
-*.bin
-*.ckpt
-models/
 
-# Test audio fixtures (large binaries, not needed in git)
-tests/fixtures/audio/*.mp3
-tests/fixtures/audio/*.wav
-tests/fixtures/audio/*.flac
-
-# Performance benchmark results - accumulating local history, machine-specific
-tests/performance/.results/
-
-# Local spike/scratch output (extracted checkpoints, weight-key dumps, reports)
-scripts/_spike_out/
-
+# Working notes
 /PLAN.md
-/PLAN-REVIEW-LOG.md
-
-# UI shell (Tauri) dependencies and build output
-ui/node_modules/
-ui/src-tauri/target/
-ui/dist/
-# Tauri UI shell build output
-ui/src-tauri/gen/
-
-# Copied in by the installer build; never committed.
-skryb/transcription/qasr.dll
-skryb/transcription/npk.dll
-skryb/transcription/cw.dll
-skryb/transcription/nd.dll
-skryb/transcription/*_cpu_*.dll
+/CLAUDE.md

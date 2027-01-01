@@ -1,23 +1,21 @@
 # Skryb window (Tauri shell)
 
-The settings, history and first-run window. A separate process the Python core
-spawns on demand:
+The settings, history and first-run window. A separate process that Skryb
+starts on demand:
 
 ```
 skryb-ui.exe --port 12345 --token <token> --page settings|history|setup
 ```
 
 An installed copy has no `skryb-ui.exe`. The crate also builds as
-`skryb_ui.dll`, and the core starts the window as
-`Skryb.exe --settings-window --port ...`: the program the app itself runs as
-(`native/host/skryb_host.c`) loads the DLL and calls `skryb_ui_run`. Task
-Manager merges processes of one program file, so core and window show as one
-"Skryb" row. `scripts\build_ui.ps1` builds both; `pnpm tauri build` alone
-builds only the exe.
+`skryb_ui.dll`, and Skryb starts the window as
+`Skryb.exe --settings-window --from <version> --port ...`: the program the app itself runs as
+(`native/host/skryb.c`) loads that version's DLL and calls `skryb_ui_run`. Task
+Manager merges processes of one program file, so app and window show as one
+"Skryb" row. `scripts\build_ui.ps1` builds the exe, with `-DllOnly` the DLL.
 
 It talks to the core only over a loopback API (fetch + one EventSource). The
-code is the contract: `skryb/ui/shapes.py` and
-`skryb/ui/api_handlers.py` in the core, `src/lib/types.ts` and
+code is the contract: `crates/core/src/api` in the app, `src/lib/types.ts` and
 `src/lib/api.ts` here. It keeps nothing on disk except what the user saves through its
 own file dialogs, and exits when its window closes. A second launch focuses the
 open window and switches it to the requested page.

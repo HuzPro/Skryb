@@ -7,12 +7,15 @@ import atexit
 import ctypes
 import datetime
 import difflib
+import functools
 import hashlib
+import http.server
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import string
 import subprocess
 import sys
@@ -30,6 +33,7 @@ from urllib.parse import urlsplit
 
 import numpy
 import sounddevice
+import trustme
 from PIL import Image, ImageGrab
 from playwright.sync_api import Error as PageError
 from playwright.sync_api import Page, sync_playwright
@@ -42,7 +46,24 @@ SOUNDS = OUT.with_name("walk-sounds")
 DATA = Path(os.environ["APPDATA"]) / "Skryb"
 APP = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Skryb"
 START_MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+HOSTS = Path(os.environ["WINDIR"]) / "System32/drivers/etc/hosts"
 PORT = 9222
+
+# All that the walk waits for in Skryb's log, word for word, with … for what differs from time to time. Whether the program
+# still writes each of them is checked by crates/core/tests/repo_contracts.rs, which reads the lines that begin with LOG_.
+LOG_STARTS = "session-start id=… version="
+LOG_READY = "Ready to transcribe after … ms."
+LOG_READS_ON_THE_CARD = "phonon-2.5-english is ready after …s, run by native_parakeet."
+LOG_READS_ON_THE_PROCESSOR = "phonon-2.5-english is ready after …s, run by cpu_parakeet."
+LOG_COHERE_READS = "cohere-transcribe-2.0-nano is ready after …s, run by cpu_cohere."
+LOG_BEGINS = "Recording started"
+LOG_ENDS = "Recording stopped"
+LOG_CALLED_OFF = "Recording cancelled."
+LOG_HOOK_IS_BACK = "Put the keyboard hook back after missed input"
+LOG_CARD_IS_LOST = "Your graphics card stopped answering"
+LOG_MODEL_OF_ITS_OWN = "for the meeting: dictation uses another model."
+LOG_API = "UI API: "
+READY_IN_PYTHON = "Engine ready."  # as the Skryb up to 0.42 says it, for 0_from_python.py
 
 OUT.mkdir(parents=True, exist_ok=True)
 user32, kernel32, ntdll = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
@@ -103,6 +124,8 @@ def keep_what_it_looked_like(sentence: str, what: str) -> None:
 def start_afresh() -> None:
     """So that one red step isn't followed by others only because of it."""
     subprocess.run(["taskkill", "/f", "/im", "Skryb.exe"], capture_output=True, check=False)
+    for hwnd, _ in windows(title="In front"):
+        user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)
     with suppress(Exception):
         start_skryb()
         what_went_wrong()
@@ -126,7 +149,7 @@ WARNINGS: list[str] = []  # from the log, in this step: no fault, but often the 
 _WHERE_I_WAS = OUT / "log-read-until.json"  # each part goes on where the one before it stopped
 _read_so_far: dict[str, int] = json.loads(_WHERE_I_WAS.read_text()) if _WHERE_I_WAS.exists() else {}
 _checked = 0
-_API_ANSWER = re.compile(r'UI API: "(\w+ [^ ?"]+)\S* HTTP[^"]*" ([45]\d\d)')
+_API_ANSWER = re.compile(LOG_API + r'"?(\w+ [^ ?"]+)\S*(?: HTTP[^"]*")? ([45]\d\d)\b')
 
 
 def log() -> list[str]:
@@ -162,9 +185,14 @@ def what_went_wrong() -> list[str]:
     return list(dict.fromkeys(wrong))
 
 
-def wait_for_log(words: str, since: int, seconds: float = 60) -> str:
-    """The first line with *words* after the first *since* lines."""
-    return until(lambda: next((line for line in log()[since:] if words in line), None), seconds, f"“{words}” in Skryb's log")
+def is_in(line: str, *words: str) -> bool:
+    """Whether one of them is, with anything where it has …."""
+    return any(re.search(".*".join(map(re.escape, one.split("…"))), line) for one in words)
+
+
+def wait_for_log(words: str, since: int, seconds: float = 60, *others: str) -> str:
+    """The first line with *words*, or with one of the others, after the first *since* lines."""
+    return until(lambda: next((line for line in log()[since:] if is_in(line, words, *others)), None), seconds, f"“{words}” in Skryb's log")
 
 
 # --- Windows ------------------------------------------------------------------------------------------------------------
@@ -245,15 +273,14 @@ def _output_of(*command: str) -> str:
 def a_silent_server_for(address: str) -> Iterator[None]:
     """Meanwhile this machine is the one the file comes from. It takes every call and never says a word."""
     host = urlsplit(_output_of("curl.exe", "--silent", "--head", "--output", "NUL", "--write-out", "%{redirect_url}", address)).hostname
-    hosts = Path(os.environ["WINDIR"]) / "System32/drivers/etc/hosts"
-    before = hosts.read_text()
+    before = HOSTS.read_text()
     with socket.create_server(("127.0.0.1", 443)):
-        hosts.write_text(f"{before}\n127.0.0.1 {host}\n")
+        HOSTS.write_text(f"{before}\n127.0.0.1 {host}\n")
         _output_of("ipconfig", "/flushdns")
         try:
             yield
         finally:
-            hosts.write_text(before)
+            HOSTS.write_text(before)
             _output_of("ipconfig", "/flushdns")
 
 
@@ -363,6 +390,19 @@ def click(x: float, y: float, right: bool = False) -> None:
     for flag in (8, 16) if right else (2, 4):
         _send(_Input(0, _Either(mouse=_Mouse(0, 0, 0, flag, 0, 0))))
         time.sleep(0.04)
+
+
+def drag(start: tuple[int, int], end: tuple[int, int]) -> None:
+    """With the left button, as slowly as a hand does it."""
+    user32.SetCursorPos(*start)
+    time.sleep(0.15)
+    _send(_Input(0, _Either(mouse=_Mouse(0, 0, 0, 2, 0, 0))))
+    for n in range(1, 21):
+        time.sleep(0.02)
+        user32.SetCursorPos(*(int(a + (b - a) * n / 20) for a, b in zip(start, end, strict=True)))
+    time.sleep(0.2)
+    _send(_Input(0, _Either(mouse=_Mouse(0, 0, 0, 4, 0, 0))))
+    time.sleep(0.2)
 
 
 # --- A voice -----------------------------------------------------------------------------------------------------------
@@ -676,33 +716,46 @@ def _registry_value(key: winreg.HKEYType, name: str) -> Any:
         return None
 
 
+_ICONS = r"Control Panel\NotifyIconSettings"
+
+
+def pinned() -> dict[str, bool]:
+    """Each icon that Windows knows of Skryb's, and whether it is on the taskbar and not behind the arrow."""
+    found = {}
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _ICONS) as icons:
+        for n in range(winreg.QueryInfoKey(icons)[0]):
+            name = winreg.EnumKey(icons, n)
+            with winreg.OpenKey(icons, name) as one:
+                its_program = _registry_value(one, "ExecutablePath")
+                if isinstance(its_program, str) and its_program.endswith("Skryb.exe"):
+                    found[name] = _registry_value(one, "IsPromoted") == 1
+    return found
+
+
 def put_the_icon_on_the_taskbar() -> None:
     """As if it had been dragged out from behind the arrow, where Windows puts every new icon."""
-    changed = False
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\NotifyIconSettings") as icons:
-        for n in range(winreg.QueryInfoKey(icons)[0]):
-            with winreg.OpenKey(icons, winreg.EnumKey(icons, n), 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as one:
-                its_program = _registry_value(one, "ExecutablePath")
-                if isinstance(its_program, str) and its_program.endswith("Skryb.exe") and _registry_value(one, "IsPromoted") != 1:
-                    winreg.SetValueEx(one, "IsPromoted", 0, winreg.REG_DWORD, 1)
-                    changed = True
-    if changed:
+    known = until(pinned, 10, "Skryb's icon in Windows' list of icons")
+    behind_the_arrow = [name for name, is_pinned in known.items() if not is_pinned]
+    for name in behind_the_arrow:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{_ICONS}\{name}", 0, winreg.KEY_SET_VALUE) as one:
+            winreg.SetValueEx(one, "IsPromoted", 0, winreg.REG_DWORD, 1)
+    if behind_the_arrow:
         time.sleep(1.5)
 
 
-def start_skryb() -> None:
+def start_skryb(seconds: float = 60) -> None:
     """By its entry in the Start menu, until it can write."""
     began, before = time.time(), len(log())
     open_as_a_person(next(START_MENU.rglob("Skryb.lnk")))
-    wait_for_log("Engine ready.", before)
+    wait_for_log(LOG_READY, before, seconds, READY_IN_PYTHON)
     print(f"      Skryb was ready {time.time() - began:.1f} s after its start")
     until(icon, 10, "Skryb's icon by the clock")
     put_the_icon_on_the_taskbar()
 
 
-def in_skrybs_python() -> Path:
-    """The file of this name is read by the Skryb that is installed at each of its starts. So the walk can play what only happens on some PCs."""
-    return APP / (APP / "starts.txt").read_text(encoding="utf-8").split()[0] / "Lib/site-packages/sitecustomize.py"
+def its_folder() -> Path:
+    """Where the version lies that the next start runs. It is called what the version is."""
+    return APP / (APP / "starts.txt").read_text(encoding="utf-8").split()[0]
 
 
 @contextmanager
@@ -796,14 +849,86 @@ def choose_by_the_clock(label: str) -> None:
     click(*menu[label])
 
 
-def dictate(words: str, to: str = MICROPHONE) -> None:
+def dictate(words: str, to: str = MICROPHONE, shortcut: tuple[int, ...] = DICTATE) -> None:
     """Tap the shortcut, say it, tap again."""
     voice(words)
-    press(*DICTATE)
+    press(*shortcut)
     time.sleep(0.6)
     say(words, to=to)
     time.sleep(0.4)
-    press(*DICTATE)
+    press(*shortcut)
+
+
+# --- A GitHub of its own ------------------------------------------------------------------------------------------------
+
+_SITE = OUT.with_name("walk-github")
+_github: http.server.ThreadingHTTPServer | None = None
+
+
+class _Downloads(http.server.SimpleHTTPRequestHandler):
+    """Gives a part of a file to whoever asks for one, as Skryb does."""
+
+    def do_GET(self) -> None:
+        file, part = Path(self.translate_path(self.path)), re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        if not part or not file.is_file():
+            super().do_GET()
+            return
+        size = file.stat().st_size
+        first, last = int(part[1]), min(int(part[2] or size - 1), size - 1)
+        if first > last:
+            self.send_error(416)
+            return
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        self.send_header("Content-Length", str(last - first + 1))
+        self.end_headers()
+        with file.open("rb") as content:
+            content.seek(first)
+            left = last - first + 1
+            while left:
+                sent = content.read(min(left, 1 << 20))
+                self.wfile.write(sent)
+                left -= len(sent)
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+def cut_off_github() -> None:
+    """From now on this machine is github.com, and until play_github nobody answers there."""
+    if "github.com" not in HOSTS.read_text():
+        with HOSTS.open("a") as file:
+            file.write("\n127.0.0.1 github.com\n")
+        _output_of("ipconfig", "/flushdns")
+
+
+def play_github(setup: Path) -> str:
+    """This machine answers for github.com, with one release: this setup, and the latest.json that its build has put beside it. Its version."""
+    global _github
+    version = setup.stem.rpartition("-")[2]
+    release, latest = (_SITE / "HuzPro/Skryb/releases" / one for one in (f"download/v{version}", "latest/download"))
+    for folder, file in ((release, setup), (latest, setup.with_name("latest.json"))):
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy(file, folder)
+    if _github:
+        return version
+
+    authority = trustme.CA()
+    its_certificate = _SITE / "authority.pem"
+    authority.cert_pem.write_to_path(str(its_certificate))
+    _output_of("certutil", "-f", "-addstore", "Root", str(its_certificate))
+    if everyone_else := next(APP.glob("*/Lib/site-packages/certifi/cacert.pem"), None):  # a Skryb in Python doesn't ask Windows whom to trust
+        trusted = _SITE / "trusted.pem"
+        trusted.write_bytes(everyone_else.read_bytes() + authority.cert_pem.bytes())
+        _output_of("setx", "REQUESTS_CA_BUNDLE", str(trusted))
+    cut_off_github()
+
+    _github = http.server.ThreadingHTTPServer(("127.0.0.1", 443), functools.partial(_Downloads, directory=str(_SITE)))
+    secured = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    authority.issue_cert("github.com").configure_cert(secured)
+    _github.socket = secured.wrap_socket(_github.socket, server_side=True)
+    threading.Thread(target=_github.serve_forever, daemon=True).start()
+    return version
 
 
 # --- Its window --------------------------------------------------------------------------------------------------------
@@ -857,7 +982,7 @@ def look_for_errors_in_the_window() -> None:
 
 def open_skryb() -> Page:
     """A click on its icon by the clock, as a person does."""
-    click(*icon())
+    click(*until(icon, 10, "Skryb's icon by the clock"))  # for a moment it has no place while Windows moves it
     return window()
 
 

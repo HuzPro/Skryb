@@ -1,0 +1,12 @@
+[package]
+name = "skryb-meetings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Time"] }

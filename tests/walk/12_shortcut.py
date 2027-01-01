@@ -1,12 +1,14 @@
 """12. The shortcut: every press counts once, also while Skryb is held up, after a change in the window and on a mouse button."""
 
+import subprocess
 import threading
 import time
 from collections.abc import Callable
 
 from tools import (
-    ALT, CTRL, DICTATE, ESC, MIDDLE_BUTTON, START_MENU, InFront, assert_same_words, close_the_window, go_to, held, held_up, icon, log, notepad,
-    open_as_a_person, open_skryb, press, quit_skryb, save_settings, say, step, text_in, type_fast, unasked, until, user32, voice, wait_for_log,
+    ALT, CTRL, DICTATE, ESC, LOG_BEGINS, LOG_CALLED_OFF, LOG_ENDS, LOG_HOOK_IS_BACK, MIDDLE_BUTTON, START_MENU, InFront, assert_same_words,
+    close_the_window, go_to, held, held_up, icon, is_in, log, notepad, open_skryb, press, quit_skryb, save_settings, say, step, text_in, type_fast, unasked,
+    until, user32, voice, wait_for_log,
 )
 
 HOLD, NEW, F9 = (CTRL, ALT, ord("J")), (CTRL, ALT, ord("U")), 0x78
@@ -15,7 +17,6 @@ TYPED = (
     "Mrs Hammond will bring the big kettle, the mugs and a jug of milk. We begin at half past six, so please come by the back gate, hang your coat in the hall "
     "and help Keith with the heavy benches. Kim makes the hot soup, Matthew keeps the money, and nobody goes home hungry."
 )
-BEGINS, ENDS, CALLED_OFF = "Recording started", "Recording stopped", "Recording cancelled."
 
 voice(WORDS)
 front = InFront()
@@ -23,7 +24,7 @@ front = InFront()
 
 def happened(since: int) -> list[str]:
     """What Skryb has done with recordings since then, in order."""
-    return [what for line in log()[since:] for what in (BEGINS, ENDS, CALLED_OFF) if what in line]
+    return [what for line in log()[since:] for what in (LOG_BEGINS, LOG_ENDS, LOG_CALLED_OFF) if is_in(line, what)]
 
 
 def dictated(begin: Callable[[], None], end: Callable[[], None]) -> list[int]:
@@ -31,16 +32,16 @@ def dictated(begin: Callable[[], None], end: Callable[[], None]) -> list[int]:
     since, text = len(log()), front.text()
     front.keys()
     begin()
-    wait_for_log(BEGINS, since, 10)
+    wait_for_log(LOG_BEGINS, since, 10)
     time.sleep(0.6)
     say(WORDS)
     time.sleep(0.4)
-    assert happened(since) == [BEGINS], f"Before the end: {happened(since)}"
+    assert happened(since) == [LOG_BEGINS], f"Before the end: {happened(since)}"
     end()
-    wait_for_log(ENDS, since, 10)
+    wait_for_log(LOG_ENDS, since, 10)
     until(lambda: front.text() != text, 30, "The text in the program in front")
     time.sleep(1.5)
-    assert happened(since) == [BEGINS, ENDS], f"After the end: {happened(since)}"
+    assert happened(since) == [LOG_BEGINS, LOG_ENDS], f"After the end: {happened(since)}"
     assert_same_words(front.text().removeprefix(text), WORDS)
     return front.keys()
 
@@ -71,9 +72,9 @@ def when_unasked(do: Callable[[], None]) -> Callable[[], None]:
 
 
 def start_skryb_in_the_middle_of_a_tap() -> None:
-    open_as_a_person(next(START_MENU.rglob("Skryb.lnk")))
-    until(lambda: user32.FindWindowW("SkrybEarlyTray", None), 20, "The first sign of Skryb")
+    subprocess.Popen(["explorer.exe", str(next(START_MENU.rglob("Skryb.lnk")))])
     with held(CTRL, ALT):
+        assert not icon(), "Skryb was there before Ctrl and Alt went down"
         until(icon, 20, "Skryb's icon by the clock")
         time.sleep(1)
         press(ord("M"))
@@ -115,16 +116,16 @@ with step("Tapped twice, it goes on by itself, and one more press ends it"):
 with step("Esc calls a recording off, once and for Skryb alone; the next Esc is for the program in front"):
     since, text = len(log()), front.text()
     press(*DICTATE)
-    wait_for_log(BEGINS, since, 10)
+    wait_for_log(LOG_BEGINS, since, 10)
     front.keys()
     press(ESC)
-    wait_for_log(CALLED_OFF, since, 10)
+    wait_for_log(LOG_CALLED_OFF, since, 10)
     time.sleep(1)
     assert ESC not in front.keys()
     press(ESC)
     time.sleep(1)
     assert front.keys() == [ESC]
-    assert happened(since) == [BEGINS, CALLED_OFF] and front.text() == text
+    assert happened(since) == [LOG_BEGINS, LOG_CALLED_OFF] and front.text() == text
 
 for seconds in (0.5, 2):
     with step(f"Skryb is held up for {seconds} s when I tap to begin, and when I tap to end: each tap is heard once"):
@@ -140,7 +141,7 @@ for seconds in (0.5, 2):
 with step("Windows doesn't ask Skryb about keys any more, and right then I tap to begin, and to end: each tap is heard once"):
     since = len(log())
     dictated(when_unasked(tapped(*DICTATE)), when_unasked(tapped(*DICTATE)))
-    came_back = [line for line in log()[since:] if "Put the keyboard hook back after missed input" in line]
+    came_back = [line for line in log()[since:] if is_in(line, LOG_HOOK_IS_BACK)]
     assert len(came_back) == 2, came_back
 
 with step("The same while Skryb is held up for 2 s, and I tap the one to hold twice: it goes on by itself, and one more press ends it"):

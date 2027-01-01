@@ -1,0 +1,5 @@
+# Where this PC keeps its builds (`[build] target-dir`), if not in target\.
+include = [{ path = "local.toml", optional = true }]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

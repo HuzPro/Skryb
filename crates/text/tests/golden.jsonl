@@ -1,0 +1,345 @@
+{"dictionary": null, "people": null, "hint": null}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "Um, so the the plan is, uh, ready. "}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays. "}
+{"raw": "It took a while. Next one.", "text": "It took a while. Next one. "}
+{"raw": "twenty one boxes and one more", "text": "twenty one boxes and one more"}
+{"raw": "version zero point three point one", "text": "version zero point three point one"}
+{"raw": "ninety percent of them", "text": "ninety percent of them"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke. I don't know. Fix this. "}
+{"raw": "I met my kayla and Michaela", "text": "I met my kayla and Michaela"}
+{"raw": "Open the site dot com .", "text": "Open the site dot com . "}
+{"raw": "pull request 42 and ticket A7", "text": "pull request 42 and ticket A7"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "Straße und STRASSE", "text": "Straße und STRASSE"}
+{"raw": "", "text": ""}
+{"raw": "/plan", "text": "/plan"}
+{"raw": "am trillion three o", "before": "line one\nline two ", "selected": "42 ", "text": "am trillion three o "}
+{"raw": "Mykaela", "before": "notes:\n", "after": "World", "text": "Mykaela "}
+{"raw": "postgres", "before": "مرحبا؟ ", "text": "Postgres"}
+{"raw": "@ada", "before": "12345678901234567890. a", "app": "Zen.exe ", "text": "\n12345678901234567891. @ada"}
+{"raw": ".", "selected": "Tariq", "after": "￼", "text": ". "}
+{"raw": "It is a complete sentence of words. ", "after": ". Next", "text": "It is a complete sentence of words"}
+{"raw": "new paragraph (", "before": "_", "selected": "a few words", "after": "'s", "app": "chrome.exe", "text": " new paragraph ("}
+{"raw": "#tag", "before": "٣", "after": "1", "app": "skryb.exe", "text": " #tag "}
+{"raw": "and Σας Σας Ah Literal؟", "selected": "scribe", "after": " \t", "text": "and Σας Σας Ah Literal؟ "}
+{"raw": "uhh UM, ?", "before": "नमस्ते ", "selected": "obrien", "text": "uhh UM, ? ", "suggested": [["obrien", "uhh UM"]]}
+{"raw": "Mykaela", "before": "Sure, ", "app": "Zen.exe ", "text": "mykaela"}
+{"dictionary": {"version": 2, "options": {"cleanup": true, "remove_fillers": true, "spoken_commands": true, "numbers": true, "punctuation_model": false, "texting_shortcuts": true, "trailing_off": false}, "rules": [{"type": "literal", "spoken": ["i don't know", "i don’t know", "I dont know"], "replacement": "idk"}, {"type": "literal", "spoken": ["let me know"], "replacement": "lmk"}, {"type": "literal", "spoken": ["in my opinion"], "replacement": "imo"}, {"type": "literal", "spoken": ["by the way"], "replacement": "btw"}, {"type": "literal", "spoken": ["to be honest"], "replacement": "TBH"}, {"type": "literal", "spoken": ["new york"], "replacement": "New York City"}, {"type": "literal", "spoken": ["new york city"], "replacement": "NYC"}, {"type": "literal", "spoken": ["york"], "replacement": "York", "case_sensitive": true}, {"type": "literal", "spoken": ["city hall"], "replacement": "City Hall"}, {"type": "literal", "spoken": ["dot com", " dot com"], "replacement": ".com"}, {"type": "literal", "spoken": [" underscore "], "replacement": "_"}, {"type": "literal", "spoken": [", underscore "], "replacement": "_"}, {"type": "literal", "spoken": ["hash tag "], "replacement": "#"}, {"type": "literal", "spoken": ["my email", "my e mail"], "replacement": "ada@example.org"}, {"type": "literal", "spoken": ["our site"], "replacement": "https://example.org/a"}, {"type": "literal", "spoken": ["smile face"], "replacement": ":)"}, {"type": "literal", "spoken": ["arrow"], "replacement": "→"}, {"type": "literal", "spoken": ["café"], "replacement": "Café Zoë"}, {"type": "literal", "spoken": ["straße"], "replacement": "Strasse"}, {"type": "literal", "spoken": ["naïve"], "replacement": "NAÏVE", "case_sensitive": true}, {"type": "literal", "spoken": ["v 3 lab"], "replacement": "V3Lab"}, {"type": "literal", "spoken": ["v three lab"], "replacement": "V3-Lab"}, {"type": "literal", "spoken": ["er"], "replacement": "ER", "whole_words": false}, {"type": "literal", "spoken": ["ing the"], "replacement": "ING-THE", "whole_words": false}, {"type": "literal", "spoken": ["disabled rule"], "replacement": "NOPE", "enabled": false}, {"type": "literal", "spoken": ["the the"], "replacement": "THE2"}, {"type": "literal", "spoken": ["a b a"], "replacement": "aba"}, {"type": "literal", "spoken": ["  spaced   out "], "replacement": "spaced-out"}, {"type": "literal", "spoken": ["c plus plus"], "replacement": "C++"}, {"type": "literal", "spoken": ["c++"], "replacement": "CPP"}, {"type": "literal", "spoken": ["..."], "replacement": "…"}, {"type": "literal", "spoken": ["question"], "replacement": "Q?"}, {"type": "literal", "spoken": ["Kestril", "kestrel bird"], "replacement": "Kestril", "phonetic": true}, {"type": "literal", "spoken": ["mikaela"], "replacement": "Mikaela", "phonetic": true}, {"type": "literal", "spoken": ["michaela"], "replacement": "Michaela", "phonetic": true}, {"type": "literal", "spoken": ["postgres"], "replacement": "PostgreSQL", "phonetic": true}, {"type": "literal", "spoken": ["tail wind"], "replacement": "Tailwind", "phonetic": true}, {"type": "regex", "pattern": "\\bpull request (\\d+)\\b", "replacement": "PR #\\1"}, {"type": "regex", "pattern": "(?i)\\bticket (?P<n>\\w+)\\b", "replacement": "[\\g<n>]"}, {"type": "regex", "pattern": "(?<=\\d) ?(?:kilometers|kilometres)\\b", "replacement": " km"}, {"type": "regex", "pattern": "\\s+$", "replacement": ""}, {"type": "regex", "pattern": "(\\w+)@(\\w+)", "replacement": "\\2\\t\\1"}, {"type": "regex", "pattern": "([Hh])ello", "replacement": "\\1i"}, {"type": "regex", "pattern": "x*", "replacement": "-"}, {"type": "regex", "pattern": "(broken", "replacement": "x"}, {"type": "regex", "pattern": "ok", "replacement": "\\9"}, {"type": "regex", "pattern": "", "replacement": ""}, {"type": "regex", "pattern": "é\\w*", "replacement": "<\\g<0>>", "enabled": false}, {"type": "literal", "spoken": ["नमस्ते"], "replacement": "Namaste"}, {"type": "literal", "spoken": ["مرحبا"], "replacement": "Marhaba"}, {"type": "literal", "spoken": ["σας"], "replacement": "ΣΑΣ"}, {"type": "literal", "spoken": [], "replacement": "x"}, {"type": "literal", "spoken": [" "], "replacement": "x"}, {"type": "other"}, 7, {"type": "literal", "spoken": ["bad"], "replacement": 3}, {"type": "literal", "spoken": ["bad"], "replacement": "b", "whole_words": "yes"}, {"type": "literal", "spoken": ["İstanbul"], "replacement": "Istanbul"}, {"type": "literal", "spoken": ["kelvin"], "replacement": "Kelvin K"}]}, "people": {"version": 1, "people": [{"written": "Kestril", "note": "the  app I'm building", "heard_as": ["castrol", "kestrel", "Kestril"], "phonetic": false}, {"written": "Mykaela", "note": "", "heard_as": ["my kayla"], "phonetic": true}, {"written": "Michaela", "note": "design lead", "heard_as": [], "phonetic": true}, {"written": "Tariq", "heard_as": ["tarik", "tareek"]}, {"written": "Straßer", "heard_as": ["strasser", "STRASSER"]}, {"written": "strasser"}, {"written": "Zoë van Dijk", "heard_as": ["zoey van dyke", " zoe  van dike "]}, {"written": "MCP", "heard_as": ["mcp", "m c p"]}, {"written": " ", "heard_as": []}, {"written": "X", "note": 4}, 5, {"written": "Nginx", "heard_as": ["engine x"], "phonetic": "no"}, {"written": "tRPC", "heard_as": ["t rpc", "trpc"]}, {"written": "O'Brien", "heard_as": ["obrien", "o brian"], "phonetic": true}], "suggestions": [{"heard": "kestral", "written": "Kestril", "times": 3}, {"heard": "a", "written": ""}, {"heard": "b", "written": "C", "times": true}, {"heard": "b2", "written": "C", "times": 0}], "dismissed": [["x", "Y"], ["x"], [1, 2]], "vocabulary_imported": true}, "hint": "Names and terms that may come up: Kestril (the app I'm building), Mykaela, Michaela (design lead), Tariq, Straßer, Zoë van Dijk, MCP, tRPC, O'Brien."}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "So the plan is, ready.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "We were working on we were working on the report.", "text": "We wERe working on the report.", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It's, it's late.", "text": "It's late.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Make a plan and. Do the reviews.", "text": "Make a plan and do the reviews.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It just. Never loads.", "text": "It just. NevER loads.", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It took a while. Next one.", "text": "It took a while. Ne-t one.", "fired": ["[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Hello comma world period new line next question mark", "text": "Hi, world.\nNe-t?", "fired": ["[\"regex\", \"([Hh])ello\", \"\\\\1i\"]", "[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "literal comma stays", "text": "comma stays"}
+{"raw": "twenty one boxes and one more", "text": "21 bo-es and one more", "fired": ["[\"regex\", \"x*\", \"-\"]"]}
+{"raw": "fourteen forty people came at ten thirty", "text": "1440 people came at 10:30"}
+{"raw": "Python three dot twelve", "text": "Python 3.12"}
+{"raw": "version zero point three point one", "text": "vERsion 0.3.1", "fired": ["[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "a hundred grams of flour", "text": "100 grams of flour"}
+{"raw": "five dollars and seven cents", "text": "$5.07"}
+{"raw": "ninety percent of them", "text": "90% of them"}
+{"raw": "at one point three hundred came", "text": "at one point 300 came"}
+{"raw": "one point five thousand", "text": "1.5 thousand"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke, idk. Fi- this.", "fired": ["[\"literal\", [\"i don't know\", \"i don’t know\", \"I dont know\"], \"idk\"]", "[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "let me know.", "text": "lmk", "fired": ["[\"literal\", [\"let me know\"], \"lmk\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Ask Tarik. He knows.", "text": "Ask Tariq. He knows.", "fired": ["[\"literal\", [\"tarik\", \"tareek\"], \"Tariq\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "I met my kayla and Michaela", "text": "I met Mykaela and Michaela", "fired": ["[\"literal\", [\"my kayla\"], \"Mykaela\"]", "[\"literal\", [\"michaela\"], \"Michaela\"]"]}
+{"raw": "engine x and m c p", "text": "engine - and MCP", "fired": ["[\"regex\", \"x*\", \"-\"]", "[\"literal\", [\"m c p\"], \"MCP\"]"]}
+{"raw": "ada at new york city hall", "text": "ada at NYC hall", "fired": ["[\"literal\", [\"new york city\"], \"NYC\"]"]}
+{"raw": "Open the site dot com .", "text": "Open the site .com .", "fired": ["[\"literal\", [\"dot com\", \" dot com\"], \".com\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "my email.", "text": "ada@example.org", "fired": ["[\"literal\", [\"my email\", \"my e mail\"], \"ada@example.org\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "smile face.", "text": ":)", "fired": ["[\"literal\", [\"smile face\"], \":)\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "pull request 42 and ticket A7", "text": "PR #42 and [A7]", "fired": ["[\"regex\", \"\\\\bpull request (\\\\d+)\\\\b\", \"PR #\\\\1\"]", "[\"regex\", \"(?i)\\\\bticket (?P<n>\\\\w+)\\\\b\", \"[\\\\g<n>]\"]"]}
+{"raw": "um dois três é não", "text": "um dois três é não"}
+{"raw": "nous nous avons un problème", "text": "nous nous avons un problème"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "नमस्ते दुनिया, यह यह ठीक है।", "text": "Namaste दुनिया, यह यह ठीक है।", "fired": ["[\"literal\", [\"नमस्ते\"], \"Namaste\"]"]}
+{"raw": "مرحبا كيف حالك؟", "text": "Marhaba كيف حالك؟", "fired": ["[\"literal\", [\"مرحبا\"], \"Marhaba\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Straße und STRASSE", "text": "Strasse und STRASSE", "fired": ["[\"literal\", [\"straße\"], \"Strasse\"]"]}
+{"raw": "İstanbul ſtop perıod", "text": "Istanbul ſtop pERıod", "fired": ["[\"literal\", [\"İstanbul\"], \"Istanbul\"]", "[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": " ", "text": "", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "", "text": ""}
+{"raw": "\n", "text": "", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "…", "text": "…"}
+{"raw": "postgres", "before": "99. a", "text": "\n100. PostgreSQL", "fired": ["[\"literal\", [\"postgres\"], \"PostgreSQL\"]"]}
+{"raw": "because", "before": "Hello ", "selected": "Tarik", "after": "world", "text": "because "}
+{"raw": "two", "before": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "selected": "kestrel", "text": " two"}
+{"raw": "four five", "before": "ß", "after": "\"", "app": "chrome.exe", "text": " 4 5"}
+{"raw": "four five", "before": "Sure, ", "selected": "obrien", "app": "chrome.exe", "text": "4 5"}
+{"raw": "4 and 5", "before": "end…", "selected": "“quoted”", "after": "؟", "text": " 4 and 5"}
+{"raw": "12؟ point…", "selected": "Tariq", "text": "12؟ point…"}
+{"raw": "ada@b.co", "before": "at 10:", "text": " b\tada.co", "fired": ["[\"regex\", \"(\\\\w+)@(\\\\w+)\", \"\\\\2\\\\t\\\\1\"]"]}
+{"raw": "my-fourth ", "before": "Agenda: ", "selected": "é", "text": "my-fourth", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "ada@b.co", "before": "नमस्ते ", "after": "'s", "app": "chrome.exe", "text": "b\tada.co", "fired": ["[\"regex\", \"(\\\\w+)@(\\\\w+)\", \"\\\\2\\\\t\\\\1\"]"]}
+{"raw": "ada@b.co", "before": "line one\nline two ", "app": "Zen.exe ", "text": "b\tada.co", "fired": ["[\"regex\", \"(\\\\w+)@(\\\\w+)\", \"\\\\2\\\\t\\\\1\"]"]}
+{"raw": "two", "before": "​\n", "app": "skryb.exe", "text": "2"}
+{"raw": "post eighty eighty", "before": "It broke. idk", "text": " post 80 80"}
+{"raw": "ça Três は é", "app": "Zen.exe ", "text": "ça Três は é"}
+{"raw": "open data.", "text": "open data.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Ordinarily of \"", "before": "Sure, ", "text": "ordinarily of \""}
+{"raw": "ñandú", "selected": "A few words.", "after": "￼", "text": "Ñandú"}
+{"raw": "GitHub as; gress gress,  as; gress gress I، ah wind seventeen; in Mikaela, Mikaela \n", "before": "99. a", "selected": "Word", "after": "￼", "text": " GitHub as; gress,  as; gress I، ah wind 17; in Mikaela, Mikaela", "fired": ["[\"literal\", [\"mikaela\"], \"Mikaela\"]", "[\"literal\", [\"mikaela\"], \"Mikaela\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "thirteen", "before": "word word word word word word word word ", "selected": "Michaela", "text": "13"}
+{"raw": "four five", "before": "​\n", "selected": "Word ", "app": "slack.exe", "text": "4 5 "}
+{"raw": "wow!", "before": "Agenda: ", "selected": "Word ", "after": "'s", "text": "wow ", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Because it's late.", "selected": "Word", "text": "Because it's late", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "kestrel", "before": "Hello", "after": " É", "text": " Kestril", "fired": ["[\"literal\", [\"castrol\", \"kestrel\"], \"Kestril\"]"]}
+{"raw": "colon Out literal comma semicolon", "before": "It broke. idk", "selected": "engine x", "after": "world", "text": ": out comma "}
+{"raw": "ada@b.co", "before": "He said \"", "after": "1", "text": "b\tada.co ", "fired": ["[\"regex\", \"(\\\\w+)@(\\\\w+)\", \"\\\\2\\\\t\\\\1\"]"]}
+{"raw": "@ada", "selected": "Word", "after": ", and", "text": "@ada", "suggested": [["Word", "@ada"]]}
+{"raw": "Open data", "text": "Open data"}
+{"raw": "umm uh uh-huh ah, ah uh-huh Uh-huh Just  Just (Um just uh Ah Ah uh-huhᱟUm ", "before": "• É", "text": "\n• Uh-huh Uh-huh (just Ah Ah uh-huhᱟUm", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "colon", "before": "lmk ", "selected": "0.17.1", "app": "chrome.exe", "text": ":"}
+{"raw": "few fourth: So My, : So My nineteen Plan it's, hundred couple  it's, hundred couple;,", "before": "Done.", "after": "﻿\n", "text": " Few 4th: So My, : So My 19 Plan it's, 100 couple  it's, 100 couple;,"}
+{"raw": "i'm Plan", "selected": "ordinary", "text": "i'm Plan"}
+{"raw": "and, and Know, Know…", "text": "and Know, Know…"}
+{"raw": "literal comma tab\texclamation mark", "before": "  2) b", "selected": "castrol ", "text": " comma! ", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Problème नमस्ते,Um Uhr Uhr\navec o! Frage sixty zero", "before": "- one\n- two\n", "text": "- problème Namaste,Um Uhr Uhr\n- avec o! Frage si-ty zERo", "fired": ["[\"literal\", [\"नमस्ते\"], \"Namaste\"]", "[\"regex\", \"x*\", \"-\"]", "[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "several,million, million) ", "before": "​\n", "selected": "kestrel", "after": " É", "text": "sevERal,million, million)", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"], "suggested": [["kestrel", "sevERal,million, million"]]}
+{"raw": "Walking", "text": "Walking"}
+{"raw": "حالك؟ أنا, أنا नमस्ते", "text": "حالك؟ أنا, أنا Namaste", "fired": ["[\"literal\", [\"नमस्ते\"], \"Namaste\"]"]}
+{"raw": "twenty one", "before": "3) x\n", "selected": "42 ", "after": "-", "app": "Zen.exe ", "text": "21 "}
+{"raw": "because", "before": "نعم، ", "selected": "engine x", "after": "é", "app": "slack.exe", "text": "because "}
+{"raw": "tarik…", "before": "It broke. idk", "app": "Zen.exe ", "text": " Tariq…", "fired": ["[\"literal\", [\"tarik\", \"tareek\"], \"Tariq\"]"]}
+{"raw": "है।, है। ?", "before": "at 10:", "selected": "MCP", "after": "\nnext", "text": " है।, है। ?", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Is it?", "before": "He said \"", "selected": "3", "app": "slack.exe", "text": "Is it?", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "postgres", "selected": "foo\n", "after": "world", "text": "PostgreSQL\n", "fired": ["[\"literal\", [\"postgres\"], \"PostgreSQL\"]"], "suggested": [["foo", "PostgreSQL"]]}
+{"raw": "Kestril. ", "before": "• É", "selected": "ordinary", "app": "chrome.exe", "text": " Kestril", "fired": ["[\"literal\", [\"Kestril\", \"kestrel bird\"], \"Kestril\"]", "[\"regex\", \"\\\\s+$\", \"\"]"], "suggested": [["ordinary", "Kestril"]]}
+{"raw": "Hello@world\nliteral comma literal comma. uh-huh ؟", "before": "It broke. idk", "text": " world\tHello\ncomma. uh-huh ؟", "fired": ["[\"regex\", \"(\\\\w+)@(\\\\w+)\", \"\\\\2\\\\t\\\\1\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"dictionary": {"version": 2, "options": {"cleanup": true, "remove_fillers": true, "spoken_commands": true, "numbers": true, "punctuation_model": false, "texting_shortcuts": true, "trailing_off": true}, "rules": [{"type": "literal", "spoken": ["i don't know", "i don’t know", "I dont know"], "replacement": "idk"}, {"type": "literal", "spoken": ["let me know"], "replacement": "lmk"}, {"type": "literal", "spoken": ["in my opinion"], "replacement": "imo"}, {"type": "literal", "spoken": ["by the way"], "replacement": "btw"}, {"type": "literal", "spoken": ["to be honest"], "replacement": "TBH"}, {"type": "literal", "spoken": ["new york"], "replacement": "New York City"}, {"type": "literal", "spoken": ["new york city"], "replacement": "NYC"}, {"type": "literal", "spoken": ["york"], "replacement": "York", "case_sensitive": true}, {"type": "literal", "spoken": ["city hall"], "replacement": "City Hall"}, {"type": "literal", "spoken": ["dot com", " dot com"], "replacement": ".com"}, {"type": "literal", "spoken": [" underscore "], "replacement": "_"}, {"type": "literal", "spoken": [", underscore "], "replacement": "_"}, {"type": "literal", "spoken": ["hash tag "], "replacement": "#"}, {"type": "literal", "spoken": ["my email", "my e mail"], "replacement": "ada@example.org"}, {"type": "literal", "spoken": ["our site"], "replacement": "https://example.org/a"}, {"type": "literal", "spoken": ["smile face"], "replacement": ":)"}, {"type": "literal", "spoken": ["arrow"], "replacement": "→"}, {"type": "literal", "spoken": ["café"], "replacement": "Café Zoë"}, {"type": "literal", "spoken": ["straße"], "replacement": "Strasse"}, {"type": "literal", "spoken": ["naïve"], "replacement": "NAÏVE", "case_sensitive": true}, {"type": "literal", "spoken": ["v 3 lab"], "replacement": "V3Lab"}, {"type": "literal", "spoken": ["v three lab"], "replacement": "V3-Lab"}, {"type": "literal", "spoken": ["er"], "replacement": "ER", "whole_words": false}, {"type": "literal", "spoken": ["ing the"], "replacement": "ING-THE", "whole_words": false}, {"type": "literal", "spoken": ["disabled rule"], "replacement": "NOPE", "enabled": false}, {"type": "literal", "spoken": ["the the"], "replacement": "THE2"}, {"type": "literal", "spoken": ["a b a"], "replacement": "aba"}, {"type": "literal", "spoken": ["  spaced   out "], "replacement": "spaced-out"}, {"type": "literal", "spoken": ["c plus plus"], "replacement": "C++"}, {"type": "literal", "spoken": ["c++"], "replacement": "CPP"}, {"type": "literal", "spoken": ["..."], "replacement": "…"}, {"type": "literal", "spoken": ["question"], "replacement": "Q?"}, {"type": "literal", "spoken": ["Kestril", "kestrel bird"], "replacement": "Kestril", "phonetic": true}, {"type": "literal", "spoken": ["mikaela"], "replacement": "Mikaela", "phonetic": true}, {"type": "literal", "spoken": ["michaela"], "replacement": "Michaela", "phonetic": true}, {"type": "literal", "spoken": ["postgres"], "replacement": "PostgreSQL", "phonetic": true}, {"type": "literal", "spoken": ["tail wind"], "replacement": "Tailwind", "phonetic": true}, {"type": "regex", "pattern": "\\bpull request (\\d+)\\b", "replacement": "PR #\\1"}, {"type": "regex", "pattern": "(?i)\\bticket (?P<n>\\w+)\\b", "replacement": "[\\g<n>]"}, {"type": "regex", "pattern": "(?<=\\d) ?(?:kilometers|kilometres)\\b", "replacement": " km"}, {"type": "regex", "pattern": "\\s+$", "replacement": ""}, {"type": "regex", "pattern": "(\\w+)@(\\w+)", "replacement": "\\2\\t\\1"}, {"type": "regex", "pattern": "([Hh])ello", "replacement": "\\1i"}, {"type": "regex", "pattern": "x*", "replacement": "-"}, {"type": "regex", "pattern": "(broken", "replacement": "x"}, {"type": "regex", "pattern": "ok", "replacement": "\\9"}, {"type": "regex", "pattern": "", "replacement": ""}, {"type": "regex", "pattern": "é\\w*", "replacement": "<\\g<0>>", "enabled": false}, {"type": "literal", "spoken": ["नमस्ते"], "replacement": "Namaste"}, {"type": "literal", "spoken": ["مرحبا"], "replacement": "Marhaba"}, {"type": "literal", "spoken": ["σας"], "replacement": "ΣΑΣ"}, {"type": "literal", "spoken": [], "replacement": "x"}, {"type": "literal", "spoken": [" "], "replacement": "x"}, {"type": "other"}, 7, {"type": "literal", "spoken": ["bad"], "replacement": 3}, {"type": "literal", "spoken": ["bad"], "replacement": "b", "whole_words": "yes"}, {"type": "literal", "spoken": ["İstanbul"], "replacement": "Istanbul"}, {"type": "literal", "spoken": ["kelvin"], "replacement": "Kelvin K"}]}, "people": {"version": 1, "people": [{"written": "Kestril", "note": "the  app I'm building", "heard_as": ["castrol", "kestrel", "Kestril"], "phonetic": false}, {"written": "Mykaela", "note": "", "heard_as": ["my kayla"], "phonetic": true}, {"written": "Michaela", "note": "design lead", "heard_as": [], "phonetic": true}, {"written": "Tariq", "heard_as": ["tarik", "tareek"]}, {"written": "Straßer", "heard_as": ["strasser", "STRASSER"]}, {"written": "strasser"}, {"written": "Zoë van Dijk", "heard_as": ["zoey van dyke", " zoe  van dike "]}, {"written": "MCP", "heard_as": ["mcp", "m c p"]}, {"written": " ", "heard_as": []}, {"written": "X", "note": 4}, 5, {"written": "Nginx", "heard_as": ["engine x"], "phonetic": "no"}, {"written": "tRPC", "heard_as": ["t rpc", "trpc"]}, {"written": "O'Brien", "heard_as": ["obrien", "o brian"], "phonetic": true}], "suggestions": [{"heard": "kestral", "written": "Kestril", "times": 3}, {"heard": "a", "written": ""}, {"heard": "b", "written": "C", "times": true}, {"heard": "b2", "written": "C", "times": 0}], "dismissed": [["x", "Y"], ["x"], [1, 2]], "vocabulary_imported": true}, "hint": "Names and terms that may come up: Kestril (the app I'm building), Mykaela, Michaela (design lead), Tariq, Straßer, Zoë van Dijk, MCP, tRPC, O'Brien."}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "So the plan is, ready.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "We were working on we were working on the report.", "text": "We wERe working on the report.", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It's, it's late.", "text": "It's late.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Make a plan and. Do the reviews.", "text": "Make a plan and… do the reviews.", "fired": ["[\"literal\", [\"...\"], \"…\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It just. Never loads.", "text": "It just… nevER loads.", "fired": ["[\"literal\", [\"...\"], \"…\"]", "[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It took a while. Next one.", "text": "It took a while. Ne-t one.", "fired": ["[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Hello comma world period new line next question mark", "text": "Hi, world.\nNe-t?", "fired": ["[\"regex\", \"([Hh])ello\", \"\\\\1i\"]", "[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "literal comma stays", "text": "comma stays"}
+{"raw": "twenty one boxes and one more", "text": "21 bo-es and one more", "fired": ["[\"regex\", \"x*\", \"-\"]"]}
+{"raw": "fourteen forty people came at ten thirty", "text": "1440 people came at 10:30"}
+{"raw": "Python three dot twelve", "text": "Python 3.12"}
+{"raw": "version zero point three point one", "text": "vERsion 0.3.1", "fired": ["[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "a hundred grams of flour", "text": "100 grams of flour"}
+{"raw": "five dollars and seven cents", "text": "$5.07"}
+{"raw": "ninety percent of them", "text": "90% of them"}
+{"raw": "at one point three hundred came", "text": "at one point 300 came"}
+{"raw": "one point five thousand", "text": "1.5 thousand"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke, idk. Fi- this.", "fired": ["[\"literal\", [\"i don't know\", \"i don’t know\", \"I dont know\"], \"idk\"]", "[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "let me know.", "text": "lmk", "fired": ["[\"literal\", [\"let me know\"], \"lmk\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Ask Tarik. He knows.", "text": "Ask Tariq. He knows.", "fired": ["[\"literal\", [\"tarik\", \"tareek\"], \"Tariq\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "I met my kayla and Michaela", "text": "I met Mykaela and Michaela", "fired": ["[\"literal\", [\"my kayla\"], \"Mykaela\"]", "[\"literal\", [\"michaela\"], \"Michaela\"]"]}
+{"raw": "engine x and m c p", "text": "engine - and MCP", "fired": ["[\"regex\", \"x*\", \"-\"]", "[\"literal\", [\"m c p\"], \"MCP\"]"]}
+{"raw": "ada at new york city hall", "text": "ada at NYC hall", "fired": ["[\"literal\", [\"new york city\"], \"NYC\"]"]}
+{"raw": "Open the site dot com .", "text": "Open the site .com .", "fired": ["[\"literal\", [\"dot com\", \" dot com\"], \".com\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "my email.", "text": "ada@example.org", "fired": ["[\"literal\", [\"my email\", \"my e mail\"], \"ada@example.org\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "smile face.", "text": ":)", "fired": ["[\"literal\", [\"smile face\"], \":)\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "pull request 42 and ticket A7", "text": "PR #42 and [A7]", "fired": ["[\"regex\", \"\\\\bpull request (\\\\d+)\\\\b\", \"PR #\\\\1\"]", "[\"regex\", \"(?i)\\\\bticket (?P<n>\\\\w+)\\\\b\", \"[\\\\g<n>]\"]"]}
+{"raw": "um dois três é não", "text": "um dois três é não"}
+{"raw": "nous nous avons un problème", "text": "nous nous avons un problème"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "नमस्ते दुनिया, यह यह ठीक है।", "text": "Namaste दुनिया, यह यह ठीक है।", "fired": ["[\"literal\", [\"नमस्ते\"], \"Namaste\"]"]}
+{"raw": "مرحبا كيف حالك؟", "text": "Marhaba كيف حالك؟", "fired": ["[\"literal\", [\"مرحبا\"], \"Marhaba\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Straße und STRASSE", "text": "Strasse und STRASSE", "fired": ["[\"literal\", [\"straße\"], \"Strasse\"]"]}
+{"raw": "İstanbul ſtop perıod", "text": "Istanbul ſtop pERıod", "fired": ["[\"literal\", [\"İstanbul\"], \"Istanbul\"]", "[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": " ", "text": "", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "", "text": ""}
+{"raw": "\n", "text": "", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "…", "text": "…"}
+{"raw": "Tareek.", "selected": "Kestril", "app": "skryb.exe", "text": "Tariq", "fired": ["[\"literal\", [\"tarik\", \"tareek\"], \"Tariq\"]", "[\"regex\", \"\\\\s+$\", \"\"]"], "suggested": [["Kestril", "Tariq"]]}
+{"raw": "Größe moteur's ahh", "before": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "text": " größe moteur's ahh"}
+{"raw": "thirty postgress .", "before": "नमस्ते ", "selected": "Is it?", "text": "30 PostgreSQL .", "fired": ["[\"literal\", [\"postgres\"], \"PostgreSQL\"]", "[\"regex\", \"\\\\s+$\", \"\"]"], "suggested": [["Is it", "30 PostgreSQL"]]}
+{"raw": "Walking", "before": "notes:\n", "selected": "ordinary", "after": "\n", "text": "Walking"}
+{"raw": "Lmk New  line. open paren  New  line. open paren literal comma", "after": "\r\nx", "app": "Zen.exe ", "text": "Lmk\n. (\n. (comma"}
+{"raw": "1,000’s ahh Ah so so) Um, Um go um or 12 every second minus) you !", "selected": "Kestril's", "after": "​", "text": "1,000’s ahh Ah so so) go or 12 evERy second minus) you !", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Open data", "after": "1", "app": "skryb.exe", "text": "Open data "}
+{"raw": "Walking", "before": "lmk ", "after": "  and so on", "app": "Zen.exe ", "text": "Walking"}
+{"raw": "post Tab Tab, post Tab Tab open quote tab…", "before": "I think that ", "selected": "tarik", "after": "world", "text": "post \"\t… "}
+{"raw": "twenty one", "before": "नमस्ते ", "after": "\"", "text": "21"}
+{"raw": "fifty... a. six four؟", "before": "• É", "text": "\n• 50… a. 6 4؟", "fired": ["[\"literal\", [\"...\"], \"…\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "plus ", "before": "\r\n", "text": "Plus", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"dictionary": {"version": 2, "options": {"cleanup": false, "remove_fillers": true, "spoken_commands": true, "numbers": true, "punctuation_model": false, "texting_shortcuts": true, "trailing_off": true}, "rules": [{"type": "literal", "spoken": ["i don't know", "i don’t know", "I dont know"], "replacement": "idk"}, {"type": "literal", "spoken": ["let me know"], "replacement": "lmk"}, {"type": "literal", "spoken": ["in my opinion"], "replacement": "imo"}, {"type": "literal", "spoken": ["by the way"], "replacement": "btw"}, {"type": "literal", "spoken": ["to be honest"], "replacement": "TBH"}, {"type": "literal", "spoken": ["new york"], "replacement": "New York City"}, {"type": "literal", "spoken": ["new york city"], "replacement": "NYC"}, {"type": "literal", "spoken": ["york"], "replacement": "York", "case_sensitive": true}, {"type": "literal", "spoken": ["city hall"], "replacement": "City Hall"}, {"type": "literal", "spoken": ["dot com", " dot com"], "replacement": ".com"}, {"type": "literal", "spoken": [" underscore "], "replacement": "_"}, {"type": "literal", "spoken": [", underscore "], "replacement": "_"}, {"type": "literal", "spoken": ["hash tag "], "replacement": "#"}, {"type": "literal", "spoken": ["my email", "my e mail"], "replacement": "ada@example.org"}, {"type": "literal", "spoken": ["our site"], "replacement": "https://example.org/a"}, {"type": "literal", "spoken": ["smile face"], "replacement": ":)"}, {"type": "literal", "spoken": ["arrow"], "replacement": "→"}, {"type": "literal", "spoken": ["café"], "replacement": "Café Zoë"}, {"type": "literal", "spoken": ["straße"], "replacement": "Strasse"}, {"type": "literal", "spoken": ["naïve"], "replacement": "NAÏVE", "case_sensitive": true}, {"type": "literal", "spoken": ["v 3 lab"], "replacement": "V3Lab"}, {"type": "literal", "spoken": ["v three lab"], "replacement": "V3-Lab"}, {"type": "literal", "spoken": ["er"], "replacement": "ER", "whole_words": false}, {"type": "literal", "spoken": ["ing the"], "replacement": "ING-THE", "whole_words": false}, {"type": "literal", "spoken": ["disabled rule"], "replacement": "NOPE", "enabled": false}, {"type": "literal", "spoken": ["the the"], "replacement": "THE2"}, {"type": "literal", "spoken": ["a b a"], "replacement": "aba"}, {"type": "literal", "spoken": ["  spaced   out "], "replacement": "spaced-out"}, {"type": "literal", "spoken": ["c plus plus"], "replacement": "C++"}, {"type": "literal", "spoken": ["c++"], "replacement": "CPP"}, {"type": "literal", "spoken": ["..."], "replacement": "…"}, {"type": "literal", "spoken": ["question"], "replacement": "Q?"}, {"type": "literal", "spoken": ["Kestril", "kestrel bird"], "replacement": "Kestril", "phonetic": true}, {"type": "literal", "spoken": ["mikaela"], "replacement": "Mikaela", "phonetic": true}, {"type": "literal", "spoken": ["michaela"], "replacement": "Michaela", "phonetic": true}, {"type": "literal", "spoken": ["postgres"], "replacement": "PostgreSQL", "phonetic": true}, {"type": "literal", "spoken": ["tail wind"], "replacement": "Tailwind", "phonetic": true}, {"type": "regex", "pattern": "\\bpull request (\\d+)\\b", "replacement": "PR #\\1"}, {"type": "regex", "pattern": "(?i)\\bticket (?P<n>\\w+)\\b", "replacement": "[\\g<n>]"}, {"type": "regex", "pattern": "(?<=\\d) ?(?:kilometers|kilometres)\\b", "replacement": " km"}, {"type": "regex", "pattern": "\\s+$", "replacement": ""}, {"type": "regex", "pattern": "(\\w+)@(\\w+)", "replacement": "\\2\\t\\1"}, {"type": "regex", "pattern": "([Hh])ello", "replacement": "\\1i"}, {"type": "regex", "pattern": "x*", "replacement": "-"}, {"type": "regex", "pattern": "(broken", "replacement": "x"}, {"type": "regex", "pattern": "ok", "replacement": "\\9"}, {"type": "regex", "pattern": "", "replacement": ""}, {"type": "regex", "pattern": "é\\w*", "replacement": "<\\g<0>>", "enabled": false}, {"type": "literal", "spoken": ["नमस्ते"], "replacement": "Namaste"}, {"type": "literal", "spoken": ["مرحبا"], "replacement": "Marhaba"}, {"type": "literal", "spoken": ["σας"], "replacement": "ΣΑΣ"}, {"type": "literal", "spoken": [], "replacement": "x"}, {"type": "literal", "spoken": [" "], "replacement": "x"}, {"type": "other"}, 7, {"type": "literal", "spoken": ["bad"], "replacement": 3}, {"type": "literal", "spoken": ["bad"], "replacement": "b", "whole_words": "yes"}, {"type": "literal", "spoken": ["İstanbul"], "replacement": "Istanbul"}, {"type": "literal", "spoken": ["kelvin"], "replacement": "Kelvin K"}]}, "people": {"version": 1, "people": [{"written": "Kestril", "note": "the  app I'm building", "heard_as": ["castrol", "kestrel", "Kestril"], "phonetic": false}, {"written": "Mykaela", "note": "", "heard_as": ["my kayla"], "phonetic": true}, {"written": "Michaela", "note": "design lead", "heard_as": [], "phonetic": true}, {"written": "Tariq", "heard_as": ["tarik", "tareek"]}, {"written": "Straßer", "heard_as": ["strasser", "STRASSER"]}, {"written": "strasser"}, {"written": "Zoë van Dijk", "heard_as": ["zoey van dyke", " zoe  van dike "]}, {"written": "MCP", "heard_as": ["mcp", "m c p"]}, {"written": " ", "heard_as": []}, {"written": "X", "note": 4}, 5, {"written": "Nginx", "heard_as": ["engine x"], "phonetic": "no"}, {"written": "tRPC", "heard_as": ["t rpc", "trpc"]}, {"written": "O'Brien", "heard_as": ["obrien", "o brian"], "phonetic": true}], "suggestions": [{"heard": "kestral", "written": "Kestril", "times": 3}, {"heard": "a", "written": ""}, {"heard": "b", "written": "C", "times": true}, {"heard": "b2", "written": "C", "times": 0}], "dismissed": [["x", "Y"], ["x"], [1, 2]], "vocabulary_imported": true}, "hint": "Names and terms that may come up: Kestril (the app I'm building), Mykaela, Michaela (design lead), Tariq, Straßer, Zoë van Dijk, MCP, tRPC, O'Brien."}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "Um, so THE2 plan is, uh, ready.", "fired": ["[\"literal\", [\"the the\"], \"THE2\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "It took a while. Next one.", "text": "It took a while. Ne-t one.", "fired": ["[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "twenty one boxes and one more", "text": "twenty one bo-es and one more", "fired": ["[\"regex\", \"x*\", \"-\"]"]}
+{"raw": "version zero point three point one", "text": "vERsion zERo point three point one", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "ninety percent of them", "text": "ninety pERcent of them", "fired": ["[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke. idk. Fi- this.", "fired": ["[\"literal\", [\"i don't know\", \"i don’t know\", \"I dont know\"], \"idk\"]", "[\"regex\", \"x*\", \"-\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "I met my kayla and Michaela", "text": "I met Mykaela and Michaela", "fired": ["[\"literal\", [\"my kayla\"], \"Mykaela\"]", "[\"literal\", [\"michaela\"], \"Michaela\"]"]}
+{"raw": "Open the site dot com .", "text": "Open the site .com .", "fired": ["[\"literal\", [\"dot com\", \" dot com\"], \".com\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "pull request 42 and ticket A7", "text": "PR #42 and [A7]", "fired": ["[\"regex\", \"\\\\bpull request (\\\\d+)\\\\b\", \"PR #\\\\1\"]", "[\"regex\", \"(?i)\\\\bticket (?P<n>\\\\w+)\\\\b\", \"[\\\\g<n>]\"]"]}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "Straße und STRASSE", "text": "Strasse und STRASSE", "fired": ["[\"literal\", [\"straße\"], \"Strasse\"]"]}
+{"raw": "", "text": ""}
+{"raw": "kestrel", "before": "foo idk, ", "text": "Kestril", "fired": ["[\"literal\", [\"castrol\", \"kestrel\"], \"Kestril\"]"]}
+{"raw": "ñandú", "before": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "selected": "post gress", "text": " ñandú"}
+{"raw": "three york in in question mark had nought — if While looks", "before": "Hello ", "after": "é", "text": "three York in in Q? mark had nought — if While looks ", "fired": ["[\"literal\", [\"york\"], \"York\"]", "[\"literal\", [\"question\"], \"Q?\"]"]}
+{"raw": "ada@b.co", "selected": " ", "after": " ", "text": " B\tada.co ", "fired": ["[\"regex\", \"(\\\\w+)@(\\\\w+)\", \"\\\\2\\\\t\\\\1\"]"]}
+{"raw": "le just Um  größer am ah? ?", "before": "1. ", "selected": "\n", "text": "Le just Um  größER am ah? ?", "fired": ["[\"literal\", [\"er\"], \"ER\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "twelve point point plan, plan Uh Hundredth ahh the uhh i\n\n", "before": "a\"", "selected": "Kestril", "after": "-", "text": " twelve point point plan, plan Uh Hundredth ahh the uhh i ", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "Three.", "before": "1. Milk\n2. ", "after": " É", "text": "Three.", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "open data.", "before": "x ", "after": "!", "text": "open data", "fired": ["[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"raw": "kestrel Literal comma dash, dash really", "selected": "Is it?", "after": "!", "text": "Kestril LitERal comma dash, dash really", "fired": ["[\"literal\", [\"castrol\", \"kestrel\"], \"Kestril\"]", "[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "postgres", "after": "\n", "text": "PostgreSQL", "fired": ["[\"literal\", [\"postgres\"], \"PostgreSQL\"]"]}
+{"raw": "Tariq", "before": "1. Milk\n2. ", "selected": "walk", "after": " ", "text": "Tariq", "suggested": [["walk", "Tariq"]]}
+{"raw": "Six hours percent second’s kestrel twenty ", "before": "It broke. idk", "after": "​", "text": " Si- hours pERcent second’s Kestril twenty", "fired": ["[\"regex\", \"x*\", \"-\"]", "[\"literal\", [\"er\"], \"ER\"]", "[\"literal\", [\"castrol\", \"kestrel\"], \"Kestril\"]", "[\"regex\", \"\\\\s+$\", \"\"]"]}
+{"dictionary": {"version": 2, "options": {"cleanup": true, "remove_fillers": true, "spoken_commands": true, "numbers": true, "punctuation_model": false, "texting_shortcuts": true, "trailing_off": false}, "rules": []}, "people": null, "hint": null}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "So the plan is, ready. "}
+{"raw": "We were working on we were working on the report.", "text": "We were working on the report. "}
+{"raw": "It's, it's late.", "text": "It's late. "}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays. "}
+{"raw": "Make a plan and. Do the reviews.", "text": "Make a plan and do the reviews. "}
+{"raw": "It just. Never loads.", "text": "It just. Never loads. "}
+{"raw": "It took a while. Next one.", "text": "It took a while. Next one. "}
+{"raw": "Hello comma world period new line next question mark", "text": "Hello, world.\nNext? "}
+{"raw": "literal comma stays", "text": "comma stays"}
+{"raw": "twenty one boxes and one more", "text": "21 boxes and one more"}
+{"raw": "fourteen forty people came at ten thirty", "text": "1440 people came at 10:30"}
+{"raw": "Python three dot twelve", "text": "Python 3.12"}
+{"raw": "version zero point three point one", "text": "version 0.3.1"}
+{"raw": "a hundred grams of flour", "text": "100 grams of flour"}
+{"raw": "five dollars and seven cents", "text": "$5.07"}
+{"raw": "ninety percent of them", "text": "90% of them"}
+{"raw": "at one point three hundred came", "text": "at one point 300 came"}
+{"raw": "one point five thousand", "text": "1.5 thousand"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke. I don't know. Fix this. "}
+{"raw": "let me know.", "text": "let me know. "}
+{"raw": "Ask Tarik. He knows.", "text": "Ask Tarik. He knows. "}
+{"raw": "I met my kayla and Michaela", "text": "I met my kayla and Michaela"}
+{"raw": "engine x and m c p", "text": "engine x and m c p"}
+{"raw": "ada at new york city hall", "text": "ada at new york city hall"}
+{"raw": "Open the site dot com .", "text": "Open the site dot com . "}
+{"raw": "my email.", "text": "my email. "}
+{"raw": "smile face.", "text": "smile face. "}
+{"raw": "pull request 42 and ticket A7", "text": "pull request 42 and ticket A7"}
+{"raw": "um dois três é não", "text": "um dois três é não"}
+{"raw": "nous nous avons un problème", "text": "nous nous avons un problème"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "नमस्ते दुनिया, यह यह ठीक है।", "text": "नमस्ते दुनिया, यह यह ठीक है।"}
+{"raw": "مرحبا كيف حالك؟", "text": "مرحبا كيف حالك؟ "}
+{"raw": "Straße und STRASSE", "text": "Straße und STRASSE"}
+{"raw": "İstanbul ſtop perıod", "text": "İstanbul ſtop perıod"}
+{"raw": " ", "text": " "}
+{"raw": "", "text": ""}
+{"raw": "\n", "text": "\n"}
+{"raw": "…", "text": "…"}
+{"raw": "Erm.Uh Ah Erm.Uh Ah ordinarily", "before": "Sure, ", "selected": "kestrel", "after": "-", "text": "ah.Ah ordinarily", "suggested": [["kestrel", "ah.Ah ordinarily"]]}
+{"raw": "ẞ; यह não Ação", "before": "٣", "selected": "kestrel", "app": "Zen.exe ", "text": " ß; यह não Ação"}
+{"raw": "then", "selected": "tarik", "text": "then"}
+{"raw": "engine x", "before": "He said \"", "selected": "MCP", "after": "\n", "app": "skryb.exe", "text": "engine x"}
+{"raw": "while ", "before": "* a", "app": "Zen.exe ", "text": "\n* while"}
+{"raw": "Uh Mikaela erm ah, ah uh um , ah uh um idk ahh uh Uh-huh! uh Ah Ah umm؟ postgress ", "before": "Agenda: ", "text": "Mikaela , idk ahh Uh-huh! Ah Ah؟ postgress "}
+{"raw": "zero zero K\t", "before": "Agenda: ", "after": "  and so on", "app": "slack.exe", "text": "00 K"}
+{"raw": "It is a complete sentence of words. ", "before": "word word word word word word word word ", "selected": "walked", "after": "1", "app": "Zen.exe ", "text": "it is a complete sentence of words "}
+{"raw": "know, know to and\n\nwind wind trillion number number kelvin fix Σας,", "before": "- one\n- two\n", "selected": "kestrel", "after": ". Next", "text": "Know, know to and\n\nwind trillion number kelvin fix Σας"}
+{"raw": "minute couple is, is ninety me we fifteen thirds! thirteen ", "selected": "Word", "after": "1", "text": "Minute couple is, is 90 me we 15 3rds! 13 "}
+{"raw": "obrien", "before": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "after": ")", "text": " obrien"}
+{"raw": "you,\nhad,", "before": "Done. ", "selected": "engine x", "after": "world", "app": "Zen.exe ", "text": "You,\nhad "}
+{"dictionary": {"new york": "NYC", "ok": "", "Kestrel": "Kestril", " ": "x", "n": 4, "teh": "the"}, "people": null, "hint": null}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "Um, so the the plan is, uh, ready. "}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays. "}
+{"raw": "It took a while. Next one.", "text": "It took a while. Next one. "}
+{"raw": "twenty one boxes and one more", "text": "twenty one boxes and one more"}
+{"raw": "version zero point three point one", "text": "version zero point three point one"}
+{"raw": "ninety percent of them", "text": "ninety percent of them"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke. I don't know. Fix this. "}
+{"raw": "I met my kayla and Michaela", "text": "I met my kayla and Michaela"}
+{"raw": "Open the site dot com .", "text": "Open the site dot com . "}
+{"raw": "pull request 42 and ticket A7", "text": "pull request 42 and ticket A7"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "Straße und STRASSE", "text": "Straße und STRASSE"}
+{"raw": "", "text": ""}
+{"raw": "مرحبا para\nयह", "selected": "tarik", "after": " É", "text": "مرحبا para\nयह"}
+{"raw": "Σας’s", "selected": "Word ", "text": "Σας’s "}
+{"raw": "tarik ", "before": "1, 2, 3 ", "selected": "Michaela", "after": "1", "text": "tarik "}
+{"raw": "open paren colon lmk\u001cOpen quote, Open quote…", "before": "مرحبا؟ ", "text": "Open paren colon lmk\u001cOpen quote, Open quote…"}
+{"raw": "Mikaela it Uh hundredth", "before": "/plan ", "selected": "post gress", "after": "\r\nx", "text": "Mikaela it Uh hundredth"}
+{"raw": "Tareek.", "after": " 2", "app": "slack.exe", "text": "Tareek"}
+{"raw": "tRPC", "selected": "A few words.", "after": "(x)", "text": "tRPC"}
+{"raw": "two", "selected": "mcp", "after": ". Next", "app": "skryb.exe", "text": "two"}
+{"raw": "kestrel", "before": "نعم، ", "after": "!", "app": "slack.exe", "text": "kestrel"}
+{"raw": "that ſtop umm Fourths", "before": "* a", "selected": "42 ", "app": "Zen.exe ", "text": " that ſtop umm Fourths "}
+{"raw": "obrien", "before": "line one\nline two ", "selected": "é", "after": "World", "app": "slack.exe", "text": "obrien "}
+{"raw": "Ah-uh Um, Um\" ,", "selected": "é", "after": " ", "text": "ah-uh Um, Um\""}
+{"dictionary": {"version": 2, "options": {"cleanup": true, "remove_fillers": true, "spoken_commands": true, "numbers": true, "punctuation_model": false, "texting_shortcuts": true}, "rules": [{"type": "literal", "spoken": ["i don't know", "i don’t know", "I dont know"], "replacement": "idk"}, {"type": "literal", "spoken": ["let me know"], "replacement": "lmk"}, {"type": "literal", "spoken": ["in my opinion"], "replacement": "imo"}]}, "people": null, "hint": null}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "So the plan is, ready. "}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays. "}
+{"raw": "It took a while. Next one.", "text": "It took a while. Next one. "}
+{"raw": "twenty one boxes and one more", "text": "21 boxes and one more"}
+{"raw": "version zero point three point one", "text": "version 0.3.1"}
+{"raw": "ninety percent of them", "text": "90% of them"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke, idk, fix this. ", "fired": ["[\"literal\", [\"i don't know\", \"i don’t know\", \"I dont know\"], \"idk\"]"]}
+{"raw": "I met my kayla and Michaela", "text": "I met my kayla and Michaela"}
+{"raw": "Open the site dot com .", "text": "Open the site dot com . "}
+{"raw": "pull request 42 and ticket A7", "text": "pull request 42 and ticket A7"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "Straße und STRASSE", "text": "Straße und STRASSE"}
+{"raw": "", "text": ""}
+{"raw": "open data.", "before": "٣", "selected": "O'Brien", "after": "​", "text": " open data "}
+{"raw": "two", "before": "Hello ", "selected": "a few words", "app": "chrome.exe", "text": "two"}
+{"raw": "Tariq", "text": "Tariq"}
+{"raw": "Tareek.", "text": "Tareek. "}
+{"raw": "open data.", "selected": "3", "after": " \t", "app": "chrome.exe", "text": "open data "}
+{"raw": "um,", "selected": "kestrel", "after": " 2", "app": "Zen.exe ", "text": ""}
+{"raw": "Because it's late.", "before": "foo idk, ", "selected": "MCP", "text": "because it's late "}
+{"raw": "Tareek.", "before": "1, 2, 3 ", "text": "tareek. "}
+{"raw": "uh ", "before": "/plan ", "text": ""}
+{"raw": "I hours", "before": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "after": " É", "text": " I hours"}
+{"raw": "nineteen Um Literal new line Ah!", "before": "Sure, ", "selected": "Is it?", "after": "؟", "text": "19 new line"}
+{"raw": "Walking", "before": "1. Milk\n2. Eggs", "selected": "O'Brien", "after": " world", "text": " walking"}
+{"dictionary": {"version": 2, "options": {"remove_fillers": false, "spoken_commands": false, "numbers": true, "texting_shortcuts": false, "trailing_off": false}, "rules": [{"type": "literal", "spoken": ["i don't know", "i don’t know", "I dont know"], "replacement": "idk"}, {"type": "literal", "spoken": ["let me know"], "replacement": "lmk"}, {"type": "literal", "spoken": ["in my opinion"], "replacement": "imo"}, {"type": "literal", "spoken": ["by the way"], "replacement": "btw"}, {"type": "literal", "spoken": ["to be honest"], "replacement": "TBH"}, {"type": "literal", "spoken": ["new york"], "replacement": "New York City"}, {"type": "literal", "spoken": ["new york city"], "replacement": "NYC"}, {"type": "literal", "spoken": ["york"], "replacement": "York", "case_sensitive": true}, {"type": "literal", "spoken": ["city hall"], "replacement": "City Hall"}, {"type": "literal", "spoken": ["dot com", " dot com"], "replacement": ".com"}, {"type": "literal", "spoken": [" underscore "], "replacement": "_"}, {"type": "literal", "spoken": [", underscore "], "replacement": "_"}, {"type": "literal", "spoken": ["hash tag "], "replacement": "#"}, {"type": "literal", "spoken": ["my email", "my e mail"], "replacement": "ada@example.org"}, {"type": "literal", "spoken": ["our site"], "replacement": "https://example.org/a"}, {"type": "literal", "spoken": ["smile face"], "replacement": ":)"}, {"type": "literal", "spoken": ["arrow"], "replacement": "→"}, {"type": "literal", "spoken": ["café"], "replacement": "Café Zoë"}, {"type": "literal", "spoken": ["straße"], "replacement": "Strasse"}, {"type": "literal", "spoken": ["naïve"], "replacement": "NAÏVE", "case_sensitive": true}, {"type": "literal", "spoken": ["v 3 lab"], "replacement": "V3Lab"}, {"type": "literal", "spoken": ["v three lab"], "replacement": "V3-Lab"}, {"type": "literal", "spoken": ["er"], "replacement": "ER", "whole_words": false}, {"type": "literal", "spoken": ["ing the"], "replacement": "ING-THE", "whole_words": false}, {"type": "literal", "spoken": ["disabled rule"], "replacement": "NOPE", "enabled": false}, {"type": "literal", "spoken": ["the the"], "replacement": "THE2"}, {"type": "literal", "spoken": ["a b a"], "replacement": "aba"}, {"type": "literal", "spoken": ["  spaced   out "], "replacement": "spaced-out"}, {"type": "literal", "spoken": ["c plus plus"], "replacement": "C++"}, {"type": "literal", "spoken": ["c++"], "replacement": "CPP"}]}, "people": null, "hint": null}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "Um, so THE2 plan is, uh, ready. ", "fired": ["[\"literal\", [\"the the\"], \"THE2\"]"]}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays. "}
+{"raw": "It took a while. Next one.", "text": "It took a while. Next one. "}
+{"raw": "twenty one boxes and one more", "text": "21 boxes and one more"}
+{"raw": "version zero point three point one", "text": "vERsion 0.3.1", "fired": ["[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "ninety percent of them", "text": "90% of them"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke. idk. Fix this. ", "fired": ["[\"literal\", [\"i don't know\", \"i don’t know\", \"I dont know\"], \"idk\"]"]}
+{"raw": "I met my kayla and Michaela", "text": "I met my kayla and Michaela"}
+{"raw": "Open the site dot com .", "text": "Open the site .com . ", "fired": ["[\"literal\", [\"dot com\", \" dot com\"], \".com\"]"]}
+{"raw": "pull request 42 and ticket A7", "text": "pull request 42 and ticket A7"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "Straße und STRASSE", "text": "Strasse und STRASSE", "fired": ["[\"literal\", [\"straße\"], \"Strasse\"]"]}
+{"raw": "", "text": ""}
+{"raw": "idk. Then", "before": "_", "text": " idk. Then"}
+{"raw": "Tareek.", "selected": "new york", "after": "\"", "text": "tareek"}
+{"raw": "Castrol.", "before": "Hello ", "selected": "kestrel", "app": "slack.exe", "text": "castrol ", "suggested": [["kestrel", "castrol"]]}
+{"raw": "while!", "selected": "é", "app": "Zen.exe ", "text": "while! "}
+{"raw": "York - this? This ", "before": "Hello ", "after": "\r\nx", "text": "York - this? This "}
+{"raw": "open data.", "after": "-", "text": "Open data."}
+{"raw": "Tariq", "selected": "é", "text": "tariq"}
+{"raw": "four five", "before": "Done.", "text": " 4 5"}
+{"raw": "Mykaela", "before": "Agenda: ", "text": "mykaela"}
+{"raw": "um Kestrel UM Um Uh-huh Um\r\n…", "before": "I", "selected": "I", "after": "(x)", "app": "slack.exe", "text": " um Kestrel UM Um Uh-huh Um\r\n… "}
+{"raw": "Forty ordinarily percent", "selected": " ", "after": "﻿\n", "text": " 40 ordinarily pERcent ", "fired": ["[\"literal\", [\"er\"], \"ER\"]"]}
+{"raw": "Walking", "before": "I think that ", "after": " World", "text": "walking"}
+{"dictionary": {"version": 2, "options": {"cleanup": true, "remove_fillers": true, "spoken_commands": true, "numbers": false, "punctuation_model": false, "texting_shortcuts": true, "trailing_off": false}, "rules": [{"type": "literal", "spoken": ["i don't know", "i don’t know", "I dont know"], "replacement": "idk"}, {"type": "literal", "spoken": ["let me know"], "replacement": "lmk"}, {"type": "literal", "spoken": ["in my opinion"], "replacement": "imo"}, {"type": "literal", "spoken": ["by the way"], "replacement": "btw"}, {"type": "literal", "spoken": ["to be honest"], "replacement": "TBH"}, {"type": "literal", "spoken": ["new york"], "replacement": "New York City"}, {"type": "literal", "spoken": ["new york city"], "replacement": "NYC"}, {"type": "literal", "spoken": ["york"], "replacement": "York", "case_sensitive": true}, {"type": "literal", "spoken": ["city hall"], "replacement": "City Hall"}, {"type": "literal", "spoken": ["dot com", " dot com"], "replacement": ".com"}, {"type": "literal", "spoken": [" underscore "], "replacement": "_"}, {"type": "literal", "spoken": [", underscore "], "replacement": "_"}, {"type": "literal", "spoken": ["hash tag "], "replacement": "#"}, {"type": "literal", "spoken": ["my email", "my e mail"], "replacement": "ada@example.org"}, {"type": "literal", "spoken": ["our site"], "replacement": "https://example.org/a"}, {"type": "literal", "spoken": ["smile face"], "replacement": ":)"}, {"type": "literal", "spoken": ["arrow"], "replacement": "→"}, {"type": "literal", "spoken": ["café"], "replacement": "Café Zoë"}, {"type": "literal", "spoken": ["straße"], "replacement": "Strasse"}, {"type": "literal", "spoken": ["naïve"], "replacement": "NAÏVE", "case_sensitive": true}]}, "people": {"version": 1, "people": [{"written": "Kestril", "note": "the  app I'm building", "heard_as": ["castrol", "kestrel", "Kestril"], "phonetic": false}, {"written": "Mykaela", "note": "", "heard_as": ["my kayla"], "phonetic": true}, {"written": "Michaela", "note": "design lead", "heard_as": [], "phonetic": true}, {"written": "Tariq", "heard_as": ["tarik", "tareek"]}, {"written": "Straßer", "heard_as": ["strasser", "STRASSER"]}, {"written": "strasser"}, {"written": "Zoë van Dijk", "heard_as": ["zoey van dyke", " zoe  van dike "]}, {"written": "MCP", "heard_as": ["mcp", "m c p"]}, {"written": " ", "heard_as": []}, {"written": "X", "note": 4}, 5, {"written": "Nginx", "heard_as": ["engine x"], "phonetic": "no"}, {"written": "tRPC", "heard_as": ["t rpc", "trpc"]}, {"written": "O'Brien", "heard_as": ["obrien", "o brian"], "phonetic": true}], "suggestions": [{"heard": "kestral", "written": "Kestril", "times": 3}, {"heard": "a", "written": ""}, {"heard": "b", "written": "C", "times": true}, {"heard": "b2", "written": "C", "times": 0}], "dismissed": [["x", "Y"], ["x"], [1, 2]], "vocabulary_imported": true}, "hint": "Names and terms that may come up: Kestril (the app I'm building), Mykaela, Michaela (design lead), Tariq, Straßer, Zoë van Dijk, MCP, tRPC, O'Brien."}
+{"raw": "Um, so the the plan is, uh, ready.", "text": "So the plan is, ready. "}
+{"raw": "When you click on it, it plays.", "text": "When you click on it, it plays. "}
+{"raw": "It took a while. Next one.", "text": "It took a while. Next one. "}
+{"raw": "twenty one boxes and one more", "text": "twenty one boxes and one more"}
+{"raw": "version zero point three point one", "text": "version zero point three point one"}
+{"raw": "ninety percent of them", "text": "ninety percent of them"}
+{"raw": "It broke. I don't know. Fix this.", "text": "It broke, idk, fix this. ", "fired": ["[\"literal\", [\"i don't know\", \"i don’t know\", \"I dont know\"], \"idk\"]"]}
+{"raw": "I met my kayla and Michaela", "text": "I met Mykaela and Michaela", "fired": ["[\"literal\", [\"my kayla\"], \"Mykaela\"]", "[\"literal\", [\"Michaela\"], \"Michaela\"]"]}
+{"raw": "Open the site dot com .", "text": "Open the site .com . ", "fired": ["[\"literal\", [\"dot com\", \" dot com\"], \".com\"]"]}
+{"raw": "pull request 42 and ticket A7", "text": "pull request 42 and ticket A7"}
+{"raw": "ich ich habe um zehn eine Frage", "text": "ich ich habe um zehn eine Frage"}
+{"raw": "Straße und STRASSE", "text": "Strasse und STRASSE", "fired": ["[\"literal\", [\"straße\"], \"Strasse\"]"]}
+{"raw": "", "text": ""}
+{"raw": "two", "before": "नमस्ते ", "selected": "Kestril's", "after": " ", "text": "two"}
+{"raw": "x engine uh, uh,  uh, uh point 1,000 he's  1,000 he's ", "before": "مرحبا؟ ", "selected": "word", "app": "skryb.exe", "text": "X engine point 1,000 he's  1,000 he's "}
+{"raw": "time UM UM erm Step ", "before": "99. a", "app": "Zen.exe ", "text": "\n100. time Step"}
+{"raw": "https://a.b/c.", "before": "* a", "text": "\n* https://a.b/c."}
+{"raw": "Michaela every um ,", "before": "a\r\nb", "selected": "Kestril", "text": " Michaela every", "fired": ["[\"literal\", [\"Michaela\"], \"Michaela\"]"], "suggested": [["Kestril", "Michaela every"]]}
+{"raw": "am ahh ahh İstanbul sixteen ſtop,  İstanbul sixteen ſtop four: ", "before": "٣", "text": " am ahh İstanbul sixteen ſtop,  İstanbul sixteen ſtop four: "}
+{"raw": "ada@b.co", "before": "- one\n- two\n", "selected": "Tarik", "after": "﻿\n", "text": "ada@b.co", "suggested": [["Tarik", "ada@b.co"]]}
+{"raw": "tRPC", "selected": "ends!", "after": "\nnext", "app": "Zen.exe ", "text": "tRPC", "suggested": [["ends", "tRPC"]]}
+{"raw": "Cents 'quoted', 'quoted' engine Twenty-one reviews\" five .", "before": "/plan ", "text": "Cents 'quoted', 'quoted' engine Twenty-one reviews\" five . "}
+{"raw": "tarik", "before": "12345678901234567890. a", "selected": "Is it?", "after": "1", "text": " Tariq ", "fired": ["[\"literal\", [\"tarik\", \"tareek\"], \"Tariq\"]"], "suggested": [["Is it", "Tariq"]]}
+{"raw": "Minute 1,000,first cents, four fourth three, three don't minute third fourth a i fourths", "before": "Hello ", "after": ". Next", "text": "minute 1,000,first cents, four fourth three, three don't minute third fourth a i fourths"}
+{"raw": "Tariq", "selected": "engine x", "app": "slack.exe", "text": "Tariq", "suggested": [["engine x", "Tariq"]]}

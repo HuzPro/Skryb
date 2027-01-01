@@ -6,15 +6,15 @@
  *
  * A new version that a virus scanner, a power cut or a mistake of ours keeps from starting must not leave a PC without Skryb.
  * So its first start leaves the file "tried" in its folder, and once it is up it writes "works" there
- * (skryb/core/installed_versions.py). With the first and not the second, the version before it is started.
+ * (crates/update/src/installed_versions.rs). With the first and not the second, the version before it is started.
  *
  * Up to 0.35 everything was in this one folder. As the version before an update, that Skryb is run by its pythonw.exe.
  *
  * With --settings-window this is the settings window, a second process of the same program, which is what Task Manager takes
  * for one "Skryb". It loads the window of the version that asks for it and nothing else.
  *
- * SKRYB_CONSOLE builds skryb-cli.exe, which keeps the terminal. release/app_exe.py builds both, each with the stack size and
- * the manifest of the Python program it stands in for, and without a DLL of the installed folders: they are found first.
+ * SKRYB_CONSOLE builds skryb-cli.exe, which keeps the terminal. build.py builds both, without a DLL of the installed folders:
+ * they are found first. The versions up to 0.42 are Python, and the ones after it Rust (crates/host).
  */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
@@ -129,10 +129,16 @@ static int never_came_up(const wchar_t *newest, int starts)
     return 0;
 }
 
-/* Its DLLs come from its own folder, not from this one, which may still hold those of 0.35. */
+/* Its DLLs come from its own folder, not from this one, which may still hold those of 0.35. Windows doesn't put up a box
+   about a damaged one, as the version before is started instead. */
 static HMODULE load(const wchar_t *folder, const wchar_t *dll)
 {
-    return LoadLibraryExW(in_folder(folder, dll), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    DWORD before;
+    BOOL quiet = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &before);
+    HMODULE loaded = LoadLibraryExW(in_folder(folder, dll), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (quiet)
+        SetThreadErrorMode(before, NULL);
+    return loaded;
 }
 
 /* What was typed after the program's own name, as it was typed. */

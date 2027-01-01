@@ -1,0 +1,22 @@
+[package]
+name = "skryb-openvino"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast = "1"
+flate2 = "1"
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skryb-core = { workspace = true }
+skryb-download = { workspace = true }
+skryb-engine = { workspace = true }
+skryb-urdu = { workspace = true }
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_LibraryLoader",
+] }

@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["ui/src-tauri"]
+
+[workspace.package]
+version = "0.43.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+skryb-text = { path = "crates/text" }
+skryb-pill = { path = "crates/pill" }
+skryb-desktop = { path = "crates/desktop" }
+skryb-core = { path = "crates/core" }
+skryb-engine = { path = "crates/engine" }
+skryb-download = { path = "crates/download" }
+skryb-place = { path = "crates/place" }
+skryb-update = { path = "crates/update" }
+skryb-app = { path = "crates/app" }
+skryb-meetings = { path = "crates/meetings" }
+skryb-translate = { path = "crates/translate" }
+skryb-coach = { path = "crates/coach" }
+skryb-cli = { path = "crates/cli" }
+skryb-listen = { path = "crates/listen" }
+skryb-streaming = { path = "crates/streaming" }
+skryb-openvino = { path = "crates/openvino" }
+skryb-urdu = { path = "crates/urdu" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+windows = "0.62"
+# What `#[implement]` writes code for.
+windows-core = "0.62"
+log = "0.4"
+embed-resource = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

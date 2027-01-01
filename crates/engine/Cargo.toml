@@ -1,0 +1,47 @@
+[package]
+name = "skryb-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[example]]
+name = "stand_in_qasr"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "stand_in_card"
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+skryb-download.workspace = true
+skryb-place.workspace = true
+unicode-normalization = "0.1"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+crc32fast = "1.5"
+flate2 = "1.1"
+rayon = "1"
+regex = "1"
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+skryb-download = { workspace = true, features = ["testing"] }

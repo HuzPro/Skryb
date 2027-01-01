@@ -1,0 +1,42 @@
+[package]
+name = "skryb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# A stand-in for the app, for tests of what talks to it.
+testing = []
+
+[[example]]
+name = "serve"
+required-features = ["testing"]
+
+[dependencies]
+claxon = "0.4"
+log = { workspace = true, features = ["std"] }
+serde.workspace = true
+skryb-coach.workspace = true
+skryb-download.workspace = true
+skryb-listen.workspace = true
+skryb-meetings.workspace = true
+skryb-place.workspace = true
+skryb-translate.workspace = true
+skryb-update.workspace = true
+# Saved numbers have to come back exactly as they were written.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+windows = { workspace = true, features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+skryb-download = { workspace = true, features = ["testing"] }

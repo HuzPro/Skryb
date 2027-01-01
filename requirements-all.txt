@@ -1,3 +1,0 @@
-# Core application dependencies - does NOT include `torch`.
-# Install PyTorch separately. See INSTALL.md.
--r requirements.txt

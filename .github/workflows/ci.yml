@@ -3,7 +3,7 @@ name: CI
 # One pipeline for every push to `main`, every pull request and manual runs: the
 # tests, the native engines, the settings window and the installer, built in
 # parallel. A push to `main` whose head-commit message opens with `release:` and a
-# version (e.g. `release: v0.2.0`) also tags that version and publishes the
+# version (e.g. `release: v0.43.0`) also tags that version and publishes the
 # installer. Nothing else ever publishes, except a manual run with "release" ticked.
 on:
   push:
@@ -15,12 +15,8 @@ on:
         description: "Publish a release (only from main)"
         type: boolean
         default: false
-      version:
-        description: "Version to release (e.g. 0.2.0). Blank = pyproject.toml."
-        required: false
-        default: ""
       walk:
-        description: "Run the live installed-app walkthrough (4 Windows runners)"
+        description: "Walk through the installed app as a person would (5 Windows runners)"
         type: boolean
         default: false
 
@@ -32,6 +28,9 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  CARGO_TERM_COLOR: never
 
 jobs:
   gate:
@@ -45,146 +44,65 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - run: python scripts/release.py check
 
-      # The commit message is parsed by the unit-tested Python gate, not a
-      # shell regex, and passed through an env var (never interpolated into
-      # the script) so a crafted message cannot inject shell.
+      # The commit message is parsed by the script, not a shell regex, and passed
+      # through an env var (never interpolated into the script) so a crafted message
+      # cannot inject shell.
       - id: decide
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_RELEASE: ${{ inputs.release }}
-          DISPATCH_VERSION: ${{ inputs.version }}
           HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$DISPATCH_RELEASE" != "true" ]; then
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-              echo "Manual run without \"release\"; nothing to publish."
-              exit 0
-            fi
-            version="$DISPATCH_VERSION"
-            if [ -z "$version" ]; then
-              version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-            fi
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch: releasing $version."
-            exit 0
+          message="$HEAD_COMMIT_MESSAGE"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_RELEASE" = "true" ]; then
+            message="$(python -c 'import tomllib; print("release:", tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          elif [ "$EVENT_NAME" != "push" ]; then
+            message=""
           fi
-          if [ "$EVENT_NAME" = "push" ] && version="$(python -m release.release_request "$HEAD_COMMIT_MESSAGE")"; then
+          code=0
+          version="$(python scripts/release.py version "$message")" || code=$?
+          if [ "$code" = 0 ]; then
             echo "should_release=true" >> "$GITHUB_OUTPUT"
             echo "version=$version" >> "$GITHUB_OUTPUT"
-            echo "Release commit detected: releasing $version."
-          else
+            echo "Releasing $version."
+          elif [ "$code" = 1 ]; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
-            echo "Head commit is not a release request; nothing to publish."
+            echo "Nothing to publish."
+          else
+            exit "$code"
           fi
 
-      # The installed app reports pyproject.toml's version. A release tagged
-      # anything else would have the app's updater offer it forever.
-      - name: Check the version matches pyproject.toml
-        if: steps.decide.outputs.should_release == 'true'
-        env:
-          VERSION: ${{ steps.decide.outputs.version }}
-        run: python -c "import os, pathlib; from release.version import resolve_version; resolve_version(os.environ['VERSION'], pathlib.Path('pyproject.toml'))"
-
-  # Full test suite on Windows Python 3.12 (what the installer bundles).
-  # Split over 2 shards with a cached pre-compiled virtualenv on D: (keyed on pyproject.toml
-  # dependencies only, so release version bumps still hit the cache).
-  test-windows:
-    name: Tests on Windows (part ${{ matrix.shard }} of 2)
+  tests:
+    name: Tests
     runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
-      - id: py
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: false
-
-      - id: keys
-        shell: pwsh
+      # Cargo's home and what it builds go on D:, the runner's local disk, which is faster than C:.
+      - shell: bash
         run: |
-          $deps = python -c "import hashlib, json, tomllib; p = tomllib.load(open('pyproject.toml','rb'))['project']; print(hashlib.sha256(json.dumps([p.get('dependencies',[]), p.get('optional-dependencies',{})], sort_keys=True).encode()).hexdigest()[:16])"
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
-          "venv=venv-win-py${{ steps.py.outputs.python-version }}-$deps" >> $env:GITHUB_OUTPUT
-          "tdt=native-tdt-vs$vs-${{ hashFiles('native/tdt/**') }}" >> $env:GITHUB_OUTPUT
-
-      - id: venv
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+      - id: cargo
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/test-venv
-          key: ${{ steps.keys.outputs.venv }}
-
-      - name: Install dependencies
-        shell: pwsh
-        run: |
-          $venv = "$env:RUNNER_TEMP\test-venv"
-          $venvPy = "$venv\Scripts\python.exe"
-          if ("${{ steps.venv.outputs.cache-hit }}" -ne "true") {
-            $env:UV_COMPILE_BYTECODE = "1"
-            uv venv $venv --python (Get-Command python).Source
-            uv pip install --python $venvPy --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
-            uv pip install --python $venvPy "setuptools>=77.0" wheel -e ".[dev,npu]"
-          } else {
-            uv pip install --python $venvPy --no-deps --no-build-isolation -e .
-          }
-
-      - if: steps.venv.outputs.cache-hit != 'true' && matrix.shard == 1
+          path: |
+            ${{ runner.temp }}/cargo/registry/index
+            ${{ runner.temp }}/cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+      - if: steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/test-venv
-          key: ${{ steps.keys.outputs.venv }}
-
-      - id: tdt
-        uses: actions/cache/restore@v4
-        with:
-          path: native/tdt/build/tdt_cpu.dll
-          key: ${{ steps.keys.outputs.tdt }}
-      - if: steps.tdt.outputs.cache-hit != 'true'
-        name: Build the CPU TDT decoder
-        run: python native/tdt/build.py
-
-      - name: Run tests
-        shell: pwsh
-        env:
-          SKRYB_TEST_SHARD: ${{ matrix.shard }}/2
-          # Some of these machines have a Xeon 8573C, whose matrix units (AMX) OpenVINO finds
-          # but Windows here doesn't switch on: it then ends in an illegal instruction. No PC
-          # with an Intel NPU has those units.
-          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
-        run: '& "$env:RUNNER_TEMP\test-venv\Scripts\python.exe" -m pytest -q -n auto --dist worksteal'
-
-  # Whether every call and hook fits what it calls, also where the tests have a stand-in for
-  # one of the two: pyright reads the code as if on Windows. Its version is pinned because
-  # scripts/check_calls.py goes by its wording.
-  calls:
-    name: Calls that fit what they call
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: false
-      - uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: pyright-npm-1.1.414
-      # So that calls into them are checked too.
-      - run: uv pip install --system numpy requests pillow pytest huggingface_hub
-      # Pyright exits with 1 whatever it finds; the next step decides what counts.
-      - run: npx --yes pyright@1.1.414 --pythonplatform Windows --pythonversion 3.12 --outputjson skryb release scripts > pyright.json || true
-      - run: python scripts/check_calls.py pyright.json
+          path: |
+            ${{ runner.temp }}/cargo/registry/index
+            ${{ runner.temp }}/cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
 
   # The settings window (Tauri), rebuilt only when its sources or the Rust compiler
   # changed; otherwise the DLL from the last build of the same sources. (An installed
@@ -198,7 +116,7 @@ jobs:
       - uses: actions/checkout@v5
       - id: key
         shell: bash
-        run: echo "exe=ui-dll-rust$(rustc -V | cut -d' ' -f2)-node$NODE_VERSION-${{ hashFiles('ui/**', '!ui/mock/**', '!ui/README.md', 'scripts/build_ui.ps1') }}" >> "$GITHUB_OUTPUT"
+        run: echo "exe=ui-dll-rust$(rustc -V | cut -d' ' -f2)-node$NODE_VERSION-${{ hashFiles('ui/**', '!ui/mock/**', '!ui/README.md', 'scripts/build_ui.ps1', 'rust-toolchain.toml', '.cargo/config.toml') }}" >> "$GITHUB_OUTPUT"
       - id: exe
         uses: actions/cache/restore@v4
         with:
@@ -405,54 +323,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # What the Linux tests skip: the processor engines and the CPU decoder that go into the installer, on a real processor.
-  engine-tests:
-    name: Tests of the processor engines (Windows)
-    needs: native-cpu
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v5
-      - id: py
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: native-cpu
-          path: native
-      - id: keys
-        shell: pwsh
-        run: |
-          $deps = python -c "import hashlib, json, tomllib; p = tomllib.load(open('pyproject.toml','rb'))['project']; print(hashlib.sha256(json.dumps([p.get('dependencies',[]), p.get('optional-dependencies',{})], sort_keys=True).encode()).hexdigest()[:16])"
-          "venv=venv-win-py${{ steps.py.outputs.python-version }}-$deps" >> $env:GITHUB_OUTPUT
-      - id: venv
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/test-venv
-          key: ${{ steps.keys.outputs.venv }}
-      - name: Install dependencies
-        shell: pwsh
-        run: |
-          $venv = "$env:RUNNER_TEMP\test-venv"
-          $venvPy = "$venv\Scripts\python.exe"
-          if ("${{ steps.venv.outputs.cache-hit }}" -ne "true") {
-            uv venv $venv --python (Get-Command python).Source
-            uv pip install --python $venvPy --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<2.16" torchaudio
-            uv pip install --python $venvPy "setuptools>=77.0" wheel -e ".[dev,npu]"
-          } else {
-            uv pip install --python $venvPy --no-deps --no-build-isolation -e .
-          }
-      - name: Run tests
-        shell: pwsh
-        env:
-          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16  # for OpenVINO, as above
-        run: |
-          (Get-CimInstance Win32_Processor).Name
-          & "$env:RUNNER_TEMP\test-venv\Scripts\python.exe" -m pytest -q -n auto --dist loadfile tests/transcription/test_cpu_parakeet.py tests/transcription/test_cpu_qwen3_asr.py tests/transcription/test_cpu_cohere.py tests/transcription/test_openvino_cohere.py tests/transcription/test_native_tdt_decoder.py tests/transcription/test_damaged_packs.py tests/meetings/test_cpu_diarizer.py
-
   # Their NVIDIA builds (qasr_cuda.dll and the rest, for the GTX 10 to RTX 50 series) from
   # the same sources, one engine per runner: nvcc and the CUDA runtime from NVIDIA's
   # redistributable archives, and the runner's Visual Studio. No GPU.
@@ -518,112 +388,85 @@ jobs:
     name: Build installer
     needs: [ui, rocm, native-cpu, cuda]
     runs-on: windows-2022
-    env:
-      CPYTHON: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
-      CPYTHON_SHA256: 51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: false
       - uses: actions/download-artifact@v4
         with:
           name: ui
-          path: ui/src-tauri/target/release
+          path: built/ui
       - uses: actions/download-artifact@v4
         with:
           name: native-cpu
-          path: native
+          path: built/cpu
       - uses: actions/download-artifact@v4
         with:
-          name: rocm-engine
-          path: native/engine/build
-      - uses: actions/download-artifact@v4
-        with:
-          name: rocm-parakeet
-          path: native/parakeet/build
-      - uses: actions/download-artifact@v4
-        with:
-          name: rocm-diar
-          path: native/diar/build
-      - uses: actions/download-artifact@v4
-        with:
-          name: cuda-engine
-          path: native/engine/build
-      - uses: actions/download-artifact@v4
-        with:
-          name: cuda-parakeet
-          path: native/parakeet/build
-      - uses: actions/download-artifact@v4
-        with:
-          name: cuda-diar
-          path: native/diar/build
+          pattern: "{rocm,cuda}-*"
+          path: built/cards
+          merge-multiple: true
+      - name: Every engine in one folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory build/engines | Out-Null
+          Get-ChildItem built/cpu, built/cards -Recurse -Filter *.dll | Copy-Item -Destination build/engines
 
       # The runner image comes with Inno Setup.
       - name: Install Inno Setup
         shell: pwsh
         run: if (-not (Get-Command ISCC -ErrorAction SilentlyContinue)) { choco install innosetup --no-progress -y }
 
-      # Bundle a relocatable CPython 3.12 (python-build-standalone). AMD's
-      # Windows ROCm wheels are cp312-only, so the bundled runtime is 3.12.
-      # One fixed build, always checked against its SHA-256 (even on cache hit),
-      # so nothing changes in a release that nobody has tried.
-      - uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/cpython-cache
-          key: cpython-${{ env.CPYTHON_SHA256 }}
-      - name: Fetch standalone CPython 3.12
-        id: cpython
-        shell: pwsh
+      - shell: bash
         run: |
-          $cache = "$env:RUNNER_TEMP\cpython-cache"
-          New-Item -ItemType Directory -Force -Path $cache | Out-Null
-          $archive = Join-Path $cache "cpython.tar.gz"
-          if (-not (Test-Path $archive)) {
-            Invoke-WebRequest -Uri $env:CPYTHON -OutFile $archive
-          }
-          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash
-          if ($digest -ne $env:CPYTHON_SHA256) { throw "CPython's SHA-256 is $digest, not the one expected." }
-          $dest = "$env:RUNNER_TEMP\cpython"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          tar -xzf $archive -C $dest
-          # The archive extracts to a top-level `python/` directory.
-          "dir=$(Resolve-Path "$dest\python")" >> $env:GITHUB_OUTPUT
-
-      - uses: actions/cache@v4
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/installer-wheels
-          key: installer-wheels-win-${{ hashFiles('installer/packages.txt') }}
+          path: |
+            ${{ runner.temp }}/cargo/registry/index
+            ${{ runner.temp }}/cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
 
-      # Stages the real version once, clones only the version-specific files for 99.0.0
-      # (used by check-setup and walk's update test), and compiles both installers in parallel.
-      - name: Build installers
+      - name: Build installer
         shell: pwsh
-        run: python build_installer.py --python-dir "${{ steps.cpython.outputs.dir }}" --wheel-cache "${{ runner.temp }}\installer-wheels" --also-version 99.0.0
+        run: ./scripts/build_installer.ps1 -WindowDll built/ui/skryb_ui.dll
 
-      - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+      # The same Skryb again as 99.0.0, to try out updates with.
+      - name: Build a newer one
+        shell: pwsh
+        run: ./scripts/build_installer.ps1 -WindowDll built/ui/skryb_ui.dll -Version 99.0.0 -Fast -OutputDir dist-newer
+
+      - uses: actions/upload-artifact@v4
         with:
           name: Skryb-Setup
           path: |
             dist/*.exe
-            !dist/Skryb-Setup-99.0.0.exe
+            dist/latest.json
           if-no-files-found: error
-
-      - name: Upload newer installer artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: Skryb-Setup-newer
-          path: dist/Skryb-Setup-99.0.0.exe
+          path: |
+            dist-newer/*.exe
+            dist-newer/latest.json
+          if-no-files-found: error
+          retention-days: 1
+
+      # What 10_lost_card.py has in place of a graphics card. It is in no installer.
+      - if: inputs.walk
+        name: Build a stand-in for a graphics card
+        shell: bash
+        run: cargo build --release --locked -p skryb-engine --example stand_in_card
+      - if: inputs.walk
+        uses: actions/upload-artifact@v4
+        with:
+          name: stand-in-card
+          path: ${{ runner.temp }}/target/release/examples/stand_in_card.dll
           if-no-files-found: error
           retention-days: 1
 
   # People keep other things beside Skryb, and nothing but Skryb may ever go.
-  # Runs in parallel with walk so walk starts right after installer finishes,
-  # while still gating publish.
   check-setup:
     name: Install, update and uninstall check
     needs: installer
@@ -644,8 +487,9 @@ jobs:
 
   # That installer, walked through as a person would on a new PC, with nothing replaced: the
   # real setup, window and models, real key presses, and a sound cable for a microphone.
-  # Only 10_lost_card.py has the model fail, as these machines have no graphics card to lose,
-  # and 11_second_start.py has Skryb hang once.
+  # Only 10_lost_card.py has a stand-in for the engine of a graphics card, as these machines
+  # have none to lose, 11_second_start.py has Skryb hang once and close slowly once, and the
+  # machine plays GitHub for updates. 0_from_python.py updates the real 0.42.2 from GitHub.
   # tests/walk/ is the list of what is walked. Any error that Skryb logs, answers or shows on
   # the way is a red step, and leaves a picture, the log and the settings as an artifact.
   # It doesn't hold up a release yet: once ten runs in a row were right, take
@@ -660,26 +504,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - about: from Skryb in Python
+            parts: 0_from_python
+            minutes: 40
+            skip_stall: "1"
+            cache_group: meetings
+            save_cache: false
+            needs_newer: true
           - about: shortcuts and model
-            parts: 12_shortcut 9_another_model
+            parts: 1_first_start 12_shortcut 9_another_model
             skip_stall: "1"
             cache_group: dictation
             save_cache: true
             needs_newer: false
           - about: history and update
-            parts: 7_damaged_settings 4_history_and_words 6_update
+            parts: 1_first_start 7_damaged_settings 4_history_and_words 6_update
             skip_stall: ""
             cache_group: dictation
             save_cache: false
             needs_newer: true
           - about: meetings
-            parts: 10_lost_card 11_second_start 5_meetings
+            parts: 1_first_start 10_lost_card 11_second_start 5_meetings
             skip_stall: "1"
             cache_group: meetings
             save_cache: true
             needs_newer: false
           - about: dictating and switches
-            parts: 3_pages_and_switches 2_dictating 8_quit_and_uninstall
+            parts: 1_first_start 3_pages_and_switches 2_dictating 8_quit_and_uninstall
             skip_stall: "1"
             cache_group: dictation
             save_cache: false
@@ -741,7 +592,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~\AppData\Roaming\Skryb\models\models--*\snapshots\*\[!.]*
-          key: walk-${{ matrix.cache_group }}-${{ hashFiles('skryb/transcription/model_info.py', 'skryb/meetings/models.py') }}
+          key: walk-${{ matrix.cache_group }}-${{ hashFiles('crates/core/src/models.rs') }}
           lookup-only: ${{ steps.hugging-face.outputs.silent == 'False' }}
 
       - if: matrix.needs_newer
@@ -754,18 +605,22 @@ jobs:
         with:
           name: Skryb-Setup
           path: walk-out/setup/Skryb-Setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: stand-in-card
+          path: walk-out/setup/stand-in
       - name: Walk
         shell: pwsh
-        timeout-minutes: 15 # four to six as a rule
+        timeout-minutes: ${{ matrix.minutes || 15 }} # four to six as a rule
         env:
           WALK_SKIP_STALL_CHECK: ${{ matrix.skip_stall }}
         run: |
-          python tests/walk/1_first_start.py
-          if ($LASTEXITCODE) { exit 1 }
           $red = 0
           foreach ($part in -split "${{ matrix.parts }}") {
             python "tests/walk/$part.py"
-            if ($LASTEXITCODE) { $red = 1 }
+            if (-not $LASTEXITCODE) { continue }
+            $red = 1
+            if ($part -eq "1_first_start") { break } # without Skryb there is nothing to walk through
           }
           exit $red
       # Only main keeps any, as each branch would take 4 GB of its own, out of the 10 GB that
@@ -785,7 +640,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [gate, test-windows, calls, engine-tests, installer, check-setup]
+    needs: [gate, tests, installer, check-setup]
     if: needs.gate.outputs.should_release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -807,19 +662,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The installed app finds new versions through this file, not GitHub's
-      # rate-limited API.
-      - name: Describe the release for the app's updater
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: python -m release.latest_manifest "$VERSION" artifacts
-
       - name: List what changed
         id: changes
         run: |
           {
             echo "text<<END_OF_CHANGES"
-            python -m release.changes
+            python scripts/release.py changes
             echo "END_OF_CHANGES"
           } >> "$GITHUB_OUTPUT"
 
@@ -837,7 +685,7 @@ jobs:
           body: |
             Skryb v${{ needs.gate.outputs.version }} for Windows x64.
 
-            **New here?** Run `Skryb-Setup-${{ needs.gate.outputs.version }}.exe`. It's about 50 MB and
+            **New here?** Run `Skryb-Setup-${{ needs.gate.outputs.version }}.exe`. It's about 20 MB and
             has everything in it but the model. Then open Skryb from the Start menu,
             and it helps you pick one.
 

@@ -1,0 +1,57 @@
+[package]
+name = "skryb-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# An installed Skryb is crates/host. These two are what a checkout runs.
+[[bin]]
+name = "skryb"
+path = "src/bin/skryb.rs"
+test = false
+
+[[bin]]
+name = "skryb-cli"
+path = "src/bin/skryb_cli.rs"
+test = false
+
+[features]
+# For trying it where there is no microphone.
+stand-in = ["skryb-desktop/stand-in"]
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skryb-cli.workspace = true
+skryb-coach.workspace = true
+skryb-core.workspace = true
+skryb-desktop.workspace = true
+skryb-download.workspace = true
+skryb-engine.workspace = true
+skryb-listen.workspace = true
+skryb-meetings.workspace = true
+skryb-openvino.workspace = true
+skryb-pill.workspace = true
+skryb-place.workspace = true
+skryb-streaming.workspace = true
+skryb-text.workspace = true
+skryb-translate.workspace = true
+skryb-update.workspace = true
+skryb-urdu.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Performance",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+skryb-core = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+embed-resource.workspace = true
