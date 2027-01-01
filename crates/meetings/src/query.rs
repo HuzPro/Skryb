@@ -480,7 +480,7 @@ impl HitField {
 /// One search match inside a meeting's lines, English translations, or notes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
-    pub meeting: Meeting,
+    pub meeting: Arc<Meeting>,
     pub field: HitField,
     pub line: Option<Line>,
     pub note: Option<Note>,
@@ -1088,7 +1088,7 @@ fn scan_meetings(
             }
             if fold(&line.text).contains(folded_needle) {
                 hits.push(Hit {
-                    meeting: (**meeting).clone(),
+                    meeting: Arc::clone(meeting),
                     field: HitField::Text,
                     line: Some(line.clone()),
                     note: None,
@@ -1100,7 +1100,7 @@ fn scan_meetings(
             }
             if !line.english.is_empty() && fold(&line.english).contains(folded_needle) {
                 hits.push(Hit {
-                    meeting: (**meeting).clone(),
+                    meeting: Arc::clone(meeting),
                     field: HitField::English,
                     line: Some(line.clone()),
                     note: None,
@@ -1114,7 +1114,7 @@ fn scan_meetings(
             }
             if fold(&note.text).contains(folded_needle) {
                 hits.push(Hit {
-                    meeting: (**meeting).clone(),
+                    meeting: Arc::clone(meeting),
                     field: HitField::Note,
                     line: None,
                     note: Some(note.clone()),
@@ -1477,7 +1477,7 @@ impl SearchIndex {
                 }
             };
             hits.push(Hit {
-                meeting: (**meeting).clone(),
+                meeting: Arc::clone(meeting),
                 field: doc.field,
                 line,
                 note,

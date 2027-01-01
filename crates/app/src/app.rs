@@ -854,13 +854,16 @@ impl App {
             let preferred = self.core.config.read(Recording::from_config).preferred_devices;
             self.parts.microphone.get_ready(&preferred, &self.core.settings().input_device);
         };
-        let steps: [&dyn Fn(); 11] = [
+        let steps: [&dyn Fn(); 12] = [
             &|| self.engines.warm_prompt(),
             &microphone,
             &|| self.parts.overlay.get_ready(),
             &|| self.parts.words.prepare_punctuation_in_background(),
             &|| self.core.session.tidy_up_and_learn(),
             &|| self.core.history.warm_up(),
+            // Looks at every session's log once. After a restart of the PC that takes seconds on a hard disk, and the
+            // first window would wait for it.
+            &|| drop(self.core.history.usage()),
             &|| {
                 if let Some(api) = self.api.get() {
                     api.warm_meetings_cache();

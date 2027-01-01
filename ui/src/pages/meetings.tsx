@@ -52,14 +52,14 @@ export function useLiveMeeting(): LiveMeeting | null | undefined {
   return useQuery(queries.liveMeeting).data;
 }
 
-function useElapsed(started: string | undefined, running: boolean): number {
+/** How long a meeting has run. It ticks by itself, so that the transcript isn't drawn again every second. */
+function Elapsed({ started }: { started: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!running) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [running]);
-  return started ? Math.max(0, (now - Date.parse(started)) / 1000) : 0;
+  }, []);
+  return formatDuration(Math.max(0, (now - Date.parse(started)) / 1000));
 }
 
 function when(started: string): string {
@@ -764,7 +764,6 @@ export function MeetingHomePage() {
   const [focusKey, setFocusKey] = useState<{ key: string; at: number } | null>(null);
   const running = live?.recording ?? false;
   const file = Boolean(live?.source);
-  const elapsed = useElapsed(live?.started, running && !file);
   const meetings = settings?.saved.meetings;
   const language = LANGUAGES.find((choice) => choice.value === meetings?.language)?.label ?? "English";
 
@@ -781,7 +780,7 @@ export function MeetingHomePage() {
           <h1 className={cn(PAGE_TITLE, "shrink-0")}>Meetings</h1>
         )}
         {live ? <StatusBadge live={live} /> : null}
-        {live && running && !file ? <span className="text-[13px] text-muted-foreground tabular-nums">{formatDuration(elapsed)}</span> : null}
+        {live && running && !file ? <span className="text-[13px] text-muted-foreground tabular-nums"><Elapsed started={live.started} /></span> : null}
         {live?.device && running ? <span className="min-w-0 truncate text-[12.5px] text-muted-foreground">Listening to {live.device}</span> : null}
         {file && running ? (
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -850,7 +849,7 @@ export function MeetingHomePage() {
             <h2 className="mb-2.5 text-[13px] font-semibold text-muted-foreground">Details</h2>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
               {live ? <Detail term="Started">{when(live.started)}</Detail> : null}
-              {live ? <Detail term="Length">{formatDuration(running && !file ? elapsed : live.seconds)}</Detail> : null}
+              {live ? <Detail term="Length">{running && !file ? <Elapsed started={live.started} /> : formatDuration(live.seconds)}</Detail> : null}
               {file ? (
                 <Detail term="File">{live?.source}</Detail>
               ) : (

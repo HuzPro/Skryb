@@ -15,7 +15,7 @@ use crate::address::{address_path, is_pid_alive, read_address};
 
 pub const NOT_RUNNING: &str = "Skryb isn't running. Start Skryb, then run this again.";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
-pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
+pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
