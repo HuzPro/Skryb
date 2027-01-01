@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-app"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "embed-resource",
  "log",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-cli"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "serde",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-coach"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "serde",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-core"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "claxon",
  "log",
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-desktop"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "serde_json",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-download"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-engine"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "cc",
  "crc32fast",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-host"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "embed-resource",
  "skryb-app",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-listen"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "claxon",
  "crc32fast",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-meetings"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "serde",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-openvino"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-pill"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "png",
@@ -1039,14 +1039,14 @@ dependencies = [
 
 [[package]]
 name = "skryb-place"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "skryb-streaming"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-text"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "flate2",
  "log",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-translate"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1086,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-update"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "serde",
@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "skryb-urdu"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "log",
  "rayon",
