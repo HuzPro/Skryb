@@ -32,7 +32,7 @@ use skryb_engine::cohere_adapter::VoiceDetector;
 use skryb_engine::cohere_pack;
 use skryb_engine::cpu_cohere::CpuCohereAdapter;
 use skryb_engine::cpu_pack_file::{LoadError, PACK_DIRECTORY_NAME, is_readable, packed_once};
-use skryb_engine::cpu_parakeet::CpuParakeetAdapter;
+use skryb_engine::cpu_parakeet::{CpuParakeetAdapter, engine_threads};
 use skryb_engine::cpu_parakeet_pack;
 use skryb_engine::cpu_qwen3_asr::{BackgroundDrafter, CpuQwen3AsrAdapter, ExternalDrafter};
 use skryb_engine::cpu_qwen3_asr_pack;
@@ -851,8 +851,13 @@ impl Engines {
             Engine::CpuCohere => {
                 let dll = native_cpu_dll("ct")
                     .ok_or_else(|| EngineError::new("The processor library for Cohere is missing.".to_owned()))?;
-                let adapter =
-                    CpuCohereAdapter::load(&dll, &snapshot, Some(lang), cpu_threads(), Some(silero_voice_detector()))?;
+                let adapter = CpuCohereAdapter::load(
+                    &dll,
+                    &snapshot,
+                    Some(lang),
+                    engine_threads(),
+                    Some(silero_voice_detector()),
+                )?;
                 Ok(Arc::new(adapter))
             }
             Engine::OpenvinoCohere => {
@@ -1851,10 +1856,6 @@ fn silero_voice_detector() -> VoiceDetector {
         let mut vad = Silero::new();
         vad.process(samples)
     })
-}
-
-fn cpu_threads() -> usize {
-    std::thread::available_parallelism().map(|n| n.get().clamp(1, 8)).unwrap_or(4)
 }
 
 struct CpuPhononDrafter(CpuParakeetAdapter);
