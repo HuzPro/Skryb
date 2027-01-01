@@ -274,19 +274,19 @@ fn a_dictation_straight_after_another_waits_until_the_first_was_read_and_keeps_t
 }
 
 #[test]
-fn the_keys_wait_for_a_clipboard_tool_and_for_a_shortcut_that_is_still_held() {
+fn the_keys_wait_for_a_clipboard_tool_but_hardly_for_a_shortcut_that_is_still_held() {
     let bench = Bench::new();
     let mut courier = bench.courier(FakeDesk::new(""));
     courier.desk.in_use_until = at(100);
-    courier.desk.held_for = at(300);
+    courier.desk.held_for = at(110);
     courier.deliver(said("Okay. "));
-    assert_eq!(courier.desk.pasted[0].1, at(300));
+    assert_eq!(courier.desk.pasted[0].1, at(110));
 
     let mut courier = bench.courier(FakeDesk::new(""));
     courier.desk.in_use_until = at(60_000);
     courier.desk.held_for = at(60_000);
     courier.deliver(said("Okay. "));
-    assert_eq!(courier.desk.pasted[0].1, at(15 + 500 + 1000));
+    assert_eq!(courier.desk.pasted[0].1, at(15 + 500 + 20));
 }
 
 #[test]

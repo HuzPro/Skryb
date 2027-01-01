@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 use skryb_core::settings::{OutputMode, PasteMethod};
 
 use super::memory::PasteMemory;
@@ -20,10 +20,10 @@ const CLIPBOARD_IN_USE_LOOK: Duration = Duration::from_millis(5);
 const CLIPBOARD_IN_USE_LOOKS: usize = 100;
 
 /// The shortcut that ended the dictation is usually still held when the text is ready, and Ctrl+V
-/// would arrive as Ctrl+Shift+Alt+V. A stuck key must not swallow the dictation though: whatever is
-/// still down by then is let go of along with the paste.
+/// would arrive as Ctrl+Shift+Alt+V. Fingers take about 0.2 s to leave the keys, which nobody should wait for: whatever
+/// is still down after this is let go of along with the paste.
 const MODIFIER_LOOK: Duration = Duration::from_millis(10);
-const MODIFIER_LOOKS: usize = 100;
+const MODIFIER_LOOKS: usize = 2;
 
 /// The target reads the clipboard when its own message loop gets to the paste keys, and Windows
 /// can't say when that was; 50 ms and then 250 ms were seen losing that race. Much longer has a
@@ -428,7 +428,7 @@ impl<'a, D: Desk> Courier<'a, D> {
             }
             self.desk.wait(MODIFIER_LOOK);
         }
-        warn!("Modifier keys still held after 1.0s; letting go of them to paste.");
+        debug!("Modifier keys still held; letting go of them to paste.");
     }
 
     /// A clipboard that can't be saved doesn't stop the paste: holding the text back would lose the

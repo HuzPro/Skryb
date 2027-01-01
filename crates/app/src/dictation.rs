@@ -479,6 +479,16 @@ fn sound(samples: &[f32]) -> Sound<'_> {
     Sound { samples, rate: SAMPLE_RATE }
 }
 
+/// Tells of each block from the microphone how likely somebody speaks in it. Made on the first block, so that no recording
+/// starts later for it.
+fn voice_odds() -> Box<skryb_engine::work_ahead::Voice> {
+    let mut detector = None;
+    Box::new(move |block: &[f32]| {
+        let odds = detector.get_or_insert_with(skryb_listen::Silero::new).process(block);
+        odds.into_iter().fold(0.0, f32::max)
+    })
+}
+
 fn is_too_quiet(samples: &[f32]) -> bool {
     speech_level::is_silent_or_accidental_tap(samples)
         && (sound(samples).seconds() < ALWAYS_TRY_SECONDS || speech_level::has_no_sound(samples))
@@ -1069,7 +1079,7 @@ impl Recorder {
         let ahead = if let Some(only_at_pauses) = works_ahead {
             let read = Arc::new(move |samples: &[f32], so_far: &_| engines.read(samples, so_far));
             let may_read = Box::new(move || shared.unwritten() == 0 && !core.state.is_loading());
-            WorkAhead::start_with_mode(read, boosts, only_at_pauses, may_read)
+            WorkAhead::start_with_mode(read, boosts, only_at_pauses, may_read, Some(voice_odds()))
                 .inspect_err(|error| log::warn!("Nothing is read ahead: {error}"))
                 .ok()
                 .map(Arc::new)
