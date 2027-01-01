@@ -122,13 +122,19 @@ into the assistant's MCP settings. It looks like this:
 
 ## Privacy
 
-Skryb doesn't save what you say until you turn on **Save my dictations** in
+Skryb doesn't save what you dictate until you turn on **Save my dictations** in
 History settings. The text and the sound then go to the folder shown there,
 which is `%APPDATA%\Skryb\diagnostics` unless you change it. Pick a folder that
 isn't synced or shared. While you talk, the sound goes there every few seconds,
 so it isn't lost if Skryb or the PC crashes. If you turn it off again, what's
 already saved stays until you delete it. The ordinary logs never contain what
 you said.
+
+Meetings are different. Skryb saves the sound and the text of every meeting you
+record and every file you give it. Each one gets its own folder on your PC and
+stays there until you delete it. They go in `D:\Meetings`, or in
+`Documents\Skryb Meetings` if you have no D: drive. You can change that under
+**Meetings folder**.
 
 **Record my corrections** is off by default and only works while Skryb saves your
 dictations. After a dictation it saves what you type in that window, until you
